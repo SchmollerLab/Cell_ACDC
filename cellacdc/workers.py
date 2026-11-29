@@ -1,5 +1,6 @@
 import re
 import os
+import inspect
 import shutil
 import time
 import json
@@ -36,6 +37,7 @@ from . import (
     segm_re_pattern, io
 )
 from . import transformation, measurements, cca_functions
+from . import background_values
 from .path import copy_or_move_tree
 from . import features, plot
 from . import core
@@ -44,6 +46,7 @@ from . import cca_df_colnames_with_tree
 from . import cli
 from .utils import resize
 from . import segm_utils
+from . import measurement_processing
 DEBUG = False
 
 def worker_exception_handler(func):
@@ -1153,10 +1156,19 @@ class AutoSaveWorker(QObject):
         ]
         try:
             # Try to insert into the recovery_acdc_df any column that was saved
-            # but is not in the recovered df (e.g., metrics)
+            # but is not in the recovered df (e.g., metrics). Not annotation
+            # columns: they are missing because the annotations were removed
+            # (e.g. after a segmentation edit from the first frame)
             df_left = recovery_acdc_df
             existing_cols = df_left.columns.intersection(saved_acdc_df.columns)
-            df_right = saved_acdc_df.drop(columns=existing_cols)
+            annot_cols = [
+                col for col in saved_acdc_df.columns
+                if col in cca_df_colnames or col in lineage_tree_cols
+                or str(col).startswith('sister_ID_tree')
+            ]
+            df_right = saved_acdc_df.drop(
+                columns=existing_cols.union(annot_cols)
+            )
             recovery_acdc_df = df_left.join(df_right, how='left')
         except Exception as error:
             self.logger.log(f'[WARNING]: {error}')
@@ -1463,7 +1475,13 @@ class ComputeMetricsWorker(QObject):
                     'chName': chName,
                     'chNames': list(posData.chNames),
                     'combineMetricsConfig': posData.combineMetricsConfig,
-                    'combineMetricsPath': posData.custom_combine_metrics_path
+                    'combineMetricsPath': posData.custom_combine_metrics_path,
+                    # Table the kernel will update (the one linked to the
+                    # selected segmentation file)
+                    'acdcDfColumns': load.get_linked_acdc_df_columns(
+                        posData.images_path, posData.basename,
+                        self.mainWin.endFilenameSegm
+                    ),
                 })
 
             if any([posData.SizeT > 1 for posData in posDatas]):
@@ -3730,7 +3748,7 @@ class AlignWorker(BaseWorkerUtil):
                         raise FileNotFoundError(
                             'To align 4D data you need to select which z-slice '
                             'you want to use for alignment. Please run the module '
-                            '`1. Launch data prep module...` before aligning the '
+                            '`Launch data prep module...` before aligning the '
                             'frames. (z-slice info MISSING from position '
                             f'"{posData.relPath}")'
                         )
@@ -5775,6 +5793,54 @@ class CustomPreprocessWorkerGUI(QObject):
 
         self.signals.finished.emit(self)
 
+class MeasurementProcessingWorkerGUI(CustomPreprocessWorkerGUI):
+    """One-shot measurement job using the preprocessing worker's job API.
+
+    ``max_frame_i`` (plain int or None, given to ``setupJob``) is passed to
+    ``measurement_processing.apply_recipe``: only rows up to that frame are
+    processed (the worker never reads GUI state).
+    """
+    sigDone = Signal(object)
+    def applyRecipe(self, df, cols, recipe, new_colnames, max_frame_i=None):
+        return measurement_processing.apply_recipe(
+            df, cols, recipe, new_colnames, max_frame_i=max_frame_i
+        )
+            
+    def setupJob(self, df, cols, recipe, new_colnames, max_frame_i=None):
+        self._df = df
+        self._cols = cols
+        self._recipe = recipe
+        self._new_colnames = new_colnames
+        self._max_frame_i = max_frame_i
+        
+    def runJob(self):
+        try:
+            df = self.applyRecipe(
+                self._df,
+                self._cols,
+                self._recipe,
+                self._new_colnames,
+                max_frame_i=self._max_frame_i
+            )
+            self.sigDone.emit(df)
+            return
+        except Exception as error:
+            self.logger.exception(traceback.format_exc())
+            self.signals.critical.emit((self, error))
+        finally:
+            self.signals.finished.emit(self)
+        
+    def run(self):
+        # One-shot job (no preview queue): the result is emitted by runJob 
+        # through `sigDone`, errors through `signals.critical`.
+        self.runJob()
+    
+    def enqueue(self, *args, **kwargs):
+        raise NotImplementedError(
+            'MeasurementProcessingWorkerGUI runs a single job, use setupJob'
+        )
+
+
 class CombineChannelsWorkerGUI(CustomPreprocessWorkerGUI):
     sigDone = Signal(object, list)
     sigPreviewDone = Signal(object, list)
@@ -6615,10 +6681,11 @@ class relabelSequentialWorker(QObject):
 class MagicPromptsWorker(QObject):
     def __init__(
             self, posData, image, df_points, model, model_segment_kwargs,
-            image_origin=(0, 0, 0), global_image=None
+            image_origin=(0, 0, 0), global_image=None, id_offset=0,
+            z_slice=None, df_boxes=None
         ):
         QObject.__init__(self)
-        
+
         self.signals = signals()
         self.posData = posData
         self.image = image
@@ -6626,45 +6693,227 @@ class MagicPromptsWorker(QObject):
             self.global_image = global_image
         else:
             self.global_image = image
+        # `df_points` is None for prompts that are not points
+        # (e.g., brush strokes already used to train the model)
         self.df_points = df_points
+        # Box prompts (columns 'id', 'z', 'ymin', 'xmin', 'ymax', 'xmax'),
+        # None if there are no boxes
+        self.df_boxes = df_boxes
         self.image_origin = image_origin
         self.model = model
         self.model_segment_kwargs = model_segment_kwargs
-    
+        # Added to the IDs of model output (e.g., to avoid collisions of
+        # new objects with existing IDs)
+        self.id_offset = id_offset
+        # If not None, only this z-slice of the z-stack `global_image` is
+        # segmented (passed to the model as `z_slice`) and combined with the
+        # same z-slice of the 3D labels
+        self.z_slice = z_slice
+
+    @staticmethod
+    def _accepts_kwarg(func, name):
+        try:
+            params = inspect.signature(func).parameters
+        except (TypeError, ValueError):
+            return True
+        if name in params:
+            return True
+        return any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+
+    def _canOmitPromptImage(self):
+        """True if `add_prompt` can receive `image=None` instead of the
+        image (the prompts then refer to the image passed to `segment`).
+
+        Only for the built-in promptable models running in their isolated
+        environment (`ModelClient`), where it avoids sending the image to
+        the model worker with every prompt. In-process models (e.g., custom
+        models) receive the image as before (no copy is involved).
+        """
+        from cellacdc import promptable_models_path
+        from cellacdc.service.client import ModelClient
+
+        if not isinstance(self.model, ModelClient):
+            return False
+        model_name = getattr(self.model, 'model_name', None)
+        if not model_name:
+            return False
+        # Exact (case-sensitive) folder name, like the import of the model
+        # by the worker (e.g., a custom model "SAM2" is not "sam2")
+        try:
+            builtin_names = os.listdir(promptable_models_path)
+        except OSError:
+            return False
+        if model_name not in builtin_names:
+            return False
+        module_path = os.path.join(
+            promptable_models_path, model_name, 'acdcPromptSegment.py'
+        )
+        if not os.path.isfile(module_path):
+            return False
+        return self._isPromptImageSegmentedImage()
+
+    def _isPromptImageSegmentedImage(self):
+        """True if the prompts refer to the image passed to `segment` (i.e.,
+        not to a crop of it, see "Compute on zoomed area")."""
+        if tuple(self.image_origin) != (0, 0, 0):
+            return False
+        if self.image is self.global_image:
+            return True
+        image = np.asarray(self.image)
+        global_image = np.asarray(self.global_image)
+        return (
+            image.shape == global_image.shape
+            and np.may_share_memory(image, global_image)
+        )
+
     @worker_exception_handler
     def run(self):
         from cellacdc.promptable_models import utils
-        
-        for row in self.df_points.itertuples():
-            prompt_id = row.id
-            point = (row.z, row.y, row.x)
-            print(f'Adding point prompt {point} with id = {prompt_id}...')
-            parent_obj_id = row.Cell_ID if row.Cell_ID == prompt_id else 0
-            self.model.add_prompt(
-                prompt=point, 
-                prompt_id=prompt_id, 
-                parent_obj_id=parent_obj_id,
-                image=self.image, 
-                image_origin=self.image_origin, 
-                prompt_type='point'
-            )
-        
+
+        # With `image=None` the prompts refer to the image passed to
+        # `segment`. This avoids sending the image with every prompt to the
+        # model worker process (see `_canOmitPromptImage`)
+        prompt_image = self.image
+        if self._canOmitPromptImage():
+            prompt_image = None
+
+        edited_IDs = []
+        if self.df_points is not None:
+            for row in self.df_points.itertuples():
+                prompt_id = row.id
+                point = (row.z, row.y, row.x)
+                print(f'Adding point prompt {point} with id = {prompt_id}...')
+                parent_obj_id = row.Cell_ID if row.Cell_ID == prompt_id else 0
+                self.model.add_prompt(
+                    prompt=point,
+                    prompt_id=prompt_id,
+                    parent_obj_id=parent_obj_id,
+                    image=prompt_image,
+                    image_origin=self.image_origin,
+                    prompt_type='point'
+                )
+            edited_IDs = list(self.df_points['Cell_ID'].unique())
+
+        if self.df_boxes is not None:
+            for row in self.df_boxes.itertuples():
+                z = None if pd.isna(row.z) else int(row.z)
+                box = (
+                    z, float(row.ymin), float(row.xmin), float(row.ymax),
+                    float(row.xmax)
+                )
+                prompt_id = int(row.id)
+                print(f'Adding box prompt {box} with id = {prompt_id}...')
+                self.model.add_prompt(
+                    prompt=box,
+                    prompt_id=prompt_id,
+                    image=prompt_image,
+                    image_origin=self.image_origin,
+                    prompt_type='box'
+                )
+            edited_IDs.extend(self.df_boxes['id'].unique())
+
+        lab = self.posData.lab
+        image = self.global_image
+        segment_kwargs = dict(self.model_segment_kwargs)
+        if self.z_slice is not None:
+            lab = lab[self.z_slice]
+            if self._accepts_kwarg(self.model.segment, 'z_slice'):
+                segment_kwargs['z_slice'] = self.z_slice
+            else:
+                # The model cannot segment one z-slice of a z-stack (e.g.,
+                # a custom model) --> give it only the z-slice
+                image = image[self.z_slice]
+
         lab_out = self.model.segment(
-            self.global_image, 
-            lab=self.posData.lab,
-            **self.model_segment_kwargs
+            image,
+            lab=lab,
+            **segment_kwargs
         )
-        edited_IDs = self.df_points['Cell_ID'].unique()
+
+        lab_out = np.asarray(lab_out)
+        is_whole_zstack = (
+            self.z_slice is not None
+            and lab_out.ndim == lab.ndim + 1
+            and lab_out.shape[1:] == lab.shape
+        )
+        if is_whole_zstack:
+            # The model ignored `z_slice` (e.g., dropped by the model server
+            # because the model does not accept it) and segmented the
+            # entire z-stack
+            lab_out = lab_out[self.z_slice]
+        if lab_out.shape != lab.shape:
+            raise ValueError(
+                f'The model output has shape {lab_out.shape} which is '
+                f'different from the segmentation masks shape {lab.shape}.'
+            )
+
+        if self.id_offset:
+            max_output_id = int(lab_out.max()) if lab_out.size else 0
+            if int(self.id_offset) + max_output_id > np.iinfo(np.uint32).max:
+                raise ValueError(
+                    'Cannot add new objects: their IDs would exceed the uint32 '
+                    'range. Relabel the existing objects before segmenting.'
+                )
+            lab_out = lab_out.astype(np.uint32)
+            lab_out[lab_out > 0] += np.uint32(self.id_offset)
 
         lab_new, lab_union, lab_interesection = (
             utils.insert_model_output_into_labels(
-                self.posData.lab, 
-                lab_out, 
+                lab,
+                lab_out,
                 edited_IDs=edited_IDs
             )
         )
-        
+
         self.signals.finished.emit((lab_new, lab_union, lab_interesection))
+
+class MagicPromptsSegmStackWorker(segmVideoWorker):
+    """Segment a range of frames with a trained promptable model (e.g.,
+    ConvPaint trained on brush strokes). Reuses the signals of
+    `segmVideoWorker` so that `guiWin.segmVideoWorkerFinished` can be used.
+    """
+    def __init__(
+            self, posData, model, model_segment_kwargs, startFrameNum,
+            stopFrameNum, annot_ndim
+        ):
+        QObject.__init__(self)
+        self.posData = posData
+        self.model = model
+        self.model_kwargs = model_segment_kwargs
+        self.startFrameNum = startFrameNum
+        self.stopFrameNum = stopFrameNum
+        self.annot_ndim = annot_ndim
+        self.logger = workerLogger(self.progress)
+
+    @worker_exception_handler
+    def run(self):
+        from cellacdc.promptable_models import utils
+
+        t0 = time.perf_counter()
+        self.posData.segm_data = self._check_extend_segm_data(
+            self.posData.segm_data, self.stopFrameNum
+        )
+        lab_shape = self.posData.segm_data.shape[1:]
+        for frame_i in range(self.startFrameNum-1, self.stopFrameNum):
+            img = utils.get_brush_strokes_image(
+                self.posData, frame_i, self.annot_ndim
+            )
+            segment_kwargs = {**self.model_kwargs, 'frame_i': frame_i}
+            lab = self.model.segment(img, **segment_kwargs)
+            lab = np.asarray(lab)
+            if lab.shape != lab_shape:
+                raise ValueError(
+                    f'The model output of frame n. {frame_i+1} has shape '
+                    f'{lab.shape} which is different from the segmentation '
+                    f'masks shape {lab_shape}.'
+                )
+            self.posData.segm_data[frame_i] = lab
+            self.progressBar.emit(1)
+        t1 = time.perf_counter()
+        exec_time = t1-t0
+        self.finished.emit(exec_time, self.startFrameNum, self.stopFrameNum)
 
 class FillHolesInSegWorker(BaseWorkerUtil):
     sigAskAppendName = Signal(str)
@@ -6845,6 +7094,384 @@ class CountObjectsInSegm(BaseWorkerUtil):
                 self.signals.progressBar.emit(1)
 
         self.signals.finished.emit(self)
+
+class ComputeBackgroundValuesWorker(BaseWorkerUtil):
+    """Worker of `utils.computeBackgroundValues.ComputeBackgroundValuesUtil`.
+
+    See `cellacdc.background_values` for the method. The GUI answers
+    `sigAskParams` by setting `self.params` (dict with the keys `channels`,
+    `statistic`, `exclude_zero_pixels`, `output_name`, `use_acdc_output`,
+    `low_percentile`, `high_percentile`) or `self.abort`. With
+    `use_acdc_output`, the mean intensities of the cells are read from a
+    selected acdc_output table (not modified) for the normalization
+    constants.
+    """
+    sigAskParams = Signal(object)
+    sigAborted = Signal()
+    sigSummary = Signal(object, object)
+
+    def __init__(self, mainWin):
+        super().__init__(mainWin)
+        self.params = None
+
+    def emitAskParams(self, expPaths):
+        self.mutex.lock()
+        self.sigAskParams.emit(expPaths)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    def _saveCsv(self, df, csv_path, index=False):
+        while True:
+            try:
+                df.to_csv(csv_path, index=index)
+                return
+            except PermissionError:
+                traceback_str = traceback.format_exc()
+                self.mutex.lock()
+                self.signals.sigPermissionError.emit(traceback_str, csv_path)
+                self.waitCond.wait(self.mutex)
+                self.mutex.unlock()
+
+    def _selectFiles(self, expPaths, use_acdc_output):
+        """Ask the segmentation file (and acdc_output table) per experiment.
+
+        Returns None when the user cancelled, otherwise
+        {exp_path: (segm_endname, acdc_output_endname or None)}. Experiments
+        without segmentation files are skipped.
+        """
+        selections = {}
+        for exp_path, pos_foldernames in expPaths.items():
+            has_segm = has_acdc_output = False
+            for pos in pos_foldernames:
+                images_path = os.path.join(exp_path, pos, 'Images')
+                has_segm = has_segm or bool(load.get_segm_files(images_path))
+                has_acdc_output = has_acdc_output or bool(
+                    load.get_acdc_output_files(images_path)
+                )
+            if not has_segm:
+                self.logger.log(
+                    f'[WARNING]: No segmentation file found in "{exp_path}". '
+                    'Experiment skipped.'
+                )
+                continue
+
+            self.mainWin.infoText = (
+                'Select the segmentation file that defines the '
+                '<b>background</b> (pixels outside of the segmented objects).'
+                '<br>Ideally, <b>all cells are segmented</b> in this file.'
+            )
+            abort = self.emitSelectSegmFiles(exp_path, pos_foldernames)
+            if abort:
+                return
+            segm_endname = self.mainWin.endFilenameSegm
+
+            acdc_output_endname = None
+            if use_acdc_output and not has_acdc_output:
+                self.logger.log(
+                    f'[WARNING]: No acdc_output table found in "{exp_path}". '
+                    'Only the background values will be computed.'
+                )
+            elif use_acdc_output:
+                abort = self.emitSelectAcdcOutputFiles(
+                    exp_path, pos_foldernames,
+                    infoText=(
+                        ' with the mean intensities for the normalization '
+                        'constants'
+                    ),
+                    allowSingleSelection=True, multiSelection=False
+                )
+                if abort or not self.mainWin.selectedAcdcOutputEndnames:
+                    return
+                acdc_output_endname = (
+                    self.mainWin.selectedAcdcOutputEndnames[0]
+                )
+            selections[exp_path] = (segm_endname, acdc_output_endname)
+        return selections
+
+    def _loadPositionData(self, images_path, segm_endname, channels):
+        """Load the segmentation and channel images of one Position.
+
+        Returns (images, segm, basename) with data shaped (T, [Z,] Y, X).
+        Raises FileNotFoundError with a message for the log when the Position
+        cannot be processed.
+        """
+        basename, _ = myutils.getBasenameAndChNames(images_path)
+        segm_filenames = {
+            f'{basename}{segm_endname}.npz', f'{basename}{segm_endname}.npy'
+        }
+        segm_files = [
+            file for file in load.get_segm_files(images_path)
+            if file in segm_filenames
+        ]
+        if not segm_files:
+            raise FileNotFoundError(
+                f'Segmentation file "{basename}{segm_endname}.npz" not found.'
+            )
+        segm_filepath = os.path.join(images_path, segm_files[0])
+
+        channel_filepaths = {}
+        for channel in channels:
+            # Match '<basename><channel>' so that e.g. 'GFP' is not
+            # loaded from 'mGFP'
+            filepath = load.get_filename_from_channel(
+                images_path, channel, basename=basename
+            )
+            if filepath:
+                channel_filepaths[channel] = filepath
+        if not channel_filepaths:
+            raise FileNotFoundError(
+                f'None of the channels {list(channels)} found.'
+            )
+
+        first_channel, first_filepath = next(iter(channel_filepaths.items()))
+        posData = load.loadData(first_filepath, first_channel)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        posData.loadOtherFiles(load_segm_data=False, load_metadata=True)
+        size_t = int(posData.SizeT)
+
+        if segm_filepath.endswith('.npy'):
+            segm = np.load(segm_filepath)
+        else:
+            with np.load(segm_filepath) as archive:
+                segm = archive[archive.files[0]]
+        segm = background_values.as_frames(segm, size_t)
+
+        images = {}
+        for channel, filepath in channel_filepaths.items():
+            img = load.load_image_file(filepath)
+            images[channel] = background_values.as_frames(img, size_t)
+        return images, segm, basename
+
+    def _processPosition(
+            self, images_path, segm_endname, acdc_endname, params,
+            raw_means, backgrounds
+        ):
+        """Compute, save and pool the background of one Position.
+
+        Returns True if the Position was processed.
+        """
+        statistic = params['statistic']
+        try:
+            images, segm, basename = self._loadPositionData(
+                images_path, segm_endname, params['channels']
+            )
+        except FileNotFoundError as err:
+            self.logger.log(
+                f'[WARNING]: {err} Position "{images_path}" skipped.'
+            )
+            return False
+
+        missing = [ch for ch in params['channels'] if ch not in images]
+        if missing:
+            self.logger.log(
+                f'[WARNING]: Channels {missing} not found in "{images_path}".'
+            )
+        num_frames = min([len(segm), *[len(img) for img in images.values()]])
+        self.signals.sigInitInnerPbar.emit(num_frames)
+        try:
+            bkgr_df = background_values.compute_background_values(
+                images, segm,
+                exclude_zero_pixels=params['exclude_zero_pixels'],
+                progress_callback=(
+                    lambda: self.signals.sigUpdateInnerPbar.emit(1)
+                )
+            )
+        except ValueError as err:
+            self.logger.log(
+                f'[WARNING]: {err} Position "{images_path}" skipped.'
+            )
+            return False
+
+        num_empty = int((bkgr_df['num_objects'] == 0).sum())
+        if num_empty:
+            self.logger.log(
+                f'[WARNING]: {num_empty} frame(s) without segmented objects: '
+                'their background is left empty (NaN).'
+            )
+        bkgr_csv_path = os.path.join(
+            images_path, f'{basename}{params["output_name"]}.csv'
+        )
+        self._saveCsv(bkgr_df, bkgr_csv_path)
+        self.logger.log(f'Background values saved to "{bkgr_csv_path}"')
+        for channel in images:
+            col = background_values.background_colname(channel, statistic)
+            backgrounds[channel].append(bkgr_df[col].to_numpy())
+
+        if acdc_endname is not None:
+            acdc_csv_path = os.path.join(
+                images_path, f'{basename}{acdc_endname}.csv'
+            )
+            self._collectCellMeans(
+                acdc_csv_path, list(images), segm.ndim == 4, raw_means
+            )
+        return True
+
+    @worker_exception_handler
+    def run(self):
+        expPaths = self.mainWin.expPaths
+        self.signals.initProgressBar.emit(0)
+
+        abort = self.emitAskParams(expPaths)
+        if abort or self.params is None:
+            self.sigAborted.emit()
+            return
+        params = self.params
+
+        selections = self._selectFiles(
+            expPaths, params['use_acdc_output']
+        )
+        if selections is None:
+            self.sigAborted.emit()
+            return
+
+        raw_means = defaultdict(list)
+        backgrounds = defaultdict(list)
+        num_positions = 0
+        tot_pos = sum(len(expPaths[exp_path]) for exp_path in selections)
+        self.signals.initProgressBar.emit(tot_pos)
+        for i, (exp_path, (segm_endname, acdc_endname)) in enumerate(
+                selections.items()
+            ):
+            pos_foldernames = expPaths[exp_path]
+            for p, pos in enumerate(pos_foldernames):
+                if self.abort:
+                    self.sigAborted.emit()
+                    return
+
+                self.logger.log(
+                    f'Processing experiment n. {i+1}/{len(selections)}, '
+                    f'{pos} ({p+1}/{len(pos_foldernames)})'
+                )
+                images_path = os.path.join(exp_path, pos, 'Images')
+                self.signals.sigUpdatePbarDesc.emit(
+                    f'Processing {os.path.join(exp_path, pos)}'
+                )
+                processed = self._processPosition(
+                    images_path, segm_endname, acdc_endname, params,
+                    raw_means, backgrounds
+                )
+                num_positions += int(processed)
+                self.signals.progressBar.emit(1)
+
+        if self.abort:
+            # Cancelled during the last Position: no summary
+            self.sigAborted.emit()
+            return
+
+        if num_positions == 0:
+            self.sigSummary.emit(pd.DataFrame(), {'num_positions': 0})
+            self.signals.finished.emit(self)
+            return
+
+        summary_df = background_values.normalization_constants(
+            raw_means, backgrounds,
+            low_percentile=params['low_percentile'],
+            high_percentile=params['high_percentile']
+        )
+        summary_df.insert(1, 'background_statistic', params['statistic'])
+        summary_df['exclude_zero_pixels'] = params['exclude_zero_pixels']
+        summary_df['num_positions'] = num_positions
+        summary_df['experiment_folders'] = ';'.join(selections)
+        for exp_path in selections:
+            summary_csv_path = os.path.join(
+                exp_path, f'{params["output_name"]}_summary.csv'
+            )
+            self._saveCsv(summary_df, summary_csv_path)
+            self.logger.log(f'Summary saved to "{summary_csv_path}"')
+        self.sigSummary.emit(summary_df, {'num_positions': num_positions})
+        self.signals.finished.emit(self)
+
+    def _collectCellMeans(
+            self, acdc_csv_path, channels, is_segm_3D, raw_means
+        ):
+        """Pool the mean intensities of the included cells of `channels`
+        from an acdc_output table (read only) into `raw_means`."""
+        if not os.path.exists(acdc_csv_path):
+            self.logger.log(
+                f'[WARNING]: Table "{acdc_csv_path}" not found. '
+                'Its cells are not used for the normalization constants.'
+            )
+            return
+        acdc_df = load.read_acdc_df_csv(acdc_csv_path)
+        missing = []
+        for channel in channels:
+            source_col, values = background_values.cell_mean_values(
+                acdc_df, channel, is_segm_3D=is_segm_3D
+            )
+            if source_col is None:
+                missing.append(channel)
+                continue
+            raw_means[channel].append(values)
+        if missing:
+            expected = [
+                ' or '.join(
+                    background_values.mean_source_columns(ch, is_segm_3D)
+                )
+                for ch in missing
+            ]
+            self.logger.log(
+                f'[WARNING]: Columns {expected} not found in '
+                f'"{acdc_csv_path}". Compute the mean intensity of these '
+                'channels first (e.g., with the "Compute measurements" '
+                'utility).'
+            )
+
+    # Disabled for now (not used): added per-frame background-corrected
+    # columns to the acdc_output table. See `background_values`.
+    # def _correctAcdcOutput(
+    #         self, acdc_csv_path, bkgr_df, channels, statistic, is_segm_3D,
+    #         raw_means, corrected_means
+    #     ):
+    #     if not os.path.exists(acdc_csv_path):
+    #         self.logger.log(
+    #             f'[WARNING]: Table "{acdc_csv_path}" not found. '
+    #             'Background correction skipped.'
+    #         )
+    #         return
+    #     acdc_df = load.read_acdc_df_csv(acdc_csv_path)
+    #     acdc_df, corrected, skipped = (
+    #         background_values.add_background_corrected_columns(
+    #             acdc_df, bkgr_df, channels, statistic, is_segm_3D=is_segm_3D
+    #         )
+    #     )
+    #     if skipped:
+    #         expected = [
+    #             ' or '.join(
+    #                 background_values.mean_source_columns(ch, is_segm_3D)
+    #             )
+    #             for ch in skipped
+    #         ]
+    #         self.logger.log(
+    #             f'[WARNING]: Columns {expected} not found in '
+    #             f'"{acdc_csv_path}". Compute the mean intensity of these '
+    #             'channels first (e.g., with the "Compute measurements" '
+    #             'utility).'
+    #         )
+    #     if not corrected:
+    #         return
+    #     self._saveCsv(acdc_df, acdc_csv_path)
+    #     included = background_values.included_cells_mask(acdc_df)
+    #     for channel, source_col in corrected.items():
+    #         corrected_col = background_values.corrected_colname(source_col)
+    #         raw = pd.to_numeric(acdc_df[source_col], errors='coerce')
+    #         num_nan = int((raw.notna() & acdc_df[corrected_col].isna()).sum())
+    #         self.logger.log(
+    #             f'Added column "{corrected_col}" to "{acdc_csv_path}"'
+    #         )
+    #         if num_nan:
+    #             self.logger.log(
+    #                 f'[WARNING]: "{corrected_col}" is empty for {num_nan} '
+    #                 'row(s) of frames without a background value. Cell-ACDC '
+    #                 'reads these as 0 when the table has cell cycle '
+    #                 'annotations.'
+    #             )
+    #         raw_means[channel].append(raw[included].to_numpy())
+    #         corrected_means[channel].append(
+    #             acdc_df.loc[included, corrected_col].to_numpy()
+    #         )
+
 
 class CreateSymLinkToPosWinWorker(QObject):
     def __init__(

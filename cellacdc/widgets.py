@@ -38,7 +38,7 @@ from qtpy.QtCore import (
     QItemSelectionModel, QAbstractListModel, QModelIndex,
     QByteArray, QDataStream, QMimeData, QAbstractItemModel, 
     QIODevice, QItemSelection, PYQT6, QRectF, QLineF, QSortFilterProxyModel,
-    QAbstractAnimation
+    QAbstractAnimation, Slot
 )
 from qtpy.QtGui import (
     QFont, QPalette, QColor, QPen, QKeyEvent, QBrush, QPainter,
@@ -48,7 +48,7 @@ from qtpy.QtGui import (
     QValidator, QIntValidator, QMouseEvent, QPainterPath, QTransform
 )
 from qtpy.QtWidgets import (
-    QTextEdit, QLabel, QProgressBar, QHBoxLayout, QToolButton, QCheckBox,
+    QColorDialog, QTextEdit, QLabel, QProgressBar, QHBoxLayout, QToolButton, QCheckBox,
     QApplication, QWidget, QVBoxLayout, QMainWindow, QTreeWidgetItemIterator,
     QLineEdit, QSlider, QSpinBox, QGridLayout, QRadioButton,
     QScrollArea, QSizePolicy, QComboBox, QPushButton, QScrollBar,
@@ -60,7 +60,7 @@ from qtpy.QtWidgets import (
     QGraphicsBlurEffect, QGraphicsProxyWidget, QGraphicsObject,
     QGraphicsPathItem,
     QButtonGroup, QStyleOptionSlider, QStyledItemDelegate,
-    QStyleOptionViewItem, QAbstractButton
+    QStyleOptionViewItem, QAbstractButton, QTreeView, QShortcut
 )
 import qtpy.compat
 
@@ -976,14 +976,18 @@ def getPushButton(buttonText, qparent=None):
     isSettingsButton = buttonText.lower().find('set') != -1
     isNoButton = (
         buttonText.replace(' ', '').lower() == 'no'
-        or buttonText.lower().find('Do not ') != -1
+        or buttonText.lower().find('do not ') != -1
+        or buttonText.lower().find("don't ") != -1
         or buttonText.lower().find('no, ') != -1
     )
     isDelButton = buttonText.lower().find('delete') != -1
     isAddButton = buttonText.lower().find('add ') != -1
     is3Dbutton = buttonText.find(' 3D ') != -1
     is2Dbutton = buttonText.find(' 2D ') != -1
-    isSaveButton = buttonText.lower().find('overwrite') != -1
+    isSaveButton = (
+        buttonText.lower().find('overwrite') != -1
+        or buttonText.lower().lstrip().startswith('save')
+    )
     isNewFileButton = buttonText.lower().find('rename') != -1
     isTryAgainButton = buttonText.lower().find('try again') != -1
 
@@ -1180,6 +1184,12 @@ class KeepIDsLineEdit(ValidLineEdit):
         if event.text() == ',':
             self.sigSort.emit()
         elif event.key() == Qt.Key.Key_Return or event.key() == Qt.Key.Key_Enter:
+            # QLineEdit ignores Enter --> the event would be propagated to
+            # the parent widgets (e.g., `guiWin.keyPressEvent`) and Enter
+            # would be handled twice. Note that checking the focus in the
+            # parent is not enough because the slots connected to
+            # `sigEnterPressed` can open dialogs that take the focus.
+            event.accept()
             self.sigEnterPressed.emit()
     
     def values(self) -> set:
@@ -1210,6 +1220,13 @@ class KeepIDsLineEdit(ValidLineEdit):
         self.setInvalidStyleSheet()
         self._label.setText(
             '  Some of the IDs are not existing --> they will be IGNORED'
+        )
+        self._label.setStyleSheet('color: red')
+
+    def warnNoIDsSelected(self):
+        self.setInvalidStyleSheet()
+        self._label.setText(
+            '  No existing IDs selected --> nothing to apply'
         )
         self._label.setStyleSheet('color: red')
 
@@ -1475,6 +1492,8 @@ class QDialogListbox(QDialog):
             allowEmptySelection=True
         ):
         self.cancel = True
+        # Also when closed with the title bar button (no ok_cb/cancel_cb)
+        self.selectedItemsText = None
         items = list(items)
         
         super().__init__(parent)
@@ -1488,6 +1507,7 @@ class QDialogListbox(QDialog):
 
         self.allowSingleSelection = allowSingleSelection
         self.allowEmptySelection = allowEmptySelection
+        self.multiSelection = multiSelection
 
         mainLayout = QVBoxLayout()
         topLayout = QVBoxLayout()
@@ -1536,6 +1556,7 @@ class QDialogListbox(QDialog):
         else:
             cancelButton = QPushButton(cancelText)
         okButton = okPushButton(' Ok ')
+        self.okButton = okButton
 
         bottomLayout.addStretch(1)
         bottomLayout.addWidget(cancelButton)
@@ -1548,7 +1569,11 @@ class QDialogListbox(QDialog):
                     _button, isCancelButton = getPushButton(button)
                     self._additionalButtons.append(_button)
                     bottomLayout.addWidget(_button)
-                    _button.clicked.connect(self.ok_cb)
+                    # The button is passed explicitly: ok_cb never reads
+                    # `sender()` (see `ok_cb`)
+                    _button.clicked.connect(
+                        partial(self.ok_cb, button=_button)
+                    )
                 else:
                     bottomLayout.addWidget(button)
 
@@ -1575,9 +1600,16 @@ class QDialogListbox(QDialog):
     
     def keyPressEvent(self, event) -> None:
         mod = event.modifiers()
-        if mod == Qt.ShiftModifier or mod == Qt.ControlModifier:
+        isModifier = mod == Qt.ShiftModifier or mod == Qt.ControlModifier
+        if isModifier and self.multiSelection:
             self.listBox.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         elif event.key() == Qt.Key_Escape:
+            if not self.multiSelection:
+                # Single choice: Escape cancels (as the Cancel button)
+                # instead of emptying the choice. Not `reject()`: only
+                # `closeEvent` exits the loop of `exec_`
+                self.cancel_cb(None)
+                return
             self.listBox.clearSelection()
             event.ignore()
             return
@@ -1624,15 +1656,38 @@ class QDialogListbox(QDialog):
 
     def warnSelectionEmpty(self):
         msg = myMessageBox(wrapText=False, showCentered=False)
-        txt = html_utils.paragraph(
-            'You need to <b>select at least one item!</b>.<br><br>'
-            'Use <code>Ctrl+Click</code> to select multiple items<br>'
-            'or <code>Shift+Click</code> to select a range of items'
-        )
+        if self.multiSelection:
+            txt = html_utils.paragraph(
+                'You need to <b>select at least one item!</b>.<br><br>'
+                'Use <code>Ctrl+Click</code> to select multiple items<br>'
+                'or <code>Shift+Click</code> to select a range of items'
+            )
+        else:
+            # E.g., after Ctrl+Click on the selected item
+            txt = html_utils.paragraph(
+                'You need to <b>select an item!</b><br><br>'
+                'Click an item of the list to select it.'
+            )
         msg.warning(self, 'Selection cannot be empty!', txt)
     
-    def ok_cb(self, checked=False):
-        self.clickedButton = self.sender()
+    def ok_cb(self, checked=False, button=None):
+        """Confirm the selection and close.
+
+        `button` is the clicked button: None means the OK button (also for a
+        double-click on an item and for direct calls by code or tests), else
+        an additional button (connected with `partial`; buttons passed as
+        widgets must be connected the same way to be reported). The clicked
+        button is stored as `clickedButton`. Never `self.sender()` here:
+        outside a slot of this dialog, PyQt returns its last proxy sender,
+        possibly a deleted object, and touching it segfaults.
+
+        `allowEmptySelection=False` refuses an empty selection only when
+        confirming with OK: additional buttons (e.g. "Do not track") answer
+        without needing a selection.
+        """
+        if button is None:
+            button = self.okButton
+        self.clickedButton = button
         selectedItems = self.listBox.selectedItems()
         selectedItemsText = [item.text() for item in selectedItems]
         if not self.allowSingleSelection and len(selectedItemsText) < 2:
@@ -1644,8 +1699,10 @@ class QDialogListbox(QDialog):
             )
             msg.warning(self, 'Select two or more items', txt)
             return
-        
-        if not self.allowEmptySelection and not selectedItemsText:
+
+        isOkButton = button is self.okButton
+        isEmpty = not selectedItemsText
+        if isOkButton and isEmpty and not self.allowEmptySelection:
             self.warnSelectionEmpty()
             return
 
@@ -2631,6 +2688,10 @@ class readOnlyQList(QTextEdit):
         items = [str(item) for item in self.items]
         columnList = html_utils.paragraph('<br>'.join(items))
         self.setText(columnList)
+        
+    def clear(self):
+        self.items = []
+        self.setText('')
 
 class pgScatterSymbolsCombobox(QComboBox):
     def __init__(self, parent=None):
@@ -2673,6 +2734,10 @@ class alphaNumericLineEdit(QLineEdit):
         super().__init__(parent)
         self.validPattern = fr'^[a-zA-Z0-9{additionalChars}_\-]+$'
         self.invalidPattern = fr'[^a-zA-Z0-9{additionalChars}_\-]'
+        # Typed spaces become underscores only when spaces are not allowed
+        self._replaceTypedSpace = (
+            re.search(self.invalidPattern, ' ') is not None
+        )
         self.formatter = formatter
         self.ignore_file_ext = ignore_file_ext
 
@@ -2699,7 +2764,9 @@ class alphaNumericLineEdit(QLineEdit):
         return re.findall(fr'{self.invalidPattern}', text)
     
     def keyPressEvent(self, event: QKeyEvent):
-        if not event.text():
+        text = event.text()
+
+        if not text:
             return super().keyPressEvent(event)
 
         if event.modifiers() & (
@@ -2709,14 +2776,24 @@ class alphaNumericLineEdit(QLineEdit):
         ):
             return super().keyPressEvent(event)
 
-        if not event.text().isprintable():
+        if not text.isprintable():
             return super().keyPressEvent(event)
-        
+
+        if text == ' ' and self._replaceTypedSpace:
+            # replace the invalid space with an underscore before QLineEdit
+            # processes it (spaces allowed by `additionalChars` are kept)
+            event = QKeyEvent(
+                event.type(),
+                Qt.Key.Key_Underscore,
+                event.modifiers(),
+                '_',
+            )
+
         super().keyPressEvent(event)
-        
+
         if event.text() in self.text():
             return
-        
+
         self.sigInvalidCharacterPressed.emit(event.text())
 
 class NumericCommaLineEdit(QLineEdit):
@@ -2751,15 +2828,15 @@ class KeptObjectIDsList(list):
         super().append(element)
         if editText:
             self.setText()
-        if not self.confirmSelectionAction.isEnabled():
-            self.confirmSelectionAction.setEnabled(True)
+        # `setText` triggers the slots connected to the line edit (e.g.,
+        # `guiWin.updateKeepIDs`) that can remove the element again
+        self.confirmSelectionAction.setEnabled(len(self) > 0)
 
     def remove(self, element, editText=True):
         super().remove(element)
         if editText:
             self.setText()
-        if not self:
-            self.confirmSelectionAction.setEnabled(False)
+        self.confirmSelectionAction.setEnabled(len(self) > 0)
 
 class ScatterPlotItem(pg.ScatterPlotItem):
     def __init__(self, *args, **kwargs):
@@ -3532,22 +3609,188 @@ class ToolBarSeparator:
         for action in self._actions:
             self._toolbar.removeAction(action)
 
+def _isHiddenByOverflow(toolbar: QToolBar, action: QAction, widget: QWidget):
+    """True if `widget` (added to `toolbar` with `addWidget`, returning
+    `action`) is hidden only because it does not fit in the toolbar: it
+    would be visible in a wider toolbar (action visible, widget enabled)
+    and the extension button ">>" is shown."""
+    if widget.isVisible():
+        return False
+    if not action.isVisible() or not widget.isEnabled():
+        return False
+    extendButton = getattr(toolbar, 'extendButton', None)
+    if extendButton is None:
+        return True
+    # A widget hidden while the toolbar does not overflow is hidden on
+    # purpose (e.g., with `widget.hide()`): treat it as hidden
+    return extendButton.isVisible()
+
+class _ToolBarOverflowShortcut(QObject):
+    """Shortcut of a button added with `QToolBar.addWidget` that works while
+    the toolbar overflows and hides the button (see `ToolBar`).
+
+    Qt triggers the shortcut of a widget (`QAbstractButton.setShortcut`)
+    only while the widget is visible, and `QToolBar` hides the widgets that
+    do not fit (shown again only when the extension button ">>" is
+    expanded). This object owns a `QShortcut` of the toolbar (active while
+    the toolbar is visible) with the same key as the button, enabled only
+    while the button is hidden by the overflow: action visible, button
+    enabled, extension button shown. When the button is visible its own
+    shortcut works and this one must be disabled, otherwise Qt would find
+    two shortcuts for the same key and trigger neither of them.
+
+    The key is copied from the button whenever its visibility or enabled
+    state changes; after changing the shortcut of a button that might be
+    hidden, call `ToolBar.updateOverflowShortcuts`
+    (see `updateToolbarsOverflowShortcuts`).
+    """
+    _UPDATE_EVENTS = (
+        QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.EnabledChange
+    )
+
+    def __init__(self, toolbar: QToolBar, action: QAction, button):
+        super().__init__(toolbar)
+        self._toolbar = toolbar
+        self._action = action
+        self._button = button
+        self._extendButton = getattr(toolbar, 'extendButton', None)
+        self.shortcut = QShortcut(toolbar)
+        self.shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        # Holding the key must not toggle the button repeatedly
+        self.shortcut.setAutoRepeat(False)
+        self.shortcut.setEnabled(False)
+        self.shortcut.activated.connect(self._activated)
+        button.installEventFilter(self)
+        if self._extendButton is not None:
+            self._extendButton.installEventFilter(self)
+        action.changed.connect(self.update)
+        self.update()
+
+    def eventFilter(self, watched, event):
+        if event.type() in self._UPDATE_EVENTS:
+            self.update()
+        return False
+
+    def isButtonHiddenByOverflow(self):
+        return _isHiddenByOverflow(self._toolbar, self._action, self._button)
+
+    def update(self):
+        try:
+            key = self._button.shortcut()
+            enabled = not key.isEmpty() and self.isButtonHiddenByOverflow()
+        except RuntimeError:
+            # Button already deleted
+            self.shortcut.setEnabled(False)
+            return
+        if self.shortcut.key() != key:
+            self.shortcut.setKey(key)
+        if self.shortcut.isEnabled() != enabled:
+            self.shortcut.setEnabled(enabled)
+
+    def _activated(self):
+        if self._button.shortcut() != self.shortcut.key():
+            # Shortcut of the button changed without an update: the new
+            # key is set now, the old one must not click the button
+            self.update()
+            return
+        if not self.isButtonHiddenByOverflow():
+            return
+        self._button.click()
+
+    def remove(self):
+        self.shortcut.setEnabled(False)
+        try:
+            self._action.changed.disconnect(self.update)
+        except (TypeError, RuntimeError):
+            pass
+        for widget in (self._button, self._extendButton):
+            if widget is None:
+                continue
+            try:
+                widget.removeEventFilter(self)
+            except RuntimeError:
+                pass
+        self.shortcut.deleteLater()
+        self.deleteLater()
+
+def updateToolbarsOverflowShortcuts(window: QWidget):
+    """Copy the current shortcuts of the buttons of every `ToolBar` of
+    `window` to the shortcuts that work while the toolbars overflow. Call
+    it after changing the shortcuts of toolbar buttons (see
+    `_ToolBarOverflowShortcut`)."""
+    for toolbar in window.findChildren(ToolBar):
+        toolbar.updateOverflowShortcuts()
+
 class ToolBar(QToolBar):
+    """`QToolBar` with helpers to add widgets.
+
+    Buttons added with `addWidget` keep their shortcut
+    (`QAbstractButton.setShortcut`) while the toolbar overflows and hides
+    them, as `QAction`s added with `addAction` do (see
+    `_ToolBarOverflowShortcut`). Hide such buttons through the action
+    returned by `addWidget` (`action.setVisible(False)`, as Qt requires
+    for toolbar widgets), not with `button.hide()`.
+    """
     def __init__(self, *args, **kwargs) -> None:
         self._log_func = kwargs.pop('log_func', None)
-        
+
         super().__init__(*args, **kwargs)
-        
+
         self.widgetsWithShortcut = {}
         self.widgetsForActions = {}
-        
-        for child in self.children(): 
+        self._overflowShortcuts = {}
+
+        for child in self.children():
             if child.objectName() == 'qt_toolbar_ext_button':
                 self.extendButton = child
                 self.extendButton.setIcon(QIcon(":expand.svg"))
                 break
-        
+
         self._logLabelAdded = False
+
+    def actionEvent(self, event):
+        super().actionEvent(event)
+        overflowShortcuts = getattr(self, '_overflowShortcuts', None)
+        if overflowShortcuts is None:
+            return
+
+        action = event.action()
+        if event.type() == QEvent.Type.ActionRemoved:
+            overflowShortcut = overflowShortcuts.pop(action, None)
+            if overflowShortcut is not None:
+                overflowShortcut.remove()
+            return
+
+        if event.type() != QEvent.Type.ActionAdded:
+            return
+
+        if not isinstance(action, QWidgetAction):
+            # Buttons of QActions: the action shortcut works already
+            return
+
+        button = self.widgetForAction(action)
+        if not isinstance(button, QAbstractButton):
+            return
+
+        overflowShortcuts[action] = _ToolBarOverflowShortcut(
+            self, action, button
+        )
+
+    def updateOverflowShortcuts(self):
+        """Copy the current button shortcuts to the shortcuts that work
+        while the toolbar overflows (see `_ToolBarOverflowShortcut`)."""
+        for overflowShortcut in self._overflowShortcuts.values():
+            overflowShortcut.update()
+
+    def isWidgetHiddenByOverflow(self, widget: QWidget):
+        """True if `widget` (added with `addWidget`) is hidden only because
+        the toolbar overflows, i.e. it would be visible if the toolbar were
+        wider. Key handlers that require a visible tool button should
+        accept it too (e.g., the brush/eraser keys of the main GUI)."""
+        for action in self.actions():
+            if self.widgetForAction(action) is widget:
+                return _isHiddenByOverflow(self, action, widget)
+        return False
 
     def showEvent(self, event):
         if self._log_func is None:
@@ -4053,7 +4296,7 @@ class PointsLayerToolButton(ToolButtonCustomColor):
     def editAppearance(self):
         self.sigEditAppearance.emit(self)
 
-class customAnnotToolButton(ToolButtonCustomColor):
+class CustomAnnotToolButton(ToolButtonCustomColor):
     sigRemoveAction = Signal(object)
     sigKeepActiveAction = Signal(object)
     sigModifyAction = Signal(object)
@@ -4067,10 +4310,18 @@ class customAnnotToolButton(ToolButtonCustomColor):
         self.symbol = symbol
         self.keepToolActive = keepToolActive
         self.isHideChecked = isHideChecked
+        # List of (text, callback) added on top of the context menu
+        self.extraContextMenuActions = []
         self.sigRightClick.connect(self.showContextMenu)
 
     def showContextMenu(self, event):
         contextMenu = QMenu(self)
+        for text, callback in self.extraContextMenuActions:
+            extraAction = QAction(text, contextMenu)
+            extraAction.triggered.connect(
+                lambda checked=False, callback=callback: callback(self)
+            )
+            contextMenu.addAction(extraAction)
         contextMenu.addSeparator()
 
         removeAction = QAction('Remove annotation')
@@ -4106,6 +4357,8 @@ class customAnnotToolButton(ToolButtonCustomColor):
         self.sigRemoveAction.emit(self)
 
     def hideAction(self, checked):
+        # The host window stores the option as a user setting
+        # (`CustomAnnotationsGuiElements.customAnnotHide`)
         self.isHideChecked = checked
         self.sigHideAction.emit(self)
 
@@ -4862,6 +5115,16 @@ class readOnlySpinbox(QSpinBox):
         self.setMaximum(2**31-1)
         # self.setStyleSheet('background-color: rgba(240, 240, 240, 200);')
 
+def _isTemporaryFocusChange(event):
+    """Return True if the focus event is due to switching to another window
+    (and back), or to opening (and closing) a popup like a context menu: the
+    focus then returns to the same widget (it is not a new edit)
+    """
+    return event.reason() in (
+        Qt.FocusReason.ActiveWindowFocusReason,
+        Qt.FocusReason.PopupFocusReason
+    )
+
 class DoubleSpinBox(QDoubleSpinBox):
     sigValueChanged = Signal(int)
 
@@ -4872,17 +5135,41 @@ class DoubleSpinBox(QDoubleSpinBox):
         self.setMinimum(-2**31)
         self._valueChangedFunction = None
         self.disableKeyPress = disableKeyPress
-    
+        self._isValueTyped = False
+        self.lineEdit().textEdited.connect(self._setValueTyped)
+
+    def _setValueTyped(self, text):
+        self._isValueTyped = True
+
+    def isValueTyped(self):
+        """See `SpinBox.isValueTyped`"""
+        return self._isValueTyped
+
+    def focusInEvent(self, event):
+        if not _isTemporaryFocusChange(event):
+            self._isValueTyped = False
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        if not _isTemporaryFocusChange(event):
+            self._isValueTyped = False
+        super().focusOutEvent(event)
+
     def keyPressEvent(self, event) -> None:
         isBackSpaceKey = event.key() == Qt.Key_Backspace
         isDeleteKey = event.key() == Qt.Key_Delete
+        isEnterKey = event.key() in (Qt.Key_Enter, Qt.Key_Return)
         try:
             int(event.text())
             isIntegerKey = True
         except:
             isIntegerKey = False
         acceptEvent = isBackSpaceKey or isDeleteKey or isIntegerKey
-        if self.disableKeyPress and not acceptEvent:
+        if self.disableKeyPress and isEnterKey and self._isValueTyped:
+            # See `SpinBox.keyPressEvent`
+            event.accept()
+            self.clearFocus()
+        elif self.disableKeyPress and not acceptEvent:
             event.ignore()
             self.clearFocus()
         else:
@@ -4920,6 +5207,32 @@ class SpinBox(QSpinBox):
         self._start_value = None
         self._display_correction = 0
         self.valueChanged.connect(self.sigValueChanged.emit)
+        self._isValueTyped = False
+        # Emitted only when the user edits the text (not with the arrows)
+        self.lineEdit().textEdited.connect(self._setValueTyped)
+
+    def _setValueTyped(self, text):
+        self._isValueTyped = True
+
+    def isValueTyped(self):
+        """Return True if the user typed in the spin box since it got the
+        focus (Enter then confirms the typed value), False if the value was
+        changed only with the arrows (or not changed).
+
+        Switching to another window and back, or opening and closing a popup
+        (e.g., the context menu) does not reset it.
+        """
+        return self._isValueTyped
+
+    def focusInEvent(self, event):
+        if not _isTemporaryFocusChange(event):
+            self._isValueTyped = False
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        if not _isTemporaryFocusChange(event):
+            self._isValueTyped = False
+        super().focusOutEvent(event)
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
@@ -4998,6 +5311,7 @@ class SpinBox(QSpinBox):
         isBackSpaceKey = event.key() == Qt.Key.Key_Backspace
         isDeleteKey = event.key() == Qt.Key.Key_Delete
         isTabKeyPress = event.key() == Qt.Key.Key_Tab
+        isEnterKey = event.key() in (Qt.Key.Key_Enter, Qt.Key.Key_Return)
 
         if isTabKeyPress:
             self.sigTabEvent.emit(event, self)
@@ -5010,7 +5324,15 @@ class SpinBox(QSpinBox):
 
         acceptEvent = isBackSpaceKey or isDeleteKey or isIntegerKey
 
-        if self.disableKeyPress and not acceptEvent:
+        if self.disableKeyPress and isEnterKey and self._isValueTyped:
+            # Enter only confirms the typed value (leaving the spin box):
+            # do not pass it on to the parent window like the other keys,
+            # since in the main window Enter applies the active tool (e.g.,
+            # "Keep IDs" with the IDs selected so far). Without typing
+            # (e.g., after clicking the arrows) Enter is passed on
+            event.accept()
+            self.clearFocus()
+        elif self.disableKeyPress and not acceptEvent:
             event.ignore()
             self.clearFocus()
         else:
@@ -5443,6 +5765,11 @@ class _metricsQGBox(QGroupBox):
     def toggled_cb(self, checked):
         alreadyWarnedRequired = False
         for checkbox in self.checkBoxes:
+            if getattr(checkbox, 'forcedByCombined', False):
+                # Input of a checked combined measurement --> stays checked
+                # (see `SetMeasurementsDialog.setDisabledMetricsRequestedForCombined`)
+                continue
+
             if self.doesWarnOnUncheck and alreadyWarnedRequired:
                 checkbox.blockSignals(True)
 
@@ -5505,9 +5832,37 @@ class _metricsQGBox(QGroupBox):
         if self._parent is not None:
             self._parent.doNotWarn = True
         for checkBox in self.checkBoxes:
+            if checkBox.isHidden():
+                # Deleted (e.g. combined measurement)
+                continue
             checkBox.setChecked(checked)
+            if not self.isChecked():
+                # Restored by `toggled_cb` when the group is checked again
+                self.checkedState[checkBox] = checkBox.isChecked()
         if self._parent is not None:
             self._parent.doNotWarn = False
+
+    def selectedMetrics(self):
+        """Names of the selected metrics, in display order.
+
+        A metric is selected when its checkbox is checked and the group is
+        checked. Checked metrics of an unchecked group are selected only
+        when another selected measurement requires them (`isRequired`, e.g.
+        the background median of an amount) or a checked combined
+        measurement uses them (`forcedByCombined`).
+        """
+        selected = []
+        for checkBox in self.checkBoxes:
+            if not checkBox.isChecked() or checkBox.isHidden():
+                continue
+            isNeeded = (
+                getattr(checkBox, 'isRequired', False)
+                or getattr(checkBox, 'forcedByCombined', False)
+            )
+            if not self.isChecked() and not isNeeded:
+                continue
+            selected.append(checkBox.text())
+        return selected
 
     def showInfo(self, checked=False):
         info_txt = self.sender().info
@@ -5636,15 +5991,38 @@ class channelMetricsQGBox(QGroupBox):
     def toggleCalcForEachZslice(self, label, toggle=None):
         if toggle is None:
             toggle = self.calcForEachZsliceToggle
-        
+
         toggle.setChecked(not toggle.isChecked())
-    
+
     def isCalcForEachZsliceRequested(self):
         if self.calcForEachZsliceToggle is None:
             return False
-        
+
         return self.calcForEachZsliceToggle.isChecked()
-    
+
+    def subGroupboxes(self):
+        """Standard, background and (if present) custom measurements groups"""
+        groupboxes = list(self.groupboxes)
+        customMetricsQGBox = getattr(self, 'customMetricsQGBox', None)
+        if customMetricsQGBox is not None:
+            groupboxes.append(customMetricsQGBox)
+        return groupboxes
+
+    def selectedMetrics(self):
+        """Names of the selected metrics of this channel, in display order.
+
+        Nothing is selected when the channel group is unchecked. Otherwise
+        see `_metricsQGBox.selectedMetrics` for each sub-group (checkboxes
+        left checked in an unchecked sub-group are not selected).
+        """
+        if not self.isChecked():
+            return []
+
+        selected = []
+        for groupbox in self.subGroupboxes():
+            selected.extend(groupbox.selectedMetrics())
+        return selected
+
     def uncheckAndDisableDataPrepIfPosNotPrepped(self, posData):
         # Uncheck and disable dataprep metrics if pos is not prepped
         if posData is None:
@@ -5694,7 +6072,7 @@ class channelMetricsQGBox(QGroupBox):
         if self.doNotWarn:
             return
         txt = html_utils.paragraph("""
-            <b>Measurements requiring manual background cannot be saved</b> because you did not setup any manual background ROI in the module 3 GUI.<br><br>
+            <b>Measurements requiring manual background cannot be saved</b> because you did not setup any manual background ROI in the GUI.<br><br>
 
             You can read more details about manual background metrics by clicking 
             on the info button besides the measurement's name.<br><br>
@@ -5758,11 +6136,27 @@ class channelMetricsQGBox(QGroupBox):
             return
         
         if checked:
-            bkgrCheckbox.setChecked(True)
+            if not bkgrCheckbox.isChecked():
+                # Checked only because it is required --> uncheck it again
+                # when it is not required anymore
+                bkgrCheckbox.uncheckWhenNotRequired = True
             bkgrCheckbox.isRequired = True
+            bkgrCheckbox.setChecked(True)
         else:
             bkgrCheckbox.setDisabled(False)
             bkgrCheckbox.isRequired = False
+            bkgrValsQGBox = self.groupboxes[1]
+            uncheck = (
+                getattr(bkgrCheckbox, 'uncheckWhenNotRequired', False)
+                or not bkgrValsQGBox.isChecked()
+            )
+            bkgrCheckbox.uncheckWhenNotRequired = False
+            if uncheck:
+                # The user unchecked it (or its group) while it was
+                # required --> do not keep it checked
+                bkgrCheckbox.setChecked(False)
+                if not bkgrValsQGBox.isChecked():
+                    bkgrValsQGBox.checkedState[bkgrCheckbox] = False
     
     def backgroundMetricToggled(self, checked):
         """Method called when a checkbox of a background metric is toggled.
@@ -5778,16 +6172,18 @@ class channelMetricsQGBox(QGroupBox):
             return
         
         checkbox = self.sender()
-        if not hasattr(checkbox, 'isRequired'):
+        if not getattr(checkbox, 'isRequired', False):
+            # Toggled while not required --> the state is the user's choice
+            checkbox.uncheckWhenNotRequired = False
             return
-        
-        if not checkbox.isRequired:
-            return
-        
+
         if checkbox.isChecked():
             return
-        
+
         checkbox.setChecked(True)
+        # The user wanted it unchecked --> uncheck it when the measurement
+        # requiring it is unchecked
+        checkbox.uncheckWhenNotRequired = True
         if self.doNotWarn:
             return
 
@@ -6232,6 +6628,20 @@ class baseHistogramLUTitem(pg.HistogramLUTItem):
         self.lastGradientName = 'grey'
         self.lastGradient = Gradients['grey']
 
+        # Colormaps picked in the LUT menu (pyqtgraph `ColorMapMenu`, also
+        # in pyqtgraph 0.13.7) go through `colorMapMenuClicked`
+        colorMapTriggered = getattr(
+            self.gradient.menu, 'sigColorMapTriggered', None
+        )
+        if colorMapTriggered is not None:
+            try:
+                colorMapTriggered.disconnect(self.gradient.colorMapMenuClicked)
+            except (TypeError, RuntimeError):
+                # Not connected: keep pyqtgraph's own handling
+                pass
+            else:
+                colorMapTriggered.connect(self.colorMapMenuClicked)
+
         for action in self.gradient.menu.actions():
             if action.text() == 'HSV':
                 HSV_action = action
@@ -6331,6 +6741,31 @@ class baseHistogramLUTitem(pg.HistogramLUTItem):
         cmap = action.cmap
         self.gradient.colorMapMenuClicked(cmap)
         self.gradient.showTicks(True)
+        self.allowAddingShownTicks()
+
+    def colorMapMenuClicked(self, cmap):
+        """Colormap `cmap` picked in the LUT menu
+        (`ColorMapMenu.sigColorMapTriggered`, connected instead of the
+        gradient's own `colorMapMenuClicked`). For colormaps that are not
+        preset gradients pyqtgraph hides the ticks (one per colormap
+        position) only after `setColorMap` emitted
+        `sigGradientChangeFinished`: emit it again once they are hidden, so
+        that the slots saving the LUT save hidden ticks."""
+        self.gradient.colorMapMenuClicked(cmap)
+        if str(cmap.name).startswith('preset-gradient:'):
+            self.allowAddingShownTicks()
+            return
+        self.gradient.sigGradientChangeFinished.emit(self.gradient)
+
+    def allowAddingShownTicks(self):
+        """Allow adding ticks (clicking the gradient) when its ticks are
+        shown. pyqtgraph's `showTicks(False)` backs up `allowAdd` once per
+        tick (i.e. False from the second tick on), so its `showTicks(True)`
+        never allows adding ticks again after a colormap with hidden
+        ticks."""
+        ticks = list(self.gradient.ticks)
+        if ticks and ticks[0].isVisibleTo(self.gradient):
+            self.gradient.allowAdd = True
     
     def setAxisLabel(self, text):
         self.labelText = text
@@ -6345,6 +6780,7 @@ class baseHistogramLUTitem(pg.HistogramLUTItem):
     def setGradient(self, gradient):
         self.gradient.restoreState(gradient)
         self.lastGradient = gradient
+        self.allowAddingShownTicks()
     
     def colormapClicked(self, checked=False, name=None):
         name = self.sender().name
@@ -6444,6 +6880,9 @@ class baseHistogramLUTitem(pg.HistogramLUTItem):
         invertedGradient = {}
         invertedGradient['ticks'] = invertedColors
         invertedGradient['mode'] = gradient['mode']
+        if 'ticksVisible' in gradient:
+            # E.g., colormaps with hidden ticks (`colorMapMenuClicked`)
+            invertedGradient['ticksVisible'] = gradient['ticksVisible']
         return invertedGradient
     
     def invertCurrentColormap(self, inverted, debug=False):
@@ -6604,6 +7043,162 @@ class ROI(pg.ROI):
             ymin, ymax = ymax, ymin
         
         return ymin, xmin, ymax, xmax
+
+class _PromptBoxHandle(pg.graphicsItems.ROI.Handle):
+    """Corner handle of `PromptBoxROI`: Alt+drag is left to the view (pan
+    the image, like on the rest of the image)."""
+    def mouseDragEvent(self, ev):
+        isAltStart = (
+            ev.isStart()
+            and ev.modifiers() == Qt.KeyboardModifier.AltModifier
+        )
+        if isAltStart:
+            ev.ignore()
+            return
+        super().mouseDragEvent(ev)
+
+class PromptBoxROI(ROI):
+    """Box prompt of the promptable models (e.g., micro-sam).
+
+    When the box is editable (see `setEditable`), it can be moved by
+    dragging its border, resized with the corner handles, and removed with
+    the right-click context menu of its border. Only the border catches the
+    mouse, so that new boxes can be drawn inside existing ones (e.g.,
+    touching objects). The ID of the object is displayed at the top-left
+    corner. `boxData` is the dictionary of the box in the GUI prompts data.
+    """
+    # Width in screen pixels of the border that catches the mouse
+    BORDER_WIDTH_PX = 10
+
+    def __init__(
+            self, pos, size, box_id, color, maxBounds=None, editable=True,
+            boxData=None
+        ):
+        rgb = tuple(int(c) for c in color[:3])
+        penEditable = pg.mkPen(rgb, width=2)
+        super().__init__(
+            pos, size, maxBounds=maxBounds, scaleSnap=True,
+            translateSnap=True, pen=penEditable,
+            hoverPen=pg.mkPen(rgb, width=4), rotatable=False,
+            removable=True
+        )
+        self.box_id = box_id
+        self.boxData = boxData
+        self._editable = True
+        self._penEditable = penEditable
+        self._penNotEditable = pg.mkPen(rgb, width=2, style=Qt.DashLine)
+        # Resize only with the handles (they respect `maxBounds`, while
+        # pyqtgraph's Shift+drag scaling does not)
+        self.mouseDragHandler.scaleModifier = None
+        self.labelItem = pg.TextItem(str(box_id), color=rgb, anchor=(0, 1))
+        self.labelItem.setParentItem(self)
+        for pos, center in (
+                ([1, 1], [0, 0]), ([0, 0], [1, 1]),
+                ([1, 0], [0, 1]), ([0, 1], [1, 0])):
+            handle = _PromptBoxHandle(
+                self.handleSize, typ='s', pen=self.handlePen,
+                hoverPen=self.handleHoverPen, parent=self,
+                antialias=self._antialias
+            )
+            self.addScaleHandle(pos, center, item=handle)
+        self.setEditable(editable)
+
+    def setEditable(self, editable):
+        # The shape (mouse area) depends on the editability
+        self.prepareGeometryChange()
+        self._editable = bool(editable)
+        self.translatable = self._editable
+        # The handles resize the box (see `__init__`)
+        self.resizable = False
+        for handle in self.getHandles():
+            handle.setVisible(self._editable)
+        self.setPen(
+            self._penEditable if self._editable else self._penNotEditable
+        )
+        if not self._editable:
+            self.setMouseHover(False)
+
+    def isEditable(self):
+        return self._editable
+
+    def _boxRect(self):
+        return QRectF(
+            0, 0, self.state['size'][0], self.state['size'][1]
+        ).normalized()
+
+    def _bandWidth(self):
+        """Width (in item coordinates) of the band around the border that
+        catches the mouse, constant on screen."""
+        try:
+            pixelLength = self.pixelLength(pg.Point(1, 0))
+        except Exception as err:
+            pixelLength = None
+        if pixelLength:
+            return self.BORDER_WIDTH_PX*pixelLength
+        rect = self._boxRect()
+        return max(min(rect.width(), rect.height())*0.1, 1)
+
+    def boundingRect(self):
+        # Include the outer half of the band (`paint` uses the box size)
+        margin = self._bandWidth()/2
+        return self._boxRect().adjusted(-margin, -margin, margin, margin)
+
+    def shape(self):
+        """Only a band centered on the border catches the mouse (hover,
+        drag and context menu)."""
+        from qtpy.QtGui import QPainterPathStroker
+
+        path = QPainterPath()
+        if not getattr(self, '_editable', True):
+            # Read-only boxes do not catch the mouse (e.g., pans starting on
+            # their border)
+            return path
+        path.addRect(self._boxRect())
+        stroker = QPainterPathStroker()
+        stroker.setWidth(self._bandWidth())
+        return stroker.createStroke(path)
+
+    def viewTransformChanged(self):
+        # The band width depends on the zoom
+        self.prepareGeometryChange()
+        super().viewTransformChanged()
+
+    def contextMenuEnabled(self):
+        return self._editable
+
+    def setSelected(self, s):
+        # pyqtgraph selects the ROI (and shows its handles) at the start of
+        # every left drag --> keep the handles hidden when not editable
+        if s and not getattr(self, "_editable", True):
+            return
+        super().setSelected(s)
+
+    def mouseClickEvent(self, ev):
+        if ev.button() == Qt.MouseButton.RightButton and self.isMoving:
+            # Right-click while moving only cancels the move (no menu)
+            ev.accept()
+            self.cancelMove()
+            return
+        super().mouseClickEvent(ev)
+
+    def raiseContextMenu(self, ev):
+        # Only the box menu (without the menus of the parent items, e.g.,
+        # the view and the plot)
+        if not self.contextMenuEnabled():
+            return
+        pos = ev.screenPos()
+        self.getMenu().popup(QPoint(int(pos.x()), int(pos.y())))
+
+    def getMenu(self):
+        if self.menu is None:
+            self.menu = QMenu()
+            removeAction = QAction(
+                f'Remove box prompt (ID {self.box_id})', self.menu
+            )
+            removeAction.triggered.connect(self.removeClicked)
+            self.menu.addAction(removeAction)
+            self.menu.remAct = removeAction
+        return self.menu
 
 class ZoomROI(ROI):
     def __init__(self, *args, **kwargs):
@@ -7203,6 +7798,11 @@ class linkedQScrollbar(ScrollBar):
             self._linkedScrollBar.setMaximum(max)
 
 class myColorButton(pg.ColorButton):
+    # Cancel in the color dialog, after the preview (`sigColorChanging`) of
+    # the color it started from. Connect here, not to `colorDialog.rejected`:
+    # `selectColor` may replace the dialog (`_make_dialog`)
+    sigColorRejected = Signal(object)
+
     def __init__(self, parent=None, color=(128,128,128), padding=5):
         super().__init__(parent=parent, color=color)
         if isinstance(padding, (int, float)):
@@ -7247,7 +7847,45 @@ class myColorButton(pg.ColorButton):
         c = self._c
         self._bkgrColor = QColor(c, c, c, self._alpha) 
         self.update()
+        
+    def _make_dialog(self):
+        # Replaces pyqtgraph's parentless dialog so that it opens window-modal
+        # on top of the enclosing window (e.g. a modal dialog). It must keep
+        # the same connections as pg.ColorButton.__init__: live preview
+        # (sigColorChanging), restore on reject and commit on accept
+        # (colorSelected -> sigColorChanged).
+        dlg = QColorDialog(self.window())  # parent = enclosing dialog
+        dlg.setOption(QColorDialog.ColorDialogOption.ShowAlphaChannel, True)
+        dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        dlg.currentColorChanged.connect(self.dialogColorChanged)
+        dlg.rejected.connect(self.colorRejected)
+        dlg.colorSelected.connect(self.colorSelected)
+        return dlg
+        
+    @Slot()
+    def colorRejected(self):
+        # After the preview of the color the dialog started from
+        super().colorRejected()
+        self.sigColorRejected.emit(self)
 
+    # edit show color dialog on click
+    @Slot()
+    def selectColor(self):
+        # Re-parent every time, in case the button moved to another window
+        if self.colorDialog is None or self.colorDialog.parent() is not self.window():
+            if self.colorDialog is not None:
+                self.colorDialog.deleteLater()
+            self.colorDialog = self._make_dialog()
+
+        self.origColor = self.color()
+        self.colorDialog.setCurrentColor(self.color())
+        self.colorDialog.open()
+        self.colorDialog.raise_()
+        self.colorDialog.activateWindow()
+        
+        
 class highlightableQWidgetAction(QWidgetAction):
     def __init__(self, parent) -> None:
         super().__init__(parent)
@@ -10723,9 +11361,11 @@ class ScaleBar(QGraphicsObject):
         self.update()
     
     def addToAxis(self, ax):
-        ax.addItem(self.plotItem)
-        ax.addItem(self.labelItem)
-    
+        # The bar is positioned relative to the view range: it must not
+        # extend the bounds used by auto range
+        ax.addItem(self.plotItem, ignoreBounds=True)
+        ax.addItem(self.labelItem, ignoreBounds=True)
+
     def setText(self):
         if self._is_text_visible:
             number = round(self._length_unit, self._num_decimals)
@@ -11476,7 +12116,7 @@ class SamInputPointsWidget(QWidget):
             'object click the right button.'
         )
         txt = html_utils.paragraph(f"""
-            To add input points for Segment Anything open the GUI (module 3), 
+            To add input points for Segment Anything open the GUI, 
             load the data, and then click on the button<br>
             on the top toolbar called <code>Add points layer</code>.<br><br>
             Select the option "Add points by clicking" and click on the image 
@@ -11940,7 +12580,8 @@ class selectTrackerGUI(QDialogListbox):
         trackers = myutils.get_list_of_trackers()
         super().__init__(
             'Select tracker', 'Select one of the following trackers',
-            trackers, multiSelection=False, parent=parent
+            trackers, multiSelection=False, parent=parent,
+            allowEmptySelection=False
         )
         self.setWindowTitle('Select tracker')
 
@@ -11950,13 +12591,13 @@ class selectTrackerGUI(QDialogListbox):
 
         self.mainLayout.insertWidget(1, self.selectFramesGroupbox)
 
-    def ok_cb(self, event):
+    def ok_cb(self, checked=False, button=None):
         if self.selectFramesGroupbox.warningLabel.text():
             return
         else:
             self.startFrame = self.selectFramesGroupbox.startFrame_SB.value()
             self.stopFrame = self.selectFramesGroupbox.stopFrame_SB.value()
-            super().ok_cb(event)
+            super().ok_cb(checked, button=button)
 
 def addWidgetToScrollArea(
         widget, 
@@ -12383,19 +13024,20 @@ class LineEdit(QLineEdit):
 
 class PreProcessingSelector(QComboBox):
     sigValuesChanged = Signal(dict, int)
+    preprocessMapper = PREPROCESS_MAPPER
     
     def __init__(self, parent=None):
         super().__init__(parent)
         self._parent = parent
         
-        self.addItems(PREPROCESS_MAPPER.keys())
+        self.addItems(self.preprocessMapper.keys())
         self.methodToDefaultValuesMapper = {}
         self.step_n = -1
         self.setParamsWindow = None
 
     def htmlInfo(self):
         href = html_utils.href_tag('GitHub page', urls.issues_url)
-        docstring = PREPROCESS_MAPPER[self.currentText()]['docstring']
+        docstring = self.preprocessMapper[self.currentText()]['docstring']
         if docstring is None:
             text = 'This function is not documented, yet. Sorry :('
         else:
@@ -12412,7 +13054,7 @@ class PreProcessingSelector(QComboBox):
     
     def askSetParams(self, df_metadata=None, addApplyButton=False):
         method = self.currentText()
-        function = PREPROCESS_MAPPER[method]['function']
+        function = self.preprocessMapper[method]['function']
         params_argspecs = myutils.get_function_argspec(
             function, 
             args_to_skip={
@@ -12454,6 +13096,13 @@ class PreProcessingSelector(QComboBox):
         self.setParamsWindow.emitValuesChanged()
         self.setParamsWindow.exec_()
         if self.setParamsWindow.cancel:
+            # Every edit was already emitted live (step kwargs and preview):
+            # Cancel (or closing the window) restores the opening values.
+            if self.currentText() == method:
+                self.emitValuesChanged(
+                    self.setParamsWindow.original_function_kwargs
+                )
+            self.setParamsWindow = None
             return
         
         self.setParams(method, self.setParamsWindow.function_kwargs)
@@ -12466,6 +13115,10 @@ class PreProcessingSelector(QComboBox):
     def emitValuesChanged(self, functionKwargs: dict):
         self.sigValuesChanged.emit(functionKwargs, self.step_n)
     
+class SignalProcessingSelector(PreProcessingSelector):
+    from .measurement_processing import MEASUREMENT_PROCESSING_MAPPER as preprocessMapper
+
+
 class RescaleImageJroisGroupbox(QGroupBox):
     def __init__(self, TZYX_out_shape, parent=None):
         super().__init__(parent)
@@ -12762,6 +13415,135 @@ class MergeIDsToolbar(ToolBar):
         """)
         msg.information(self, 'Merge multiple IDs', txt)
 
+class BrushStrokesSelectCellsToolbar(ToolBar):
+    """Controls to select cells of the segmentation masks and add them to
+    the brush strokes (i.e., the training data) of the promptable models
+    trained from brush strokes (e.g., ConvPaint).
+
+    The selection works like the "Keep IDs" controls (same IDs list and
+    line edit).
+    """
+    sigAddToTrainingData = Signal(object)
+    sigSelectedIDsEdited = Signal(object, list)
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+
+        self.addToTrainingDataAction = self.addButton(':greenTick.svg')
+        self.addToTrainingDataAction.setToolTip(
+            'Add the selected cells to the brush strokes (training data) of '
+            'the current frame\n\n'
+            'The selected cells are added as foreground and the pixels '
+            'without segmentation masks as background (pixels that already '
+            'have brush strokes are not modified).\n\n'
+            'Shortcut: Enter'
+        )
+
+        self.addLabel('  Selected IDs: ')
+        instructionsText = (
+            '  (Click on the cells to select them or press Ctrl+A to select '
+            'all. Separate IDs by comma. Use a dash to denote a range of IDs)'
+        )
+        instructionsLabel = QLabel(instructionsText)
+        self.selectedIDsLineEdit = KeepIDsLineEdit(
+            instructionsLabel, parent=self
+        )
+        self.selectedIDsLineEdit.setToolTip(
+            'IDs of the selected cells (you can also type them)'
+        )
+        self.addWidget(self.selectedIDsLineEdit)
+
+        self.addSeparator()
+
+        self.onlyZoomCheckbox = self.addCheckBox(
+            'Only in zoomed area', checked=False
+        )
+        self.onlyZoomCheckbox.setToolTip(
+            'If checked, only the cutout of the image that is currently '
+            'displayed (zoomed area) is added to the brush strokes.\n\n'
+            'This is useful to add only a region where all the cells are '
+            'correctly segmented, and to keep the training fast with large '
+            'images.'
+        )
+
+        self.addWidget(instructionsLabel)
+        spacer = QWidget()
+        spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self.addWidget(spacer)
+
+        self.selectedIDs = KeptObjectIDsList(
+            self.selectedIDsLineEdit, self.addToTrainingDataAction
+        )
+
+        self.addToTrainingDataAction.triggered.connect(
+            self.emitSigAddToTrainingData
+        )
+        self.selectedIDsLineEdit.sigEnterPressed.connect(
+            self.emitSigAddToTrainingData
+        )
+        self.selectedIDsLineEdit.sigIDsChanged.connect(
+            self.emitSigSelectedIDsEdited
+        )
+
+    def emitSigAddToTrainingData(self):
+        if not self.addToTrainingDataAction.isEnabled():
+            # No cells selected
+            return
+        self.sigAddToTrainingData.emit(self)
+
+    def emitSigSelectedIDsEdited(self, IDs):
+        self.sigSelectedIDsEdited.emit(self, IDs)
+
+    def setSelectedIDs(self, IDs=None):
+        """Replace the selection with `IDs` (empty selection if None)
+        without emitting `sigSelectedIDsEdited`."""
+        self.selectedIDsLineEdit.blockSignals(True)
+        try:
+            self.selectedIDs = KeptObjectIDsList(
+                self.selectedIDsLineEdit, self.addToTrainingDataAction
+            )
+            if IDs is not None:
+                for ID in IDs:
+                    if ID in self.selectedIDs:
+                        continue
+                    self.selectedIDs.append(int(ID), editText=False)
+                self.selectedIDs.setText()
+        finally:
+            self.selectedIDsLineEdit.blockSignals(False)
+        self.selectedIDsLineEdit.setInstructionsText()
+
+    def resetSelection(self):
+        self.setSelectedIDs(None)
+
+    def toggleSelectedID(self, ID):
+        """Select `ID` or unselect it if it is already selected. Returns
+        True if `ID` is selected."""
+        ID = int(ID)
+        self.selectedIDsLineEdit.blockSignals(True)
+        try:
+            if ID in self.selectedIDs:
+                self.selectedIDs.remove(ID)
+                isSelected = False
+            else:
+                self.selectedIDs.append(ID)
+                isSelected = True
+        finally:
+            self.selectedIDsLineEdit.blockSignals(False)
+        self.selectedIDsLineEdit.setInstructionsText()
+        return isSelected
+
+    def syncSelectedIDs(self, IDs):
+        """Update the selection to `IDs` (e.g., typed in the line edit)
+        without modifying the text of the line edit."""
+        for ID in list(self.selectedIDs):
+            if ID not in IDs:
+                self.selectedIDs.remove(ID, editText=False)
+        for ID in IDs:
+            if ID not in self.selectedIDs:
+                self.selectedIDs.append(ID, editText=False)
+
 class MagicPromptsToolbar(ToolBar):
     sigPromptTypeChanged = Signal(object, str)
     sigComputeOnZoom = Signal(object)
@@ -12773,16 +13555,36 @@ class MagicPromptsToolbar(ToolBar):
         str, object, list, list, str, object, object, object
     )
     sigInterpolateZslice = Signal(bool)
-    
+    sigTrain = Signal(object)
+    sigSegmentImage = Signal(object)
+    sigSegmentZstack = Signal(object)
+    sigSegmentStack = Signal(object)
+    sigClearStrokes = Signal(object)
+    sigClearStrokesOnZoom = Signal(object)
+    sigSaveModel = Signal(object)
+    sigLoadModel = Signal(object)
+    sigClearBoxes = Signal(object)
+    sigClearBoxesOnZoom = Signal(object)
+    sigSelectCellsToggled = Signal(object, bool)
+    sigSelectAllCells = Signal(object)
+
+    promptTypeTextToKey = {
+        'Points': 'point',
+        'Boxes': 'box',
+        'Brush strokes': 'brush_stroke',
+    }
+    promptTypeKeyToText = {
+        key: text for text, key in promptTypeTextToKey.items()
+    }
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        
+
         self._parent = parent
-        
-        prompt_types = (
-            'Points',
-        )
-        
+        self.isModelTrained = False
+
+        prompt_types = tuple(self.promptTypeTextToKey.keys())
+
         self.selectModelAction = self.addButton(':select-list.svg')
         self.selectModelAction.setToolTip(
             'Select the promptable model to use'
@@ -12793,15 +13595,41 @@ class MagicPromptsToolbar(ToolBar):
             'View the currently selected model parameters'
         )
         self.viewModelParamsAction.setDisabled(True)
-        
+
+        # Only for models that can save and load trained models (ConvPaint)
+        self.saveModelAction = self.addButton(':file-save.svg')
+        self.saveModelAction.setToolTip(
+            'Save the trained model...\n\n'
+            'The model is saved in the Cell-ACDC settings folder with the '
+            'name you choose, and you can load it later with the "Load '
+            'trained model" button.\n\n'
+            'NOTE: The model is automatically (re-)trained before saving if '
+            'the brush strokes changed since the last training.'
+        )
+        self.loadModelAction = self.addButton(':folder-open.svg')
+        self.loadModelAction.setToolTip(
+            'Load a trained model...\n\n'
+            'Select one of the saved models or browse for a model file '
+            'saved somewhere else (e.g., trained in napari).'
+        )
+        self.setSaveLoadModelSupported(False)
+
         self.addSeparator()
-        
+
         self.promptTypeCombobox = self.addComboBox(
             prompt_types, label='Prompt type: ',
         )
-        
+        self.promptTypeCombobox.setToolTip(
+            'Type of prompts used by the promptable model.\n\n'
+            'The available types depend on the selected model (e.g., '
+            'ConvPaint uses brush strokes).\n\n'
+            'Points and boxes can be combined (e.g., with micro-sam): switch '
+            'type to add the other kind of prompts. Prompts with the same ID '
+            'belong to the same object.'
+        )
+
         self.addSeparator()
-        
+
         self.interpolateZslicesCheckbox = self.addCheckBox(
             'Interpolate points on missing z-slices', checked=False
         )
@@ -12814,9 +13642,9 @@ class MagicPromptsToolbar(ToolBar):
             'NOTE: The points will be added only when running the model and '
             'removed afterwards.'
         )
-        
-        self.addSeparator()
-        
+
+        interpolateSeparator = self.addSeparator()
+
         self.computeOnZoomAction = self.addButton(':compute-zoom.svg')
         self.computeOnZoomAction.setToolTip(
             'Compute the segmentation on the zoomed area of the image '
@@ -12839,16 +13667,171 @@ class MagicPromptsToolbar(ToolBar):
             'Clear all points on the zoomed area of the image'
         )
         self.clearPointsActionOnZoom.setDisabled(True)
-        
-        self.addSeparator()
-        
+
+        # Box prompts widgets (e.g., micro-sam)
+        self.clearBoxesAction = self.addButton(':clear-points.svg')
+        self.clearBoxesAction.setToolTip(
+            'Clear all the box prompts of the current frame'
+        )
+
+        self.clearBoxesOnZoomAction = self.addButton(':clear-points-zoom.svg')
+        self.clearBoxesOnZoomAction.setToolTip(
+            'Clear the box prompts in the zoomed area of the current frame'
+        )
+
+        pointsActionsSeparator = self.addSeparator()
+
+        # Brush strokes widgets (e.g., ConvPaint)
+        self.brushSizeSpinbox = self.addSpinBox(label='Brush size: ')
+        self.brushSizeSpinbox.setMinimum(1)
+        self.brushSizeSpinbox.setMaximum(200)
+        self.brushSizeSpinbox.setValue(4)
+        self.brushSizeSpinbox.setToolTip(
+            'Radius in pixels of the brush used to paint the brush strokes'
+        )
+
+        brushSizeSeparator = self.addSeparator()
+
+        self.selectCellsAction = self.addButton(
+            ':keep_objects.svg', checkable=True
+        )
+        self.selectCellsAction.setToolTip(
+            'Select cells of the segmentation masks to add them to the '
+            'training data\n\n'
+            'Click on the cells to select (or unselect) them, then press '
+            '"Enter" (or the green tick) to add them to the brush strokes of '
+            'the current frame: the selected cells as foreground and the '
+            'background of the segmentation masks as background.\n\n'
+            'NOTE: Make sure that all the cells in the area are segmented, '
+            'because the pixels without masks are used as background (use '
+            'the "Only in zoomed area" option to add only a cutout).'
+        )
+
+        self.selectAllCellsAction, selectAllCellsButton = self.addButton(
+            ':select_all.svg', ret_widget=True
+        )
+        self.selectAllCellsAction.setShortcut('Ctrl+A')
+        self.selectAllCellsAction.setToolTip(
+            'Select all the cells of the current frame to add them to the '
+            'training data\n\n'
+            'Shortcut: "Ctrl+A"'
+        )
+        self.widgetsWithShortcut['Select all cells (magic prompts)'] = (
+            self.selectAllCellsAction
+        )
+        self.widgetsForActions['Select all cells (magic prompts)'] = (
+            selectAllCellsButton
+        )
+
+        selectCellsSeparator = self.addSeparator()
+
+        self.segmentImageAction, self.segmentImageButton = self.addButton(
+            ':segment.svg', ret_widget=True
+        )
+        self.segmentImageAction.setToolTip(
+            'Segment the current image with the trained model\n\n'
+            'With 3D segmentation masks (z-stacks), only the displayed '
+            'z-slice is segmented (use "Segment z-stack" to segment all the '
+            'z-slices).\n\n'
+            'NOTE: The model is automatically (re-)trained if it is not '
+            'trained yet or if the brush strokes changed since the last '
+            'training.\n\n'
+            'Right-click for more options (e.g., "Train only, do not '
+            'segment").'
+        )
+        # Right-click menu of the "Segment image" button
+        self.trainAction = QAction(
+            QIcon(':train.svg'), 'Train only, do not segment', self
+        )
+        self.trainAction.setToolTip(
+            'Train the model on the brush strokes painted on all the '
+            'frames and positions without segmenting (the model is '
+            're-trained even if the brush strokes did not change)'
+        )
+        self.segmentImageContextMenu = QMenu(self)
+        self.segmentImageContextMenu.setToolTipsVisible(True)
+        self.segmentImageContextMenu.addAction(self.trainAction)
+        self.segmentImageButton.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.segmentImageButton.customContextMenuRequested.connect(
+            self.showSegmentImageContextMenu
+        )
+
+        self.segmentZstackAction = self.addButton(':3d.svg')
+        self.segmentZstackAction.setToolTip(
+            'Segment the entire z-stack of the current frame with the '
+            'trained model\n\n'
+            'Each z-slice is segmented and the objects are then labelled in '
+            '3D. Requires 3D segmentation masks.\n\n'
+            'NOTE: The model is automatically (re-)trained if it is not '
+            'trained yet or if the brush strokes changed since the last '
+            'training.'
+        )
+
+        self.segmentStackAction = self.addButton(':frames_end.svg')
+        self.segmentStackAction.setToolTip(
+            'Segment a range of frames with the trained model '
+            '(existing masks will be replaced)\n\n'
+            'With 3D segmentation masks, the entire z-stack of each frame '
+            'is segmented.\n\n'
+            'NOTE: The model is automatically (re-)trained if it is not '
+            'trained yet or if the brush strokes changed since the last '
+            'training.'
+        )
+
+        self.clearStrokesAction = self.addButton(':clear-points.svg')
+        self.clearStrokesAction.setToolTip(
+            'Clear brush strokes on current frame'
+        )
+
+        self.clearStrokesOnZoomAction = self.addButton(
+            ':clear-points-zoom.svg'
+        )
+        self.clearStrokesOnZoomAction.setToolTip(
+            'Clear brush strokes in the zoomed area of the current frame'
+        )
+
+        brushActionsSeparator = self.addSeparator()
+
         self.infoAction = self.addButton(':info.svg')
         self.infoAction.setToolTip(
             'Show instructions how to use promptable models'
         )
-        
+
         self.addSeparator()
-        
+
+        self._pointsOnlyActions = [
+            self.interpolateZslicesCheckbox.action,
+            *interpolateSeparator._actions,
+            self.clearPointsAction,
+            self.clearPointsActionOnZoom,
+        ]
+        # Actions used with both point and box prompts
+        self._pointsOrBoxesActions = [
+            self.computeOnZoomAction,
+            self.computeAction,
+            *pointsActionsSeparator._actions,
+        ]
+        self._boxesOnlyActions = [
+            self.clearBoxesAction,
+            self.clearBoxesOnZoomAction,
+        ]
+        self._brushStrokesOnlyActions = [
+            self.brushSizeSpinbox.labelAction,
+            self.brushSizeSpinbox.action,
+            *brushSizeSeparator._actions,
+            self.selectCellsAction,
+            self.selectAllCellsAction,
+            *selectCellsSeparator._actions,
+            self.segmentImageAction,
+            self.segmentZstackAction,
+            self.segmentStackAction,
+            self.clearStrokesAction,
+            self.clearStrokesOnZoomAction,
+            *brushActionsSeparator._actions,
+        ]
+
         self.infoAction.triggered.connect(self.showHelp)
         self.selectModelAction.triggered.connect(self.selectModel)
         self.viewModelParamsAction.triggered.connect(self.viewModelParams)
@@ -12870,7 +13853,151 @@ class MagicPromptsToolbar(ToolBar):
         self.interpolateZslicesCheckbox.toggled.connect(
             self.sigInterpolateZslice.emit
         )
-    
+        self.trainAction.triggered.connect(self.emitSigTrain)
+        self.selectCellsAction.toggled.connect(self.emitSigSelectCellsToggled)
+        self.selectAllCellsAction.triggered.connect(self.emitSigSelectAllCells)
+        self.segmentImageAction.triggered.connect(self.emitSigSegmentImage)
+        self.segmentZstackAction.triggered.connect(self.emitSigSegmentZstack)
+        self.segmentStackAction.triggered.connect(self.emitSigSegmentStack)
+        self.clearStrokesAction.triggered.connect(self.emitSigClearStrokes)
+        self.clearStrokesOnZoomAction.triggered.connect(
+            self.emitSigClearStrokesOnZoom
+        )
+        self.saveModelAction.triggered.connect(self.emitSigSaveModel)
+        self.loadModelAction.triggered.connect(self.emitSigLoadModel)
+        self.clearBoxesAction.triggered.connect(self.emitSigClearBoxes)
+        self.clearBoxesOnZoomAction.triggered.connect(
+            self.emitSigClearBoxesOnZoom
+        )
+
+        self._updatePromptTypeActions('point')
+
+    def setSaveLoadModelSupported(self, supported):
+        """Show the "Save trained model" and "Load trained model" buttons
+        only if the initialized model can save and load trained models."""
+        self.saveModelAction.setVisible(supported)
+        self.loadModelAction.setVisible(supported)
+
+    def emitSigSaveModel(self):
+        self.sigSaveModel.emit(self)
+
+    def emitSigLoadModel(self):
+        self.sigLoadModel.emit(self)
+
+    def promptType(self):
+        text = self.promptTypeCombobox.currentText()
+        return self.promptTypeTextToKey.get(text, 'point')
+
+    def setPromptType(self, prompt_type):
+        text = self.promptTypeKeyToText.get(prompt_type)
+        if text is None:
+            raise ValueError(
+                f'Prompt type "{prompt_type}" is not valid. Valid prompt '
+                f'types are {list(self.promptTypeKeyToText.keys())}'
+            )
+        self.promptTypeCombobox.setCurrentText(text)
+        # Combobox does not emit if text did not change --> update anyway
+        self._updatePromptTypeActions(prompt_type)
+
+    def setSupportedPromptTypes(self, prompt_types=None):
+        """Enable only the prompt types in `prompt_types` and keep the
+        current prompt type if supported (e.g., re-initializing a model that
+        supports points and boxes), otherwise select the first supported
+        one. If `prompt_types` is None, enable all the prompt types.
+        """
+        if prompt_types is None:
+            supported = list(self.promptTypeKeyToText.keys())
+        else:
+            if isinstance(prompt_types, str):
+                prompt_types = (prompt_types,)
+            supported = [
+                prompt_type for prompt_type in prompt_types
+                if prompt_type in self.promptTypeKeyToText
+            ]
+            if not supported:
+                supported = ['point']
+
+        model = self.promptTypeCombobox.model()
+        for i in range(self.promptTypeCombobox.count()):
+            text = self.promptTypeCombobox.itemText(i)
+            key = self.promptTypeTextToKey.get(text)
+            item = model.item(i) if hasattr(model, 'item') else None
+            if item is not None:
+                item.setEnabled(key in supported)
+
+        if prompt_types is None:
+            self.promptTypeCombobox.setDisabled(False)
+            self._updatePromptTypeActions(self.promptType())
+            return
+
+        current = self.promptType()
+        self.setPromptType(current if current in supported else supported[0])
+        self.promptTypeCombobox.setDisabled(len(supported) == 1)
+
+    def _setActionsVisible(self, actions, visible):
+        for action in actions:
+            action.setVisible(visible)
+
+    def _updatePromptTypeActions(self, prompt_type):
+        isBrushStrokes = prompt_type == 'brush_stroke'
+        isBoxes = prompt_type == 'box'
+        isPoints = not isBrushStrokes and not isBoxes
+        if not isBrushStrokes:
+            # Selecting cells is only for brush strokes
+            self.selectCellsAction.setChecked(False)
+        self._setActionsVisible(self._pointsOnlyActions, isPoints)
+        self._setActionsVisible(
+            self._pointsOrBoxesActions, not isBrushStrokes
+        )
+        self._setActionsVisible(self._boxesOnlyActions, isBoxes)
+        self._setActionsVisible(self._brushStrokesOnlyActions, isBrushStrokes)
+        self.segmentZstackAction.setVisible(
+            isBrushStrokes and getattr(self, '_isZstackData', True)
+        )
+
+    def setZstackData(self, isZstack):
+        """Show the "Segment z-stack" button (brush strokes) only if the
+        loaded data are z-stacks."""
+        self._isZstackData = bool(isZstack)
+        self._updatePromptTypeActions(self.promptType())
+
+    def emitSigClearBoxes(self):
+        self.sigClearBoxes.emit(self)
+
+    def emitSigClearBoxesOnZoom(self):
+        self.sigClearBoxesOnZoom.emit(self)
+
+    def emitSigTrain(self):
+        self.sigTrain.emit(self)
+
+    def showSegmentImageContextMenu(self, pos):
+        if not self.segmentImageAction.isEnabled():
+            return
+        self.segmentImageContextMenu.exec(
+            self.segmentImageButton.mapToGlobal(pos)
+        )
+
+    def emitSigSelectCellsToggled(self, checked):
+        self.sigSelectCellsToggled.emit(self, checked)
+
+    def emitSigSelectAllCells(self):
+        self.sigSelectAllCells.emit(self)
+
+    def emitSigSegmentImage(self):
+        self.sigSegmentImage.emit(self)
+
+    def emitSigSegmentZstack(self):
+        self.sigSegmentZstack.emit(self)
+
+    def emitSigSegmentStack(self):
+        self.sigSegmentStack.emit(self)
+
+    def emitSigClearStrokes(self):
+        self.sigClearStrokes.emit(self)
+
+    def emitSigClearStrokesOnZoom(self):
+        self.sigClearStrokesOnZoom.emit(self)
+
     def showHelp(self):
         msg = myMessageBox(wrapText=False)
         txt = html_utils.paragraph("""
@@ -12912,13 +14039,125 @@ class MagicPromptsToolbar(ToolBar):
             Finally, you can <b>clear all points</b> by clicking on the 
             "Clear points" button.<br><br>
             
-            Note that you can also save the points by clicking on the 
-            "<b>Save points</b>" button to load them later and start from 
+            Note that you can also save the points by clicking on the
+            "<b>Save points</b>" button to load them later and start from
             where you left.<br><br>
-        """)  
+
+            <b>Boxes (e.g., micro-sam)</b><br><br>
+
+            Some models (e.g., micro-sam) also accept <b>box prompts</b>.
+            Select "Boxes" in the "Prompt type" selector and:<br><br>
+
+            - <b>Left-click and drag</b> to draw a box around a <b>new
+            object</b><br>
+            - <b>Right-click and drag</b> to draw a box for the object of
+            the "Right-click ID" (e.g., an object with point prompts)<br>
+            - <b>Drag the border</b> of a box to move it and its
+            <b>corners</b> to resize it (dragging inside a box draws a new
+            box, e.g., for touching objects)<br>
+            - <b>Right-click</b> on a box (without dragging) to remove it<br>
+            - Press another mouse button while drawing to cancel the box<br>
+            - Press <b>Ctrl+Z</b> to undo the last change to the boxes<br><br>
+
+            Each object can have one box per z-slice (drawing another box
+            replaces it). Boxes and points with the same ID are combined
+            (switch prompt type to add points to a box, the box ID is set
+            as "Right-click ID").<br>
+            With z-stacks, draw the boxes in "single z-slice" mode. With 3D
+            segmentation masks, micro-sam segments the z-slices with prompts
+            and then propagates the masks to the other z-slices.<br><br>
+
+            Then click "<b>Compute on zoomed area</b>" or "<b>Compute on
+            whole image</b>" as for points.<br><br>
+
+            <b>Brush strokes (e.g., ConvPaint)</b><br><br>
+
+            Some models (e.g., ConvPaint) are trained from <b>brush
+            strokes</b> instead of points.<br>
+            When such a model is selected, the prompt type is set to
+            "Brush strokes" and you can paint directly on the image:<br><br>
+
+            - <b>Left-click and drag</b> to paint <b>foreground</b>
+            (value 2, shown in red)<br>
+            - <b>Right-click and drag</b> to paint <b>background</b>
+            (value 1, shown in blue)<br>
+            - <b>Shift+drag</b> (left or right) to <b>erase</b> brush
+            strokes<br>
+            - Set the radius of the brush with the "<b>Brush size</b>"
+            control<br>
+            - Press <b>Ctrl+Z</b> to undo the last brush stroke<br><br>
+
+            You need both foreground and background strokes. You can paint
+            on multiple frames and positions.<br>
+            With 3D segmentation masks, paint in "single z-slice" mode
+            (projections are display-only).<br>
+            With 2D masks of z-stacks, the brush strokes of a frame belong to
+            the z-slice (or z-projection) they are painted on.<br><br>
+
+            Note that the brush strokes are <b>not meant to cover all the
+            cells</b>. They simply provide some <b>example pixels</b> of
+            foreground and background<br>
+            that the model learns from. A few strokes on some cells and on
+            the background are usually enough<br>
+            (add strokes where the model makes mistakes, e.g., at the cell
+            borders or between touching cells).<br><br>
+
+            <b>Use existing segmentation masks as training data</b><br><br>
+
+            You can also add cells of the current segmentation masks to the
+            training data:<br><br>
+
+            - Click on the "<b>Select cells</b>" button and then click on
+            the cells to select (or unselect) them<br>
+            - Press <b>Ctrl+A</b> (or the "<b>Select all cells</b>" button)
+            to select all the cells of the current frame<br>
+            - Press <b>Enter</b> (or the green tick) to add them to the
+            brush strokes of the current frame:<br>
+            &nbsp;&nbsp;the selected cells are added as <b>foreground</b>
+            and the pixels without masks as <b>background</b><br>
+            - Check "<b>Only in zoomed area</b>" to add only the cutout
+            that is currently displayed<br><br>
+
+            Make sure that all the cells in the area are segmented, because
+            the pixels without masks are used as background.<br>
+            Existing brush strokes are not modified, and you can undo with
+            <b>Ctrl+Z</b>. With 3D segmentation masks, only the displayed
+            z-slice is added.<br>
+            NOTE: The more pixels you add, the slower the training (e.g.,
+            use "Only in zoomed area" with large images).<br><br>
+
+            Then use the following buttons:<br><br>
+
+            - "<b>Segment image</b>": segment the current image and choose
+            how to combine the result with the existing masks (with 3D
+            masks, only the displayed z-slice)<br>
+            - "<b>Segment z-stack</b>": segment all the z-slices of the
+            current frame (3D masks)<br>
+            - "<b>Segment stack</b>": segment a range of frames
+            (existing masks of those frames are replaced)<br><br>
+
+            The model is automatically (re-)trained before segmenting if
+            it was not trained yet or if the brush strokes changed since
+            the last training.<br>
+            To train the model without segmenting (e.g., to re-train a
+            loaded model on the current brush strokes),<br>
+            <b>right-click</b> on the "Segment image" button and select
+            "<b>Train only, do not segment</b>".<br><br>
+
+            You can <b>clear the brush strokes</b> of the current
+            frame (or only in the zoomed area) with the corresponding
+            buttons.<br><br>
+
+            Finally, you can <b>save the trained model</b> with the
+            "<b>Save trained model</b>" button and <b>load it</b> later
+            (e.g., on other data) with the "<b>Load trained model</b>"
+            button.<br>
+            When loading, you can also browse for a model saved somewhere
+            else (e.g., a ConvPaint model trained in napari).
+        """)
         msg.information(
             self, 'Promptable models help', txt
-        )  
+        )
         
     def emitSigClearPoints(self):
         self.sigClearPoints.emit(self)
@@ -12933,17 +14172,28 @@ class MagicPromptsToolbar(ToolBar):
         self.sigComputeOnImage.emit(self)
     
     def selectModel(self):
+        if getattr(self, '_isSelectingModel', False):
+            # Model selection (or initialization) already in progress
+            return
+
+        self._isSelectingModel = True
+        try:
+            self._selectModel()
+        finally:
+            self._isSelectingModel = False
+
+    def _selectModel(self):
         win = apps.SelectPromptableModelDialog(parent=self._parent)
         win.exec_()
         if win.cancel:
             print('Promptable model selection cancelled')
             return
-        
+
         model_name = win.model_name
         print(f'Preparing promptable model {model_name}...')
 
-        self._model_name = model_name
-
+        # `_model_name` (used by "View model parameters") is set by the
+        # receiver once the model is initialized
         self.sigInitSelectedModel.emit(model_name)
     
     def setInitializedModel(self, init_kwargs, segment_kwargs):
@@ -12963,7 +14213,9 @@ class MagicPromptsToolbar(ToolBar):
         )
     
     def emitPromptTypeChanged(self, text):
-        self.sigPromptTypeChanged.emit(self, text)
+        prompt_type = self.promptTypeTextToKey.get(text, 'point')
+        self._updatePromptTypeActions(prompt_type)
+        self.sigPromptTypeChanged.emit(self, prompt_type)
 
 class KeySequenceFromText(QKeySequence):
     def __init__(self, text: str):
@@ -13288,7 +14540,11 @@ def get_min_width_for_no_scrollbar(list_widget: QListWidget) -> int:
 class OverlayToolbar(ToolBar):
     sigSetTranspacency = Signal(bool)
     sigSetSingleChannel = Signal(bool)
-    
+    # The user clicked an overlay mode (true transparency or alpha-encoded
+    # intensity), emitted after both check states were updated. Not emitted
+    # when code changes them (e.g., `setTransparent` to export images).
+    sigModesClicked = Signal()
+
     def __init__(self, name='Overlay tools', parent=None):
         
         super().__init__(name, parent)
@@ -13304,22 +14560,20 @@ class OverlayToolbar(ToolBar):
         )
         
         self.transparencyCheckbox.setToolTip(
-            'Activate to hierarchically blend channels using relative weights '
-            'derived from the scrollbars.\n\n'
-            'Each scrollbar controls the balance between adjacent channels, ' 
-            'allowing you to fine-tune their contributions to the '
-            'final blended image.'
+            'Activate to hierarchically blend channels using\n'
+            'relative weights derived from the scrollbars.\n\n'
+            'Each scrollbar controls the balance between adjacent channels, allowing\n'
+            'you to fine-tune their contributions to the final blended image.'
         )
-        
+
         self.alphaEncodedIntensityCheckbox = self.addCheckBox(
             text='Alpha-encoded intensity (RGBA composite)'
         )
         self.alphaEncodedIntensityCheckbox.setToolTip(
-            'Activate to encode pixel intensity as alpha transparency: '
-            'pixels with zero intensity are fully transparent,\n'
-            '50% intensity corresponds to 50% opacity, '
-            'and maximum intensity is fully opaque.\n\n'
-            'This allows low-intensity regions to appear transparent and '
+            'Activate to encode pixel intensity as alpha transparency: pixels\n'
+            'with zero intensity are fully transparent, 50% intensity\n'
+            'corresponds to 50% opacity, and maximum intensity is fully opaque.\n\n'
+            'This allows low-intensity regions to appear transparent and\n'
             'creates the perception of seeing through these regions.'
         )
         
@@ -13330,8 +14584,8 @@ class OverlayToolbar(ToolBar):
         )
         
         self.singleChannelCheckbox.setToolTip(
-            'When single channel mode is activated, selecting a channel '
-            'will display only that channel in the overlay.'
+            'When single channel mode is activated, selecting a\n'
+            'channel will display only that channel in the overlay.'
         )
         
         self.transparencyCheckbox.toggled.connect(self.transparencyToggled)
@@ -13340,8 +14594,30 @@ class OverlayToolbar(ToolBar):
         )
         self.alphaEncodedIntensityCheckbox.toggled.connect(
             self.alphaEncodedIntensityToggled)
-        
-        
+        # `clicked` comes after `toggled` (partner checkbox already updated)
+        self.transparencyCheckbox.clicked.connect(self.emitModesClicked)
+        self.alphaEncodedIntensityCheckbox.clicked.connect(
+            self.emitModesClicked
+        )
+
+    def emitModesClicked(self, checked=False):
+        self.sigModesClicked.emit()
+
+    def setModesChecked(self, transparent=False, alphaEncoded=False):
+        """Check the overlay modes without emitting any signal, e.g., to
+        restore the check states saved by the user before the overlay is
+        on (the host applies them when the overlay is turned on).
+        Alpha-encoded intensity implies true transparency, as when clicked.
+        """
+        states = (
+            (self.transparencyCheckbox, transparent or alphaEncoded),
+            (self.alphaEncodedIntensityCheckbox, alphaEncoded),
+        )
+        for checkbox, checked in states:
+            wasBlocked = checkbox.blockSignals(True)
+            checkbox.setChecked(bool(checked))
+            checkbox.blockSignals(wasBlocked)
+
     def alphaEncodedIntensityToggled(self, checked):
         if checked:
             self.transparencyCheckbox.blockSignals(True)
@@ -14197,6 +15473,68 @@ class ButtonSearchCompleter(QSortFilterProxyModel):
             )
             self._similarityCache[cache_key] = similarity
         return similarity
+
+
+class MeasurementTreeModel(QStandardItemModel):
+    """Shared measurement hierarchy with selectable/checkable leaves only."""
+
+    def populate(self, dataframe, channels=(), checkable=False):
+        self.clear()
+        nodes = {(): self.invisibleRootItem()}
+        for path, columns in measurements.measurement_column_groups(dataframe, channels):
+            for depth in range(1, len(path)+1):
+                prefix = path[:depth]
+                if prefix not in nodes:
+                    group = QStandardItem(prefix[-1])
+                    group.setFlags(Qt.ItemIsEnabled)
+                    nodes[prefix[:-1]].appendRow(group)
+                    nodes[prefix] = group
+            for column in columns:
+                item = QStandardItem(column)
+                item.setEditable(False)
+                item.setCheckable(checkable)
+                item.setData(column, ButtonSearchCompleter.SEARCH_NAME_ROLE)
+                nodes[path].appendRow(item)
+
+    def measurementItems(self, parent=None):
+        if parent is None:
+            parent = self.invisibleRootItem()
+        for row in range(parent.rowCount()):
+            item = parent.child(row)
+            if item.hasChildren():
+                yield from self.measurementItems(item)
+            else:
+                yield item
+
+
+class MeasurementTreeSearchProxy(ButtonSearchCompleter):
+    """Keep ancestors of fuzzy-matched measurement leaves visible."""
+
+    def __init__(self, parent=None):
+        super().__init__(
+            parent, searchRoles=(self.SEARCH_NAME_ROLE,), tooltipRole=None
+        )
+        self.setRecursiveFilteringEnabled(True)
+        self.setDynamicSortFilter(True)
+        self.sort(0, Qt.AscendingOrder)
+
+    def _getScore(self, index):
+        # Sibling row numbers repeat across tree branches.
+        key = (index, self._filterText)
+        if key not in self._scoreCache:
+            self._scoreCache[key] = self._matchScore(index)
+        return self._scoreCache[key]
+
+    def filterAcceptsRow(self, source_row, source_parent):
+        index = self.sourceModel().index(source_row, 0, source_parent)
+        if self._filterText and self.sourceModel().hasChildren(index):
+            return False
+        return super().filterAcceptsRow(source_row, source_parent)
+
+    def lessThan(self, left, right):
+        if self.sourceModel().hasChildren(left) or self.sourceModel().hasChildren(right):
+            return left.row() < right.row()
+        return super().lessThan(left, right)
 
 
 def _fuzzySearchSimilarity(query, text, minimum_similarity=0.0):

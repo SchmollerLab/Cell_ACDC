@@ -1,4 +1,5 @@
 import os
+import re
 import copy
 
 from tqdm import tqdm
@@ -9,7 +10,7 @@ import pandas as pd
 import scipy.optimize
 
 from cellacdc._types import NotGUIParam
-from cellacdc import printl
+from cellacdc import printl, lineage_tree_cols, base_cca_dict
 from cellacdc.core import lab_replace_values, getBaseCca_df
 from cellacdc.myutils import checked_reset_index, checked_reset_index_Cell_ID
 import cellacdc.debugutils as debugutils
@@ -167,6 +168,291 @@ def filter_current_IDs(df, current_IDs):
     """
     df = checked_reset_index_Cell_ID(df)
     return df[df.index.isin(current_IDs)]
+
+# Columns of `cellacdc.cca_df_colnames` that the lineage tree also writes
+# (`normal_division_lineage_tree.add_new_frame`). In frames without
+# `cell_cycle_stage` they belong to the lineage tree annotations.
+LINEAGE_TREE_SHARED_CCA_COLS = (
+    'emerg_frame_i', 'division_frame_i', 'is_history_known'
+)
+
+# Values of `LINEAGE_TREE_SHARED_CCA_COLS` of a cell whose history is not
+# known (as in `core.getBaseCca_df`), used for continuing cells when the
+# previous frame lacks these columns
+UNKNOWN_HISTORY_VALUES = {
+    col: base_cca_dict[col] for col in LINEAGE_TREE_SHARED_CCA_COLS
+}
+
+_EXTRA_SISTER_COL_PATTERN = re.compile(r'sister_ID_tree_(\d+)')
+
+def _is_parent_ID(parent_ID):
+    """Whether a `parent_ID_tree` value is the ID of a parent cell.
+
+    -1 means no parent. NaN and 0 mean not annotated (see
+    `lineage_tree_values_mask`; ID 0 is the background), so the cell has no
+    known parent either.
+    """
+    return bool(pd.notna(parent_ID) and parent_ID > 0)
+
+def _num_extra_sister_columns(dfs):
+    """Number of extra sister columns `sister_ID_tree_<i>` (highest `i`
+    plus 1) of the tables `dfs` (None items are skipped)."""
+    num_cols = 0
+    for df in dfs:
+        if df is None:
+            continue
+        for col in df.columns:
+            match = _EXTRA_SISTER_COL_PATTERN.fullmatch(str(col))
+            if match is not None:
+                num_cols = max(num_cols, int(match.group(1)) + 1)
+    return num_cols
+
+def lineage_tree_columns(df):
+    """Lineage tree columns of a table: `cellacdc.lineage_tree_cols` plus
+    the extra sister columns `sister_ID_tree_<i>` of divisions with more
+    than one sister.
+
+    `LINEAGE_TREE_SHARED_CCA_COLS` are not included (they are also cell
+    cycle columns).
+
+    Parameters
+    ----------
+    df : pd.DataFrame or None
+
+    Returns
+    -------
+    list of str
+        The columns present in `df`, in table order.
+    """
+    if df is None:
+        return []
+    return [
+        col for col in df.columns
+        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
+    ]
+
+def lineage_tree_values_mask(df):
+    """Rows of a frame's acdc_df that hold a lineage tree annotation.
+
+    A row is annotated when its `generation_num_tree` is neither NaN nor 0.
+    Generations start at 1: 0 is the fill value of the main GUI's
+    `store_data` reindex and of older versions of `load._load_acdc_df_file`
+    (tables with cell cycle columns), so it means "not annotated", as in
+    `guiWin.initLinTree`.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The frame's acdc_df with a `generation_num_tree` column.
+
+    Returns
+    -------
+    pd.Series of bool
+        Indexed like `df`.
+    """
+    generations = pd.to_numeric(df['generation_num_tree'], errors='coerce')
+    return generations.notna() & (generations != 0)
+
+def has_lineage_tree_values(df):
+    """Whether a frame's acdc_df holds any lineage tree annotation (at least
+    one row of `lineage_tree_values_mask`).
+
+    Use it to decide whether there are lineage annotations to lose (e.g.
+    before a segmentation edit). Column presence alone means nothing: saved
+    tables have the union of the columns of all frames, so frames that
+    were never annotated or were reset come back with all-NaN (or, from
+    older versions, all-0) lineage columns.
+
+    Parameters
+    ----------
+    df : pd.DataFrame or None
+        The frame's acdc_df.
+
+    Returns
+    -------
+    bool
+    """
+    if df is None or df.empty or 'generation_num_tree' not in df.columns:
+        return False
+    return bool(lineage_tree_values_mask(df).any())
+
+def lineage_tree_annotated_frames(acdc_dfs):
+    """Indices of the lineage tree annotated frames of a video.
+
+    Lineage tree mode annotates the frames one after the other from frame 0
+    on, so the annotated frames are contiguous: frame 0 and the next frames
+    up to the first frame that was never visited (acdc_df None) or has no
+    lineage tree values (`has_lineage_tree_values`, e.g. a frame whose
+    lineage was reset or never annotated). A frame with only some rows
+    with values (e.g. rows filled with 0 by older versions) is annotated.
+    Frames without objects have nothing to annotate and do not end the
+    annotated frames, whatever their columns (a reloaded table has no rows,
+    and thus no lineage columns, for them).
+
+    `normal_division_lineage_tree.__init__` (GUI mode) counts these frames
+    as annotated (`frames_for_dfs`) and initializes their rows without
+    lineage values; `real_time` annotates the next frames again.
+
+    Parameters
+    ----------
+    acdc_dfs : iterable of pd.DataFrame or None
+        The acdc_df of every frame, in frame order.
+
+    Returns
+    -------
+    list of int
+    """
+    annotated_frames = []
+    for frame_i, df in enumerate(acdc_dfs):
+        if df is None:
+            break
+        # `df.empty` is also True for rows without columns
+        if len(df.index) > 0 and not has_lineage_tree_values(df):
+            break
+        annotated_frames.append(frame_i)
+    return annotated_frames
+
+def is_lineage_tree_annotated(df):
+    """Whether every object of a frame's acdc_df has lineage tree values
+    (see `lineage_tree_values_mask`: NaN and 0 are not annotated).
+
+    `normal_division_lineage_tree` also counts frames with only some
+    annotated rows as annotated (`lineage_tree_annotated_frames`) and
+    initializes their other rows when it is created.
+
+    Parameters
+    ----------
+    df : pd.DataFrame or None
+        The frame's acdc_df.
+
+    Returns
+    -------
+    bool
+    """
+    if df is None or df.empty or 'generation_num_tree' not in df.columns:
+        return False
+    return bool(lineage_tree_values_mask(df).all())
+
+def init_lineage_tree_cols_of_added_IDs(
+        acdc_df, added_IDs, frame_i, is_annotated, prev_acdc_df=None
+    ):
+    """Set the lineage tree columns of objects just added to a frame's table.
+
+    The main GUI's `store_data` reindexes the stored acdc_df to the current
+    objects with `fill_value=0`, which would give new objects (drawn,
+    separated, restored or renamed) `parent_ID_tree = 0` and
+    `generation_num_tree = 0`. ID 0 does not exist, so a later parent lookup
+    fails and the zeros are copied to the next frames.
+
+    The rows of `added_IDs` get instead:
+
+    * If the frame is not lineage annotated (`is_annotated` False): NaN in
+      the tree columns, so the frame stays unannotated and is annotated
+      later by `normal_division_lineage_tree.real_time`.
+    * If the ID has lineage values in the previous frame: those values
+      (the cell continues, as in `add_new_frame`). Columns missing in the
+      previous frame get `UNKNOWN_HISTORY_VALUES` or -1.
+    * Otherwise the values of a new cell with unknown history, the same as
+      `add_new_frame`: generation 1, parent -1, root = own ID, sisters -1,
+      emerged and divided at `frame_i`, history not known.
+
+    Tables without lineage tree columns are returned unchanged.
+
+    Parameters
+    ----------
+    acdc_df : pd.DataFrame
+        The frame's acdc_df, indexed by Cell_ID, already containing rows for
+        `added_IDs`. Modified in place.
+    added_IDs : iterable of int
+        IDs that were not in the stored table before the reindex.
+    frame_i : int
+        Index of the frame.
+    is_annotated : bool
+        Whether the frame was lineage annotated before the reindex (see
+        `is_lineage_tree_annotated`).
+    prev_acdc_df : pd.DataFrame or None, optional
+        The previous frame's acdc_df, indexed by Cell_ID. Default is None.
+
+    Returns
+    -------
+    pd.DataFrame
+        `acdc_df`.
+    """
+    added_IDs = [ID for ID in added_IDs if ID in acdc_df.index]
+    if not added_IDs or 'generation_num_tree' not in acdc_df.columns:
+        return acdc_df
+
+    sister_cols = [
+        col for col in acdc_df.columns if col.startswith('sister_ID_tree')
+    ]
+    tree_cols = [
+        col for col in (
+            'generation_num_tree', 'parent_ID_tree', 'root_ID_tree',
+            'Cell_ID_tree'
+        )
+        if col in acdc_df.columns
+    ] + sister_cols
+
+    if not is_annotated:
+        for col in tree_cols:
+            _set_lineage_values(acdc_df, added_IDs, col, np.nan)
+        return acdc_df
+
+    lineage_cols = tree_cols + [
+        col for col in ('emerg_frame_i', 'division_frame_i', 'is_history_known')
+        if col in acdc_df.columns
+    ]
+
+    continuing_IDs = []
+    if prev_acdc_df is not None and 'generation_num_tree' in prev_acdc_df:
+        prev_annotated = prev_acdc_df.index[
+            lineage_tree_values_mask(prev_acdc_df)
+        ]
+        continuing_IDs = [ID for ID in added_IDs if ID in prev_annotated]
+
+    if continuing_IDs:
+        for col in lineage_cols:
+            if col in prev_acdc_df.columns:
+                values = prev_acdc_df.loc[continuing_IDs, col].to_numpy()
+            else:
+                values = UNKNOWN_HISTORY_VALUES.get(col, -1)
+            _set_lineage_values(acdc_df, continuing_IDs, col, values)
+
+    new_IDs = [ID for ID in added_IDs if ID not in continuing_IDs]
+    if not new_IDs:
+        return acdc_df
+
+    new_values = {
+        'generation_num_tree': 1,
+        'parent_ID_tree': -1,
+        'root_ID_tree': new_IDs,
+        'Cell_ID_tree': new_IDs,
+        'emerg_frame_i': frame_i,
+        'division_frame_i': frame_i,
+        'is_history_known': False,
+    }
+    for col in lineage_cols:
+        _set_lineage_values(acdc_df, new_IDs, col, new_values.get(col, -1))
+
+    return acdc_df
+
+def _set_lineage_values(acdc_df, IDs, col, values):
+    # Integer columns cannot hold NaN and object values: upcast first to
+    # avoid pandas' incompatible dtype warning
+    series = acdc_df[col]
+    is_float_value = np.issubdtype(np.asarray(values).dtype, np.floating)
+    is_bool_value = np.asarray(values).dtype == bool
+    if pd.api.types.is_integer_dtype(series) and is_float_value:
+        acdc_df[col] = series.astype(float)
+    elif pd.api.types.is_bool_dtype(series) and not is_bool_value:
+        acdc_df[col] = series.astype(object)
+    elif (
+        pd.api.types.is_numeric_dtype(series)
+        and not pd.api.types.is_bool_dtype(series)
+        and is_bool_value
+    ):
+        acdc_df[col] = series.astype(object)
+    acdc_df.loc[IDs, col] = values
 
 def IoA_index_daughter_to_ID(daughters, assignments, IDs_curr_untracked):
     """
@@ -565,9 +851,14 @@ class normal_division_lineage_tree:
         for identifying daughter cells.
         mother_daughters (list): List of tuples representing mother-daughter 
         relationships for the current frame.
-        frames_for_dfs (set): Set of frame indices for which lineage data is 
-        available.
-        need_update_gen_df (bool): Flag indicating if the general DataFrame 
+        frames_for_dfs (set): Set of frame indices for which lineage data is
+        available. In GUI mode it starts from the annotated frames of the
+        loaded tables (`lineage_tree_annotated_frames`, contiguous from
+        frame 0); `real_time` annotates the other frames again.
+        max_daughters_added (int): Number of extra sister columns
+        `sister_ID_tree_<i>` (GUI mode). Starts from the columns of the
+        loaded frames, so that annotating them again overwrites old values.
+        need_update_gen_df (bool): Flag indicating if the general DataFrame
         needs updating.
         families (list): List of families, where each family is a list of 
         (Cell_ID, generation_num_tree) tuples.
@@ -639,6 +930,17 @@ class normal_division_lineage_tree:
             gui (object, optional): GUI object for real-time annotation. 
             Defaults to None.
 
+        In GUI mode the tables of `gui.data[gui.pos_i].allData_li` are
+        edited in place. The annotated frames
+        (`lineage_tree_annotated_frames`: contiguous from frame 0, also
+        when only some rows have lineage values) go into `frames_for_dfs`
+        and keep their values. Their rows without values (NaN or 0) are
+        initialized in frame order as objects added to an annotated frame
+        (`init_lineage_tree_cols_of_added_IDs`): cells with values in the
+        previous frame continue their lineage, the others are new cells
+        with unknown history. The other frames are annotated again by
+        `real_time`.
+
         Raises:
             ValueError: If neither lab nor first_df is provided.
         """
@@ -656,27 +958,66 @@ class normal_division_lineage_tree:
 
         self.ID_frame_i_lookup = {}
         
+        annotated_frames = []
         if self.gui_mode: # part of loading for gui
             posData = self.gui.data[self.gui.pos_i]
-            for i, data in enumerate(posData.allData_li):
-                if (
-                    data['acdc_df'] is not None
-                    and 'generation_num_tree' in data['acdc_df'].columns 
-                    and data['acdc_df']['generation_num_tree'].notna().all()
-                    ):
-                    self.frames_for_dfs.add(i)
-        
+            acdc_dfs = [data['acdc_df'] for data in posData.allData_li]
+            # Frames after the first frame without lineage values (e.g.
+            # reset) are annotated again by `real_time`, also if they have
+            # values
+            annotated_frames = lineage_tree_annotated_frames(acdc_dfs)
+            self.frames_for_dfs.update(annotated_frames)
+            # Continue with the extra sister columns of the loaded table,
+            # so that annotating a frame again overwrites their old values
+            # also when no division adds them again
+            self.max_daughters_added = _num_extra_sister_columns(acdc_dfs)
+
         self.init_lineage_tree(lab, first_df, frame_i)
-    
+
+        # In frame order: the rows of a frame continue the lineage of the
+        # previous frame, initialized just before
+        for annotated_frame_i in annotated_frames:
+            if annotated_frame_i > frame_i:
+                self._init_rows_without_lineage_values(annotated_frame_i)
+
+    def _init_rows_without_lineage_values(self, frame_i):
+        """Initialize the rows without lineage tree values (NaN or 0, see
+        `lineage_tree_values_mask`) of an annotated frame (GUI mode) like
+        objects added to it (`init_lineage_tree_cols_of_added_IDs`): cells
+        annotated in the previous frame continue their lineage, the others
+        are new cells with unknown history. Annotated rows are kept.
+
+        Rows filled with 0 by older versions (e.g. objects added in
+        "Segmentation and Tracking" mode) would otherwise remain, or the
+        whole frame would be annotated again by `real_time`, losing the
+        manual corrections of its other cells.
+        """
+        cca_df = self._get_df_from_frame_i(frame_i)
+        if cca_df is None or 'generation_num_tree' not in cca_df.columns:
+            return
+
+        unannotated_IDs = cca_df.index[~lineage_tree_values_mask(cca_df)]
+        if unannotated_IDs.empty:
+            return
+
+        prev_df = None
+        if frame_i > 0:
+            prev_df = self._get_df_from_frame_i(frame_i-1)
+        init_lineage_tree_cols_of_added_IDs(
+            cca_df, unannotated_IDs, frame_i, True, prev_acdc_df=prev_df
+        )
+
     def _get_first_frame_i_for_ID(self, ID):
         if self.gui_mode:
             posData = self.gui.data[self.gui.pos_i]
             if ID in self.first_frame_i_for_ID:
                 frame_i = self.first_frame_i_for_ID[ID]
-                if ID in posData.allData_li[frame_i]['acdc_df'].index:
+                df = posData.allData_li[frame_i]['acdc_df']
+                if df is not None and ID in df.index:
                     return frame_i
+            # Frames never visited have no acdc_df
             for i, data in enumerate(posData.allData_li):
-                if ID in data['acdc_df'].index:
+                if data['acdc_df'] is not None and ID in data['acdc_df'].index:
                     self.first_frame_i_for_ID[ID] = i
                     return i
         else:
@@ -738,16 +1079,17 @@ class normal_division_lineage_tree:
                     pass
         if self.gui_mode:
             posData = self.gui.data[self.gui.pos_i]
+            # Frames never visited have no acdc_df
             if start_search_frame_i is not None:
                 df = posData.allData_li[start_search_frame_i]['acdc_df']
-                if ID in df.index:
+                if df is not None and ID in df.index:
                     row = df.loc[ID]
                     self.ID_frame_i_lookup[ID] = start_search_frame_i
                     return row
                 
             for i, data in enumerate(posData.allData_li):
-                if ID in data['acdc_df'].index:
-                    df = data['acdc_df']
+                df = data['acdc_df']
+                if df is not None and ID in df.index:
                     row = df.loc[ID]
                     self.ID_frame_i_lookup[ID] = i
                     return row
@@ -792,6 +1134,9 @@ class normal_division_lineage_tree:
         if self.gui_mode:
             cca_df = self._get_df_from_frame_i(frame_i)
             if 'parent_ID_tree' in cca_df.columns:
+                # Already annotated: only cells without lineage values
+                # (e.g. rows filled with 0 by older versions) are new cells
+                self._init_rows_without_lineage_values(frame_i)
                 return
             cca_df['emerg_frame_i'] = cca_df['division_frame_i'] = frame_i
             cca_df['generation_num_tree'] = 1
@@ -858,6 +1203,18 @@ class normal_division_lineage_tree:
         else:
             posData = self.gui.data[self.gui.pos_i]
             cca_df = posData.allData_li[frame_i]['acdc_df']
+            prev_df = self._get_df_from_frame_i(frame_i-1)
+            same_IDs = prev_df.index.intersection(cca_df.index)
+            # Only cells with lineage values in the previous frame continue
+            # their lineage (the others, e.g. rows filled with 0 by older
+            # versions, are new cells, as in
+            # `init_lineage_tree_cols_of_added_IDs`)
+            if 'generation_num_tree' in prev_df.columns:
+                continuing_IDs = same_IDs.intersection(
+                    prev_df.index[lineage_tree_values_mask(prev_df)]
+                )
+            else:
+                continuing_IDs = same_IDs[:0]
 
         daughter_dict = {}
         daughter_set = set()
@@ -868,6 +1225,10 @@ class normal_division_lineage_tree:
             daughter_set.update(set(daughter_IDs))
 
         new_unknown_IDs = new_IDs - daughter_set
+        if self.gui_mode:
+            new_unknown_IDs = new_unknown_IDs.union(
+                same_IDs.difference(continuing_IDs)
+            ).difference(daughter_set)
 
         if not self.gui_mode:
             for ID in new_unknown_IDs:
@@ -928,17 +1289,39 @@ class normal_division_lineage_tree:
                         [pd.DataFrame()] * (frame_i + 1 - len_lineage_list))
                 self.lineage_list[frame_i] = cca_df
         else:
-            prev_df = self._get_df_from_frame_i(frame_i-1)
-            same_IDs = prev_df.index.intersection(cca_df.index)
-
-            columns = ['generation_num_tree', 'parent_ID_tree', 
-                       'emerg_frame_i', 'division_frame_i', 
-                       'root_ID_tree', 'sister_ID_tree', 'is_history_known']
-            cca_df.loc[same_IDs, columns] = prev_df.loc[same_IDs, 
-                                columns].values
-            cca_df.loc[same_IDs, self._get_extra_daughter_cols()] = prev_df.loc[
-                same_IDs, self._get_extra_daughter_cols()].values
+            self._copy_previous_frame_lineage(cca_df, prev_df, continuing_IDs)
         self.frames_for_dfs.add(frame_i)
+
+    def _copy_previous_frame_lineage(self, cca_df, prev_df, IDs):
+        """Copy the lineage values of the continuing cells `IDs` from the
+        previous frame's acdc_df `prev_df` to `cca_df` (GUI mode).
+
+        Columns missing in `prev_df` get `UNKNOWN_HISTORY_VALUES` or -1:
+        loading a table with every cell cycle column drops
+        `LINEAGE_TREE_SHARED_CCA_COLS` from the frames without cell cycle
+        values (`guiWin._get_data_unvisited`).
+        """
+        if IDs.empty:
+            return
+
+        columns = ['generation_num_tree', 'parent_ID_tree',
+                   'emerg_frame_i', 'division_frame_i',
+                   'root_ID_tree', 'sister_ID_tree', 'is_history_known']
+        extra_cols = self._get_extra_daughter_cols()
+        for cols in (columns, extra_cols):
+            copied_cols = [col for col in cols if col in prev_df.columns]
+            if copied_cols:
+                cca_df.loc[IDs, copied_cols] = prev_df.loc[
+                    IDs, copied_cols].values
+
+        for col in columns + extra_cols:
+            if col in prev_df.columns:
+                continue
+            if col not in cca_df.columns:
+                cca_df[col] = np.nan
+            _set_lineage_values(
+                cca_df, IDs, col, UNKNOWN_HISTORY_VALUES.get(col, -1)
+            )
 
     def real_time(self, frame_i, lab, prev_lab, rp=None, prev_rp=None):
         """
@@ -1008,7 +1391,9 @@ class normal_division_lineage_tree:
             corrected_rows = []
 
             for _, Cell_info in df.iterrows():
-                if Cell_info['parent_ID_tree'] == -1:
+                # 0 and NaN (not annotated) are no parent either
+                if not _is_parent_ID(Cell_info['parent_ID_tree']):
+                    Cell_info['parent_ID_tree'] = -1
                     Cell_info['generation_num_tree'] = 1
                     Cell_info['root_ID_tree'] = Cell_info['Cell_ID']
                     Cell_info['sister_ID_tree'] = [-1]
@@ -1044,7 +1429,8 @@ class normal_division_lineage_tree:
             
             for ID, Cell_info in df.iterrows():
                 cell_row = df_data.loc[ID].copy()
-                if Cell_info['parent_ID_tree'] == -1:
+                # 0 and NaN (not annotated) are no parent either
+                if not _is_parent_ID(Cell_info['parent_ID_tree']):
                     df.loc[ID, ['generation_num_tree', 'root_ID_tree', 
                                 'sister_ID_tree', 'is_history_known', 
                                 'parent_ID_tree']] = [1, ID, -1, False, -1]
@@ -1109,6 +1495,7 @@ class normal_division_lineage_tree:
         information for selected cells.
         - Cell_IDs_fixed (iterable, optional): Iterable of Cell IDs to consider 
         for consistency updates. If None, all IDs in `fixed_df` are used.
+        IDs missing in `fixed_df` are ignored.
         - consider_children (bool, default=True): If True, also updates the 
         lineage information for children of fixed cells.
 
@@ -1120,7 +1507,12 @@ class normal_division_lineage_tree:
         - The columns updated for consistency are: 'generation_num_tree', 
         'root_ID_tree', 'sister_ID_tree', 'parent_ID_tree'.
         - The function maintains a lookup dictionary and a list of fixed 
-        DataFrames to efficiently propagate updates.
+        DataFrames to efficiently propagate updates. The children of every
+        fixed parent are registered (and through them their descendants);
+        a parent's children are computed again only when their inputs
+        (parent registration, frame of the sisters) changed, not in every
+        frame they appear in. Each frame is written with one assignment of
+        the latest registered values.
         - Sister IDs are stored as sets, excluding the cell's own ID; if a 
         cell has no sisters, the value is set to {-1}.
         """
@@ -1145,69 +1537,95 @@ class normal_division_lineage_tree:
 
         if Cell_IDs_fixed is not None: # if we have a list of Cell_IDs to consider
             fixed_df = fixed_df[fixed_df.index.isin(Cell_IDs_fixed)]
-        else: 
-            Cell_IDs_fixed = fixed_df.index
 
         fixed_dfs = [fixed_df]
         fixed_dfs_lookup = {fixed_df.index[i]: 0 for i in range(len(fixed_df))}
-        Cell_IDs_fixed = set(Cell_IDs_fixed) # we convert to a set for faster lookups
+        # Only IDs of the fixed frame have values to propagate (a requested
+        # ID missing there would fail the lookups below)
+        Cell_IDs_fixed = set(fixed_df.index)
+        # Values of the latest registration of every fixed cell, written to
+        # each frame with a single assignment
+        fixed_values = dict(zip(
+            fixed_df.index,
+            fixed_df[columns_to_replace].itertuples(index=False, name=None)
+        ))
+        # Child ID -> (parent ID, registration index of the parent, frame of
+        # the sisters) used to compute the child's values
+        children_sources = {}
 
         df_li = self.lineage_list if not self.gui_mode else [posData.allData_li[i]['acdc_df'] for i in range(len(posData.allData_li))]
         for frame_df in df_li:
-            if (frame_df is None
-                or 'generation_num_tree' not in frame_df.columns 
-                or (not frame_df['generation_num_tree'].notna().any())):
+            if not has_lineage_tree_values(frame_df):
                 continue
             frame_df = checked_reset_index_Cell_ID(frame_df)
 
             if consider_children:
-                children = frame_df[frame_df['parent_ID_tree'].isin(Cell_IDs_fixed)]
-                if not children.empty:
-                    for parent_ID, children in children.groupby('parent_ID_tree'):
-                        parent_cell_loc = fixed_dfs_lookup[parent_ID] # we get the parent cell from the lookup dictionary
-                        parent_line = fixed_dfs[parent_cell_loc].loc[parent_ID]
-                        children['root_ID_tree'] = parent_line['root_ID_tree']
-                        children['generation_num_tree'] = parent_line['generation_num_tree'] + 1
-                        first_frame_i = self._get_first_frame_i_for_ID(children.index[0])
-                        df_sisters = self._get_df_from_frame_i(first_frame_i)
-                        if self.gui_mode:
-                            sisters = set(df_sisters.loc[df_sisters['parent_ID_tree'] == parent_ID].index)
-                            for child in children.index:
-                                child_sisters = [s for s in sisters if s != child] if len(sisters) > 1 else [-1]
-                                child_sisters = child_sisters + [-1] * (self.max_daughters_added - len(child_sisters))
-                                children.loc[child, 'sister_ID_tree'] = child_sisters[0] if child_sisters else -1
-                                children.loc[child, self._get_extra_daughter_cols(num_daughters=len(child_sisters))] = child_sisters
-                        else:
-                            sisters = set(df_sisters.loc[df_sisters['parent_ID_tree'] == parent_ID, 'Cell_ID'])
-                            children['sister_ID_tree'] = [
-                                [s for s in sisters if s != cell_id] if len(sisters) > 1 else [-1]
-                                for cell_id in children.index
-                            ]
+                all_children = frame_df[
+                    frame_df['parent_ID_tree'].isin(Cell_IDs_fixed)
+                ]
+                # Register every parent's children (and through them their
+                # descendants), not only the last group of the groupby.
+                # Children already computed from the same inputs (parent
+                # registration, frame of the sisters) in an earlier frame
+                # are skipped, since recomputing them gives the same values
+                # (doing it in every frame made long videos slow)
+                groups = all_children.groupby('parent_ID_tree').indices
+                for parent_ID in sorted(groups):
+                    parent_cell_loc = fixed_dfs_lookup[parent_ID] # we get the parent cell from the lookup dictionary
+                    children_positions = groups[parent_ID]
+                    children_IDs = all_children.index[children_positions]
+                    first_frame_i = self._get_first_frame_i_for_ID(
+                        children_IDs[0]
+                    )
+                    source = (parent_ID, parent_cell_loc, first_frame_i)
+                    is_registered = all(
+                        children_sources.get(ID) == source
+                        for ID in children_IDs
+                    )
+                    if is_registered:
+                        continue
+                    children = all_children.iloc[children_positions].copy()
+                    parent_line = fixed_dfs[parent_cell_loc].loc[parent_ID]
+                    children['root_ID_tree'] = parent_line['root_ID_tree']
+                    children['generation_num_tree'] = parent_line['generation_num_tree'] + 1
+                    df_sisters = self._get_df_from_frame_i(first_frame_i)
+                    if self.gui_mode:
+                        sisters = set(df_sisters.loc[df_sisters['parent_ID_tree'] == parent_ID].index)
+                        for child in children.index:
+                            child_sisters = [s for s in sisters if s != child] if len(sisters) > 1 else [-1]
+                            child_sisters = child_sisters + [-1] * (self.max_daughters_added - len(child_sisters))
+                            children.loc[child, 'sister_ID_tree'] = child_sisters[0] if child_sisters else -1
+                            children.loc[child, self._get_extra_daughter_cols(num_daughters=len(child_sisters))] = child_sisters
+                    else:
+                        sisters = set(df_sisters.loc[df_sisters['parent_ID_tree'] == parent_ID, 'Cell_ID'])
+                        children['sister_ID_tree'] = [
+                            [s for s in sisters if s != cell_id] if len(sisters) > 1 else [-1]
+                            for cell_id in children.index
+                        ]
 
-                    Cell_IDs_fixed = Cell_IDs_fixed.union(children.index) # we add the children IDs to the set of Cell_IDs_fixed
+                    Cell_IDs_fixed.update(children.index) # we add the children IDs to the set of Cell_IDs_fixed
                     fixed_dfs.append(children) # we append the children to the fixed_dfs list
                     indx = len(fixed_dfs) - 1 # we get the index of the children in the fixed_dfs list
-                    fixed_dfs_lookup.update({children.index[i]: indx 
-                                             for i in range(len(children))}) # we update the lookup dictionary with the children
+                    for ID in children.index:
+                        fixed_dfs_lookup[ID] = indx
+                        children_sources[ID] = source
+                    fixed_values.update(zip(
+                        children.index,
+                        children[columns_to_replace].itertuples(
+                            index=False, name=None
+                        )
+                    ))
 
-            relevant_cells_mask = frame_df.index.isin(Cell_IDs_fixed)
-            if not relevant_cells_mask.any():
+            relevant_cell_ids = [
+                ID for ID in frame_df.index if ID in fixed_values
+            ]
+            if not relevant_cell_ids:
                 continue
 
-            relevant_cell_ids = frame_df.index[relevant_cells_mask]
-            relevant_fixed_dfs_indx = {
-                fixed_dfs_lookup[cell_id] for cell_id in relevant_cell_ids
-            }
-
-            for indx in relevant_fixed_dfs_indx:
-                fixed_df = fixed_dfs[indx]
-                # Find the intersection of indices
-                common_idx = frame_df.index.intersection(fixed_df.index)
-                if not common_idx.empty:
-                    frame_df.loc[common_idx, columns_to_replace] = fixed_df.loc[
-                        common_idx, 
-                        columns_to_replace
-                        ]
+            frame_df.loc[relevant_cell_ids, columns_to_replace] = pd.DataFrame(
+                [fixed_values[ID] for ID in relevant_cell_ids],
+                index=relevant_cell_ids, columns=columns_to_replace
+            )
 
     def propagate(self, frame_i, relevant_cells=None):
         """
@@ -1301,8 +1719,9 @@ class normal_division_lineage_tree:
             try:
                 mother = cell_row['parent_ID_tree']
             except KeyError:
-                mother = -1            # check for nan mother
-            if mother == -1 or pd.isna(mother):
+                mother = -1
+            # -1, 0 and NaN (not annotated): no parent
+            if not _is_parent_ID(mother):
                 orphan_cells.append(cell)
             else:
                 cells_with_parent.append((cell, mother))
@@ -1329,11 +1748,11 @@ class tracker:
 
     Methods:
     - __init__(): Initializes the tracker object.
-    - track(): Tracks cell division in the video sequence. (Used for module 2)
+    - track(): Tracks cell division in the video sequence. (Used by the segmentation and tracking module)
     - track_frame(): Tracks cell division in a single frame. (Used for GUI tracking)
     - updateGuiProgressBar(): Updates the GUI progress bar. (Used for GUI communication)
     - save_output(): Signals to the rest of the programme that the lineage 
-    tree should be saved. (Used for module 2)
+    tree should be saved. (Used by the segmentation and tracking module)
     """
     def __init__(self,
                 annotate_objects_tracked_second_step=True,
@@ -1375,7 +1794,7 @@ class tracker:
         ):
         """
         Tracks the segmented video frames and returns the tracked video. 
-        (Used for module 2)
+        (Used by the segmentation and tracking module)
 
         Parameters:
         - segm_video (list): List of segmented video frames.

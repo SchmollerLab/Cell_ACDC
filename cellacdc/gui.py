@@ -13,7 +13,7 @@ import inspect
 import logging
 import uuid
 import json
-from collections import defaultdict, Counter
+from collections import defaultdict, Counter, deque
 import psutil
 import zipfile
 from functools import partial
@@ -57,7 +57,8 @@ from qtpy.QtWidgets import (
     QMainWindow, QMenu, QToolBar, QGroupBox, QGridLayout,
     QScrollBar, QCheckBox, QToolButton, QSpinBox, QButtonGroup, QActionGroup, QFileDialog, QAbstractSlider, QMessageBox, QWidget, QGridLayout, 
     QDockWidget, QGraphicsProxyWidget, QVBoxLayout, QRadioButton, 
-    QSpacerItem, QScrollArea, QFormLayout, QGraphicsSceneMouseEvent, QApplication
+    QSpacerItem, QScrollArea, QFormLayout, QGraphicsSceneMouseEvent, QApplication,
+    QAbstractButton
 )
 
 import pyqtgraph as pg
@@ -98,15 +99,27 @@ from .cca_functions import _calc_rot_vol
 from .myutils import setupLogger, ArgSpec
 from .help import welcome, about
 from .trackers.CellACDC_normal_division.CellACDC_normal_division_tracker import (
-    normal_division_lineage_tree)#, reorg_sister_cells_for_export)
+    normal_division_lineage_tree, is_lineage_tree_annotated,
+    init_lineage_tree_cols_of_added_IDs, has_lineage_tree_values,
+    lineage_tree_columns, lineage_tree_annotated_frames,
+    LINEAGE_TREE_SHARED_CCA_COLS
+)#, reorg_sister_cells_for_export)
 from . import debugutils
 from . import exec_time
 from .plot import imshow
 from . import gui_utils
 from . import gui_combine
+from . import gui_navigation
+from . import gui_annotations
+from . import gui_overlay
+from . import gui_viewer_tools
+from . import gui_core
+from . import gui_custom_annotations
 from .config import STANDARD_MOUSE_BUTTONS
 from . import rst_utils
 from . import core_split_IDs
+from .promptable_models import utils as prompt_utils
+from .promptable_models import saved_models
 np.seterr(invalid='ignore')
 
 if os.name == 'nt':
@@ -124,50 +137,6 @@ if os.name == 'nt':
 # def get_2Dlab(force_z=True
 # posData = self.data[self.pos_i]
 
- # (row, col, rowSpan, colSpan, slot)
-CHECKBOX_OPTION_NAME_TO_LAYOUT_LOC_MAPPER = {
-    'Contours': (0, 0, 1, 1, 'onContoursChecked'),
-    'Segm. masks': (1, 0, 1, 1, 'onOverlaySegmMask'),
-    'Separator_1': (0, 1, 2, 1, None),
-    'IDs': (0, 2, 1, 1, 'onIDsChecked'),
-    'Lineage info': (1, 2, 1, 1, 'onLineageInfo'),
-    'Cell cycle info': (0, 3, 1, 1, 'onCellCycleInfo'),
-    'Mother-daughter line': (1, 3, 1, 1, 'onMotherDaughterLine'),
-    'Separator_2': (0, 4, 2, 1, None),
-    'Object tracks': (0, 5, 1, 1, 'onObjectTracksChecked'),
-    'Do not annotate': (1, 5, 1, 1, 'onDoNotAnnotateChecked')
-}
-CHECKBOX_OPTION_MUTUALLY_EXCLUSIVE_GROUPS = (
-    ('Contours', 'Segm. masks'),
-    ('IDs', 'Lineage info', 'Cell cycle info'),
-)
-CHECKBOX_OPTION_TOOLTIPS = {
-    'Contours': '''Show contour outlines of segmentation masks. Customize 
-    appearance by right clicking on the image. By default, "internal" 
-    contours are not shown. This can be toggled by the option in the 
-    bottom left menu.''',
-    'Segm. masks': '''Show segmentation masks as a semi-transparent overlay. 
-    Customize by right clicking on the image.''',
-    'IDs': '''Show IDs of the current segmentation mask. Can be slow for many 
-    objects in a single frame''',
-    'Lineage info': '''Show information about the lineage for each displayed 
-    object, linked to the "Normal Division: Lineage Tree" mode.''',
-    'Cell cycle info': '''Show information about the lineage and cell cycle 
-    stage for each displayed object. Linked to the "Cell cycle analysis" mode 
-    for asymmetrically dividing cells.''',
-    'Mother-daughter line': '''Show lines between mothers and daughters, for both 
-    "Normal Division: Lineage Tree" and "Cell cycle analysis" mode. Customize 
-    by right clicking on the image.''',
-    'Object tracks': '''Show tracks of objects in current frame. Customize 
-    by right clicking on the bottom part of the GUI or through "Settings" in 
-    the top ribbon.'''
-}
-
-CHECKBOX_OPTION_DEFAULT_VALUES = {
-    0: {'Contours', 'IDs'},
-    1: {'Segm. masks', 'IDs'}
-}
-
 GREEN_HEX = _palettes.green()
 ORANGE_HEX = _palettes.orange()
 
@@ -182,7 +151,6 @@ RP_OPT_PERC_CUTOUT_MAX = 0.3 # th for trying to do local updates to regionprops,
                              # if region which we have to update is too large too 
                              # many cells are probably inside and its not worth
                              # local updating (since we actually need to call RP twice!)
-custom_annot_path = os.path.join(settings_folderpath, 'custom_annotations.json')
 shortcut_filepath = os.path.join(settings_folderpath, 'shortcuts.ini')
 
 # Hard-coded shortcuts that are reserved for non-customizable actions.
@@ -303,9 +271,40 @@ class TitleIDsPopupEventFilter(QObject):
             self.leave_callback()
         return False
       
-class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
-             gui_combine.CombineGuiElements, 
-             gui_combine.CombineGUIWorker):
+class guiWin(
+    QMainWindow, 
+    whitelist.WhitelistGUIElements,
+    gui_combine.CombineGuiElements, 
+    gui_combine.CombineGUIWorker,
+    gui_navigation.FramesNavigationGuiElements,
+    gui_navigation.ZsliceNavigationGuiElements,
+    gui_navigation.ZoomToObjGuiElements,
+    gui_navigation.RecentPathsGuiElements,
+    gui_navigation.LutGuiElements,
+    gui_annotations.AnnotationsGuiElements,
+    gui_custom_annotations.CustomAnnotationsGuiElements,
+    gui_viewer_tools.ZoomGuiElements,
+    gui_viewer_tools.RulerGuiElements,
+    gui_viewer_tools.ScaleBarTimestampGuiElements,
+    gui_viewer_tools.ColorSchemeGuiElements,
+    gui_viewer_tools.LabelsColormapGuiElements,
+    gui_viewer_tools.ImagePropertiesGuiElements,
+    gui_viewer_tools.CcaTableGuiElements,
+    gui_viewer_tools.CountObjectsGuiElements,
+    gui_viewer_tools.WorkersGuiElements,
+    gui_viewer_tools.SearchIDGuiElements,
+    gui_viewer_tools.HoverInfoGuiElements,
+    gui_viewer_tools.ShortcutsGuiElements,
+    gui_viewer_tools.SlideshowGuiElements,
+    gui_viewer_tools.Volume3DViewerGuiElements,
+    gui_viewer_tools.RegionPropsGuiElements,
+    gui_viewer_tools.BottomLayoutGuiElements,
+    gui_overlay.OverlayChannelsGuiElements,
+    gui_overlay.OverlayLabelsGuiElements,
+    gui_overlay.ChannelImageHelpersGuiElements,
+    gui_viewer_tools.DefaultSettingsGuiElements,
+    gui_core.GUICoreElements
+    ):
     """Main Window."""
 
     sigClosed = Signal(object)
@@ -429,7 +428,6 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.newSegmEndName = ''
         self.closeGUI = False
         self.warnKeyPressedMsg = None
-        self.img1ChannelGradients = {}
         self.AutoPilotProfile = autopilot.AutoPilotProfile()
         self.storeStateWorker = None
         self.AutoPilot = None
@@ -612,7 +610,11 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.labelRoiModel = None
         # model_name -> ModelExecution (environment chosen once per session)
         self.modelExecutions = {}
-        self.promptModelExecutions = {}
+        # Kept when loading new data: the magic prompts toolbar keeps its
+        # initialized model (and execution) across data loads
+        self.promptModelExecutions = getattr(
+            self, 'promptModelExecutions', {}
+        )
         # model_idx -> (settings key, model_name, model) for lost IDs
         self.segForLostIDsModels = {}
         self.autoSegmDoNotAskAgain = False
@@ -638,6 +640,40 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.isMovingLabel = False
         self.isRightClickDragImg1 = False
         self.clickObjYc, self.clickObjXc = None, None
+
+        # Brush strokes prompts (e.g., ConvPaint)
+        # {pos_i: {frame_i: uint8 array with shape segm_data.shape[1:]}}
+        self.brushStrokesAnnotData = {}
+        # {(pos_i, frame_i): deque of (z or None, array copy, image source)}
+        self.brushStrokesUndo = {}
+        # {(pos_i, frame_i): z-slice index or z-projection name} displayed
+        # when the 2D brush strokes of z-stack data were painted, i.e., the
+        # image they are paired with for training (see
+        # `prompt_utils.get_brush_strokes_image_source`)
+        self.brushStrokesImageSources = {}
+        self.isBrushStrokeDragImg1 = False
+        self.brushStrokePaintValue = 0
+        self.brushStrokeLastYX = None
+        # (pos_i, frame_i, z, image source) being painted by the current
+        # stroke
+        self.brushStrokeDragTarget = None
+        self.brushStrokesChangedSinceTraining = True
+        self.brushStrokesDiskMasks = {}
+        self.brushStrokesWarnedNotPaintable = False
+        # Cells selected to be added to the brush strokes
+        self.brushStrokesSelectCellsToolbar.resetSelection()
+
+        # Box prompts (e.g., micro-sam)
+        # {pos_i: {frame_i: [{'id', 'z', 'ymin', 'xmin', 'ymax', 'xmax'}]}}
+        # where 'z' is None for 2D data and max coordinates are excluded
+        self.magicPromptsBoxesData = {}
+        # {(pos_i, frame_i): deque of copies of the frame boxes}
+        self.magicPromptsBoxesUndo = {}
+        # `widgets.PromptBoxROI` items of the displayed boxes
+        self.removeMagicPromptsBoxItems()
+        # ROI and start point of the box being drawn
+        self.magicPromptsDrawingBox = None
+        self.isBoxPromptDragImg1 = False
 
         self.cca_df_colnames = cca_df_colnames
         self.cca_df_dtypes = [
@@ -717,56 +753,6 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
 
         # starts/stops the busy timer and sets/restores the cursor
         self.gui_refreshToolCursor()
-
-    
-    def readRecentPaths(self):
-        # Step 0. Remove the old options from the menu
-        self.openRecentMenu.clear()        
-        recentPaths, dates = myutils.get_recent_paths()
-        
-        # Step 2. Dynamically create 20 actions
-        actions = []
-        for path in recentPaths[:20]:
-            path_text = acdc_path.unexpanduser(path)
-            action = QAction(path_text, self)
-            action.triggered.connect(partial(self.openRecentFile, path))
-            actions.append(action)
-
-        # Step 3. Add the actions to the menu
-        self.openRecentMenu.addActions(actions)
-
-        # Setp 4. Add the More action
-        self.openRecentMoreDialog = apps.SearchableListboxDialog(
-            recentPaths, 
-            title='Recent paths', 
-            searchLineEditText='Search recent paths (double-click to load)...',
-            parent=self,
-            dates=dates,
-        )
-        self.openRecentMoreAction = QAction('More/Search...', self)
-        self.openRecentMoreAction.triggered.connect(
-            self.showOpenRecentMoreWidget
-        )
-        self.openRecentMoreDialog.sigOk.connect(self.openRecentFile)
-        self.openRecentMenu.addSeparator()
-        self.openRecentMenu.addAction(self.openRecentMoreAction)
-    
-    def addPathToOpenRecentMenu(self, path):
-        path = os.path.normpath(path)
-        for action in self.openRecentMenu.actions():
-            action_path = os.path.expanduser(os.path.normpath(action.text()))
-            if path == action_path:
-                return
-        else:
-            path_text = acdc_path.unexpanduser(path)
-            action = QAction(path_text, self)
-            action.triggered.connect(partial(self.openRecentFile, path))
-        
-        try:
-            firstAction = self.openRecentMenu.actions()[0]
-            self.openRecentMenu.insertAction(firstAction, action)
-        except Exception as e:
-            pass
 
     def loadLastSessionSettings(self):
         self.settings_csv_path = settings_csv_path
@@ -1018,6 +1004,7 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
             ('eraser', self.eraserButton, False, 'Segmentation and Tracking'),
             ('curvature', self.curvToolButton, False, 'Segmentation and Tracking'),
             ('magic_wand', self.wandToolButton, False, 'Segmentation and Tracking'),
+            ('magic_prompts_select_cells', self.magicPromptsToolbar.selectCellsAction, True, 'Segmentation and Tracking'),
             ('magic_prompts', self.magicPromptsToolButton, True, 'Segmentation and Tracking'),
             ('label_roi', self.labelRoiButton, True, 'Segmentation and Tracking'),
             ('ruler', self.rulerButton, True, 'Segmentation and Tracking'),
@@ -1048,6 +1035,7 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
             ('copy_lost_contour', self.copyLostObjButton, True, 'Segmentation and Tracking'),
             ('curvature', self.curvToolButton, False, 'Segmentation and Tracking'),
             ('label_roi', self.labelRoiButton, True, 'Segmentation and Tracking'),
+            ('magic_prompts_select_cells', self.magicPromptsToolbar.selectCellsAction, True, 'Segmentation and Tracking'),
             ('magic_prompts', self.magicPromptsToolButton, True, 'Segmentation and Tracking'),
             ('toggle_points_layer', self.togglePointsLayerAction, True, 'Segmentation and Tracking'),
         )
@@ -1064,13 +1052,20 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         for name, tool, draw_icon, mode in tools:
             if mode != curr_mode and not curr_mode == 'Snapshot':
                 continue
+            if name == 'magic_prompts_select_cells':
+                # Only while selecting cells with brush strokes prompts
+                if self.isBrushStrokesSelectCellsActive():
+                    return name, tool.icon()
+                continue
             if name == 'toggle_points_layer':
                 magicPromptsON = self.magicPromptsToolButton.isChecked()
                 pointsLayerON = self.togglePointsLayerAction.isChecked()
                 addPointsByClickingButton = self.buttonAddPointsByClickingActive()
-                if (addPointsByClickingButton is not None 
+                if (addPointsByClickingButton is not None
                     and (magicPromptsON or pointsLayerON)
-                    and addPointsByClickingButton.isChecked()):
+                    and addPointsByClickingButton.isChecked()
+                    and not self.isBrushStrokesPromptActive()
+                    and not self.isBoxPromptActive()):
                     return 'toggle_points_layer', tool.icon()
                 else:
                     continue
@@ -1104,6 +1099,9 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
             center = 'curvature'
         elif 'polyline_deletion_roi' in active_tools:
             center = 'polyline'
+        elif 'magic_prompts' in active_tools and self.isBoxPromptActive():
+            # Drawing box prompts
+            center = 'crosshair'
         elif 'toggle_points_layer' in active_tools:
             center = 'crosshair'
         elif isLeftClickActive:
@@ -1422,7 +1420,7 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.focusOnSearchAction = QAction("Search for ID or functionality", self)
         self.focusOnSearchAction.setShortcut('Ctrl+F')
         self.focusOnSearchAction.triggered.connect(
-            self.focusOnSearch
+            partial(self.focusOnSearch, blinking=True)
         )
         helpMenu.addAction(self.focusOnSearchAction)
         self.searchWidget.sigSearchId.connect(
@@ -1736,7 +1734,9 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.segmentToolAction.setIcon(QIcon(":segment.svg"))
         self.segmentToolAction.setShortcut('R')
         self.widgetsWithShortcut['Repeat segmentation'] = self.segmentToolAction
-        widget = editToolBar.addAction(self.segmentToolAction)
+        editToolBar.addAction(self.segmentToolAction)
+        # `addAction` returns None on PyQt6
+        widget = editToolBar.widgetForAction(self.segmentToolAction)
         self.widgetsForActions['Repeat segmentation'] = widget
 
 
@@ -1777,7 +1777,9 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.widgetsWithShortcut['Delete all objects outside segm'] = (
             self.delObjsOutSegmMaskAction
         )
-        widget = editToolBar.addAction(self.delObjsOutSegmMaskAction)
+        editToolBar.addAction(self.delObjsOutSegmMaskAction)
+        # `addAction` returns None on PyQt6
+        widget = editToolBar.widgetForAction(self.delObjsOutSegmMaskAction)
         self.widgetsForActions['Delete all objects outside segm'] = widget
 
 
@@ -1938,7 +1940,9 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.delNewObjAction.toolbar = editToolBar
         # self.functionsNotTested3D.append(self.delNewObjAction) so id this doesnt work in 3d i dont know anymore
 
-        widget = editToolBar.addAction(self.repeatTrackingAction)
+        editToolBar.addAction(self.repeatTrackingAction)
+        # `addAction` returns None on PyQt6
+        widget = editToolBar.widgetForAction(self.repeatTrackingAction)
         self.widgetsForActions['Repeat Tracking'] = widget
 
         self.manualTrackingAction = editToolBar.addWidget(
@@ -2027,16 +2031,6 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.editLin_TreeBar.setVisible(False)
 
         self.gui_createAnnotateToolbar()
-
-    def gui_createAnnotateToolbar(self):
-        # Edit toolbar
-        self.annotateToolbar = widgets.ToolBar("Custom annotations", self)
-        self.annotateToolbar.setContextMenuPolicy(Qt.PreventContextMenu)
-        self.addToolBar(Qt.LeftToolBarArea, self.annotateToolbar)
-        self.annotateToolbar.addAction(self.loadCustomAnnotationsAction)
-        self.annotateToolbar.addAction(self.addCustomAnnotationAction)
-        self.annotateToolbar.addAction(self.viewAllCustomAnnotAction)
-        self.annotateToolbar.setVisible(False)
         
     def gui_editRightClickMenuButtons(self):
         NAMES_TO_IGNORE_ERROR = (
@@ -2102,9 +2096,11 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         target.rightClickMenu = menu
         widgets = None
         if isinstance(target, QAction):
-            if name in self.widgetsForActions:
+            if self.widgetsForActions.get(name) is not None:
+                # Only the button of the action (on PyQt5,
+                # `associatedWidgets` also returns the parent toolbar)
                 widgets = [self.widgetsForActions[name]]
-            if hasattr(target, 'associatedWidgets'):
+            elif hasattr(target, 'associatedWidgets'):
                 widgets = target.associatedWidgets()
             elif hasattr(target, 'widgetsforAction'):
                 widgets = target.widgetsforAction()
@@ -2115,7 +2111,9 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
                     if isinstance(obj, QToolButton) and obj is not self
                     and obj is not target.parent
                     ]
-            
+
+            if widgets is not None:
+                widgets = [w for w in widgets if w is not None]
             if widgets is None or len(widgets) == 0:
                 return False, 0
             else:    
@@ -2474,24 +2472,6 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
 
         return mainLayout
 
-    def gui_createRegionPropsDockWidget(self, side=Qt.LeftDockWidgetArea):
-        self.propsDockWidget = QDockWidget('Cell-ACDC objects', self)
-        self.guiTabControl = widgets.guiTabControl(self.propsDockWidget)
-
-        # self.guiTabControl.setFont(_font)
-
-        self.propsDockWidget.setWidget(self.guiTabControl)
-        self.propsDockWidget.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetFloatable 
-            | QDockWidget.DockWidgetFeature.DockWidgetMovable
-        )
-        self.propsDockWidget.setAllowedAreas(
-            Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea
-        )
-        
-        self.addDockWidget(side, self.propsDockWidget)
-        self.propsDockWidget.hide()
-
     def gui_createControlsToolbar(self):
         self.controlToolBars = []
         self.addToolBarBreak()
@@ -2519,7 +2499,10 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.overlayToolbar.sigSetSingleChannel.connect(
             self.setOverlaySingleChannel
         )
-        
+        # Overlay modes as the user left them (applied by `overlay_cb`)
+        self.restoreOverlayModes()
+        self.overlayToolbar.sigModesClicked.connect(self.saveOverlayModes)
+
         self.autoPilotZoomToObjToolbar = widgets.ToolBar(
             "Auto-zoom to objects", self
         )
@@ -2940,7 +2923,9 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.magicPromptsToolbar = widgets.MagicPromptsToolbar(self)
         for name, action in self.magicPromptsToolbar.widgetsWithShortcut.items():
             self.widgetsWithShortcut[name] = action
-        
+        for name, widget in self.magicPromptsToolbar.widgetsForActions.items():
+            self.widgetsForActions[name] = widget
+
         self.magicPromptsToolbar.sigComputeOnZoom.connect(
             self.magicPromptsComputeOnZoomTriggered
         )
@@ -2962,12 +2947,74 @@ class guiWin(QMainWindow, whitelist.WhitelistGUIElements,
         self.magicPromptsToolbar.sigInterpolateZslice.connect(
             self.magicPromptsInterpolateZsliceToggled
         )
+        self.magicPromptsToolbar.sigPromptTypeChanged.connect(
+            self.magicPromptsPromptTypeChanged
+        )
+        self.magicPromptsToolbar.sigTrain.connect(
+            self.magicPromptsTrainTriggered
+        )
+        self.magicPromptsToolbar.sigSegmentImage.connect(
+            self.magicPromptsSegmentImageTriggered
+        )
+        self.magicPromptsToolbar.sigSegmentZstack.connect(
+            self.magicPromptsSegmentZstackTriggered
+        )
+        self.magicPromptsToolbar.sigSegmentStack.connect(
+            self.magicPromptsSegmentStackTriggered
+        )
+        self.magicPromptsToolbar.sigClearStrokes.connect(
+            partial(self.magicPromptsClearBrushStrokes, only_zoom=False)
+        )
+        self.magicPromptsToolbar.sigClearStrokesOnZoom.connect(
+            partial(self.magicPromptsClearBrushStrokes, only_zoom=True)
+        )
+        self.magicPromptsToolbar.sigSaveModel.connect(
+            self.magicPromptsSaveModelTriggered
+        )
+        self.magicPromptsToolbar.sigLoadModel.connect(
+            self.magicPromptsLoadModelTriggered
+        )
+        self.magicPromptsToolbar.sigClearBoxes.connect(
+            partial(self.magicPromptsClearBoxes, only_zoom=False)
+        )
+        self.magicPromptsToolbar.sigClearBoxesOnZoom.connect(
+            partial(self.magicPromptsClearBoxes, only_zoom=True)
+        )
+        self.magicPromptsToolbar.sigSelectCellsToggled.connect(
+            self.brushStrokesSelectCellsToggled
+        )
+        self.magicPromptsToolbar.sigSelectAllCells.connect(
+            self.brushStrokesSelectAllCells
+        )
 
         self.addToolBar(Qt.TopToolBarArea, self.magicPromptsToolbar)
         self.magicPromptsToolbar.setVisible(False)
         self.magicPromptsToolbar.keepVisibleWhenActive = True
         self.controlToolBars.append(self.magicPromptsToolbar)
-        
+
+        # Controls to add cells of the segmentation masks to the brush
+        # strokes (shown only while selecting cells)
+        self.brushStrokesSelectCellsToolbar = (
+            widgets.BrushStrokesSelectCellsToolbar(
+                'Select cells controls', self
+            )
+        )
+        self.brushStrokesSelectCellsToolbar.setContextMenuPolicy(
+            Qt.PreventContextMenu
+        )
+        self.brushStrokesSelectCellsToolbar.sigAddToTrainingData.connect(
+            self.magicPromptsAddSelectedCellsToBrushStrokes
+        )
+        self.brushStrokesSelectCellsToolbar.sigSelectedIDsEdited.connect(
+            self.brushStrokesSelectedIDsEdited
+        )
+        self.addToolBar(
+            Qt.TopToolBarArea, self.brushStrokesSelectCellsToolbar
+        )
+        self.brushStrokesSelectCellsToolbar.setVisible(False)
+        self.brushStrokesSelectCellsToolbar.keepVisibleWhenActive = True
+        self.controlToolBars.append(self.brushStrokesSelectCellsToolbar)
+
         self.promptSegmentPointsLayerToolbar = (
             widgets.PromptableModelPointsLayerToolbar(parent=self)
         )
@@ -3223,6 +3270,9 @@ When working with 3D segmentation masks:
             action.setCheckable(True)
             action.setChecked(True)
             action.removeAnnot = False
+            action.triggered.connect(
+                partial(self.warnEditingWithAnnotActionTriggered, action)
+            )
             self.warnEditingWithAnnotActions[key] = action
             warningsMenu.addAction(action)
             
@@ -3683,22 +3733,7 @@ When working with 3D segmentation masks:
         self.delNewObjAction = QAction(self)
         self.delNewObjAction.setIcon(QIcon(":delNewObj.svg"))
 
-        self.loadCustomAnnotationsAction = QAction(self)
-        self.loadCustomAnnotationsAction.setIcon(QIcon(":load_annotation.svg"))
-        self.loadCustomAnnotationsAction.setToolTip(
-            'Load previously used custom annotations'
-        )
-    
-        self.addCustomAnnotationAction = QAction(self)
-        self.addCustomAnnotationAction.setIcon(QIcon(":addCustomAnnotation.svg"))
-        self.addCustomAnnotationAction.setToolTip('Add custom annotation')
-        # self.functionsNotTested3D.append(self.addCustomAnnotationAction)
-
-        self.viewAllCustomAnnotAction = QAction(self)
-        self.viewAllCustomAnnotAction.setCheckable(True)
-        self.viewAllCustomAnnotAction.setIcon(QIcon(":eye.svg"))
-        self.viewAllCustomAnnotAction.setToolTip('Show all custom annotations')
-        # self.functionsNotTested3D.append(self.viewAllCustomAnnotAction)
+        self.gui_createCustomAnnotationsActions()
 
         # self.imgGradLabelsAlphaUpAction = QAction(self)
         # self.imgGradLabelsAlphaUpAction.setVisible(False)
@@ -3715,13 +3750,6 @@ When working with 3D segmentation masks:
         self.MaxProjToggleAction.setShortcut('Alt+X')
         self.widgetsWithShortcut['Toggle max z projection'] = self.MaxProjToggleAction
     
-    def gui_updateSwitchColorSchemeActionText(self):
-        if self._colorScheme == 'dark':
-            txt = 'Switch to light theme'
-        else:
-            txt = 'Switch to dark theme'
-        self.toggleColorSchemeAction.setText(txt)
-
     def gui_connectActions(self):
         # Connect File actions
         if self.debug:
@@ -3786,15 +3814,7 @@ When working with 3D segmentation masks:
 
         self.showPropsDockButton.sigClicked.connect(self.showPropsDockWidget)
 
-        self.loadCustomAnnotationsAction.triggered.connect(
-            self.loadCustomAnnotations
-        )
-        self.addCustomAnnotationAction.triggered.connect(
-            self.addCustomAnnotation
-        )
-        self.viewAllCustomAnnotAction.toggled.connect(
-            self.viewAllCustomAnnot
-        )
+        self.gui_connectCustomAnnotationsActions()
         self.addCustomModelVideoAction.triggered.connect(
             self.showInstructionsCustomModel
         )
@@ -3814,154 +3834,6 @@ When working with 3D segmentation masks:
     def zProjLockViewToggled(self, checked):
         self.updateZproj(self.zProjComboBox.currentText())
     
-    def launch3dViewerToggled(self, checked):
-        msg = 'Launching 3D volume viewer...'
-        self.logger.info(msg)
-        self.titleLabel.setText(msg)
-
-        QTimer.singleShot(300, partial(self._launch3dViewer, checked))
-
-    def _launch3dViewer(self, checked):
-        myutils.check_install_package(
-            'PyOpenGL',
-            import_pkg_name='OpenGL',
-            pypi_name='PyOpenGL',
-            parent=self,
-        )
-        
-        myutils.check_install_package(
-            'VisPy',
-            import_pkg_name='vispy',
-            pypi_name='vispy',
-            parent=self,
-        )
-        
-        self.launch3dViewerAction.blockSignals(True)
-        self.launch3dViewerAction.setChecked(checked)
-        self.launch3dViewerAction.blockSignals(False)
-        
-        if not checked:
-            volume_renderer = getattr(self, '_volume_renderer', None)
-            self._volume_renderer = None
-            if volume_renderer is not None:
-                volume_renderer.force_close()
-                # Free the window and the data it references (e.g., the
-                # images, not copied), otherwise kept as child of mainWin
-                volume_renderer.deleteLater()
-            return
-        
-        posData = self.data[self.pos_i]
-        
-        volumes = {
-            self.user_ch_name: posData.img_data
-        }
-        lut_items_states = {
-            self.user_ch_name: self.imgGrad.super_saveState()
-        }
-        
-        ol_data = posData.ol_data
-        if ol_data is None:
-            ol_data = {}
-
-        for filename, ol_image_data in ol_data.items():
-            volume = ol_image_data
-
-            channel_name = myutils.get_chname_from_basename(
-                filename, posData.basename, remove_ext=False
-            )
-            volumes[channel_name] = volume
-            
-            overlayItems = self.overlayLayersItems[channel_name]
-            lutItem = overlayItems[1]
-            lut_items_states[channel_name] = lutItem.super_saveState()
-
-        voxel_size = (
-            posData.PhysicalSizeZ, posData.PhysicalSizeY, posData.PhysicalSizeX
-        )
-        
-        from cellacdc.volume_renderer.canvas import VolumeRendererWindow
-        
-        self._volume_renderer = VolumeRendererWindow(
-            app=self.app, 
-            parent=self.mainWin,
-            parent_gui=self,
-            version=self._version,
-            hide_on_close=False,
-            logger_func=self.logger.info
-        )
-        self._volume_renderer.set_volumes(
-            volumes,
-            lut_items_states=lut_items_states,
-            voxel_size=voxel_size,
-            # The images are not modified while the viewer is open -->
-            # no need to copy them (large timelapses take several GB)
-            copy=False,
-        )
-        # Labels frames beyond the frames of the displayed volumes (e.g.,
-        # segmentation file with more frames than the channel) would
-        # be cropped away by the viewer --> do not collect them
-        num_frames = min(
-            len(posData.segm_data), self._volume_renderer.num_frames
-        )
-        labels = []
-        for frame_i in range(num_frames):
-            if frame_i == posData.frame_i:
-                lab = posData.lab
-            else:
-                lab = posData.allData_li[frame_i]['labels']
-                if lab is None:
-                    lab = posData.segm_data[frame_i]
-            labels.append(lab)
-
-        from cellacdc.volume_renderer import utils as volume_renderer_utils
-
-        # Stack the frames and get their max ID in parallel threads
-        # (large timelapses take several GB)
-        labels = volume_renderer_utils.stack_frames(labels)
-
-        def _get_frame_max_ID(frame_i):
-            try:
-                return np.max(labels[frame_i])
-            except Exception as err:
-                return 1
-
-        max_ID = max([1, *volume_renderer_utils.map_frames(
-            _get_frame_max_ID, len(labels)
-        )])
-        lut = self.extendLabelsLUT(max_ID+1, return_lut=True)
-        lut = lut[:max_ID+1]
-        self._volume_renderer.set_labels(
-            labels,
-            gradient_item_state=self.labelsGrad.item.saveState(),
-            lut=lut,
-            SizeZ=posData.SizeZ,
-            font_size=self.fontSizeSpinBox.value(),
-            text_color=self.imgGrad.textColorButton.color(),
-            # `labels` is a new array not used anymore here --> no need
-            # to copy it (large timelapses take several GB)
-            copy=False,
-        )
-
-        self.addPointsLayersToVolumeViewer(self._volume_renderer)
-
-        # Applied by the renderer once its camera is set up in `show`
-        self._update3DViewerViewRegion()
-
-        self._volume_renderer.sigClose.connect(self.onClose3dViewer)
-        self._volume_renderer.sigUpdate.connect(self.onUpdate3dViewer)
-        self._volume_renderer.run(block=False)
-        self._volume_renderer.raise_()
-        self._volume_renderer.activateWindow()
-
-        self.titleLabel.setText('3D viewer up and running!')
-
-    def onClose3dViewer(self, *args, **kwargs):
-        self.launch3dViewerAction.setChecked(False)
-    
-    def onUpdate3dViewer(self):
-        self.launch3dViewerAction.setChecked(False)
-        self.launch3dViewerAction.setChecked(True)
-    
     def rescaleIntensExportToVideoDialog(self, how, channel, setImage=True):
         if channel == self.user_ch_name:
             lutItem = self.imgGrad
@@ -3973,169 +3845,6 @@ When working with 3D segmentation masks:
                 action.trigger()
                 # self.rescaleIntensitiesLut(setImage=setImage)
                 break
-    
-    def customLevelsLutChanged(self, levels, imageItem: pg.ImageItem=None):
-        imageItem.setLevels(levels)
-        if self.overlayToolbar.isTransparent():
-            self.updateTransparentOverlayRgba()
-    
-    def getPreComputedMinMaxZstack(self, channel: str):
-        if channel != self.user_ch_name:
-            return None
-        
-        posData = self.data[self.pos_i]
-        zstack_min, zstack_max = np.inf, 0
-        for z in range(posData.SizeZ):
-            key = (self.pos_i, posData.frame_i, z)
-            levels = self.img1.minMaxValuesMapper.get(key)
-            if levels is None:
-                return
-            
-            img_min, img_max = levels
-            if img_min < zstack_min:
-                zstack_min = img_min
-            
-            if img_max > zstack_max:
-                zstack_max = img_max
-        
-        return (zstack_min, zstack_max)
-    
-    # @exec_time
-    def rescaleIntensitiesLut(
-            self, 
-            action: QAction=None, 
-            setImage: bool=True,
-            imageItem=None
-        ):
-        if not self.isDataLoaded:
-            self.logger.info(
-                'WARNING: Data is not loaded. '
-                'Intensities will be rescaled later.'
-            )
-            return 
-
-        posData = self.data[self.pos_i]
-        if imageItem is None:
-            imageItem = self.img1
-            channel = self.user_ch_name
-            image_data = posData.img_data
-        else:
-            channel = imageItem.channelName
-            _, filename = self.getPathAndFilenameNoExtFromChName(channel, posData)
-            image_data = posData.fluo_data_dict[filename]
-        
-        triggeredByUser = True
-        if action is None:
-            triggeredByUser = False
-            action = imageItem.lutItem.rescaleActionGroup.checkedAction()
-        
-        how = action.text()
-        
-        self.df_settings.at[f'how_rescale_intensities_{channel}', 'value'] = how
-        self.df_settings.to_csv(self.settings_csv_path)
-        
-        if how == 'Rescale each 2D image':
-            if how == self.rescaleIntensChannelHowMapper[channel]:
-                # No need to update since we have autoscale
-                return       
-            
-            imageItem.setEnableAutoLevels(True)
-            if setImage:
-                imageItem.setImage(imageItem.image)
-            return
-        
-        lutLevelsCh = posData.lutLevels[channel]
-        
-        if how == 'Rescale across z-stack':            
-            imageItem.setEnableAutoLevels(False)
-            levels_key = (how, posData.frame_i)
-            levels = lutLevelsCh.get(levels_key)
-            if levels is None:
-                levels = self.getPreComputedMinMaxZstack(channel)
-                
-            if levels is None:
-                image_zstack = image_data[posData.frame_i]
-                levels = (image_zstack.min(), image_zstack.max())
-            lutLevelsCh[levels_key] = levels
-            imageItem.setLevels(levels)
-        elif how == 'Rescale across time frames':            
-            imageItem.setEnableAutoLevels(False)
-            levels_key = (how, None)
-            levels = lutLevelsCh.get(levels_key)
-            if levels is None:
-                levels = (image_data.min(), image_data.max())
-                
-            lutLevelsCh[levels_key] = levels
-            imageItem.setLevels(levels)
-        elif how == 'Choose custom levels...':
-            autoLevelsEnabledBefore = imageItem.autoLevelsEnabled
-            imageItem.setEnableAutoLevels(False)
-            if triggeredByUser:
-                current_min, current_max = imageItem.getLevels() 
-                dtype_max = np.iinfo(image_data.dtype).max
-                # max_value = image_data.max()
-                # min_value = image_data.min()
-                win = apps.SetCustomLevelsLut(
-                    init_min_value=round(current_min),
-                    init_max_value=round(current_max),
-                    maximum_max_value=dtype_max,
-                    minimum_min_value=0,
-                    parent=self
-                )
-                win.sigLevelsChanged.connect(
-                    partial(self.customLevelsLutChanged, imageItem=imageItem)
-                )
-                win.exec_()
-                if win.cancel:
-                    imageItem.setEnableAutoLevels(autoLevelsEnabledBefore)
-                    self.logger.info('Custom LUT levels setting cancelled.')
-                    self.updateAllImages()
-                    return
-                selectedLevels = win.selectedLevels
-            else:
-                selectedLevels = imageItem.getLevels()
-            imageItem.setLevels(selectedLevels)
-        elif how == 'Do no rescale, display raw image':            
-            imageItem.setEnableAutoLevels(False)
-            levels_key = (how, None)
-            levels = lutLevelsCh.get(levels_key)
-            if levels is None:
-                dtype_max = np.iinfo(image_data.dtype).max
-                levels = (0, dtype_max)
-            lutLevelsCh[levels_key] = levels
-            imageItem.setLevels(levels)
-        
-        self.rescaleIntensChannelHowMapper[channel] = how
-        
-        if setImage:
-            imageItem.setImage(imageItem.image)
-    
-    def onToggleColorScheme(self):
-        if self.toggleColorSchemeAction.text().find('light') != -1:
-            self._colorScheme = 'light'
-            setDarkModeToggleChecked = False
-        else:
-            self._colorScheme = 'dark'
-            setDarkModeToggleChecked = True
-        self.gui_updateSwitchColorSchemeActionText()
-        _warnings.warnRestartCellACDCcolorModeToggled(
-            self._colorScheme, app_name=self._appName, parent=self
-        )
-        load.rename_qrc_resources_file(self._colorScheme)
-        self.statusBarLabel.setText(html_utils.paragraph(
-            f'<i>Restart {self._appName} for the change to take effect</i>', 
-            font_color='red'
-        ))
-        self.df_settings.at['colorScheme', 'value'] = self._colorScheme
-        self.df_settings.to_csv(settings_csv_path)
-    
-    def showMirroredCursorToggled(self, checked):
-        value = 'Yes' if checked else 'No'
-        self.df_settings.at['showMirroredCursor', 'value'] = value
-        self.df_settings.to_csv(settings_csv_path)
-        
-        if not checked:
-            self.clearCursors()
     
     def clearCursors(self):
         self.ax1_cursor.setData([], [])
@@ -4333,6 +4042,10 @@ When working with 3D segmentation masks:
         )
         self.overlayColorButton.sigColorChanging.connect(self.changeOverlayColor)
         self.overlayColorButton.sigColorChanged.connect(self.saveOverlayColor)
+        # Cancel: back to the saved color and LUT of the channel
+        self.overlayColorButton.colorDialog.rejected.connect(
+            partial(self.overlayColorDialogRejected, self.overlayColorButton)
+        )
         self.textIDsColorButton.sigColorChanging.connect(
             self.updateTextAnnotColor
         )
@@ -4446,22 +4159,6 @@ When working with 3D segmentation masks:
             self.updatePropsWidget
         )
 
-    def gui_createShowPropsButton(self, side='left'):
-        self.leftSideDocksLayout = QVBoxLayout()            
-        self.leftSideDocksLayout.setSpacing(0)
-        self.leftSideDocksLayout.setContentsMargins(0,0,0,0)
-        self.rightSideDocksLayout = QVBoxLayout()            
-        self.rightSideDocksLayout.setSpacing(0)
-        self.rightSideDocksLayout.setContentsMargins(0,0,0,0)
-        self.showPropsDockButton = widgets.expandCollapseButton()
-        self.showPropsDockButton.setDisabled(True)
-        self.showPropsDockButton.setFocusPolicy(Qt.NoFocus)
-        self.showPropsDockButton.setToolTip('Show object properties')
-        if side == 'left':
-            self.leftSideDocksLayout.addWidget(self.showPropsDockButton)
-        else:
-            self.rightSideDocksLayout.addWidget(self.showPropsDockButton)
-            
     def gui_createQuickSettingsWidgets(self):
         self.quickSettingsLayout = QVBoxLayout()
         self.quickSettingsGroupbox = widgets.GroupBox()
@@ -4599,191 +4296,13 @@ When working with 3D segmentation masks:
         self.quickSettingsLayout.addWidget(self.quickSettingsGroupbox)
         self.quickSettingsLayout.addStretch(1)
 
-    def showAllContoursToggled(self):
-        if not self.isDataLoaded:
-            return
-
-        self.updateAllImages()
-    
-    def gui_setupAnnotationOptionsLayout(self, ax: int):  
-        container = QWidget()
-        layout = QGridLayout()
-        container.setLayout(layout)
-        for name, info in CHECKBOX_OPTION_NAME_TO_LAYOUT_LOC_MAPPER.items():
-            row, col, rowSpan, colSpan, slot = info
-
-            if name.startswith('Separator'):
-                checkbox = None
-                widget = widgets.QVLine()
-            else:
-                checkbox = widgets.CheckBox(
-                    name, keyPressCallback=self.resetFocus
-                )
-                widget = checkbox
-
-            layout.addWidget(widget, row, col, rowSpan, colSpan)
-
-            if checkbox is None:
-                continue
-
-            if name in CHECKBOX_OPTION_TOOLTIPS:
-                txt = CHECKBOX_OPTION_TOOLTIPS[name]
-                txt = html_utils.paragraph(txt)
-                checkbox.setToolTip(txt)
-
-            if slot is None:
-                continue
-
-            self.annotOptionsCheckboxes[ax][name] = checkbox
-            checkbox.sigToggled.connect(
-                partial(getattr(self, slot), ax=ax)
-            )
-
-        for mutuallyExclusiveGroup in CHECKBOX_OPTION_MUTUALLY_EXCLUSIVE_GROUPS:
-            for name1, name2 in combinations(mutuallyExclusiveGroup, 2):
-                checkbox1 = self.annotOptionsCheckboxes[ax][name1]
-                checkbox2 = self.annotOptionsCheckboxes[ax][name2]
-                checkbox1.setExclusiveOnCheckCheckbox(checkbox2)
-                checkbox2.setExclusiveOnCheckCheckbox(checkbox1)
-        
-        doNotAnnotateCheckbox = (
-            self.annotOptionsCheckboxes[ax]['Do not annotate']
-        )
-        for checkbox in self.annotOptionsCheckboxes[ax].values():
-            if checkbox == doNotAnnotateCheckbox:
-                continue
-            
-            checkbox.setExclusiveOnCheckCheckbox(doNotAnnotateCheckbox)
-            doNotAnnotateCheckbox.setExclusiveOnCheckCheckbox(checkbox)
-
-        layout.setColumnStretch(layout.columnCount(), 1)
-        layout.setContentsMargins(0, 0, 0, 5)
-
-        self.annotOptionsCheckboxes[ax]['layout'] = layout
-        self.annotOptionsCheckboxes[ax]['container'] = container
-
-    def annotLineageInfoCheckbox(self, ax: int):
-        return self.annotOptionsCheckboxes[ax]['Lineage info']
-
-    def annotIDsCheckbox(self, ax: int):
-        return self.annotOptionsCheckboxes[ax]['IDs']
-    
-    def annotContourCheckbox(self, ax: int):
-        return self.annotOptionsCheckboxes[ax]['Contours']
-    
-    def annotObjectTracksCheckbox(self, ax: int):
-        return self.annotOptionsCheckboxes[ax]['Object tracks']
-    
-    def annotCellCycleInfoCheckbox(self, ax: int):
-        return self.annotOptionsCheckboxes[ax]['Cell cycle info']
-    
-    def annotOverlaySegmMaskCheckbox(self, ax: int):
-        return self.annotOptionsCheckboxes[ax]['Segm. masks']
-    
-    def annotMotherDaughterLineCheckbox(self, ax: int):
-        return self.annotOptionsCheckboxes[ax]['Mother-daughter line']
-    
-    def annotDoNotAnntoateCheckbox(self, ax: int):
-        return self.annotOptionsCheckboxes[ax]['Do not annotate']
-
-    def isOverlaySegmMaskChecked(self, ax: int):
-        if ax == 1 and not self.labelsGrad.showRightImgAction.isChecked():
-            return False
-        
-        return self.annotOverlaySegmMaskCheckbox(ax).isChecked()
-    
-    def isContoursChecked(self, ax: int):
-        return self.annotContourCheckbox(ax).isChecked()
-
-    def isObjectTracksChecked(self, ax: int):
-        return self.annotObjectTracksCheckbox(ax).isChecked()
-
-    def isCellCycleInfoChecked(self, ax: int):
-        return self.annotCellCycleInfoCheckbox(ax).isChecked()
-
-    def isMotherDaughterLineChecked(self, ax: int):
-        return self.annotMotherDaughterLineCheckbox(ax).isChecked()
-
-    def onContoursChecked(self, checked, checkbox, ax=0):
-        if checked:
-            self.updateContoursImage(ax=ax, delROIsIDs=None, compute=False)
-        else:
-            imageItem = self.getContoursImageItem(ax, force=True)
-            if imageItem is None:
-                return
-            
-            imageItem.clear()
-
-    def onOverlaySegmMask(self, checked, checkbox, ax=0):
-        if checked:
-            self.setOverlaySegmMasks()
-        else:
-            if ax == 0:
-                self.labelsLayerImg1.clear()
-            else:
-                self.labelsLayerRightImg.clear()
-
-    def onIDsChecked(self, checked, checkbox, ax=0):
-        self.textAnnot[ax].setLabelAnnot(checked)
-        if checked:
-            self.setAllTextAnnotations()
-        else:
-            self.textAnnot[ax].clear()
-            self.updateViewBox(ax)
-
-    def onLineageInfo(self, checked, checkbox, ax=0):
-        self.textAnnot[ax].setLineageAnnot(checked)
-        if checked:
-            self.setAllTextAnnotations()
-        else:
-            self.textAnnot[ax].clear()
-            self.updateViewBox(ax)
-
-    def onCellCycleInfo(self, checked, checkbox, ax=0):
-        self.textAnnot[ax].setCcaAnnot(checked)
-        if checked:
-            self.setAllTextAnnotations()
-        else:
-            self.textAnnot[ax].clear()
-            self.updateViewBox(ax)
-
-    def onMotherDaughterLine(self, checked, checkbox, ax=0):
-        if checked:
-            # Clear first since drawing adds points --> calling this slot
-            # when the lines are already drawn would duplicate them
-            self.getMothBudLineScatterItem(ax, True).clear()
-            self.getMothBudLineScatterItem(ax, False).clear()
-            posData = self.data[self.pos_i]
-            for obj in posData.rp:
-                self.drawObjMothBudLines(obj, posData, ax=ax)
-
-            if self.isLineageTreeLinesModeActive():
-                self.drawAllLineageTreeLines()
-        else:
-            self.getMothBudLineScatterItem(ax, True).clear()
-            self.getMothBudLineScatterItem(ax, False).clear()
-            self.updateViewBox(ax)
-
-    def onObjectTracksChecked(self, checked, checkbox, ax=0):
-        self.annotateAllObjectTracks()
-
-    def onDoNotAnnotateChecked(self, checked, checkbox, ax=0):
-        if checked:
-            for name, isChecked in checkbox.exclusiveCheckboxesStates.items():
-                self.annotOptionsToRestore[ax][name] = isChecked
-        else:
-            self.restoreAnnotOptions(ax)
-
     def gui_createBottomWidgets(self):
         self.annotOptionsCheckboxes = defaultdict(dict)
         self.gui_setupAnnotationOptionsLayout(0)
         self.gui_setupAnnotationOptionsLayout(1)
 
         # Frames scrollbar
-        self.navigateScrollBar = widgets.navigateQScrollBar(Qt.Horizontal)
-        self.navigateScrollBar.setDisabled(True)
-        self.navigateScrollBar.setMinimum(1)
-        self.navigateScrollBar.setMaximum(1)
+        self.gui_createFramesNavigationWidgets()
         self.navigateScrollBar.setToolTip(
             'NOTE: The maximum frame number that can be visualized with this '
             'scrollbar\n'
@@ -4793,38 +4312,9 @@ When working with 3D segmentation masks:
             'any frame with current mode.\n\n'
             'Note that the "Viewer" mode allows you to scroll ALL frames.'
         )
-        t_label = QLabel()
-        t_label.setFont(_font)
-        self.t_label = t_label
 
         # z-slice scrollbars
-        self.zSliceScrollBar = widgets.linkedQScrollbar(Qt.Horizontal)
-
-        self.zProjComboBox = widgets.ComboBox()
-        self.zProjComboBox.setFont(_font)
-        self.zProjComboBox.addItems([
-            'single z-slice',
-            'max z-projection',
-            'mean z-projection',
-            'median z-proj.'
-        ])
-        self.zProjLockViewButton = widgets.LockPushButton()
-        self.zProjLockViewButton.setCheckable(True)
-        self.zProjLockViewButton.setToolTip(
-            'If active, the selected z-slice view is applied to all frames'
-        )
-        self.zProjLockViewButton.hide()
-        
-        self.switchPlaneCombobox = widgets.SwitchPlaneCombobox()
-        self.switchPlaneCombobox.setToolTip(
-            'Switch viewed plane'
-        )
-        
-        self.launch3dViewerButton = widgets.threeDPushButton()
-        self.launch3dViewerButton.setToolTip(
-            'Launch 3D viewer for the currently visualised volume'
-        )
-        self.launch3dViewerButton.setCheckable(True)
+        self.gui_createZsliceNavigationWidgets()
 
         self.zSliceOverlay_SB = widgets.ScrollBar(Qt.Horizontal)
         _z_label = QLabel('Overlay z-slice  ')
@@ -4854,14 +4344,7 @@ When working with 3D segmentation masks:
         )
 
         row += 1
-        navWidgetsLayout = QHBoxLayout()
-        self.navSpinBox = widgets.SpinBox(disableKeyPress=True)
-        self.navSpinBox.setMinimum(1)
-        self.navSpinBox.setMaximum(100)
-        self.navSizeLabel = QLabel('/ND')
-        navWidgetsLayout.addWidget(self.t_label)
-        navWidgetsLayout.addWidget(self.navSpinBox)
-        navWidgetsLayout.addWidget(self.navSizeLabel)
+        navWidgetsLayout = self.gui_createFramesNavigationLabelLayout()
         bottomLeftLayout.addLayout(
             navWidgetsLayout, row, 0, alignment=Qt.AlignRight
         )
@@ -4885,18 +4368,7 @@ When working with 3D segmentation masks:
         bottomLeftLayout.addWidget(self.lastTrackedFrameLabel, row, 3)
         
         row += 1
-        zSliceCheckboxLayout = QHBoxLayout()
-        self.zSliceCheckbox = QCheckBox('z-slice')
-        self.zSliceSpinbox = widgets.SpinBox(disableKeyPress=True)
-        self.zSliceSpinbox.setMinimum(1)
-        self.SizeZlabel = QLabel('/ND')
-        self.zSliceCheckbox.setToolTip(
-            'Activate/deactivate control of the z-slices with keyboard arrows.\n\n'
-            'SHORTCUT to toggle ON/OFF: "Z" key'
-        )
-        zSliceCheckboxLayout.addWidget(self.zSliceCheckbox)
-        zSliceCheckboxLayout.addWidget(self.zSliceSpinbox)
-        zSliceCheckboxLayout.addWidget(self.SizeZlabel)
+        zSliceCheckboxLayout = self.gui_createZsliceCheckboxLayout()
         bottomLeftLayout.addLayout(
             zSliceCheckboxLayout, row, 0, alignment=Qt.AlignRight
         )
@@ -4905,7 +4377,6 @@ When working with 3D segmentation masks:
         bottomLeftLayout.addWidget(self.zProjLockViewButton, row, 4)
         bottomLeftLayout.addWidget(self.switchPlaneCombobox, row, 5)
         bottomLeftLayout.addWidget(self.launch3dViewerButton, row, 6)
-        self.zSliceSpinbox.connectValueChanged(self.onZsliceSpinboxValueChange)
         self.zSliceSpinbox.editingFinished.connect(self.zSliceScrollBarReleased)
 
         row += 1
@@ -5232,32 +4703,6 @@ When working with 3D segmentation masks:
         self.fireworksOverlay = widgets.FireworksOverlay(self)
         self.graphLayout.addItem(self.titleLabel, row=0, col=1, colspan=2)        
 
-    def gui_createTextAnnotColors(self, r, g, b, custom=False):
-        if custom:
-            self.objLabelAnnotRgb = (int(r), int(g), int(b))
-            self.SphaseAnnotRgb = (int(r*0.9), int(r*0.9), int(b*0.9))
-            self.G1phaseAnnotRgba = (int(r*0.8), int(g*0.8), int(b*0.8), 220)
-        else:
-            self.objLabelAnnotRgb = (255, 255, 255) # white
-            self.SphaseAnnotRgb = (229, 229, 229)
-            self.G1phaseAnnotRgba = (204, 204, 204, 220)
-        self.dividedAnnotRgb = (245, 188, 1) # orange
-
-        self.emptyBrush = pg.mkBrush((0,0,0,0))
-        self.emptyPen = pg.mkPen((0,0,0,0))
-    
-    def gui_setTextAnnotColors(self):
-        self.textAnnot[0].setColors(
-            self.objLabelAnnotRgb, self.dividedAnnotRgb, self.SphaseAnnotRgb,
-            self.G1phaseAnnotRgba, self.objLostAnnotRgb, self.objLostTrackedAnnotRgb
-        )
-
-        self.textAnnot[1].setColors(
-            self.objLabelAnnotRgb, self.dividedAnnotRgb, self.SphaseAnnotRgb,
-            self.G1phaseAnnotRgba, self.objLostAnnotRgb, self.objLostTrackedAnnotRgb
-        )
-
-
     def gui_createPlotItems(self):
         if 'textIDsColor' in self.df_settings.index:
             rgbString = self.df_settings.at['textIDsColor', 'value']
@@ -5337,13 +4782,39 @@ When working with 3D segmentation masks:
         self.topLayerItems.append(self.ax2BorderLine)
 
         # Brush/Eraser/Wand.. layer item
-        self.tempLayerRightImage = pg.ImageItem()
+        # Labels image item --> `setImage` does not auto-level (the levels
+        # are set by the left item, see `ParentImageItem.setLevels`)
+        self.tempLayerRightImage = widgets.BaseLabelsImageItem()
         self.tempLayerImg1 = widgets.ParentImageItem(
             linkedImageItem=self.tempLayerRightImage,
-            activatingAction=(self.labelsGrad.showRightImgAction, )
+            activatingActions=(self.labelsGrad.showRightImgAction, )
         )
+        # Transparent until `initTempLayerBrush` sets the brush color (e.g.,
+        # `clearTempBrushImage` in contours mode). Note that the linked right
+        # image item does not inherit the lut
+        transparentLut = np.zeros((2, 4), dtype=np.uint8)
+        self.tempLayerImg1.setLookupTable(transparentLut)
+        self.tempLayerRightImage.setLookupTable(transparentLut)
         self.topLayerItems.append(self.tempLayerImg1)
         self.topLayerItemsRight.append(self.tempLayerRightImage)
+
+        # Brush strokes prompts overlay (1 = background, 2 = foreground)
+        self.brushStrokesLayerImg1 = widgets.BaseLabelsImageItem()
+        self.brushStrokesLayerImg1.setLookupTable(np.array(
+            [[0, 0, 0, 0], [60, 160, 255, 255], [255, 80, 80, 255]],
+            dtype=np.uint8
+        ))
+        self.brushStrokesLayerImg1.setLevels([0, 3])
+        self.brushStrokesLayerImg1.setOpacity(0.55)
+        self.brushStrokesLayerImg1.setVisible(False)
+        self.topLayerItems.append(self.brushStrokesLayerImg1)
+
+        # Cells selected to be added to the brush strokes (same look as the
+        # "Keep IDs" selection, see `setBrushStrokesSelectedCellsLayerImage`)
+        self.brushStrokesSelectedCellsLayerImg1 = pg.ImageItem()
+        self.brushStrokesSelectedCellsLayerImg1.setOpacity(0.6)
+        self.brushStrokesSelectedCellsLayerImg1.setVisible(False)
+        self.topLayerItems.append(self.brushStrokesSelectedCellsLayerImg1)
 
         # Highlighted ID layer items
         self.highLightIDLayerImg1 = pg.ImageItem()
@@ -5354,10 +4825,12 @@ When working with 3D segmentation masks:
         self.topLayerItemsRight.append(self.highLightIDLayerRightImage)
 
         # Keep IDs temp layers
-        self.keepIDsTempLayerRight = pg.ImageItem()
+        # Labels image item --> `setImage` does not auto-level (colors of
+        # the IDs must not depend on the max kept ID)
+        self.keepIDsTempLayerRight = widgets.BaseLabelsImageItem()
         self.keepIDsTempLayerLeft = widgets.ParentImageItem(
             linkedImageItem=self.keepIDsTempLayerRight,
-            activatingAction=self.labelsGrad.showRightImgAction
+            activatingActions=(self.labelsGrad.showRightImgAction, )
         )
         self.topLayerItems.append(self.keepIDsTempLayerLeft)
         self.topLayerItemsRight.append(self.keepIDsTempLayerRight)
@@ -5536,18 +5009,6 @@ When working with 3D segmentation masks:
         )
         self.manualBackgroundImageItem = pg.ImageItem()
             
-    def gui_createZoomRectItem(self):
-        Y, X = self.currentLab2D.shape
-        # Label ROI rectangle
-        pen = pg.mkPen('r', width=3, style=Qt.DashLine)
-        self.zoomRectItem = widgets.ZoomROI(
-            (0,0), (0,0),
-            maxBounds=QRectF(QRect(0,0,X,Y)),
-            scaleSnap=True,
-            translateSnap=True,
-            pen=pen, hoverPen=pen
-        )
-    
     def gui_createLabelRoiItem(self):
         Y, X = self.currentLab2D.shape
         # Label ROI rectangle
@@ -5565,85 +5026,6 @@ When working with 3D segmentation masks:
             self.labelRoiZdepthSpinbox.setValue(posData.SizeZ)
         self.labelRoiZdepthSpinbox.setMaximum(posData.SizeZ+1)
     
-    def gui_createOverlayColors(self):
-        fluoChannels = [ch for ch in self.ch_names if ch != self.user_ch_name]
-        self.logger.info(
-            f'Number of TIFF files detected: {len(fluoChannels)}'
-        )
-        self.overlayColors = {}
-        for c, ch in enumerate(fluoChannels):
-            if f'{ch}_rgb' in self.df_settings.index:
-                rgb_text = self.df_settings.at[f'{ch}_rgb', 'value']
-                rgb = tuple([int(val) for val in rgb_text.split('_')])
-                self.overlayColors[ch] = rgb
-            else:
-                if c >= len(self.overlayRGBs) -1:
-                    i = c/len(fluoChannels)
-                    additional_color_num = c - len(self.overlayRGBs) + 1
-                    rgbs = [
-                        tuple([round(c*255) for c in self.overlayCmap(i)][:3]) 
-                        for _ in range(additional_color_num)
-                    ]
-                    self.overlayRGBs.extend(rgbs)
-                rgb = colors.FLUO_CHANNELS_COLORS.get(ch, self.overlayRGBs[c])
-                self.overlayColors[ch] = rgb
-
-    def gui_createOverlayItems(self):
-        self.imgGrad.setAxisLabel(self.user_ch_name)
-        self.baseLayerToolbutton = widgets.OverlayChannelToolButton(
-            self.user_ch_name, self.imgGrad
-        )
-        self.baseLayerToolbutton.setChecked(True)
-        self.baseLayerToolbutton.clicked.connect(
-            self.overlayChannelToolbuttonClicked
-        )
-        self.allOverlayToolbuttons = {
-            self.user_ch_name: self.baseLayerToolbutton
-        }
-        self.allOverlayToolbuttonsByIdx = {
-            0: self.baseLayerToolbutton
-        }
-        self.baseLayerToolbutton.action = (
-            self.overlayToolbar.addWidget(self.baseLayerToolbutton)
-        )
-        self.overlayLayersItems = {}
-        self.overlayToolbarAreChannelsChecked = {}
-        fluoChannels = [ch for ch in self.ch_names if ch != self.user_ch_name]
-        for c, ch in enumerate(fluoChannels):
-            overlayItems = self.getOverlayItems(ch, c+1)                
-            self.overlayLayersItems[ch] = overlayItems
-            imageItem, lutItem = overlayItems[:2]
-            self.ax1.addItem(imageItem)
-            self.lutItemsLayout.addItem(lutItem, row=0, col=c+1)
-            toolbutton = overlayItems[3]
-            self.allOverlayToolbuttons[ch] = toolbutton
-            self.allOverlayToolbuttonsByIdx[c+1] = toolbutton
-
-        self.overlayToolbuttonsSep = self.overlayToolbar.addSeparator()
-        self.plotsCol = len(self.ch_names)
-        
-        self.ax1.addImageItem(self.rgbaImg1)
-
-    def gui_getLostObjScatterItem(self):
-        self.objLostAnnotRgb = (245, 184, 0)
-        brush = pg.mkBrush((*self.objLostAnnotRgb, 150))
-        pen = pg.mkPen(self.objLostAnnotRgb, width=1)
-        lostObjScatterItem = pg.ScatterPlotItem(
-            size=self.contLineWeight+1, pen=pen, 
-            brush=brush, pxMode=False, symbol='s'
-        )
-        return lostObjScatterItem
-
-    def gui_getTrackedLostObjScatterItem(self):
-        self.objLostTrackedAnnotRgb = (0, 255, 0)
-        brush = pg.mkBrush((*self.objLostTrackedAnnotRgb, 150))
-        pen = pg.mkPen(self.objLostTrackedAnnotRgb, width=1)
-        lostObjScatterItem = pg.ScatterPlotItem(
-            size=self.contLineWeight+1, pen=pen, 
-            brush=brush, pxMode=False, symbol='s'
-        )
-        return lostObjScatterItem
-
     def _gui_createGraphicsItems(self):
         for _posData in self.data:
             _posData.allData_li = [None]*_posData.SizeT
@@ -5727,27 +5109,6 @@ When working with 3D segmentation masks:
 
         self.loadingDataCompleted()
     
-    def gui_createTextAnnotItems(self, allIDs):
-        self.textAnnot = {}
-        isHighResolution = self.highLowResAction.isChecked()
-        # TextAnnotations' internal scaling flag counter-scales fonts to keep
-        # their screen size fixed, so it is the inverse of the UI toggle.
-        scalingMode = self.scalingLabelsAction.isChecked()
-        for ax in range(2):
-            ax_textAnnot = annotate.TextAnnotations()
-            ax_textAnnot.initFonts(self.fontSize)
-            ax_textAnnot.createItems(
-                isHighResolution, allIDs, scalingMode=scalingMode
-            )
-            ax_textAnnot.setZValue(1)
-            self.textAnnot[ax] = ax_textAnnot
-    
-    def gui_addOverlayLayerItems(self):
-        for items in self.overlayLabelsItems.values():
-            imageItem, contoursItem, gradItem = items
-            self.ax1.addItem(imageItem)
-            self.ax1.addItem(contoursItem)
-    
     def gui_addTopLayerItems(self):
         for item in self.topLayerItems:
             self.ax1.addItem(item)
@@ -5757,114 +5118,6 @@ When working with 3D segmentation masks:
 
         # self.ax2.addItem(self.currentFrameLabelItem)
         
-    def gui_createMothBudLinePens(self):
-        if 'mothBudLineSize' in self.df_settings.index:
-            val = self.df_settings.at['mothBudLineSize', 'value']
-            self.mothBudLineWeight = int(val)
-        else:
-            self.mothBudLineWeight = 2
-
-        self.newMothBudlineColor = (255, 0, 0)            
-        if 'mothBudLineColor' in self.df_settings.index:
-            val = self.df_settings.at['mothBudLineColor', 'value']
-            rgba = colors.rgba_str_to_values(val)
-            self.mothBudLineColor = rgba[0:3]
-        else:
-            self.mothBudLineColor = (255,165,0)
-
-        try:
-            self.imgGrad.mothBudLineColorButton.sigColorChanging.disconnect()
-            self.imgGrad.mothBudLineColorButton.sigColorChanged.disconnect()
-        except Exception as e:
-            pass
-        try:
-            for act in self.imgGrad.mothBudLineWightActionGroup.actions():
-                act.toggled.disconnect()
-        except Exception as e:
-            pass
-        for act in self.imgGrad.mothBudLineWightActionGroup.actions():
-            if act.lineWeight == self.mothBudLineWeight:
-                act.setChecked(True)
-            else:
-                act.setChecked(False)
-        self.imgGrad.mothBudLineColorButton.setColor(self.mothBudLineColor[:3])
-
-        self.imgGrad.mothBudLineColorButton.sigColorChanging.connect(
-            self.updateMothBudLineColour
-        )
-        self.imgGrad.mothBudLineColorButton.sigColorChanged.connect(
-            self.saveMothBudLineColour
-        )
-        for act in self.imgGrad.mothBudLineWightActionGroup.actions():
-            act.toggled.connect(self.mothBudLineWeightToggled)
-
-        # MOther-bud lines brushes
-        self.NewBudMoth_Pen = pg.mkPen(
-            color=self.newMothBudlineColor, width=self.mothBudLineWeight+1, 
-            style=Qt.DashLine
-        )
-        self.OldBudMoth_Pen = pg.mkPen(
-            color=self.mothBudLineColor, width=self.mothBudLineWeight, 
-            style=Qt.DashLine
-        )
-        
-        self.redDashLinePen = pg.mkPen(
-            color='r', width=2, style=Qt.DashLine
-        )
-
-        self.oldMothBudLineBrush = pg.mkBrush(self.mothBudLineColor)
-        self.newMothBudLineBrush = pg.mkBrush(self.newMothBudlineColor)
-
-    def gui_createContourPens(self):
-        if 'contLineWeight' in self.df_settings.index:
-            val = self.df_settings.at['contLineWeight', 'value']
-            self.contLineWeight = int(val)
-        else:
-            self.contLineWeight = 1
-        if 'contLineColor' in self.df_settings.index:
-            val = self.df_settings.at['contLineColor', 'value']
-            rgba = colors.rgba_str_to_values(val)
-            self.contLineColor = rgba
-            self.newIDlineColor = [min(255, v+50) for v in self.contLineColor]
-        else:
-            self.contLineColor = (255, 0, 0, 200)
-            self.newIDlineColor = (255, 0, 0, 255)
-
-        try:
-            self.imgGrad.contoursColorButton.sigColorChanging.disconnect()
-            self.imgGrad.contoursColorButton.sigColorChanged.disconnect()
-        except Exception as e:
-            pass
-        try:
-            for act in self.imgGrad.contLineWightActionGroup.actions():
-                act.toggled.disconnect()
-        except Exception as e:
-            pass
-        for act in self.imgGrad.contLineWightActionGroup.actions():
-            if act.lineWeight == self.contLineWeight:
-                act.setChecked(True)
-        self.imgGrad.contoursColorButton.setColor(self.contLineColor[:3])
-
-        self.imgGrad.contoursColorButton.sigColorChanging.connect(
-            self.updateContColour
-        )
-        self.imgGrad.contoursColorButton.sigColorChanged.connect(
-            self.saveContColour
-        )
-        for act in self.imgGrad.contLineWightActionGroup.actions():
-            act.toggled.connect(self.contLineWeightToggled)
-
-        # Contours pens
-        self.oldIDs_cpen = pg.mkPen(
-            color=self.contLineColor, width=self.contLineWeight
-        )
-        self.newIDs_cpen = pg.mkPen(
-            color=self.newIDlineColor, width=self.contLineWeight+1
-        )
-        self.tempNewIDs_cpen = pg.mkPen(
-            color='g', width=self.contLineWeight+1
-        )
-
     def gui_createGraphicsItems(self):
         # Create enough PlotDataItems and LabelItems to draw contours and IDs.
         self.progressWin = apps.QDialogWorkerProgress(
@@ -5926,6 +5179,14 @@ When working with 3D segmentation masks:
         
     @exception_handler
     def gui_mousePressEventImg2(self, event: QGraphicsSceneMouseEvent):
+        if getattr(self, 'magicPromptsBoxItems', None):
+            if self.isMovingMagicPromptsBox():
+                # Another button pressed while a box prompt is moved or
+                # resized --> leave it to pyqtgraph (img2 must not grab the
+                # mouse, otherwise the move is never finished)
+                event.ignore()
+                return
+
         modifiers = QGuiApplication.keyboardModifiers()
         alt = modifiers == Qt.AltModifier
         shift = modifiers == Qt.ShiftModifier
@@ -6875,13 +6136,23 @@ When working with 3D segmentation masks:
         mode = str(self.modeComboBox.currentText())
         if mode == 'Viewer':
             return
-        
+
+        if self.isBrushStrokeDragImg1:
+            # Painting brush strokes prompts (clipped at image borders)
+            self.brushStrokesPaintAt(x, y)
+            return
+
+        if self.isBoxPromptDragImg1:
+            # Drawing a box prompt (clipped at image borders)
+            self.boxPromptsDragTo(x, y)
+            return
+
         posData = self.data[self.pos_i]
         Y, X = self.get_2Dlab(posData.lab, force_z=False).shape
         xdata, ydata = int(x), int(y)
         if not myutils.is_in_bounds(xdata, ydata, X, Y):
             return
-        
+
         if self.isRightClickDragImg1 and self.curvToolButton.isChecked():
             self.drawAutoContour(y, x)
 
@@ -7070,199 +6341,6 @@ When working with 3D segmentation masks:
             return True
         return False
 
-    def highlightIDonHoverCheckBoxToggled(self, checked):
-        doHighlight = (
-            self.guiTabControl.highlightCheckbox.isChecked()
-            or self.guiTabControl.highlightSearchedCheckbox.isChecked()
-        )
-        if not doHighlight:
-            self.highlightedID = 0
-            self.initLookupTableLab()
-        else:
-            self.highlightedID = self.guiTabControl.propsQGBox.idSB.value()
-            self.highlightSearchedID(self.highlightedID, force=True)
-            self.updatePropsWidget(self.highlightedID)
-        self.updateAllImages()
-    
-    def highlightSearchedIDcheckBoxToggled(self, checked):
-        self.highlightIDonHoverCheckBoxToggled(checked)
-        if checked:
-            posData = self.data[self.pos_i]
-            self.highlightedID = self.getHighlightedID()
-            if self.highlightedID == 0:
-                return
-            obj = posData.rp.get_obj_from_ID(self.highlightedID)
-            if obj is None:
-                return
-            self.goToZsliceSearchedID(obj) 
-    
-    def setHighlightID(self, doHighlight):
-        if not doHighlight:
-            self.highlightedID = 0
-            self.initLookupTableLab()
-        else:
-            self.highlightedID = self.guiTabControl.propsQGBox.idSB.value()
-            self.highlightSearchedID(self.highlightedID, force=True)
-            self.updatePropsWidget(self.highlightedID)
-        self.updateAllImages()
-    
-    def propsWidgetIDvalueChanged(self, ID):
-        posData = self.data[self.pos_i]
-        if ID == 0:
-            self.updatePropsWidget(int(ID))
-            return
-        
-        propsQGBox = self.guiTabControl.propsQGBox
-        obj = posData.rp.get_obj_from_ID(ID)
-        if obj is None:
-            s = f'Object ID {int(ID):d} does not exist'
-            propsQGBox.notExistingIDLabel.setText(s)
-            return
-        
-        self.goToZsliceSearchedID(obj)
-        self.updatePropsWidget(int(ID))
-
-    def updateViewBox(self, ax: int):
-        if ax == 0:
-            axesItem = self.ax1
-        else:
-            axesItem = self.ax2
-        axesItem.getViewBox().update()
-
-    def updatePropsWidget(self, ID, fromHover=False):
-        if isinstance(ID, str):
-            # Function called by currentTextChanged of channelCombobox or
-            # additionalMeasCombobox. We set self.currentPropsID = 0 to force update
-            ID = self.guiTabControl.propsQGBox.idSB.value()
-            self.currentPropsID = -1
-
-        ID = int(ID)
-        
-        update = (
-            self.propsDockWidget.isVisible()
-            and ID != 0 and ID!=self.currentPropsID
-        )
-        if not update:
-            return
-
-        posData = self.data[self.pos_i]
-        if not hasattr(posData, 'rp'):
-            return 
-        
-        if posData.rp is None:
-            self.update_rp() # IDK when can this happen?
-
-        if not posData.IDs:
-            # empty segmentation mask
-            return
-
-        if fromHover and not self.guiTabControl.highlightCheckbox.isChecked():
-            # Do not highlight on hover
-            return
-
-        propsQGBox = self.guiTabControl.propsQGBox
-
-        obj = posData.rp.get_obj_from_ID(ID)
-        if obj is None:
-            s = f'Object ID {int(ID):d} does not exist'
-            propsQGBox.notExistingIDLabel.setText(s)
-            return
-
-        propsQGBox.notExistingIDLabel.setText('')
-        self.currentPropsID = ID
-        propsQGBox.idSB.setValue(ID)
-        
-        doHighlight = (
-            self.guiTabControl.highlightCheckbox.isChecked()
-            or self.guiTabControl.highlightSearchedCheckbox.isChecked()
-        )
-        if doHighlight:
-            self.highlightSearchedID(ID)
-        
-        if self.isSegm3D:
-            if self.zProjComboBox.currentText() == 'single z-slice':
-                local_z = self.z_lab() - obj.bbox[0]
-                area_pxl = np.count_nonzero(obj.image[local_z])
-            else:
-                area_pxl = np.count_nonzero(obj.image.max(axis=0))
-        else:
-            area_pxl = obj.area
-
-        propsQGBox.cellAreaPxlSB.setValue(area_pxl)
-
-        pixelSizeQGBox = self.guiTabControl.pixelSizeQGBox
-        PhysicalSizeX = pixelSizeQGBox.pixelWidthWidget.value()
-        PhysicalSizeY = pixelSizeQGBox.pixelHeightWidget.value()
-        PhysicalSizeZ = pixelSizeQGBox.voxelDepthWidget.value()
-        
-        yx_pxl_to_um2 = PhysicalSizeY*PhysicalSizeX
-
-        area_um2 = area_pxl*yx_pxl_to_um2
-
-        propsQGBox.cellAreaUm2DSB.setValue(area_um2)
-
-        if self.isSegm3D:
-            PhysicalSizeZ = posData.PhysicalSizeZ
-            vol_vox_3D = obj.area
-            vol_fl_3D = vol_vox_3D*PhysicalSizeZ*PhysicalSizeY*PhysicalSizeX
-            propsQGBox.cellVolVox3D_SB.setValue(vol_vox_3D)
-            propsQGBox.cellVolFl3D_DSB.setValue(vol_fl_3D)
-
-        vol_vox, vol_fl = _calc_rot_vol(
-            obj, PhysicalSizeY, PhysicalSizeX
-        )
-        propsQGBox.cellVolVoxSB.setValue(int(vol_vox))
-        propsQGBox.cellVolFlDSB.setValue(vol_fl)
-
-
-        minor_axis_length = max(1, obj.minor_axis_length)
-        elongation = obj.major_axis_length/minor_axis_length
-        propsQGBox.elongationDSB.setValue(elongation)
-
-        solidity = obj.solidity
-        propsQGBox.solidityDSB.setValue(solidity)
-
-        additionalPropName = propsQGBox.additionalPropsCombobox.currentText()
-        additionalPropValue = getattr(obj, additionalPropName)
-        propsQGBox.additionalPropsCombobox.indicator.setValue(additionalPropValue)
-
-        intensMeasurQGBox = self.guiTabControl.intensMeasurQGBox
-        selectedChannel = intensMeasurQGBox.channelCombobox.currentText()
-        
-        try:
-            _, filename = self.getPathAndFilenameNoExtFromChName(selectedChannel, posData)
-            image = posData.ol_data_dict[filename][posData.frame_i]
-        except Exception as e:
-            image = posData.img_data[posData.frame_i]
-
-        if posData.SizeZ > 1 and not self.isSegm3D:
-            z = self.zSliceScrollBar.sliderPosition()
-            objData = image[z][obj.slice][obj.image]
-            img = self.img1.image
-        else:
-            objData = image[obj.slice][obj.image]
-            img = image
-
-        intensMeasurQGBox.minimumDSB.setValue(np.min(objData))
-        intensMeasurQGBox.maximumDSB.setValue(np.max(objData))
-        intensMeasurQGBox.meanDSB.setValue(np.mean(objData))
-        intensMeasurQGBox.medianDSB.setValue(np.median(objData))
-
-        funcDesc = intensMeasurQGBox.additionalMeasCombobox.currentText()
-        func = intensMeasurQGBox.additionalMeasCombobox.functions[funcDesc]
-        if funcDesc == 'Concentration':
-            bkgrVal = np.median(img[posData.lab == 0])
-            amount = func(objData, bkgrVal, obj.area)
-            value = amount/vol_vox
-        elif funcDesc == 'Amount':
-            bkgrVal = np.median(img[posData.lab == 0])
-            amount = func(objData, bkgrVal, obj.area)
-            value = amount
-        else:
-            value = func(objData)
-
-        intensMeasurQGBox.additionalMeasCombobox.indicator.setValue(value)
-    
     def gui_hoverEventRightImage(self, event):
         try:
             posData = self.data[self.pos_i]
@@ -7416,7 +6494,14 @@ When working with 3D segmentation masks:
             self.setHoverToolSymbolData([], [], eraserCursors)
 
         # Draw Brush circle
-        if cursorsInfo['setBrushCursor']:
+        if cursorsInfo['setBrushStrokesCursor']:
+            x, y = event.pos()
+            radius = self.magicPromptsToolbar.brushSizeSpinbox.value()
+            self.setHoverToolSymbolData(
+                [x], [y], self.activeBrushCircleCursors(isHoverImg1),
+                size=2*radius
+            )
+        elif cursorsInfo['setBrushCursor']:
             x, y = event.pos()
             self.updateBrushCursor(x, y, isHoverImg1=isHoverImg1)
             self.hideItemsHoverBrush(xy=(x, y))
@@ -7605,11 +6690,19 @@ When working with 3D segmentation masks:
         magicPromptsON = self.magicPromptsToolButton.isChecked()
         pointsLayerON = self.togglePointsLayerAction.isChecked()
         addPointsByClickingButton = self.buttonAddPointsByClickingActive()
+        isBrushStrokesPromptActive = self.isBrushStrokesPromptActive()
         setAddPointCursor = (
             (pointsLayerON or magicPromptsON)
             and addPointsByClickingButton is not None
             and not event.isExit()
             and noModifier
+            and not isBrushStrokesPromptActive
+            and not self.isBoxPromptActive()
+        )
+        setBrushStrokesCursor = (
+            isBrushStrokesPromptActive and not event.isExit() and not alt
+            and not setDelRoiCursor
+            and not self.isBrushStrokesSelectCellsActive()
         )
         overrideCursor = self.app.overrideCursor()
         setPanImageCursor = alt and not event.isExit()
@@ -7639,7 +6732,8 @@ When working with 3D segmentation masks:
             'setManualBackgroundCursor': setManualBackgroundCursor,
             'setAddPointCursor': setAddPointCursor,
             'setZoomRectCursor': setZoomRectCursor,
-            'setEditIDCursor': setEditIDCursor
+            'setEditIDCursor': setEditIDCursor,
+            'setBrushStrokesCursor': setBrushStrokesCursor,
         }
     
     def warnAddingPointWithExistingId(self, point_id, table_endname=''):
@@ -7917,17 +7011,27 @@ When working with 3D segmentation masks:
         ctrl = modifiers == Qt.ControlModifier
         alt = modifiers == Qt.AltModifier
         right_click = event.button() == Qt.MouseButton.RightButton and not alt
-        
+
+        if self.isBrushStrokeDragImg1:
+            # End of brush strokes prompts painting
+            self.brushStrokesEndDrag()
+            return
+
+        if self.isBoxPromptDragImg1:
+            # End of box prompt drawing
+            self.boxPromptsEndDrag(event)
+            return
+
         posData = self.data[self.pos_i]
         mode = str(self.modeComboBox.currentText())
         if mode == 'Viewer':
             return
-        
+
         whitelistIDsON = self.whitelistIDsButton.isChecked()
         drawWhitelistRegionON = (
             whitelistIDsON and self.whitelistIDsToolbar.isRoiToggled()
         )
-        
+
         Y, X = self.get_2Dlab(posData.lab, force_z=False).shape
         x, y = event.pos().x(), event.pos().y()
         xdata, ydata = int(x), int(y)
@@ -8373,7 +7477,11 @@ When working with 3D segmentation masks:
             b.isChecked() for b in self.checkableQButtonsGroup.buttons()
         ])
         self.typingEditID = False
-        showLabelsGradMenu = right_click and not is_right_click_action_ON
+        showLabelsGradMenu = (
+            right_click and not is_right_click_action_ON
+            and not self.isBrushStrokesPromptActive()
+            and not self.isBoxPromptActive()
+        )
         if showLabelsGradMenu:
             self.gui_rightImageShowContextMenu(event)
             event.ignore()
@@ -8388,22 +7496,24 @@ When working with 3D segmentation masks:
     def gui_mouseReleaseRightImage(self, event):
         self.gui_mouseReleaseEventImg1(event)
     
-    def drawTempRulerLine(self, event):
-        modifiers = QGuiApplication.keyboardModifiers()
-        ctrl = modifiers == Qt.ControlModifier
-        x, y = event.pos()
-        x1, y1 = int(x), int(y)
-        xxRA, yyRA = self.ax1_rulerAnchorsItem.getData()
-        x0, y0 = xxRA[0], yyRA[0]
-        if ctrl:
-            x1, y1 = transformation.snap_xy_to_closest_angle(
-                x0, y0, x1, y1
-            )
-        self.ax1_rulerPlotItem.setData([x0, x1], [y0, y1])
-    
     @exception_handler
     def gui_mousePressEventImg1(self, event: QMouseEvent):
         self.typingEditID = False
+        if getattr(self, 'magicPromptsDrawingBox', None) is not None:
+            # Another mouse button pressed while drawing a box prompt -->
+            # cancel the box (before any other action of that button, e.g.,
+            # middle-click deleting an object)
+            self.boxPromptsCancelDrag()
+            return
+
+        if getattr(self, 'magicPromptsBoxItems', None):
+            if self.isMovingMagicPromptsBox():
+                # Another button pressed while a box prompt is moved or
+                # resized --> leave it to pyqtgraph (img1 must not grab the
+                # mouse, otherwise the move is never finished)
+                event.ignore()
+                return
+
         modifiers = QGuiApplication.keyboardModifiers()
         ctrl = modifiers == Qt.ControlModifier
         alt = modifiers == Qt.AltModifier
@@ -8503,7 +7613,55 @@ When working with 3D segmentation masks:
         )
         if isClickOnDelRoi:
             return
-        
+
+        # Ctrl+right-click in snapshot mode annotates divisions
+        isSnapshotDivisionClick = right_click and ctrl and self.isSnapshot
+        isSelectCellsClick = (
+            (left_click or right_click) and not middle_click and not alt
+            and not isSnapshotDivisionClick
+            and self.isBrushStrokesSelectCellsActive()
+        )
+        if isSelectCellsClick:
+            # Select (or unselect) cells to add them to the brush strokes.
+            # Do not ignore the event (no pan nor context menu)
+            self.brushStrokesSelectCellClick(event)
+            return
+
+        isBrushStrokesClick = (
+            (left_click or right_click) and not middle_click and not alt
+            and not isSnapshotDivisionClick
+            and self.isBrushStrokesPromptActive()
+        )
+        if isBrushStrokesClick:
+            # Paint brush strokes prompts (left = foreground,
+            # right = background, Shift = erase). Do not ignore the event
+            # so that img1 grabs the mouse (no pan nor context menu)
+            self.brushStrokesMousePress(event, left_click, modifiers)
+            return
+
+        isBoxPromptClick = (
+            (left_click or right_click) and not middle_click and not alt
+            and not isSnapshotDivisionClick
+            and self.isBoxPromptActive()
+        )
+        if isBoxPromptClick:
+            # Draw box prompts (left = new object, right = object of the
+            # "Right-click ID"). Left-presses on the border or handles of a
+            # box are left to the box (move, resize) and right-clicks
+            # without dragging open the menu of the box (remove)
+            self.boxPromptsMousePress(event, right_click)
+            return
+
+        isBoxPromptOtherClick = (
+            (middle_click or (right_click and alt))
+            and self.isBoxPromptActive()
+        )
+        if isBoxPromptOtherClick:
+            # With box prompts, points (also the negative ones) are added
+            # only with the "Points" prompt type, and middle-click does not
+            # delete objects (like with points)
+            return
+
         dragImgLeft = (
             left_click and not brushON and not histON
             and not curvToolON and not eraserON and not rulerON
@@ -8516,6 +7674,14 @@ When working with 3D segmentation masks:
         )
         if isPanImageClick:
             dragImgLeft = True
+            if self.hoveredMagicPromptsBox() is not None:
+                # The hovered box prompt claimed the left drags (pyqtgraph
+                # hover) but ignores Alt+drag --> re-send the hover with the
+                # pressed button, so that the view gets the pan
+                try:
+                    self.ax1.scene().sendHoverEvents(event)
+                except Exception as err:
+                    pass
 
         is_right_click_custom_ON = any([
             b.isChecked() for b in self.customAnnotDict.keys()
@@ -9456,6 +8622,12 @@ When working with 3D segmentation masks:
         It handles the back up of the original self.lineage_tree.lineage_list 
         df and the repeated clicking on the same ID to cycle through pssible mothers.
 
+        A backup of another frame holds edits not checked yet (the frames
+        scroll bar and spin box change frame without checking them): they
+        are checked on their frame first (`askLineageTreeChanges`, which
+        reloads the current frame afterwards), then the current frame is
+        backed up.
+
         Parameters
         ----------
         posData : cellacdc.load.loadData
@@ -9472,13 +8644,19 @@ When working with 3D segmentation masks:
         tuple
             A tuple containing the point(tuple: (x, y) coords) and ID of clicked cell.
         """
-        if self.original_df_lin_tree is None:
-            self.original_df_lin_tree = posData.allData_li[posData.frame_i]['acdc_df'].copy()
-            self.original_df_lin_tree_i = posData.frame_i
-        elif self.original_df_lin_tree_i != posData.frame_i:
-            self.logger.info(
-                '[WARNING]: !!! Original lineage tree df changed, resetting original_df_lin_tree !!!'
-            )
+        if (
+                self.original_df_lin_tree is not None
+                and self.original_df_lin_tree_i != posData.frame_i
+            ):
+            # Edits of another frame: check them before replacing the backup
+            # (the prompt may propagate them, also into this frame)
+            self.askLineageTreeChanges()
+            self.updateAllImages()
+
+        if (
+                self.original_df_lin_tree is None
+                or self.original_df_lin_tree_i != posData.frame_i
+            ):
             self.original_df_lin_tree = posData.allData_li[posData.frame_i]['acdc_df'].copy()
             self.original_df_lin_tree_i = posData.frame_i
 
@@ -10371,56 +9549,6 @@ When working with 3D segmentation masks:
         except AttributeError:
             self.bottomLayoutContextMenu.popup(event.globalPos())
     
-    def areContoursRequested(self, ax):
-        if ax == 0 and self.isContoursChecked(0):
-            return True
-
-        if ax == 1:
-            if not self.labelsGrad.showRightImgAction.isChecked():
-                return False
-
-            isRightDifferentAnnot = self.rightBottomGroupbox.isChecked()
-            areContRequestedRight = self.isContoursChecked(1)           
-            if isRightDifferentAnnot and areContRequestedRight:
-                return True
-            
-            areContRequestedLeft = self.isContoursChecked(0)
-            if not isRightDifferentAnnot and areContRequestedLeft:
-                return True
-            
-        return False
-    
-    def areMothBudLinesRequested(self, ax):
-        if ax == 0:
-            if self.isMotherDaughterLineChecked(0):
-                return True
-        else:
-            if not self.labelsGrad.showRightImgAction.isChecked():
-                return False
-            
-            isRightDifferentAnnot = self.rightBottomGroupbox.isChecked()
-            areLinesRequestedRight = self.isMotherDaughterLineChecked(1)
-            
-            if isRightDifferentAnnot and areLinesRequestedRight:
-                return True
-        
-            areLinesRequestedLeft = self.isMotherDaughterLineChecked(0)
-            if not isRightDifferentAnnot and areLinesRequestedLeft:
-                return True
-        return False
-    
-    def getMothBudLineScatterItem(self, ax, new):
-        if ax == 0:
-            if new:
-                return self.ax1_newMothBudLinesItem
-            else:
-                return self.ax1_oldMothBudLinesItem
-        else:
-            if new:
-                return self.ax2_newMothBudLinesItem
-            else:
-                return self.ax2_oldMothBudLinesItem
-    
     def labelRoiIsCircularRadioButtonToggled(self, checked):
         if checked:
             self.labelRoiCircularRadiusSpinbox.setDisabled(False)
@@ -10523,160 +9651,6 @@ When working with 3D segmentation masks:
             self.autoPilotZoomToObjToggle.setChecked(False)
             self.autoPilotZoomToObjToggle.toggle()
     
-    def zoomRectActionToggled(self, checked):
-        if checked:
-            self.disconnectLeftClickButtons()
-            self.uncheckLeftClickButtons(self.sender())
-            self.connectLeftClickButtons()
-            self.ax1.addItem(self.zoomRectItem)
-        else:
-            self.zoomRectItem.setPos((0,0))
-            self.zoomRectItem.setSize((0,0))
-            self.ax1.removeItem(self.zoomRectItem)
-    
-    def zoomRectDone(self):
-        xRange, yRange = self.ax1.viewRange()
-        self.zoomRectItem.storeLastRange(xRange, yRange)
-        
-        ymin, xmin, ymax, xmax = self.zoomRectItem.bbox()
-        
-        self.zoomRectItem.setPos((0,0))
-        self.zoomRectItem.setSize((0,0))
-        
-        self.ax1.setRange(
-            xRange=(xmin, xmax), 
-            yRange=(ymin, ymax), 
-            padding=0
-        )
-    
-    def zoomRectCancelled(self):
-        self.isMouseDragImg1 = False
-        self.zoomRectItem.setPos((0,0))
-        self.zoomRectItem.setSize((0,0))
-    
-    def findID(self, checked=False, ID=None):
-        posData = self.data[self.pos_i]
-        if ID is None:
-            searchIDdialog = apps.FindIDDialog(
-                title='Search object by ID',
-                msg='Enter object ID to find and highlight',
-                parent=self,
-                isInteger=True
-            )
-            searchIDdialog.exec_()
-            if searchIDdialog.cancel:
-                return
-
-            searchedID = searchIDdialog.EntryID
-        else:
-            searchedID = ID
-        
-        if searchedID in posData.IDs:
-            self.goToObjectID(searchedID)
-            return
-
-        if posData.SizeT == 1:
-            self.warnIDnotFound(searchedID)
-            return
-        
-        if searchedID in posData.lost_IDs:
-            self.goToLostObjectID(searchedID)
-            return
-        
-        tracked_lost_IDs = self.getTrackedLostIDs()
-        if searchedID in tracked_lost_IDs:
-            self.goToAcceptedLostObjectID(searchedID)
-            return
-        
-        self.logger.info(f'Searching ID {searchedID} in other frames...')
-        
-        frame_i_found = self.startSearchIDworker(searchedID)
-        if frame_i_found is None:
-            self.warnIDnotFound(searchedID)
-            return
-        
-        self.logger.info(
-            f'Object ID {searchedID} found at frame n. {frame_i_found+1}.'
-        )
-        proceed = self.askGoToFrameFoundID(searchedID, frame_i_found)
-        if not proceed:
-            return
-        
-        prev_frame_i = posData.frame_i
-        posData.frame_i = frame_i_found
-        proceed_cca, _ = self.get_data()
-        if not self.restorePrevFrameIfNotProceed(proceed_cca, prev_frame_i):
-            return
-
-        self.updateAllImages()
-        self.updateScrollbars()
-        
-        self.goToObjectID(searchedID)
-    
-    @disableWindow
-    def startSearchIDworker(self, searchedID):
-        posData = self.data[self.pos_i]
-        
-        desc = 'Searching ID in all frames...'
-        
-        self.progressWin = apps.QDialogWorkerProgress(
-            title=desc, parent=self.mainWin, pbarDesc=desc
-        )
-        self.progressWin.mainPbar.setMaximum(posData.SizeT)
-        self.progressWin.show(self.app)
-        
-        self.searchIDthread = QThread()
-        self.searchIDworker = workers.SimpleWorker(
-            posData, self.searchIDworkerCallback, 
-            func_args=(searchedID, )
-        )
-        self.searchIDworker.frame_i_found = None
-        self.searchIDworker.moveToThread(self.searchIDthread)
-        
-        self.searchIDworker.signals.finished.connect(
-            self.searchIDthread.quit
-        )
-        self.searchIDworker.signals.finished.connect(
-            self.searchIDworker.deleteLater
-        )
-        self.searchIDthread.finished.connect(self.searchIDthread.deleteLater)
-        
-        self.searchIDworker.signals.critical.connect(
-            self.searchIDworkerCritical
-        )
-        self.searchIDworker.signals.initProgressBar.connect(
-            self.workerInitProgressbar
-        )
-        self.searchIDworker.signals.progressBar.connect(
-            self.workerUpdateProgressbar
-        )
-        self.searchIDworker.signals.progress.connect(
-            self.workerProgress
-        )
-        self.searchIDworker.signals.finished.connect(
-            self.searchIDworkerFinished
-        )
-        
-        self.searchIDthread.started.connect(self.searchIDworker.run)
-        self.searchIDthread.start()
-        
-        self.searchIDworkerLoop = QEventLoop()
-        self.searchIDworkerLoop.exec_()
-        
-        return self.searchIDworker.frame_i_found
-    
-    def searchIDworkerCritical(self, error):
-        self.searchIDworkerLoop.exit()
-        self.workerCritical(error)
-    
-    def searchIDworkerFinished(self):
-        if self.progressWin is not None:
-            self.progressWin.workerFinished = True
-            self.progressWin.close()
-            self.progressWin = None
-        
-        self.searchIDworkerLoop.exit()
-    
     def exportCurrentViewWorkerFinished(self):
         self.exportCurrentViewToolbar.setInfoText('Exported!')
         self.exportCurrentViewWorkerLoop.exit()
@@ -10684,35 +9658,6 @@ When working with 3D segmentation masks:
             2000, 
             partial(self.exportCurrentViewToolbar.setInfoText, '')
         )
-    
-    def searchIDworkerCallback(self, posData, searchedID):
-        self.searchIDworker.signals.initProgressBar.emit(0)
-        self.setAllIDs()
-        self.searchIDworker.signals.initProgressBar.emit(posData.SizeT)
-        frame_i_found = None
-        for frame_i in range(len(posData.segm_data)):
-            if frame_i >= len(posData.allData_li):
-                break
-            
-            rp = posData.allData_li[frame_i]['regionprops']
-            if rp is None:
-                lab = posData.segm_data[frame_i]
-                rp = self._acdcRegionProps(lab, precache_centroids=False)
-                posData.allData_li[frame_i]['regionprops'] = rp
-            if searchedID in rp.IDs:
-                frame_i_found = frame_i
-                break
-            
-            self.searchIDworker.signals.progressBar.emit(1)
-            
-        self.searchIDworker.frame_i_found = frame_i_found
-    
-    def warnIDnotFound(self, searchedID):
-        msg = widgets.myMessageBox(wrapText=False)
-        txt = html_utils.paragraph(f"""
-            Object ID {searchedID} was not found.<br><br>
-        """)
-        msg.warning(self, f'ID {searchedID} not found', txt)
     
     def goToObjectID(self, ID):
         posData = self.data[self.pos_i]
@@ -10784,21 +9729,6 @@ When working with 3D segmentation masks:
             # set center of view to the lost object's position
             self.ax1.setCenter(pos)
     
-    def askGoToFrameFoundID(self, searchedID, frame_i_found):
-        msg = widgets.myMessageBox(wrapText=False)
-        txt = html_utils.paragraph(f"""
-            Object ID {searchedID} was found at frame n. {frame_i_found+1}.<br><br>
-            Do you want to go to frame n. {frame_i_found+1}.
-        """)
-        noButton, yesButton = msg.information(
-            self, f'ID {searchedID} found at frame n. {frame_i_found+1}', txt,
-            buttonsTexts=(
-                'No, stay on current frame', 
-                f'Yes, go to frame n. {frame_i_found+1}'
-            )
-        )
-        return msg.clickedButton == yesButton
-    
     def skipForwardToNewID(self):
         self.progressWin = apps.QDialogWorkerProgress(
             title='Searching the next frame with a new object', parent=self,
@@ -10846,11 +9776,6 @@ When working with 3D segmentation masks:
                     
         self.navSpinBox.setValue(next_frame_i+1)
         self.framesScrollBarReleased()
-
-    def workerProgress(self, text, loggerLevel='INFO'): # used in cca and lin tree
-        if self.progressWin is not None:
-            self.progressWin.logConsole.append(text)
-        self.logger.log(getattr(logging, loggerLevel), text)
 
     def workerFinished(self):
         if self.progressWin is not None:
@@ -10964,15 +9889,6 @@ When working with 3D segmentation masks:
         self.updateAllImages()
         self.titleLabel.setText('Done', color='w')
 
-    def workerInitProgressbar(self, totalIter):
-        self.progressWin.mainPbar.setValue(0)
-        if totalIter == 1:
-            totalIter = 0
-        self.progressWin.mainPbar.setMaximum(totalIter)
-
-    def workerUpdateProgressbar(self, step):
-        self.progressWin.mainPbar.update(step)
-    
     def workerInitInnerPbar(self, totalIter):
         self.progressWin.innerPbar.setValue(0)
         if totalIter == 1:
@@ -11122,28 +10038,6 @@ When working with 3D segmentation masks:
                 self.labelRoiTrangeCheckboxToggled
             )
 
-    def determineSlideshowWinPos(self):
-        screens = self.app.screens()
-        self.numScreens = len(screens)
-        winScreen = self.screen()
-
-        # Center main window and determine location of slideshow window
-        # depending on number of screens available
-        if self.numScreens > 1:
-            for screen in screens:
-                if screen != winScreen:
-                    winScreen = screen
-                    break
-
-        winScreenGeom = winScreen.geometry()
-        winScreenCenter = winScreenGeom.center()
-        winScreenCenterX = winScreenCenter.x()
-        winScreenCenterY = winScreenCenter.y()
-        winScreenLeft = winScreenGeom.left()
-        winScreenTop = winScreenGeom.top()
-        self.slideshowWinLeft = winScreenCenterX - int(850/2)
-        self.slideshowWinTop = winScreenCenterY - int(800/2)
-
     def nonViewerEditMenuOpened(self):
         mode = str(self.modeComboBox.currentText())
         if mode == 'Viewer':
@@ -11166,33 +10060,6 @@ When working with 3D segmentation masks:
         else:
             gray = 1.055*(C_linear)**(1/2.4) - 0.055
         return gray
-
-    def ruler_cb(self, checked):
-        if checked:
-            self.disconnectLeftClickButtons()
-            self.uncheckLeftClickButtons(self.sender())
-            self.connectLeftClickButtons()
-        else:
-            self.tempSegmentON = False
-            self.ax1_rulerPlotItem.setData([], [])
-            self.ax1_rulerAnchorsItem.setData([], [])
-    
-    def editImgProperties(self, checked=True):
-        posData = self.data[self.pos_i]
-        posData.askInputMetadata(
-            len(self.data),
-            ask_SizeT=True,
-            ask_TimeIncrement=True,
-            ask_PhysicalSizes=True,
-            save=True, singlePos=True,
-            askSegm3D=False
-        )
-        if hasattr(self, 'timestamp'):
-            self.timestamp.setSecondsPerFrame(posData.TimeIncrement)
-            self.updateTimestampFrame()
-        
-        if hasattr(self, 'scaleBar'):
-            self.scaleBar.updatePhysicalLength(posData.PhysicalSizeX)
 
     def setHoverToolSymbolData(self, xx, yy, ScatterItems, size=None):
         if not xx:
@@ -11712,16 +10579,6 @@ When working with 3D segmentation masks:
         color = button.palette().button().color().name()
         return color == self.doublePressKeyButtonColor
 
-    def getCheckNormAction(self):
-        normalize = False
-        how = ''
-        for action in self.normalizeQActionGroup.actions():
-            if action.isChecked():
-                how = action.text()
-                normalize = True
-                break
-        return action, normalize, how
-
     def normalizeIntensities(self, img):
         action, normalize, how = self.getCheckNormAction()
         if not normalize:
@@ -11750,12 +10607,17 @@ When working with 3D segmentation masks:
             self.ax2.removeDelRoiItem(roi)
             self.ax1.removeDelRoiItem(roi)
 
-        for item in self.ax2.items:
-            if isinstance(item, pg.ROI):
+        # Only deletion ROIs (they have a `key`): e.g., the box prompts of
+        # promptable models (`widgets.PromptBoxROI`) are other ROIs. Iterate
+        # over copies because the items are removed from the lists
+        for item in list(self.ax2.items):
+            if isinstance(item, pg.ROI) and hasattr(item, 'key'):
                 self.ax2.removeDelRoiItem(item)
-        
-        for item in self.ax1.items:
-            if isinstance(item, pg.ROI) and item != self.labelRoiItem:
+
+        for item in list(self.ax1.items):
+            if item is self.labelRoiItem:
+                continue
+            if isinstance(item, pg.ROI) and hasattr(item, 'key'):
                 self.ax1.removeDelRoiItem(item)
         # if self.polyLineRoi is shown also clear it
         
@@ -14104,226 +12966,6 @@ When working with 3D segmentation masks:
                 self.UserEnforced_DisabledTracking = False
                 self.UserEnforced_Tracking = True
 
-    def addTimestamp(self, checked):
-        if checked:
-            posData = self.data[self.pos_i]
-            Y, X = self.img1.image.shape[:2]
-            viewRange = self.ax1ViewRange()
-            self.timestampDialog = apps.TimestampPropertiesDialog(parent=self)
-            self.timestampDialog.show()
-            self.timestamp = widgets.TimestampItem(
-                Y, X, viewRange, 
-                secondsPerFrame=posData.TimeIncrement,
-                start_timedelta=self.timestampStartTimedelta
-            )
-            self.timestamp.sigEditProperties.connect(
-                self.editTimestampProperties
-            )
-            self.timestamp.sigRemove.connect(
-                self.editTimestampRemove
-            )
-            self.timestamp.addToAxis(self.ax1)
-            self.timestamp.draw(
-                posData.frame_i, **self.timestampDialog.kwargs()
-            )
-            self.timestampDialog.sigValueChanged.connect(self.updateTimestamp)
-            self.timestampDialog.exec_()
-        else:
-            self.timestamp.removeFromAxis(self.ax1)
-        
-        self.timestampDialog = None
-        self.imgGrad.addTimestampAction.setChecked(checked)
-    
-    def ax1ViewRange(self, integers=False):
-        if self.exportToImageWindow is None:
-            viewRange = self.ax1.viewRange()
-        else:
-            exportMask = np.all(self.exportMaskImage == [0, 0, 0, 0], axis=-1)
-            if np.all(exportMask):
-                viewRange = self.ax1.viewRange()
-            else:
-                viewRange = self.ax1.viewRange(exportMask)
-        
-        if not integers:
-            return viewRange
-        
-        xRange, yRange = viewRange
-        xmin = round(xRange[0])
-        ymin = round(yRange[0])
-        xmax = round(xRange[1])
-        ymax = round(yRange[1])
-        return [xmin, xmax], [ymin, ymax]
-        
-    def addScaleBar(self, checked):
-        if checked:
-            posData = self.data[self.pos_i]
-            Y, X = self.img1.image.shape[:2]
-            viewRange = self.ax1ViewRange()
-            self.scaleBarDialog = apps.ScaleBarPropertiesDialog(
-                X, Y, posData.PhysicalSizeX, parent=self
-            )
-            self.scaleBarDialog.show()
-            self.scaleBar = widgets.ScaleBar(
-                (Y, X), viewRange, parent=self.ax1
-            )
-            self.scaleBar.sigEditProperties.connect(self.editScaleBarProperties)
-            self.scaleBar.sigRemove.connect(
-                self.editScaleBarRemove
-            )
-            self.scaleBar.addToAxis(self.ax1)
-            self.scaleBar.draw(**self.scaleBarDialog.kwargs())
-            self.scaleBarDialog.sigValueChanged.connect(self.updateScaleBar)
-            self.scaleBarDialog.exec_()
-            if self.scaleBarDialog.cancel:
-                self.addScaleBarAction.setChecked(False)
-                return
-        else:
-            self.scaleBar.removeFromAxis(self.ax1)
-
-        self.scaleBarDialog = None
-        self.imgGrad.addScaleBarAction.blockSignals(True)
-        self.imgGrad.addScaleBarAction.setChecked(checked)
-        self.imgGrad.addScaleBarAction.blockSignals(False)
-    
-    def updateScaleBar(self, scaleBarKwargs):
-        self.scaleBar.draw(**scaleBarKwargs)
-    
-    def updateTimestamp(self, timeStampKwargs):
-        posData = self.data[self.pos_i]
-        self.timestamp.draw(posData.frame_i, **timeStampKwargs)
-    
-    def editScaleBarRemove(self, timestamp):
-        self.addScaleBarAction.setChecked(False)
-    
-    def editScaleBarProperties(self, properties):
-        Y, X = self.img1.image.shape[:2]
-        posData = self.data[self.pos_i]
-        self.scaleBarDialog = apps.ScaleBarPropertiesDialog(
-            X, Y, posData.PhysicalSizeX, parent=self, **properties
-        )
-        self.scaleBarDialog.sigValueChanged.connect(self.updateScaleBar)
-        self.scaleBarDialog.exec_()
-    
-    def editTimestampRemove(self, timestamp):
-        self.addTimestampAction.setChecked(False)
-    
-    def editTimestampProperties(self, properties):
-        self.timestampDialog = apps.TimestampPropertiesDialog(
-            parent=self, **properties
-        )
-        self.timestampDialog.sigValueChanged.connect(self.updateTimestamp)
-        self.timestampDialog.show()
-    
-    def invertBw(self, checked, update=True):
-        self.invertBwAlreadyCalledOnce = True
-        
-        try:
-            self.labelsGrad.invertBwAction.toggled.disconnect()
-        except Exception as err:
-            pass
-        
-        self.labelsGrad.invertBwAction.setChecked(checked)
-        self.labelsGrad.invertBwAction.toggled.connect(self.setCheckedInvertBW)
-
-        try:
-            self.imgGrad.invertBwAction.toggled.disconnect()
-        except Exception as err:
-            pass
-        self.imgGrad.invertBwAction.setChecked(checked)
-        self.imgGrad.invertBwAction.toggled.connect(self.setCheckedInvertBW)
-
-        self.imgGrad.setInvertedColorMaps(checked)
-        self.imgGrad.invertCurrentColormap(checked)
-
-        self.imgGradRight.setInvertedColorMaps(checked)
-        self.imgGradRight.invertCurrentColormap(checked)
-
-        if hasattr(self, 'overlayLayersItems'):
-            for items in self.overlayLayersItems.values():
-                lutItem = items[1]
-                lutItem.invertBwAction.toggled.disconnect()
-                lutItem.invertBwAction.setChecked(checked)
-                lutItem.invertBwAction.toggled.connect(self.setCheckedInvertBW)
-                lutItem.setInvertedColorMaps(checked)
-
-        if self.slideshowWin is not None:
-            self.slideshowWin.is_bw_inverted = checked
-            self.slideshowWin.update_img()
-        self.df_settings.at['is_bw_inverted', 'value'] = 'Yes' if checked else 'No'
-        self.df_settings.to_csv(self.settings_csv_path)
-        if checked:
-            # Light mode
-            self.equalizeHistPushButton.setStyleSheet('')
-            self.graphLayout.setBackground(graphLayoutBkgrColor)
-            self.ax2_BrushCirclePen = pg.mkPen((150,150,150), width=2)
-            self.ax2_BrushCircleBrush = pg.mkBrush((200,200,200,150))
-            self.titleColor = 'black'    
-        else:
-            # Dark mode
-            self.equalizeHistPushButton.setStyleSheet(
-                'QPushButton {background-color: #282828; color: #F0F0F0;}'
-            )
-            self.graphLayout.setBackground(darkBkgrColor)
-            self.ax2_BrushCirclePen = pg.mkPen(width=2)
-            self.ax2_BrushCircleBrush = pg.mkBrush((255,255,255,50))
-            self.titleColor = 'white'
-        
-        if not hasattr(self, 'textAnnot'):
-            return
-        
-        self.textAnnot[0].invertBlackAndWhite()
-        self.textAnnot[1].invertBlackAndWhite()
-
-        self.objLabelAnnotRgb = tuple(
-            self.textAnnot[0].item.colors()['label'][:3]
-        )
-        self.textIDsColorButton.setColor(self.objLabelAnnotRgb)
-        self.imgGrad.textColorButton.setColor(self.objLabelAnnotRgb)
-        for items in self.overlayLayersItems.values():
-            lutItem = items[1]
-            lutItem.textColorButton.setColor(self.objLabelAnnotRgb)
-        
-        if update:
-            self.updateAllImages()
-    
-    def _channelHoverValues(self, descr, channel, value, ff=None):
-        if ff is None:
-            n_digits = len(str(int(value)))
-            ff = myutils.get_number_fstring_formatter(
-                type(value), precision=abs(n_digits-5)
-            )
-        txt = (
-            f'<b>{descr} {channel}</b>: value={value:{ff}}'
-        )
-        return txt
-    
-    def _addOverlayHoverValuesFormatted(self, txt, xdata, ydata):
-        posData = self.data[self.pos_i]
-        if posData.ol_data is None:
-            return txt
-        
-        for filename in posData.ol_data:
-            chName = myutils.get_chname_from_basename(
-                filename, posData.basename, remove_ext=False
-            )
-            if chName not in self.checkedOverlayChannels:
-                continue
-            
-            # Only the value at (y, x) is computed (called at every move)
-            raw_overlay_value = self.getRawImage(
-                filename=filename, yx=(ydata, xdata)
-            )
-
-            raw_txt = self._channelHoverValues('Raw', chName, raw_overlay_value)
-
-            txt = f'{txt} | {raw_txt}'
-        return txt
-    
-    def getActiveToolButton(self):
-        for button in self.leftClickButtons:
-            if button.isChecked():
-                return button
-    
     def getConcatAcdcDf(self):
         acdc_dfs = []
         keys = []
@@ -14346,182 +12988,6 @@ When working with 3D segmentation masks:
         return pd.concat(acdc_dfs, keys=keys, names=['frame_i'])
             
     
-    def checkHighlightTimestamp(self, x, y, activeToolButton):
-        if not hasattr(self, 'timestamp'):
-            return
-        
-        if not self.addTimestampAction.isChecked():
-            return
-        
-        if activeToolButton is not None:
-            return
-        
-        if hasattr(self, 'scaleBar'):
-            if self.scaleBar.isHighlighted():
-                return
-        
-        ymin, xmin, ymax, xmax = self.timestamp.bbox()
-        if x < xmin:
-            self.timestamp.setHighlighted(False)
-            return
-        
-        if x > xmax:
-            self.timestamp.setHighlighted(False)
-            return
-        
-        if y < ymin:
-            self.timestamp.setHighlighted(False)
-            return
-        
-        if y > ymax:
-            self.timestamp.setHighlighted(False)
-            return
-
-        self.timestamp.setHighlighted(True)
-    
-    def checkHighlightScaleBar(self, x, y, activeToolButton):
-        if not hasattr(self, 'scaleBar'):
-            return
-        
-        if not self.addScaleBarAction.isChecked():
-            return
-        
-        if activeToolButton is not None:
-            return
-        
-        ymin, xmin, ymax, xmax = self.scaleBar.bbox()
-        if x < xmin:
-            self.scaleBar.setHighlighted(False)
-            return
-        
-        if x > xmax:
-            self.scaleBar.setHighlighted(False)
-            return
-        
-        if y < ymin:
-            self.scaleBar.setHighlighted(False)
-            return
-        
-        if y > ymax:
-            self.scaleBar.setHighlighted(False)
-            return
-
-        self.scaleBar.setHighlighted(True)
-    
-    def getMouseDataCoordsRightImage(self):
-        text = self.wcLabel.text()
-        if not text:
-            return
-        
-        ax_idx = int(re.findall(r'\(ax(\d)\)', text)[0])
-        if ax_idx == 0:
-            return
-        
-        coords = re.findall(r'x=(\d+), y=(\d+) \|', text)[0]
-        
-        return tuple([int(val) for val in coords])
-    
-    def updateValuesStatusBar(self):
-        (xl, xr), (yt, yb) = self.ax1ViewRange(integers=True)
-        W = round(xr - xl)
-        H = round(yb - yt)
-        txt = self.wcLabel.text()
-        pattern = (
-            r'W=.*?, H=.*? \| '
-            r'x_left=.*?, y_top=.*? \| '
-            r'x_right=.*?, y_bottom=.*? \| '
-        )
-        replacing = (
-            f'W={W:d}, H={H:d} | '
-            f'x_left={xl:d}, y_top={yt:d} | '
-            f'x_right={xr:d}, y_bottom={yb:d} | '
-        )
-        txt = re.sub(pattern, replacing, txt)
-        self.wcLabel.setText(txt)
-    
-    def hoverValuesFormatted(self, xdata, ydata, activeToolButton, is_ax0):  
-        (xl, xr), (yt, yb) = self.ax1ViewRange(integers=True)
-        W = round(xr - xl)
-        H = round(yb - yt)
-        ax_idx = 0 if is_ax0 else 1
-        txt = (
-            f'x={xdata:d}, y={ydata:d} | '
-            f'W={W:d}, H={H:d} | '
-            f'x_left={xl:d}, y_top={yt:d} | '
-            f'x_right={xr:d}, y_bottom={yb:d} | '
-            f'(ax{ax_idx})'
-        )
-        if activeToolButton == self.rulerButton:
-            txt = self._addRulerMeasurementText(txt)
-            return txt
-        elif activeToolButton is not None:
-            return txt
-
-        posData = self.data[self.pos_i]
-
-        # Only the value at (y, x) is computed (called at every mouse move)
-        raw_value = self.getRawImage(yx=(ydata, xdata))
-
-        ch = self.user_ch_name
-        raw_txt = self._channelHoverValues('Raw', ch, raw_value)
-
-        txt = f'{txt} | {raw_txt}'
-
-        txt = self._addOverlayHoverValuesFormatted(txt, xdata, ydata)
-        
-        ID = self.currentLab2D[ydata, xdata]
-        maxID = max(posData.IDs, default=0)
-
-        num_obj = len(posData.IDs)
-        lab_txt = (
-            f'<b>Objects</b>: ID={ID}, <i>max ID={maxID}, '
-            f'num. of objects={num_obj}</i>'
-        )
-        txt = f'{txt} | {lab_txt}'
-
-        txt = self._addRulerMeasurementText(txt)
-        return txt
-    
-    def getRulerLengthText(self):
-        text = self.wcLabel.text()
-        lengthText = re.findall(r'length = (.*)\)', text)[0]
-        lengthText = lengthText.replace('pxl', 'pixels')
-        return f'{lengthText})'
-    
-    def _addRulerMeasurementText(self, txt):
-        posData = self.data[self.pos_i]
-        xx, yy = self.ax1_rulerPlotItem.getData()
-        if xx is None:
-            return txt
-
-        lenPxl = math.sqrt((xx[0]-xx[1])**2 + (yy[0]-yy[1])**2)
-        depthAxes = self.switchPlaneCombobox.depthAxes()
-        if depthAxes != 'z':
-            pxlToUm = posData.PhysicalSizeZ
-        else:
-            pxlToUm = posData.PhysicalSizeX
-        
-        length_txt = (
-            f'length = {int(lenPxl)} pxl ({lenPxl*pxlToUm:.2f} μm)'
-        )
-        txt = f'{txt} | <b>Measurement</b>: {length_txt}'
-        return txt
-
-    def updateImageValueFormatter(self):
-        if self.img1.image is not None:
-            dtype = self.img1.image.dtype
-            n_digits = len(str(int(self.img1.image.max())))
-            self.imgValueFormatter = myutils.get_number_fstring_formatter(
-                dtype, precision=abs(n_digits-5)
-            )
-
-        rawImgData = self.data[self.pos_i].img_data
-        dtype = rawImgData.dtype
-        n_digits = len(str(int(rawImgData.max())))
-        self.rawValueFormatter = myutils.get_number_fstring_formatter(
-            dtype, precision=abs(n_digits-5)
-        )
-
     def normaliseIntensitiesActionTriggered(self, action):
         how = action.text()
         self.df_settings.at['how_normIntensities', 'value'] = how
@@ -14536,9 +13002,6 @@ When working with 3D segmentation masks:
                 action.setChecked(True)
                 break
 
-    def saveLabelsColormap(self):
-        self.labelsGrad.saveColormap()
-    
     def fontSizeChangedContextMenu(self, font_size: int):
         self.labelsGrad.setFontSize(font_size, blockSignal=True)
         self.imgGrad.setFontSize(font_size, blockSignal=True)
@@ -14790,25 +13253,6 @@ When working with 3D segmentation masks:
         self.get_data()
         self.updateAllImages()
 
-    def mousePressColorButton(self, event):
-        posData = self.data[self.pos_i]
-        items = list(self.checkedOverlayChannels)
-        if len(items)>1:
-            selectFluo = widgets.QDialogListbox(
-                'Select image',
-                'Select which fluorescence image you want to update the color of\n',
-                items, multiSelection=False, parent=self
-            )
-            selectFluo.exec_()
-            keys = selectFluo.selectedItemsText
-            if selectFluo.cancel or not keys:
-                return
-            else:
-                self.overlayColorButton.channel = keys[0]
-        else:
-            self.overlayColorButton.channel = items[0]
-        self.overlayColorButton.selectColor()
-
     def setEnabledCcaToolbar(self, enabled=False):
         self.manuallyEditCcaAction.setDisabled(False)
         self.viewCcaTableAction.setDisabled(False)
@@ -14945,6 +13389,10 @@ When working with 3D segmentation masks:
         mode = text
         prevMode = self.modeComboBox.previousText()
         self.annotateToolbar.setVisible(False)
+        if mode not in ('Segmentation and Tracking', 'Snapshot'):
+            # Its segmentation edits (and their annotations warning) do
+            # not belong in the other modes
+            self.closePostProcessSegmWin()
         if prevMode != 'Viewer' and not self.isCancellingModeInit:
             self.store_data(autosave=True)
             
@@ -14953,8 +13401,14 @@ When working with 3D segmentation masks:
         self.setAutoSaveSegmentationEnabled(False)
         self.setAutoSaveAnnotationsEnabled(False)
         if prevMode == 'Normal division: Lineage tree':
-            self.askLineageTreeChanges()
-            self.lineage_tree = None
+            # The combo box already shows the new mode: check the pending
+            # lineage tree edits of the mode being left (Cancel keeps them
+            # without propagating, it does not cancel the mode switch)
+            try:
+                self.askLineageTreeChanges(isLeavingMode=True)
+            finally:
+                self.lineage_tree = None
+                self.clearLineageTreeBackup()
             self.editLin_TreeBar.setVisible(False)
             self.uncheckAllButtonsFromButtonGroup(self.editLin_TreeGroup)
 
@@ -15109,69 +13563,6 @@ When working with 3D segmentation masks:
         self.setNonFunctionalButtonsDisabled()
         self.reinitLastSegmFrameAction.setVisible(False)
 
-    def launchSlideshow(self):
-        posData = self.data[self.pos_i]
-        self.determineSlideshowWinPos()
-        if self.slideshowButton.isChecked():
-            self.slideshowWin = apps.imageViewer(
-                parent=self,
-                button_toUncheck=self.slideshowButton,
-                linkWindow=posData.SizeT > 1,
-                enableOverlay=True, 
-                enableMirroredCursor=True
-            )
-            self.slideshowWin.img.minMaxValuesMapper = (
-                self.img1.minMaxValuesMapper
-            )
-            self.slideshowWin.img.setCurrentPosIndex(self.pos_i)
-            h = self.navSpinBox.size().height()
-            self.slideshowWin.framesScrollBar.setFixedHeight(h)
-            self.slideshowWin.overlayButton.setChecked(
-                self.overlayButton.isChecked()
-            )
-            self.slideshowWin.sigHoveringImage.connect(
-                self.setMirroredCursorFromSecondWindow
-            )
-            if posData.SizeZ > 1:
-                z_slice = self.zSliceScrollBar.sliderPosition()
-                self.slideshowWin.img.setCurrentZsliceIndex(z_slice)
-                self.slideshowWin.zSliceScrollBar.setSliderPosition(z_slice)
-                self.slideshowWin.z_label.setText(
-                    f'z-slice  {z_slice+1:02}/{posData.SizeZ}'
-                )
-            self.slideshowWin.update_img()
-            self.slideshowWin.show(
-                left=self.slideshowWinLeft, top=self.slideshowWinTop
-            )
-        else:
-            self.slideshowWin.close()
-            self.slideshowWin = None
-    
-    def setMirroredCursorFromSecondWindow(self, x, y):
-        if x is None:
-            xx, yy = [], []
-        else:
-            xx, yy = [x], [y]
-        self.ax1_cursor.setData(xx, yy)
-        if not self.isTwoImageLayout:
-            return
-        self.ax2_cursor.setData(xx, yy)
-    
-    def goToZsliceSearchedID(self, obj):
-        if not self.isSegm3D:
-            return
-        
-        current_z = self.z_lab()
-        nearest_nonzero_z = core.nearest_nonzero_z_idx_from_z_centroid(
-            obj, current_z=current_z
-        )
-        if nearest_nonzero_z == current_z:
-            self.drawPointsLayers(computePointsLayers=True)
-            return
-        
-        self.zSliceScrollBar.setSliderPosition(nearest_nonzero_z)
-        self.update_z_slice(nearest_nonzero_z)
-
     def disconnectLeftClickButtons(self):
         for button in self.leftClickButtons:
             try:
@@ -15184,7 +13575,22 @@ When working with 3D segmentation masks:
         for button in self.leftClickButtons:
             if button != sender:
                 button.setChecked(False)
-        
+
+        isBrushStrokesOrBoxPromptON = (
+            self.magicPromptsToolButton.isChecked()
+            and self.magicPromptsToolbar.promptType() in ('brush_stroke', 'box')
+        )
+        isOtherTool = (
+            sender is not None
+            and sender is not self.magicPromptsToolButton
+            and sender not in self.promptPointsLayerClickButtons()
+        )
+        if isBrushStrokesOrBoxPromptON and isOtherTool:
+            # Activating another left-click tool (e.g., brush) deactivates
+            # painting brush strokes or drawing box prompts (W is not a
+            # left-click button)
+            self.magicPromptsToolButton.setChecked(False)
+
         if button != self.labelRoiButton:
             # self.labelRoiButton is disconnected so we manually call uncheck
             self.labelRoi_cb(False)
@@ -15221,7 +13627,9 @@ When working with 3D segmentation masks:
         self.eraserButton.toggled.connect(self.Eraser_cb)
         self.wandToolButton.toggled.connect(self.wand_cb)
         self.labelRoiButton.toggled.connect(self.labelRoi_cb)
-        self.magicPromptsToolButton.toggled.connect(self.magicPrompts_cb)
+        # NOTE: `magicPromptsToolButton` is not in `leftClickButtons`, hence
+        # it is never disconnected --> do not connect it here again (it
+        # would call `magicPrompts_cb` multiple times per toggle)
         self.clearFreehandRoiButton.toggled.connect(self.clearFreehandRoi_cb)
         self.expandLabelToolButton.toggled.connect(self.expandLabelCallback)
         self.addDelPolyLineRoiButton.toggled.connect(self.addDelPolyLineRoi_cb)
@@ -15342,16 +13750,38 @@ When working with 3D segmentation masks:
             self.uncheckLeftClickButtons(self.magicPromptsToolButton)
             self.connectLeftClickButtons()
             self.magicPromptsToolbar.setVisible(True)
-            self.promptSegmentPointsLayerToolbar.setVisible(True)
-            if not self.promptSegmentPointsLayerToolbar.isPointsLayerInit:
-                self.addPointsLayerTriggered(
-                    toolbar=self.promptSegmentPointsLayerToolbar
-                )
+            isModelInit = (
+                self.magicPromptsToolbar.viewModelParamsAction.isEnabled()
+            )
+            if not isModelInit:
+                # The prompt type depends on the model --> select the
+                # model first (prompt type applied once initialised)
+                QTimer.singleShot(200, self._magicPromptsSelectModelIfNeeded)
+            else:
+                self.applyMagicPromptsPromptType()
         else:
+            self.brushStrokesEndDrag()
+            self.boxPromptsCancelDrag()
+            self.drawMagicPromptsBoxes()
             self.resetCursors()
+            # Stop selecting cells (hides the selection controls)
+            self.magicPromptsToolbar.selectCellsAction.setChecked(False)
+            self.applyBrushStrokesSelectCellsMode()
             self.promptSegmentPointsLayerToolbar.setVisible(False)
             self.magicPromptsToolbar.setVisible(False)
-    
+            self.brushStrokesLayerImg1.setVisible(False)
+            self.setHoverToolSymbolData(
+                [], [], (self.ax2_BrushCircle, self.ax1_BrushCircle),
+            )
+
+    def _magicPromptsSelectModelIfNeeded(self):
+        if not self.magicPromptsToolButton.isChecked():
+            return
+        if self.magicPromptsToolbar.viewModelParamsAction.isEnabled():
+            # Model already initialised in the meantime
+            return
+        self.magicPromptsToolbar.selectModelAction.trigger()
+
     def copyLostObjContour_cb(self, checked):
         self.copyLostObjToolbar.setVisible(checked)
         
@@ -15633,30 +14063,6 @@ When working with 3D segmentation masks:
                 
         self.ax1.setHighlightingRectItemsColor(color)
         
-    def updateLostNewCurrentIDs(self):
-        posData = self.data[self.pos_i]
-        
-        prev_IDs = self.getPrevFrameIDs()  
-        tracked_lost_IDs = self.getTrackedLostIDs()
-        curr_IDs = posData.IDs
-        lost_IDs = [
-            ID for ID in prev_IDs if ID not in curr_IDs
-            and ID not in tracked_lost_IDs
-        ]
-        new_IDs = [
-            ID for ID in curr_IDs if ID not in prev_IDs
-        ]
-        IDs_with_holes = []
-        posData.lost_IDs = lost_IDs
-        posData.new_IDs = new_IDs
-        posData.old_IDs = prev_IDs
-        posData.IDs = curr_IDs
-        
-        out = (
-            lost_IDs, new_IDs, IDs_with_holes, tracked_lost_IDs
-        )
-        return out
-
     def _copyAllLostObjects_navigateToFrame(self, frame_i):
         posData = self.data[self.pos_i]
         self.store_data(mainThread=False, autosave=False)
@@ -16282,26 +14688,57 @@ When working with 3D segmentation masks:
             self.highLightIDLayerRightImage.clear()
             self.setHighlightID(False)
     
-    def setAllIDs(self, onlyVisited=False):
-        for posData in self.data:
-            posData.allIDs = set()
-            for frame_i in range(len(posData.segm_data)):
-                if frame_i >= len(posData.allData_li):
-                    break
-                
-                lab = posData.allData_li[frame_i]['labels']
-                if lab is None and onlyVisited:
-                    break
-                
-                rp = posData.allData_li[frame_i]['regionprops']
+    def setAllIDs(self, onlyVisited=False, pos_i=None):
+        """Set `posData.allIDs` to the IDs existing in any frame (only up to
+        the first unvisited frame if `onlyVisited`) of every position, or
+        only of the position `pos_i` if not None.
+
+        For the displayed frame the live `posData.rp` is used, because
+        `posData.allData_li` is synced only by `store_data`.
+        """
+        if pos_i is None:
+            posDataList = self.data
+        else:
+            posDataList = (self.data[pos_i],)
+
+        currentPosData = self.data[self.pos_i]
+        for posData in posDataList:
+            # Build the set locally and assign it at the end so that readers
+            # in other threads (e.g., `trackingWorker`) never get a partial set
+            allIDs = set()
+            # Note that the segmentation file can have less frames than the
+            # visited ones (frames past its end are visited with empty masks)
+            for frame_i in range(len(posData.allData_li)):
+                rp = None
+                isCurrentFrame = (
+                    posData is currentPosData and frame_i == posData.frame_i
+                )
+                if isCurrentFrame:
+                    rp = getattr(posData, 'rp', None)
+
                 if rp is None:
-                    lab = posData.segm_data[frame_i]
+                    lab = posData.allData_li[frame_i]['labels']
+                    if lab is None and onlyVisited:
+                        break
+
+                    rp = posData.allData_li[frame_i]['regionprops']
+
+                if rp is None:
+                    if lab is None and frame_i < len(posData.segm_data):
+                        lab = posData.segm_data[frame_i]
+
+                    if lab is None:
+                        # Not segmented and not visited yet
+                        continue
+
                     rp = self._acdcRegionProps(
                         lab, precache_centroids=False
                     )
                     posData.allData_li[frame_i]['regionprops'] = rp
-                    
-                posData.allIDs.update(rp.IDs)
+
+                allIDs.update(rp.IDs)
+
+            posData.allIDs = allIDs
     
     def countObjectsTimelapse(self):
         if self.countObjsWindow is None:
@@ -16444,6 +14881,9 @@ When working with 3D segmentation masks:
         self.keptObjectsIDs = widgets.KeptObjectIDsList(
             self.keptIDsLineEdit, self.keepIDsConfirmAction
         )
+        # Reset a previous warning (`setText('')` of `KeptObjectIDsList`
+        # does not emit `textChanged` if the line edit is already empty)
+        self.keptIDsLineEdit.setInstructionsText()
         self.updateAllImages()
 
         # QTimer.singleShot(300, self.autoRange)
@@ -16558,10 +14998,23 @@ When working with 3D segmentation masks:
         if ask_back_prop and sum(ID in prev_IDs for ID in unique_ids) <= 1:
             ask_back_prop = False
 
-        if not self.isFrameCcaAnnotated() and ask_back_prop:
+        # Merging in annotated past frames would make their annotations
+        # wrong: propagate only to the frames after the last annotated one
+        if ask_back_prop and self.isFrameCcaAnnotated():
+            ask_back_prop = False
+
+        last_annot_i = -1
+        if ask_back_prop:
+            last_annot_i = max(self.getLastAnnotatedFrames())
+            if posData.frame_i-1 <= last_annot_i:
+                ask_back_prop = False
+
+        if ask_back_prop:
             proceed = self.askPropagateChangePast(f'Merge IDs {unique_ids}')
             if proceed:
-                self.propagateMergeObjsPast(unique_ids)
+                self.propagateMergeObjsPast(
+                    unique_ids, stop_frame_i=last_annot_i
+                )
                 self.whitelistPropagateIDs(
                     only_future_frames=False, update_lab=True
                 )
@@ -16681,7 +15134,8 @@ When working with 3D segmentation masks:
         selectSegmWin = widgets.QDialogListbox(
             'Select segmentation file',
             'Select segmentation file to use as ROI:\n',
-            existingSegmEndnames, multiSelection=False, parent=self
+            existingSegmEndnames, multiSelection=False, parent=self,
+            allowEmptySelection=False
         )
         selectSegmWin.exec_()
         if selectSegmWin.cancel:
@@ -17048,77 +15502,6 @@ When working with 3D segmentation masks:
         self.enableSizeSpinbox(checked)
         QTimer.singleShot(20, self.gui_refreshToolCursor)
     
-    def storeCurrentAnnotationsOptions(self):
-        self.storeCurrentAnnotOptions(0)
-        self.storeCurrentAnnotOptions(1)
-
-    def getCurrentAnnotOptions(self, ax: int):
-        options = {}
-        for name, checkbox in self.annotOptionsCheckboxes[ax].items():
-            try:
-                isChecked = checkbox.isChecked()
-            except AttributeError:
-                continue
-
-            options[name] = isChecked
-        return options
-
-    def storeCurrentAnnotOptions(self, ax: int):
-        if not hasattr(self, 'annotOptionsToRestore'):
-            return
-
-        self.annotOptionsToRestore[ax].update(self.getCurrentAnnotOptions(ax))
-
-    def restoreAnnotOptions(self, ax: int, options=None):
-        if options is None and not hasattr(self, 'annotOptionsToRestore'):
-            return
-
-        if options is None:
-            options = self.annotOptionsToRestore
-        
-        if options is None:
-            return
-
-        for name, checked in options[ax].items():
-            checkbox = self.annotOptionsCheckboxes[ax][name]
-            checkbox.setChecked(checked)
-        
-        self.annotOptionsToRestore[ax] = {}
-    
-    def restoreAnnotationsOptions(self):
-        self.restoreAnnotOptions(0)
-        self.restoreAnnotOptions(1)
-    
-    def onDoubleSpaceBar(self):
-        if self.doubleSpaceBarState:
-            self.restoreAnnotationsOptions()
-            self.doubleSpaceBarState = False
-        else:
-            self.storeCurrentAnnotationsOptions()
-            self.setDoNotAnnotate(True)
-            self.doubleSpaceBarState = True
-
-    def resizeBottomLayoutLineClicked(self, event):
-        pass
-        
-    def resizeBottomLayoutLineDragged(self, event):
-        if not self.img1BottomGroupbox.isVisible():
-            return
-        newBottomLayoutHeight = self.bottomScrollArea.minimumHeight() - event.y()
-        if newBottomLayoutHeight <= 0:
-            newBottomLayoutHeight = 1
-        
-        self.bottomScrollArea.setFixedHeight(newBottomLayoutHeight)
-    
-    def resizeBottomLayoutLineReleased(self):
-        bottomLayoutHeight = max(1, self.bottomScrollArea.height())
-        self.df_settings.at['bottomLayoutHeight', 'value'] = str(
-            bottomLayoutHeight
-        )
-        self.df_settings.to_csv(self.settings_csv_path)
-        
-        QTimer.singleShot(100, self.autoRange)
-    
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.RightButton:
             pos = self.resizeBottomLayoutLine.mapFromGlobal(event.globalPos())
@@ -17191,10 +15574,13 @@ When working with 3D segmentation masks:
         if not self.overlay_z_label.isVisible():
             return
         
-        z = self.zSliceScrollBar.sliderPosition()
+        # 0-based slice drawn by the overlay (`getOlImg` keeps the overlay
+        # scrollbar in sync with the main one in "same as above" mode),
+        # displayed as `z + start_value` like the z-slice spinbox
+        z = self.zSliceOverlay_SB.sliderPosition()
         posData = self.data[self.pos_i]
         self.overlay_z_label.setText(
-            f'Overlay z-slice {z-correction:02}/{posData.SizeZ+correction}'
+            f'Overlay z-slice {z+start_value:02}/{posData.SizeZ+correction}'
         )
     
     def defaultRescaleIntensLutActionToggled(self, action):
@@ -17332,18 +15718,6 @@ When working with 3D segmentation masks:
         posData = self.data[self.pos_i]
         imshow(posData.lab, annotate_labels_idxs=[0])
     
-    def checkOverlayToolbuttonClicked(self, event):
-        success = False
-        try:
-            n = int(event.text())
-            toolbutton = self.allOverlayToolbuttonsByIdx.get(n, None)
-            toolbutton.click()
-            success = True
-        except Exception as e:
-            # printl(traceback.format_exc())
-            success = False        
-        return success
-    
     def keyPressCheckSetSpinboxValue(self, event, spinbox):
         """Check if the key pressed is a digit and set the spinbox value 
         accordingly."""
@@ -17375,7 +15749,54 @@ When working with 3D segmentation masks:
     
     def editingSpinboxValueTimerCallback(self):
         self.typingEditID = False
-        
+
+    def ownedWindowsOutsideParentChain(self):
+        """Windows of this GUI whose parent chain does not reach it, so that
+        `eventFilter` still treats their key presses as the GUI's own (e.g.,
+        Left/Right stepping the frames). The 3D viewer is a child of the
+        launcher (`mainWin`, for its lifetime), but its frames follow the
+        GUI ("Sync frames with parent GUI"). None items are ignored.
+
+        Progress windows parented to the launcher are not included: the GUI
+        is disabled while they run.
+        """
+        return (getattr(self, '_volume_renderer', None),)
+
+    def getFocusedInputWidget(self):
+        """Return the widget with keyboard focus if it is a text or number
+        input box (e.g., line edit or spin box), None otherwise.
+
+        The key presses that these widgets do not handle (e.g., Enter) are
+        passed on to the main window, but they are not meant as shortcuts.
+        """
+        widgetWithFocus = QApplication.focusWidget()
+        if widgetWithFocus is None:
+            return
+
+        widgetClassesFilteringEvent = (
+            'QLineEdit', 'QTextEdit', 'QPlainTextEdit', 'QAbstractSpinBox'
+        )
+        for cls in widgetClassesFilteringEvent:
+            if widgetWithFocus.inherits(cls):
+                return widgetWithFocus
+
+    def isEnterConfirmingTypedValue(self):
+        """Return True if Enter (passed on by Qt to the main window)
+        confirms the value typed in the input box with the focus, instead
+        of applying the active tool
+        """
+        inputWidget = self.getFocusedInputWidget()
+        if inputWidget is None:
+            return False
+
+        isValueTyped = getattr(inputWidget, 'isValueTyped', None)
+        if isValueTyped is None:
+            # E.g., line edits (they get the focus to type in them)
+            return True
+
+        # Spin boxes: not if the value was changed only with the arrows
+        return isValueTyped()
+
     def eventFilter(self, obj, ev):
         if not getattr(self, 'isDataLoaded', False):
             return super().eventFilter(obj, ev)
@@ -17389,37 +15810,70 @@ When working with 3D segmentation masks:
             # --> return early for the events that are not handled below
             return super().eventFilter(obj, ev)
 
-        widgetWithFocus = QApplication.focusWidget()
-        if widgetWithFocus is not None:
-            widgetClassesFilteringEvent = (
-                'QLineEdit', 'QTextEdit', 'QPlainTextEdit', 'QAbstractSpinBox'
-            )
-            isFocusFilteringEvent = any([
-                widgetWithFocus.inherits(cls) 
-                for cls in widgetClassesFilteringEvent
-            ])
-            if isFocusFilteringEvent:
-                return super().eventFilter(obj, ev)
-        
+        if self.getFocusedInputWidget() is not None:
+            return super().eventFilter(obj, ev)
+
+        # The filter also sees the clicks that Qt ignores for a disabled
+        # scroll bar (e.g., the GUI busy, or the lost cells prompt open)
         if (
                 ev.type() == QEvent.MouseButtonPress
-                and obj == self.navigateScrollBar 
+                and obj == self.navigateScrollBar
+                and self.navigateScrollBar.isEnabled()
             ):
             self.navigateScrollBar.handleMousePressEventFromAppFilter(ev)
 
-        # handle presistant shortcuts (for multiple shportcuts)
-        if ev.type() == QEvent.Type.KeyPress: 
-            for name, key in self.widgetsPersistentShortcut.items():
-                if not key == ev.key():
-                    continue
-                action = self.widgetsWithShortcut[name]
-                if hasattr(action, 'click'):
-                    action.click()
-                elif hasattr(action, 'trigger'):
-                    action.trigger()
-                return True
+        # handle presistant shortcuts (for multiple shportcuts). The filter
+        # is installed on the app: leave the key presses of windows not owned
+        # by the GUI (e.g., the arrow keys of the measurements viewer) alone.
+        # Not while the GUI (busy, or disabled by the measurements viewer's
+        # `runInThread`) or the key's target is disabled: the filter also
+        # sees the key presses that Qt ignores for disabled widgets, the
+        # actions do not follow the GUI's enabled state, and a dialog that
+        # they open would nest its event loop in the viewer's wait. Nor
+        # while the action itself is disabled (`triggerPersistentShortcut`)
+        if (
+            ev.type() == QEvent.Type.KeyPress
+            and self.isEnabled()
+            and qutils.is_key_event_target_enabled(obj)
+            and qutils.is_key_event_for_window(
+                self, obj, owned_windows=self.ownedWindowsOutsideParentChain()
+            )
+            and self.triggerPersistentShortcut(ev.key())
+        ):
+            return True
 
         return super().eventFilter(obj, ev)
+
+    def triggerPersistentShortcut(self, key):
+        """Trigger (or click) the action with the persistent shortcut `key`
+        (`widgetsPersistentShortcut`: Left/Right for the previous/next
+        frame), from `eventFilter` and `keyPressEvent`.
+
+        Not when it is disabled on purpose (e.g., `prevAction`/`nextAction`
+        while the lost cells prompt is open, `setFrameNavigationDisabled`):
+        Qt5's `QAction.trigger()` would still emit `triggered`, and the key
+        goes on to its target instead (e.g., to move the focus between the
+        prompt's buttons). So while frame navigation is disabled, Left/Right
+        do not step the z-slices either (z-slice checkbox or Z held, as
+        with Qt6 before); Up/Down still do.
+
+        Returns
+        -------
+        bool
+            Whether an action was triggered (or clicked).
+        """
+        for name, persistentKey in self.widgetsPersistentShortcut.items():
+            if persistentKey != key:
+                continue
+            action = self.widgetsWithShortcut[name]
+            if not action.isEnabled():
+                return False
+            if hasattr(action, 'click'):
+                action.click()
+            elif hasattr(action, 'trigger'):
+                action.trigger()
+            return True
+        return False
     
     def get3DActionKeyboardModifier(self, modifiers):
         if not self.isSegm3D:
@@ -17571,17 +16025,9 @@ When working with 3D segmentation masks:
         
         if ev.key() == Qt.Key_End:
             self.onKeyEnd()
-            
-        for name, key in self.widgetsPersistentShortcut.items():
-            if not key == ev.key():
-                continue
-            action = self.widgetsWithShortcut[name]
-            if hasattr(action, 'click'):
-                action.click()
-            elif hasattr(action, 'trigger'):
-                action.trigger()
-            break
-        
+
+        self.triggerPersistentShortcut(ev.key())
+
         self.checkSetDelObjActionActive(ev)
         
         self.isZmodifier = (
@@ -17678,14 +16124,33 @@ When working with 3D segmentation masks:
                 isLabelRoiCircActive
             )
         elif ev.key() == Qt.Key_Enter or ev.key() == Qt.Key_Return:
-            if self.interpZButton.isChecked():
+            if ev.isAutoRepeat() or self.isEnterConfirmingTypedValue():
+                # Enter confirming the value typed in a spin box or line
+                # edit, or held down (e.g., the repeats after confirming the
+                # frame number, since the spin boxes with `disableKeyPress`
+                # clear their focus and do not pass the first Enter on)
+                # --> do not apply the active tool (e.g., "Keep IDs" with
+                # the IDs selected so far)
+                pass
+            elif self.interpZButton.isChecked():
                 self.interpZConfirmAction.trigger()
             elif isTypingIDFunctionChecked:
                 self.typingEditID = False
             elif self.keepIDsButton.isChecked():
-                self.keepIDsConfirmAction.trigger()
-        elif ev.key() == Qt.Key_Escape:            
-            self.onEscape(isTypingIDFunctionChecked=isTypingIDFunctionChecked)
+                # Enter in the IDs line edit is handled (and accepted) by the
+                # line edit. Check that the action is enabled because Qt5
+                # triggers disabled actions too
+                if self.keepIDsConfirmAction.isEnabled():
+                    self.keepIDsConfirmAction.trigger()
+            elif self.isBrushStrokesSelectCellsActive():
+                # Enter in the IDs line edit is handled by the line edit
+                self.brushStrokesSelectCellsToolbar.emitSigAddToTrainingData()
+        elif ev.key() == Qt.Key_Escape:
+            isEscapeHandled = self.brushStrokesSelectCellsEscape()
+            if not isEscapeHandled:
+                self.onEscape(
+                    isTypingIDFunctionChecked=isTypingIDFunctionChecked
+                )
         elif isAltModifier:
             isCursorSizeAll = self.app.overrideCursor() == Qt.SizeAllCursor
             # Alt is pressed while cursor is on images --> set SizeAllCursor
@@ -17732,9 +16197,13 @@ When working with 3D segmentation masks:
             else:
                 self.Button = self.eraserButton
 
-            if not self.Button.isVisible():
+            isButtonAvailable = (
+                self.Button.isVisible()
+                or self.editToolBar.isWidgetHiddenByOverflow(self.Button)
+            )
+            if not isButtonAvailable:
                 return
-            
+
             if self.countKeyPress == 0:
                 # If first time clicking B activate brush and start timer
                 # to catch double press of B
@@ -17796,13 +16265,6 @@ When working with 3D segmentation masks:
             self.Button.setChecked(False)
         c = self.defaultToolBarButtonColor
         self.Button.setStyleSheet(f'background-color: {c}')
-
-    def doubleKeySpacebarTimerCallback(self):
-        if self.isKeyDoublePress:
-            self.doubleKeyTimeElapsed = False
-            return
-        self.doubleKeyTimeElapsed = True
-        self.countKeyPress = 0
 
     def updateBrushCursorOnShiftRelease(self):        
         xdata, ydata = int(self.xHoverImg), int(self.yHoverImg)
@@ -17922,10 +16384,6 @@ When working with 3D segmentation masks:
         self.isRightClickDragImg1 = False
         self.clearCurvItems(removeItems=False)
     
-    def setUncheckedAllCustomAnnotButtons(self):
-        for button in self.customAnnotDict.keys():
-            button.setChecked(False)
-
     def askPropagateChangePast(self, change_txt):
         txt = html_utils.paragraph(f"""
             Do you want to propagate the change "{change_txt}" to the past frames?
@@ -17937,11 +16395,22 @@ When working with 3D segmentation masks:
         )
         return msg.clickedButton == yesButton
 
-    def propagateMergeObjsPast(self, IDs_to_merge):
+    def propagateMergeObjsPast(self, IDs_to_merge, stop_frame_i=-1):
+        """Merge `IDs_to_merge` also in the past frames, from the previous
+        frame backwards until a frame lacks one of them.
+
+        Parameters
+        ----------
+        IDs_to_merge : list of int
+        stop_frame_i : int, optional
+            Frames up to this index are not modified (e.g. the last frame
+            with annotations, see `getLastAnnotatedFrames`). Default is -1
+            (down to frame 0).
+        """
         self.store_data(autosave=False)
         posData = self.data[self.pos_i]
         current_frame_i = posData.frame_i
-        for past_frame_i in range(posData.frame_i-1, -1, -1):
+        for past_frame_i in range(posData.frame_i-1, stop_frame_i, -1):
             posData.frame_i = past_frame_i
             self.get_data()
             
@@ -18177,7 +16646,19 @@ When working with 3D segmentation masks:
         posData.editID_info = state['editID_info'].copy()
         posData.binnedIDs = state['binnedIDs'].copy()
         posData.ripIDs = state['ripIDs'].copy()
-        self.keptObjectsIDs = state['keptObejctsIDs'].copy()
+        # The state stores a plain list --> rebuild the "Keep IDs" selection
+        # bound to its line edit and confirm action
+        self.keptIDsLineEdit.blockSignals(True)
+        try:
+            self.keptObjectsIDs = widgets.KeptObjectIDsList(
+                self.keptIDsLineEdit, self.keepIDsConfirmAction
+            )
+            for ID in state['keptObejctsIDs']:
+                self.keptObjectsIDs.append(ID, editText=False)
+            self.keptObjectsIDs.setText()
+        finally:
+            self.keptIDsLineEdit.blockSignals(False)
+        self.keptIDsLineEdit.setInstructionsText()
         cca_df = state['cca_df']
         if cca_df is not None:
             posData.cca_df = state['cca_df'].copy()
@@ -18286,9 +16767,6 @@ When working with 3D segmentation masks:
         if len(posData.UndoRedoCcaStates[frame_i]) > 10:
             posData.UndoRedoCcaStates[frame_i].pop(-1)
 
-    def undoCustomAnnotation(self):
-        pass
-
     def UndoCca(self):
         posData = self.data[self.pos_i]
         # Undo current ccaState
@@ -18341,8 +16819,17 @@ When working with 3D segmentation masks:
         self.enqAutosave()
 
     def undo(self):
+        if self.isBrushStrokesPromptActive() and self.undoBrushStrokes():
+            return
+
+        isBoxPromptActive = self.isBoxPromptActive()
+        if isBoxPromptActive and self.undoMagicPromptsBoxes():
+            return
+
         addPointsByClickingButton = self.buttonAddPointsByClickingActive()
-        if addPointsByClickingButton is not None:
+        # With box prompts the prompts points layer stays active, but clicks
+        # do not add points (nothing to undo there)
+        if addPointsByClickingButton is not None and not isBoxPromptActive:
             done = self.undoAddPoint(addPointsByClickingButton.action)
             if done:
                 return
@@ -18483,17 +16970,10 @@ When working with 3D segmentation masks:
             f'Track parameters: {track_params_log}'
         )
 
-        last_cca_i = self.get_last_cca_frame_i()
-        if start_n-2 <= last_cca_i and start_n>1:
-            proceed = self.warnRepeatTrackingVideoWithAnnotations(
-                last_cca_i, start_n
-            )
-            if not proceed:
-                self.logger.info('Tracking aborted.')
-                return
-            
-            self.logger.info(f'Removing annotations from frame n. {start_n}.')
-            self.resetCcaFuture(start_n-1)
+        proceed = self.askRemoveAnnotationsRepeatTrackingVideo(start_n)
+        if not proceed:
+            self.logger.info('Tracking aborted.')
+            return
 
         self.start_n = start_n
         self.stop_n = stop_n
@@ -18507,6 +16987,59 @@ When working with 3D segmentation masks:
         self.progressWin.show(self.app)
         self.progressWin.mainPbar.setMaximum(stop_n-start_n)
         self.startTrackingWorker(posData, video_to_track)
+
+    def askRemoveAnnotationsRepeatTrackingVideo(self, start_n):
+        """Before repeating tracking on the video from frame n. `start_n`,
+        warn if the re-tracked frames have cell cycle or lineage tree
+        annotations and, if the user continues, remove them from frame n.
+        `start_n` (index `start_n-1`) to the end.
+
+        The first re-tracked frame counts as changed although it gets the
+        IDs it had before tracking back
+        (`trackingWorker._relabel_first_frame_labels`): trackers that
+        output annotations (normal division lineage tree, Trackastra,
+        DeepSea) write their own table into it, where every object starts
+        a new lineage, and their tables without cell cycle columns cannot
+        be stored into a frame that kept them (`store_cca_df`).
+
+        Parameters
+        ----------
+        start_n : int
+            First re-tracked frame (1-based).
+
+        Returns
+        -------
+        bool
+            False if the user stopped tracking.
+        """
+        last_cca_i, last_lin_tree_i = self.getLastAnnotatedFrames()
+        first_changed_i = start_n - 1
+        remove_cca = last_cca_i >= first_changed_i
+        remove_lin_tree = last_lin_tree_i >= first_changed_i
+        if not remove_cca and not remove_lin_tree:
+            return True
+
+        annot_names = []
+        if remove_cca:
+            annot_names.append('cell cycle')
+        if remove_lin_tree:
+            annot_names.append('lineage tree')
+        # `warnRepeatTrackingVideoWithAnnotations` takes 1-based frames
+        proceed = self.warnRepeatTrackingVideoWithAnnotations(
+            max(last_cca_i, last_lin_tree_i), first_changed_i+1,
+            annotations=f'{" and ".join(annot_names)} annotations'
+        )
+        if not proceed:
+            return False
+
+        self.logger.info(
+            f'Removing annotations from frame n. {first_changed_i+1}.'
+        )
+        if remove_cca:
+            self.resetCcaFuture(first_changed_i)
+        if remove_lin_tree:
+            self.resetLin_tree_future(from_frame_i=first_changed_i)
+        return True
 
     def warnTrackerInputNotValid(self, trackerName, warningText):
         msg = widgets.myMessageBox(wrapText=False)
@@ -18736,6 +17269,13 @@ When working with 3D segmentation masks:
         apps.downloadModel(model_name, parent=self).download()
         init_kwargs = win.init_kwargs
         execution = self.getPromptModelExecution(model_name)
+        # `prepare` returns the cached spec if already prepared (it is needed
+        # e.g., if the execution was created after loading new data)
+        if execution.prepare() is None:
+            self.logger.info(
+                f'Initialization of {model_name} promptable model cancelled.'
+            )
+            return
         previous_model = getattr(toolbar, 'model', None)
         model = execution.init_model(
             init_kwargs, posData, replace=previous_model
@@ -18751,18 +17291,40 @@ When working with 3D segmentation masks:
         toolbar.model_segment_kwargs = win.model_kwargs
         toolbar.model_name = model_name
         toolbar.viewModelParamsAction.setDisabled(False)
-        
+        toolbar.isModelTrained = False
+        # Name of the saved model loaded with "Load trained model" (None if
+        # the model was trained in this session or not trained)
+        toolbar.loadedModelName = None
+        # False if the model was trained in this session and not saved
+        toolbar.isModelSaved = False
+        # Name of the saved model that holds the current model (saved or
+        # loaded), to check that it was not removed from the list
+        toolbar.savedModelName = None
+        self.brushStrokesChangedSinceTraining = True
+
         self.magicPromptsToolbar.setInitializedModel(
             init_kwargs, toolbar.model_segment_kwargs
         )
-        
-        self.logger.info(
-            f'Promptable model {model_name} successfully initialised!'
+        self.magicPromptsToolbar.setSaveLoadModelSupported(
+            saved_models.get_saved_model_ext(model) is not None
         )
-        
+
+        prompt_types = tuple(getattr(model, 'prompt_types', ('point',)))
+        self.magicPromptsToolbar.blockSignals(True)
+        self.magicPromptsToolbar.setSupportedPromptTypes(prompt_types)
+        self.magicPromptsToolbar.blockSignals(False)
+
+        self.logger.info(
+            f'Promptable model {model_name} successfully initialised '
+            f'(supported prompt types: {prompt_types})!'
+        )
+
+        self.applyMagicPromptsPromptType()
+
         # update title
         self.setTitleText()
-    
+        return True
+
     @exception_handler
     @disableWindow
     def magicPromptsInitModel(self, model_name):
@@ -18777,27 +17339,41 @@ When working with 3D segmentation masks:
             return
         init_argspecs, segment_argspecs, help_url = model_spec
         acdcPromptSegment = None
-        toolbar._acdcPromptSegment = None
-        toolbar._init_argspecs = init_argspecs
-        toolbar._segment_argspecs = segment_argspecs
-        toolbar._help_url = help_url
-        
+
         out = prompts.init_prompt_model_params(
-            posData, model_name, init_argspecs, segment_argspecs, 
+            posData, model_name, init_argspecs, segment_argspecs,
             help_url=help_url, qparent=self, init_last_params=True
         )
         win = out.get('win')
-        if win.cancel:
+        cancelled = (
+            win.cancel
+            or not self.magicPromptsConfirmReplaceModel(
+                toolbar, f'Initializing {model_name}'
+            )
+        )
+        if cancelled:
             execution.cancel_preparation()
             self.logger.info(
                 f'Initialization of {model_name} promptable model cancelled.'
             )
             return
-        
-        self._importInitMagicPromptModel(
+
+        isInitialized = self._importInitMagicPromptModel(
             model_name, posData, win, acdcPromptSegment, toolbar
         )
+        if not isInitialized:
+            return
+
+        # Set only now, so that a cancelled selection of another model does
+        # not mix its parameters with the initialized model (e.g., in "View
+        # model parameters")
+        toolbar._model_name = model_name
+        toolbar._acdcPromptSegment = acdcPromptSegment
+        toolbar._init_argspecs = init_argspecs
+        toolbar._segment_argspecs = segment_argspecs
+        toolbar._help_url = help_url
     
+    @exception_handler
     def viewSetMagicPromptModelParams(
             self, 
             model_name, 
@@ -18825,33 +17401,73 @@ When working with 3D segmentation masks:
         win = out.get('win')
         if win.cancel:
             return
-        
-        if win.model_kwargs != segment_kwargs or win.init_kwargs != init_kwargs:
-            self._importInitMagicPromptModel(
-                model_name, posData, win, acdcPromptSegment, toolbar
+
+        if win.init_kwargs == init_kwargs:
+            if win.model_kwargs != segment_kwargs:
+                # Only segment parameters changed --> do not re-initialise
+                # the model (it would discard e.g., the trained classifier)
+                toolbar.model_segment_kwargs = win.model_kwargs
+                self.magicPromptsToolbar.setInitializedModel(
+                    init_kwargs, toolbar.model_segment_kwargs
+                )
+                self.logger.info(
+                    f'Segmentation parameters of promptable model '
+                    f'{model_name} updated.'
+                )
+            return
+
+        isConfirmed = self.magicPromptsConfirmReplaceModel(
+            toolbar, f'Re-initializing {model_name} with the new parameters'
+        )
+        if not isConfirmed:
+            self.logger.info(
+                f'Re-initialization of {model_name} promptable model '
+                'cancelled.'
             )
+            return
+
+        self._importInitMagicPromptModel(
+            model_name, posData, win, acdcPromptSegment, toolbar
+        )
     
     def getMagicPromptsInputs(self, toolbar):
-        if not self.promptSegmentPointsLayerToolbar.isPointsLayerInit:
-            _warnings.warnPromptSegmentPointsLayerNotInit(qparent=self)
-            return
-        
-        if not self.magicPromptsToolbar.viewModelParamsAction.isEnabled():
+        isModelInit = self.magicPromptsToolbar.viewModelParamsAction.isEnabled()
+        if not isModelInit:
             _warnings.warnPromptSegmentModelNotInit(qparent=self)
             return
-        
+
+        isPointsLayerInit = (
+            self.promptSegmentPointsLayerToolbar.isPointsLayerInit
+        )
+        df_boxes = self.getMagicPromptsBoxesDf(toolbar)
+        if not isPointsLayerInit and df_boxes is None:
+            if toolbar.promptType() == 'box':
+                _warnings.warnNoBoxPrompts(qparent=self)
+            else:
+                _warnings.warnPromptSegmentPointsLayerNotInit(qparent=self)
+            return
+
         posData = self.data[self.pos_i]
         image = self.getDisplayedZstack()
-        df_points = self.promptSegmentPointsLayerToolbar.pointsLayerDf(
-            posData, isSegm3D=self.isSegm3D
-        )
-        
+        if isPointsLayerInit:
+            df_points = self.promptSegmentPointsLayerToolbar.pointsLayerDf(
+                posData, isSegm3D=self.isSegm3D
+            )
+            # Only the points of the segmented frame
+            df_points = df_points[df_points['frame_i'] == posData.frame_i]
+        else:
+            df_points = pd.DataFrame(
+                columns=['frame_i', 'Cell_ID', 'z', 'y', 'x', 'id']
+            )
+
         self.logger.info(
             f'Starting {toolbar.model_name} promptable segmentation with the '
             f'following prompts:\n\n{df_points}'
         )
-        
-        return image, df_points
+        if df_boxes is not None:
+            self.logger.info(f'Box prompts:\n\n{df_boxes}')
+
+        return image, df_points, df_boxes
     
     @disableWindow
     def magicPromptsComputeOnZoomTriggered(self, toolbar):
@@ -18863,8 +17479,8 @@ When working with 3D segmentation masks:
             return
         
         posData = self.data[self.pos_i]
-        image, df_points = inputs
-        
+        image, df_points, df_boxes = inputs
+
         ((xmin, xmax), (ymin, ymax)) = self.ax1.viewRange()
         Y, X = image.shape[-2:]
         
@@ -18891,16 +17507,42 @@ When working with 3D segmentation masks:
         df_points['x'] -= xmin
         
         df_points = df_points[ df_points['frame_i'] == posData.frame_i]
-        
+
+        if df_boxes is not None:
+            df_boxes = self.clipMagicPromptsBoxesToZoom(
+                df_boxes, ymin, xmin, ymax, xmax
+            )
+
         self.logger.info(
             f'Image origin = {image_origin}\n'
             f'Image shape = {image.shape}'
         )
-        
+
         self.startMagicPromptsWorkerAndWait(
-            image, df_points, toolbar.model, toolbar.model_segment_kwargs, 
-            image_origin=image_origin, zoom_slice=zoom_slice
+            image, df_points, toolbar.model, toolbar.model_segment_kwargs,
+            image_origin=image_origin, zoom_slice=zoom_slice,
+            df_boxes=df_boxes
         )
+
+    @staticmethod
+    def clipMagicPromptsBoxesToZoom(df_boxes, ymin, xmin, ymax, xmax):
+        """Box prompts clipped to the zoomed area (ymin:ymax, xmin:xmax) in
+        the coordinates of the zoomed area (None if no box is inside)."""
+        df_boxes = df_boxes.copy()
+        df_boxes[['ymin', 'ymax']] = (
+            df_boxes[['ymin', 'ymax']].clip(ymin, ymax) - ymin
+        )
+        df_boxes[['xmin', 'xmax']] = (
+            df_boxes[['xmin', 'xmax']].clip(xmin, xmax) - xmin
+        )
+        isInside = (
+            (df_boxes['ymax'] - df_boxes['ymin'] >= 1)
+            & (df_boxes['xmax'] - df_boxes['xmin'] >= 1)
+        )
+        df_boxes = df_boxes[isInside]
+        if df_boxes.empty:
+            return
+        return df_boxes
     
     def magicPromptsInterpolateZsliceToggled(self, checked):
         # See 'self.promptSegmentPointsLayerToolbar.addPointsZslicesInterpolation'
@@ -18971,33 +17613,41 @@ When working with 3D segmentation masks:
             )
             return
 
-        image, df_points = inputs
-        
+        image, df_points, df_boxes = inputs
+
         self.startMagicPromptsWorkerAndWait(
-            image, df_points, toolbar.model, toolbar.model_segment_kwargs
+            image, df_points, toolbar.model, toolbar.model_segment_kwargs,
+            df_boxes=df_boxes
         )
-    
+
     def startMagicPromptsWorkerAndWait(
-            self, image, df_points, model, model_segment_kwargs, 
-            image_origin=(0, 0, 0), zoom_slice=None
+            self, image, df_points, model, model_segment_kwargs,
+            image_origin=(0, 0, 0), zoom_slice=None, global_image=None,
+            id_offset=0, z_slice=None, df_boxes=None
         ):
         desc = (
             'Running promptable segmentation model...'
         )
         self.logger.info(desc)
         posData = self.data[self.pos_i]
-        
+
+        if global_image is None:
+            global_image = posData.img_data[posData.frame_i]
+
         self.progressWin = apps.QDialogWorkerProgress(
             title=desc, parent=self, pbarDesc=desc
         )
         self.progressWin.mainPbar.setMaximum(0)
         self.progressWin.show(self.app)
-        
+
         self.magicPromptsThread = QThread()
         self.magicPromptsWorker = workers.MagicPromptsWorker(
-            posData, image, df_points, model, model_segment_kwargs, 
+            posData, image, df_points, model, model_segment_kwargs,
             image_origin=image_origin,
-            global_image=posData.img_data[posData.frame_i]
+            global_image=global_image,
+            id_offset=id_offset,
+            z_slice=z_slice,
+            df_boxes=df_boxes
         )
         
         self.magicPromptsWorker.moveToThread(
@@ -19027,7 +17677,10 @@ When working with 3D segmentation masks:
             self.workerProgress
         )
         self.magicPromptsWorker.signals.finished.connect(
-            partial(self.magicPromptsWorkerFinished, zoom_slice=zoom_slice)
+            partial(
+                self.magicPromptsWorkerFinished, zoom_slice=zoom_slice,
+                image=global_image, z_slice=z_slice
+            )
         )
         
         self.magicPromptsThread.started.connect(
@@ -19042,28 +17695,49 @@ When working with 3D segmentation masks:
         self.magicPromptsWorkerLoop.exit()
         self.workerCritical(error)
     
-    def magicPromptsWorkerFinished(self, output, zoom_slice=None):
+    @exception_handler
+    def magicPromptsWorkerFinished(
+            self, output, zoom_slice=None, image=None, z_slice=None
+        ):
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
             self.progressWin.close()
             self.progressWin = None
         self.magicPromptsWorkerLoop.exit()
-        
+
         lab_new, lab_union, lab_interesection = output
-        
+
         posData = self.data[self.pos_i]
-        
+
         is_zoom = True
         if zoom_slice is None:
             zoom_slice = (slice(None), slice(None))
             is_zoom = False
-        
-        img = (
-            posData.img_data[posData.frame_i][..., zoom_slice[0], zoom_slice[1]]
-        )
+
+        if image is None:
+            image = posData.img_data[posData.frame_i]
+        # Labels the output is combined with: the z-slice `z_slice` of the 3D
+        # labels if only that z-slice was segmented (a view, edited in place)
+        lab = posData.lab
+        if z_slice is not None:
+            lab = lab[z_slice]
+            if image.ndim == lab.ndim + 1:
+                image = image[z_slice]
+        elif image.ndim == lab.ndim + 1 and image.shape[1:] == lab.shape:
+            # 2D masks of z-stack data (e.g., micro-sam projects the masks of
+            # the prompted z-slices) --> show the displayed z-slice or a
+            # projection (display only)
+            if self.zProjComboBox.currentText() == 'single z-slice':
+                z = self.zSliceScrollBar.sliderPosition()
+                image = image[min(max(int(z), 0), len(image)-1)]
+            else:
+                image = image.max(axis=0)
+        # `image` is the image the model segmented (e.g., the 2D z-slice for
+        # 2D segmentation of z-stack data), which matches the labels shape
+        img = image[..., zoom_slice[0], zoom_slice[1]]
         images = [img, img, img, img]
         labels_overlays = [
-            posData.lab[..., zoom_slice[0], zoom_slice[1]], 
+            lab[..., zoom_slice[0], zoom_slice[1]],
             lab_new[..., zoom_slice[0], zoom_slice[1]], 
             lab_union[..., zoom_slice[0], zoom_slice[1]], 
             lab_interesection[..., zoom_slice[0], zoom_slice[1]],
@@ -19117,18 +17791,1971 @@ When working with 3D segmentation masks:
         selected_idx = promptSegmResultsWindow.selected_idx
         zoom_out_lab = results[selected_idx][..., zoom_slice[0], zoom_slice[1]]
         zoom_out_lab_mask = zoom_out_lab > 0
-        
-        lab = posData.allData_li[posData.frame_i]['labels']        
+
+        # Write directly into current labels (writing into the stored
+        # labels and calling `get_data` would discard unsaved edits and
+        # fail if the frame was never stored). `lab` is `posData.lab` or a
+        # view of one of its z-slices
         lab[..., zoom_slice[0], zoom_slice[1]][zoom_out_lab_mask] = (
             zoom_out_lab[zoom_out_lab_mask]
         )
-        
-        posData.allData_li[posData.frame_i]['labels'] = lab
-        self.get_data()
+
         self.update_rp()
         self.store_data(autosave=False)
         self.updateAllImages()
-        
+
+    def isBrushStrokesPromptActive(self):
+        """True if Magic prompts is active with the 'brush_stroke' prompt
+        type in a mode where segmentation masks can be edited"""
+        try:
+            if not self.magicPromptsToolButton.isChecked():
+                return False
+            if self.magicPromptsToolbar.promptType() != 'brush_stroke':
+                return False
+        except AttributeError:
+            return False
+
+        # Another tool (e.g., brush, eraser, add points, keep IDs, or
+        # right-click tools like edit ID or separate) is active
+        otherToolButtons = [*getattr(self, 'leftClickButtons', [])]
+        checkableQButtonsGroup = getattr(self, 'checkableQButtonsGroup', None)
+        if checkableQButtonsGroup is not None:
+            otherToolButtons.extend(checkableQButtonsGroup.buttons())
+        for button in otherToolButtons:
+            if button.isChecked():
+                return False
+
+        mode = str(self.modeComboBox.currentText())
+        return (
+            mode == 'Segmentation and Tracking'
+            or getattr(self, 'isSnapshot', False)
+        )
+
+    def magicPromptsPromptTypeChanged(self, toolbar, prompt_type):
+        self.applyMagicPromptsPromptType()
+
+    def applyMagicPromptsPromptType(self):
+        brushCircles = (self.ax2_BrushCircle, self.ax1_BrushCircle)
+        # Hide the "Select cells" controls if not selecting cells anymore
+        # (e.g., model initialization switches to points while the toolbar
+        # signals are blocked)
+        self.applyBrushStrokesSelectCellsMode()
+        if not self.magicPromptsToolButton.isChecked():
+            self.brushStrokesLayerImg1.setVisible(False)
+            self.boxPromptsCancelDrag()
+            self.drawMagicPromptsBoxes()
+            return
+
+        prompt_type = self.magicPromptsToolbar.promptType()
+        if prompt_type != 'box':
+            self.boxPromptsCancelDrag()
+        # Boxes are displayed with points and boxes prompt types (editable
+        # only with boxes)
+        self.drawMagicPromptsBoxes()
+        if prompt_type == 'brush_stroke':
+            self.promptSegmentPointsLayerToolbar.setVisible(False)
+            # Deactivate adding prompt points (e.g., middle-click would add
+            # points instead of deleting objects, and Ctrl+Z would undo
+            # hidden points)
+            self.deactivatePromptPointsLayerClickButtons()
+            # Neutral colours for the brush circle (the points layer
+            # sets the circle colours to the layer colour)
+            for brushCircle in brushCircles:
+                brushCircle.setPen(self.ax2_BrushCirclePen)
+                brushCircle.setBrush(self.ax2_BrushCircleBrush)
+            # "Segment z-stack" only for z-stack data
+            try:
+                isZstack = self.data[self.pos_i].SizeZ > 1
+            except (AttributeError, IndexError):
+                isZstack = True
+            self.magicPromptsToolbar.setZstackData(isZstack)
+            self.setBrushStrokesLayerImage()
+            return
+
+        self.brushStrokesEndDrag()
+        self.brushStrokesLayerImg1.setVisible(False)
+        self.setHoverToolSymbolData([], [], brushCircles)
+        self.reactivatePromptPointsLayerClickButtons()
+        if prompt_type == 'box':
+            # The points stay visible (they are combined with the boxes) and
+            # their "Left-click ID" and "Right-click ID" are used for the
+            # boxes too, but clicks draw boxes
+            self.promptSegmentPointsLayerToolbar.setVisible(
+                self.promptSegmentPointsLayerToolbar.isPointsLayerInit
+            )
+            self.gui_refreshToolCursor()
+            return
+
+        addPointsByClickingButton = self.buttonAddPointsByClickingActive()
+        if addPointsByClickingButton is not None:
+            action = addPointsByClickingButton.action
+            self.ax1_BrushCircle.setBrush(action.brushColor)
+            self.ax1_BrushCircle.setPen(action.penColor)
+            # Keep the points undo available when coming back from the
+            # boxes or brush strokes prompt types (their undo may have
+            # disabled the undo action)
+            undoQueues = getattr(self, 'undoAddPointQueueMapper', None) or {}
+            if undoQueues.get(action):
+                self.undoAction.setEnabled(True)
+        self.promptSegmentPointsLayerToolbar.setVisible(True)
+        if not self.promptSegmentPointsLayerToolbar.isPointsLayerInit:
+            # Deferred so that the (non-modal) dialog is not opened while
+            # the window is disabled (e.g., during model initialization)
+            QTimer.singleShot(100, self._magicPromptsAddPointsLayerIfNeeded)
+
+    def promptPointsLayerClickButtons(self):
+        """Buttons to add points by clicking of the promptable models
+        points layer"""
+        buttons = []
+        for action in self.promptSegmentPointsLayerToolbar.actions()[1:]:
+            if getattr(action, 'layerTypeIdx', None) != 4:
+                continue
+            buttons.append(action.button)
+        return buttons
+
+    def deactivatePromptPointsLayerClickButtons(self):
+        toRecheck = getattr(self, 'promptPointsButtonsToRecheck', [])
+        for button in self.promptPointsLayerClickButtons():
+            if not button.isChecked():
+                continue
+            button.setChecked(False)
+            # Hide points of the hidden layer (also done by
+            # `addPointsByClickingButtonToggled` when connected)
+            button.action.scatterItem.setVisible(False)
+            if button not in toRecheck:
+                toRecheck.append(button)
+        self.promptPointsButtonsToRecheck = toRecheck
+
+    def reactivatePromptPointsLayerClickButtons(self):
+        toRecheck = getattr(self, 'promptPointsButtonsToRecheck', [])
+        self.promptPointsButtonsToRecheck = []
+        validButtons = self.promptPointsLayerClickButtons()
+        for button in toRecheck:
+            if button not in validButtons or button.isChecked():
+                continue
+            # Same as clicking on the button (`addPointsByClickingButtonToggled`)
+            button.setChecked(True)
+            button.action.scatterItem.setVisible(True)
+
+    def _magicPromptsAddPointsLayerIfNeeded(self):
+        if not self.magicPromptsToolButton.isChecked():
+            return
+        if self.magicPromptsToolbar.promptType() != 'point':
+            return
+        if self.promptSegmentPointsLayerToolbar.isPointsLayerInit:
+            return
+        self.addPointsLayerTriggered(
+            toolbar=self.promptSegmentPointsLayerToolbar
+        )
+
+    def isBoxPromptActive(self):
+        """True if Magic prompts is active with the 'box' prompt type in a
+        mode where segmentation masks can be edited"""
+        try:
+            if not self.magicPromptsToolButton.isChecked():
+                return False
+            if self.magicPromptsToolbar.promptType() != 'box':
+                return False
+            # The buttons of the prompts points layer stay checked with
+            # boxes (the points are displayed and combined with the boxes)
+            promptPointsButtons = self.promptPointsLayerClickButtons()
+        except AttributeError:
+            return False
+
+        otherToolButtons = [*getattr(self, 'leftClickButtons', [])]
+        checkableQButtonsGroup = getattr(self, 'checkableQButtonsGroup', None)
+        if checkableQButtonsGroup is not None:
+            otherToolButtons.extend(checkableQButtonsGroup.buttons())
+        for button in otherToolButtons:
+            if button in promptPointsButtons:
+                continue
+            if button is self.magicPromptsToolButton:
+                continue
+            if button.isChecked():
+                return False
+
+        mode = str(self.modeComboBox.currentText())
+        return (
+            mode == 'Segmentation and Tracking'
+            or getattr(self, 'isSnapshot', False)
+        )
+
+    def isModelSupportingBoxPrompts(self):
+        model = getattr(self.magicPromptsToolbar, 'model', None)
+        return 'box' in tuple(getattr(model, 'prompt_types', ()))
+
+    def areMagicPromptsBoxesVisible(self):
+        if not self.magicPromptsToolButton.isChecked():
+            return False
+        if self.magicPromptsToolbar.promptType() not in ('point', 'box'):
+            return False
+        if getattr(self.magicPromptsToolbar, 'model', None) is None:
+            # No model initialized yet: all the prompt types can be selected
+            # (boxes drawn now are used if the model supports them)
+            return True
+        return self.isModelSupportingBoxPrompts()
+
+    def getMagicPromptsBoxes(self, pos_i=None, frame_i=None, create=False):
+        """List of the box prompts (dicts) of position `pos_i` and frame
+        `frame_i` (default current ones)."""
+        if pos_i is None:
+            pos_i = self.pos_i
+        if frame_i is None:
+            frame_i = self.data[pos_i].frame_i
+        posBoxesData = self.magicPromptsBoxesData.get(pos_i)
+        if posBoxesData is None:
+            if not create:
+                return []
+            posBoxesData = {}
+            self.magicPromptsBoxesData[pos_i] = posBoxesData
+        boxes = posBoxesData.get(frame_i)
+        if boxes is None:
+            if not create:
+                return []
+            boxes = []
+            posBoxesData[frame_i] = boxes
+        return boxes
+
+    def isMagicPromptsBoxViewEditable(self):
+        """Boxes can be drawn only in single z-slice view of z-stacks"""
+        posData = self.data[self.pos_i]
+        if posData.SizeZ == 1:
+            return True
+        return self.zProjComboBox.currentText() == 'single z-slice'
+
+    def magicPromptsBoxesZ(self):
+        """z-slice of the boxes drawn now (None for 2D data)"""
+        posData = self.data[self.pos_i]
+        if posData.SizeZ == 1:
+            return None
+        return int(self.zSliceScrollBar.sliderPosition())
+
+    def magicPromptsBoxColor(self, box_id):
+        """Colour of the labels of object `box_id` (RGB, 0-255)"""
+        lut = getattr(self, 'lut', None)
+        if lut is None or len(lut) < 2:
+            return (255, 255, 0)
+        if box_id < len(lut):
+            rgb = lut[box_id]
+        else:
+            rgb = lut[1 + (box_id-1) % (len(lut)-1)]
+        return tuple(int(c) for c in rgb[:3])
+
+    def magicPromptsPointsLayerButton(self):
+        """Button of the prompts points layer with "Left-click ID" and
+        "Right-click ID" controls (None if the layer is not initialized)"""
+        buttons = self.promptPointsLayerClickButtons()
+        if not buttons:
+            return
+        return buttons[0]
+
+    def magicPromptsUsedPromptIds(self):
+        """IDs of the point and box prompts of the current frame"""
+        posData = self.data[self.pos_i]
+        ids = {box['id'] for box in self.getMagicPromptsBoxes()}
+        button = self.magicPromptsPointsLayerButton()
+        if button is None:
+            return ids
+        pointsDataPos = button.action.pointsData.get(self.pos_i, {})
+        framePointsData = pointsDataPos.get(posData.frame_i)
+        if not framePointsData:
+            return ids
+        if 'x' in framePointsData:
+            ids.update(framePointsData['id'])
+        else:
+            for zSlicePointsData in framePointsData.values():
+                ids.update(zSlicePointsData['id'])
+        ids.discard(0)
+        return ids
+
+    def magicPromptsNewObjectId(self):
+        """New object ID not used by the masks nor by the prompts"""
+        new_id = self.setBrushID(return_val=True)
+        used_ids = self.magicPromptsUsedPromptIds()
+        if used_ids:
+            new_id = max(new_id, max(used_ids)+1)
+        return int(new_id)
+
+    def getNewBoxPromptId(self, right_click):
+        """ID of a new box: for right-click, the "Right-click ID" (or, without
+        prompts points layer, the ID of the last box added to the current
+        frame), otherwise the ID of a new object (the same logic as the
+        "Left-click ID" of the points)"""
+        button = self.magicPromptsPointsLayerButton()
+        if right_click:
+            if button is not None:
+                box_id = button.rightClickIDSpinbox.value()
+            else:
+                boxes = self.getMagicPromptsBoxes()
+                box_id = boxes[-1]['id'] if boxes else None
+            if box_id:
+                return int(box_id)
+
+        if button is None:
+            return self.magicPromptsNewObjectId()
+
+        box_id = button.pointIdSpinbox.value()
+        if box_id <= 0:
+            # ID 0 is for negative point prompts
+            return self.magicPromptsNewObjectId()
+        box_id = self.getClickedPointNewId(
+            button.action, box_id, button.pointIdSpinbox, isMagicPrompts=True
+        )
+        proceed = self.warnAddingPointWithExistingId(box_id)
+        if not proceed:
+            return
+        return int(box_id)
+
+    def storeMagicPromptsBoxesUndo(self):
+        posData = self.data[self.pos_i]
+        key = (self.pos_i, posData.frame_i)
+        undoQueue = self.magicPromptsBoxesUndo.get(key)
+        if undoQueue is None:
+            undoQueue = deque(maxlen=50)
+            self.magicPromptsBoxesUndo[key] = undoQueue
+        undoQueue.append([dict(box) for box in self.getMagicPromptsBoxes()])
+        self.undoAction.setEnabled(True)
+
+    def dropRedundantMagicPromptsBoxesUndo(self):
+        """Remove the last undo state of the boxes if it is identical to
+        the current boxes (e.g., a move that did not change the box)."""
+        posData = self.data[self.pos_i]
+        undoQueue = self.magicPromptsBoxesUndo.get(
+            (self.pos_i, posData.frame_i)
+        )
+        if not undoQueue:
+            return
+        if undoQueue[-1] != self.getMagicPromptsBoxes():
+            return
+        undoQueue.pop()
+        if not undoQueue:
+            self.undoAction.setEnabled(self.isMasksUndoAvailable())
+
+    def undoMagicPromptsBoxes(self):
+        """Undo the last change to the boxes of the current frame. Returns
+        False if there is nothing to undo."""
+        posData = self.data[self.pos_i]
+        key = (self.pos_i, posData.frame_i)
+        undoQueue = self.magicPromptsBoxesUndo.get(key)
+        if not undoQueue:
+            return False
+        boxes = undoQueue.pop()
+        self.magicPromptsBoxesData.setdefault(self.pos_i, {})[
+            posData.frame_i
+        ] = boxes
+        self.drawMagicPromptsBoxes()
+        if not undoQueue:
+            # Nothing left to undo for the boxes --> undo stays available
+            # only for the masks
+            self.undoAction.setEnabled(self.isMasksUndoAvailable())
+        return True
+
+    def isMasksUndoAvailable(self):
+        """True if `undo` can restore a previous state of the masks of the
+        current frame"""
+        posData = self.data[self.pos_i]
+        try:
+            states = posData.UndoRedoStates[posData.frame_i]
+        except Exception as err:
+            return False
+        if self.UndoCount == 0:
+            # `undo` stores the current state first
+            return len(states) > 0
+        return self.UndoCount < len(states) - 1
+
+    def addMagicPromptsBox(self, box_id, ymin, xmin, ymax, xmax):
+        """Add a box prompt for object `box_id` on the displayed z-slice
+        (it replaces the box of the same object on the same z-slice)."""
+        z = self.magicPromptsBoxesZ()
+        self.storeMagicPromptsBoxesUndo()
+        boxes = self.getMagicPromptsBoxes(create=True)
+        boxes[:] = [
+            box for box in boxes
+            if not (box['id'] == box_id and box['z'] == z)
+        ]
+        boxes.append({
+            'id': int(box_id), 'z': z,
+            'ymin': int(ymin), 'xmin': int(xmin),
+            'ymax': int(ymax), 'xmax': int(xmax)
+        })
+
+        button = self.magicPromptsPointsLayerButton()
+        if button is not None:
+            # Right-click adds points (or boxes) to the same object
+            button.rightClickIDSpinbox.setValue(int(box_id))
+            next_id = self.getClickedPointNewId(
+                button.action, int(box_id), button.pointIdSpinbox,
+                isMagicPrompts=True
+            )
+            button.pointIdSpinbox.setValue(next_id, setLinkedWidget=False)
+
+        self.logger.info(
+            f'Added box prompt for object ID {box_id} '
+            f'(x={xmin}-{xmax}, y={ymin}-{ymax}'
+            f'{"" if z is None else f", z-slice={z+1}"})'
+        )
+        self.drawMagicPromptsBoxes()
+
+    def removeMagicPromptsBoxItems(self):
+        """Remove the displayed box prompts (`magicPromptsBoxItems`, also
+        before they exist, e.g., in `initGlobalAttr`)"""
+        for item in getattr(self, 'magicPromptsBoxItems', []):
+            try:
+                self.ax1.removeItem(item)
+            except Exception as err:
+                pass
+        self.magicPromptsBoxItems = []
+
+    def drawMagicPromptsBoxes(self):
+        """Display the box prompts of the current frame (and z-slice)"""
+        ax1 = getattr(self, 'ax1', None)
+        if ax1 is None:
+            return
+        for item in self.magicPromptsBoxItems:
+            ax1.removeItem(item)
+        self.magicPromptsBoxItems = []
+
+        try:
+            if not self.areMagicPromptsBoxesVisible():
+                return
+        except AttributeError:
+            return
+
+        posData = self.data[self.pos_i]
+        isBoxPromptActive = self.isBoxPromptActive()
+        if isBoxPromptActive:
+            # Keep the boxes undo available when coming back to a frame
+            # (`get_data` disables the undo action if there are no masks
+            # undo states)
+            undoQueue = self.magicPromptsBoxesUndo.get(
+                (self.pos_i, posData.frame_i)
+            )
+            if undoQueue:
+                self.undoAction.setEnabled(True)
+
+        boxes = self.getMagicPromptsBoxes()
+        if not boxes:
+            return
+
+        isZstack = posData.SizeZ > 1
+        isZslice = self.isMagicPromptsBoxViewEditable()
+        z = self.magicPromptsBoxesZ() if isZstack and isZslice else None
+        editable = isBoxPromptActive and isZslice
+        Y, X = self.currentLab2D.shape
+        maxBounds = QRectF(QRect(0, 0, X, Y))
+        for box in boxes:
+            if z is not None and box['z'] != z:
+                continue
+            roi = widgets.PromptBoxROI(
+                (box['xmin'], box['ymin']),
+                (box['xmax']-box['xmin'], box['ymax']-box['ymin']),
+                box['id'], self.magicPromptsBoxColor(box['id']),
+                maxBounds=maxBounds, editable=editable, boxData=box
+            )
+            roi.sigRegionChangeStarted.connect(
+                self.magicPromptsBoxMoveStarted
+            )
+            roi.sigRegionChangeFinished.connect(self.magicPromptsBoxMoved)
+            roi.sigRemoveRequested.connect(
+                self.magicPromptsBoxRemoveRequested
+            )
+            # The band of the border must not change the auto range
+            ax1.addItem(roi, ignoreBounds=True)
+            self.magicPromptsBoxItems.append(roi)
+
+    def magicPromptsBoxMoveStarted(self, roi):
+        self.storeMagicPromptsBoxesUndo()
+
+    def magicPromptsBoxMoved(self, roi):
+        box = roi.boxData
+        bbox = roi.bbox()
+        ymin, xmin, ymax, xmax = bbox
+        # Keep the box inside the image
+        Y, X = self.currentLab2D.shape
+        ymin, ymax = max(0, ymin), min(Y, ymax)
+        xmin, xmax = max(0, xmin), min(X, xmax)
+        if box is None or xmax - xmin < 1 or ymax - ymin < 1:
+            # Box resized to nothing --> restore it
+            QTimer.singleShot(0, self.drawMagicPromptsBoxes)
+            return
+        newCoords = dict(ymin=ymin, xmin=xmin, ymax=ymax, xmax=xmax)
+        if all(box.get(key) == value for key, value in newCoords.items()):
+            # Not moved (e.g., move cancelled) --> drop the undo state
+            # stored when the move started
+            self.dropRedundantMagicPromptsBoxesUndo()
+            if (ymin, xmin, ymax, xmax) != tuple(bbox):
+                # Displayed outside the image --> show the stored box
+                QTimer.singleShot(0, self.drawMagicPromptsBoxes)
+            return
+        box.update(**newCoords)
+        if (ymin, xmin, ymax, xmax) != tuple(bbox):
+            # Redraw after the signal of the box is processed
+            QTimer.singleShot(0, self.drawMagicPromptsBoxes)
+
+    def magicPromptsBoxRemoveRequested(self, roi):
+        boxes = self.getMagicPromptsBoxes()
+        if roi.boxData not in boxes:
+            return
+        self.storeMagicPromptsBoxesUndo()
+        boxes.remove(roi.boxData)
+        self.logger.info(f'Removed box prompt of object ID {roi.box_id}')
+        # Redraw after the signal of the removed box is processed
+        QTimer.singleShot(0, self.drawMagicPromptsBoxes)
+
+    def hoveredMagicPromptsBox(self):
+        """Editable displayed box whose border or handle is under the mouse
+        (None if there is none). Presses inside the boxes draw new boxes."""
+        for roi in self.magicPromptsBoxItems:
+            if not roi.isEditable():
+                continue
+            if roi.mouseHovering or self.gui_isHoveringRoiHandle(roi):
+                return roi
+
+    def isClickOnMagicPromptsBox(self):
+        return self.hoveredMagicPromptsBox() is not None
+
+    def isMovingMagicPromptsBox(self):
+        """True while a box (or one of its handles) is dragged"""
+        boxItems = set()
+        for roi in self.magicPromptsBoxItems:
+            boxItems.add(roi)
+            boxItems.update(roi.getHandles())
+        if any(getattr(item, 'isMoving', False) for item in boxItems):
+            return True
+        try:
+            dragItem = getattr(self.ax1.scene(), 'dragItem', None)
+        except Exception as err:
+            return False
+        return dragItem is not None and dragItem in boxItems
+
+    def magicPromptsBoxesAt(self, x, y):
+        """Editable displayed boxes containing (x, y), smallest first"""
+        rois = []
+        for roi in self.magicPromptsBoxItems:
+            if not roi.isEditable():
+                continue
+            ymin, xmin, ymax, xmax = roi.bbox()
+            if xmin <= x <= xmax and ymin <= y <= ymax:
+                rois.append(roi)
+        rois.sort(key=lambda roi: roi.size()[0]*roi.size()[1])
+        return rois
+
+    def boxPromptsMousePress(self, event, right_click):
+        if self.magicPromptsDrawingBox is not None:
+            # Another mouse button pressed while drawing a box --> cancel
+            # the box (like pyqtgraph ROIs cancel a move)
+            self.boxPromptsCancelDrag()
+            return
+
+        hoveredRoi = self.hoveredMagicPromptsBox()
+        isMoving = self.isMovingMagicPromptsBox()
+        if isMoving or (hoveredRoi is not None and not right_click):
+            # Left-press on the border or a handle: move or resize the box
+            # (pyqtgraph). Another button pressed while moving a box: the
+            # box cancels the move
+            event.ignore()
+            return
+
+        x, y = event.pos().x(), event.pos().y()
+
+        if not self.isMagicPromptsBoxViewEditable():
+            _warnings.warnCannotAddRemoveBoxesProjection(qparent=self)
+            return
+
+        Y, X = self.currentLab2D.shape
+        if hoveredRoi is not None:
+            # The band of the border extends a little outside the image
+            x, y = min(max(x, 0), X-1), min(max(y, 0), Y-1)
+        elif not (0 <= x < X and 0 <= y < Y):
+            return
+
+        try:
+            screenPos = QPointF(event.screenPos())
+        except Exception as err:
+            screenPos = None
+
+        xdata, ydata = int(x), int(y)
+        pen = pg.mkPen((255, 255, 0), width=2, style=Qt.DashLine)
+        roi = widgets.ROI(
+            (xdata, ydata), (0, 0), pen=pen, hoverPen=pen,
+            movable=False, rotatable=False, resizable=False
+        )
+        self.ax1.addItem(roi)
+        self.magicPromptsDrawingBox = {
+            'roi': roi, 'x0': xdata, 'y0': ydata, 'right_click': right_click,
+            'screenPos': screenPos, 'hoveredRoi': hoveredRoi
+        }
+        self.isBoxPromptDragImg1 = True
+
+    def boxPromptsDragTo(self, x, y):
+        drawing = self.magicPromptsDrawingBox
+        if drawing is None:
+            return
+        Y, X = self.currentLab2D.shape
+        x = int(round(min(max(x, 0), X)))
+        y = int(round(min(max(y, 0), Y)))
+        xmin, xmax = sorted((drawing['x0'], x))
+        ymin, ymax = sorted((drawing['y0'], y))
+        roi = drawing['roi']
+        roi.setPos((xmin, ymin), update=False, finish=False)
+        roi.setSize((xmax-xmin, ymax-ymin), finish=False)
+
+    def boxPromptsCancelDrag(self):
+        drawing = self.magicPromptsDrawingBox
+        self.magicPromptsDrawingBox = None
+        self.isBoxPromptDragImg1 = False
+        if drawing is not None:
+            self.ax1.removeItem(drawing['roi'])
+        return drawing
+
+    def boxPromptsEndDrag(self, event=None):
+        drawing = self.boxPromptsCancelDrag()
+        if drawing is None:
+            return
+        ymin, xmin, ymax, xmax = drawing['roi'].bbox()
+        # Click or drag is decided on screen (independent of the zoom)
+        isClick = None
+        screenPos = drawing.get('screenPos')
+        if event is not None and screenPos is not None:
+            try:
+                delta = QPointF(event.screenPos()) - screenPos
+                isClick = (
+                    abs(delta.x()) + abs(delta.y())
+                    < QApplication.startDragDistance()
+                )
+            except Exception as err:
+                isClick = None
+        if isClick is None:
+            isClick = xmax - xmin < 2 or ymax - ymin < 2
+        if isClick:
+            # Right-click on a box (border or inside) --> context menu of
+            # the box (of the smallest one inside several boxes)
+            if drawing['right_click']:
+                rois = [drawing.get('hoveredRoi')]
+                if rois[0] not in self.magicPromptsBoxItems:
+                    rois = self.magicPromptsBoxesAt(
+                        drawing['x0'], drawing['y0']
+                    )
+                if rois:
+                    rois[0].getMenu().popup(QCursor.pos())
+            return
+        if xmax - xmin < 1 or ymax - ymin < 1:
+            # Dragged only along one axis
+            return
+        box_id = self.getNewBoxPromptId(drawing['right_click'])
+        if box_id is None:
+            return
+        self.addMagicPromptsBox(box_id, ymin, xmin, ymax, xmax)
+
+    def magicPromptsClearBoxes(self, toolbar, only_zoom=False):
+        boxes = self.getMagicPromptsBoxes()
+        if not boxes:
+            return
+
+        if only_zoom:
+            ((xmin, xmax), (ymin, ymax)) = self.ax1.viewRange()
+            toRemove = [
+                box for box in boxes
+                if box['xmin'] < xmax and box['xmax'] > xmin
+                and box['ymin'] < ymax and box['ymax'] > ymin
+            ]
+        else:
+            toRemove = list(boxes)
+
+        if not toRemove:
+            return
+
+        self.storeMagicPromptsBoxesUndo()
+        for box in toRemove:
+            boxes.remove(box)
+        self.drawMagicPromptsBoxes()
+
+    def getMagicPromptsBoxesDf(self, toolbar):
+        """Box prompts of the current frame as a DataFrame (None if there
+        are no boxes or if the model does not support box prompts)."""
+        boxes = self.getMagicPromptsBoxes()
+        if not boxes:
+            return
+        if not self.isModelSupportingBoxPrompts():
+            self.logger.warning(
+                f'[WARNING]: The box prompts are ignored because the model '
+                f'{toolbar.model_name} does not support them.'
+            )
+            return
+        posData = self.data[self.pos_i]
+        df_boxes = pd.DataFrame(boxes, columns=[
+            'id', 'z', 'ymin', 'xmin', 'ymax', 'xmax'
+        ])
+        df_boxes.insert(0, 'frame_i', posData.frame_i)
+        return df_boxes
+
+    def getBrushStrokesAnnotShape(self, posData):
+        segm_data = getattr(posData, 'segm_data', None)
+        if segm_data is not None and segm_data.ndim >= 3:
+            return tuple(segm_data.shape[1:])
+        return tuple(posData.lab.shape)
+
+    def getBrushStrokesAnnot(self, pos_i=None, frame_i=None, create=True):
+        """Get the brush strokes annotation array (uint8, 0 = unlabelled,
+        1 = background, 2 = foreground) with shape (Y, X) or (Z, Y, X) of
+        position `pos_i` and frame `frame_i` (default current ones)."""
+        if pos_i is None:
+            pos_i = self.pos_i
+        posData = self.data[pos_i]
+        if frame_i is None:
+            frame_i = posData.frame_i
+
+        shape = self.getBrushStrokesAnnotShape(posData)
+        posAnnotData = self.brushStrokesAnnotData.get(pos_i, {})
+        annot = posAnnotData.get(frame_i)
+        if annot is not None and annot.shape != shape:
+            self.logger.warning(
+                f'[WARNING]: Discarding brush strokes of frame n. '
+                f'{frame_i+1} because their shape {annot.shape} is '
+                f'different from the segmentation masks shape {shape}.'
+            )
+            posAnnotData.pop(frame_i, None)
+            annot = None
+
+        if annot is None and create:
+            annot = np.zeros(shape, dtype=np.uint8)
+            self.brushStrokesAnnotData.setdefault(pos_i, {})[frame_i] = annot
+
+        return annot
+
+    def getBrushStrokesDepthAxes(self):
+        if not self.switchPlaneCombobox.isEnabled():
+            return 'z'
+        return self.switchPlaneCombobox.depthAxes()
+
+    def isBrushStrokesViewPaintable(self, annot_ndim):
+        if self.getBrushStrokesDepthAxes() != 'z':
+            return False
+        if annot_ndim == 2:
+            return True
+        return self.zProjComboBox.currentText() == 'single z-slice'
+
+    def getBrushStrokesAnnot2D(self, create=True, return_z=False):
+        """Get the writable 2D view of the brush strokes annotation of the
+        current frame used for painting. Returns None if the current view
+        is display-only (z-projections or plane views other than z)."""
+        posData = self.data[self.pos_i]
+        annot_ndim = len(self.getBrushStrokesAnnotShape(posData))
+        view, z = None, None
+        if self.isBrushStrokesViewPaintable(annot_ndim):
+            annot = self.getBrushStrokesAnnot(create=create)
+            if annot is None:
+                pass
+            elif annot.ndim == 2:
+                view = annot
+            else:
+                z = self.zSliceScrollBar.sliderPosition()
+                z = min(max(z, 0), len(annot)-1)
+                view = annot[z]
+
+        if return_z:
+            return view, z
+
+        return view
+
+    def getBrushStrokesImageSource(self):
+        """Source of the displayed image of the current frame that 2D brush
+        strokes of z-stack data are paired with (z-slice index or
+        z-projection name). None with 3D brush strokes or 2D data."""
+        posData = self.data[self.pos_i]
+        annot_ndim = len(self.getBrushStrokesAnnotShape(posData))
+        return prompt_utils.get_brush_strokes_image_source(
+            posData, posData.frame_i, annot_ndim
+        )
+
+    def getBrushStrokesImageSourceMismatch(self, annot):
+        """Source of the image that the brush strokes `annot` of the current
+        frame were painted on if it is not the displayed one (2D brush
+        strokes of z-stack data painted on another z-slice or z-projection),
+        otherwise None."""
+        posData = self.data[self.pos_i]
+        key = (self.pos_i, posData.frame_i)
+        source = self.brushStrokesImageSources.get(key)
+        if source is None or annot is None or not annot.any():
+            return
+
+        if source == self.getBrushStrokesImageSource():
+            return
+
+        return source
+
+    def recordBrushStrokesImageSource(self):
+        """Pair the brush strokes of the current frame with the displayed
+        image (2D brush strokes of z-stack data)"""
+        posData = self.data[self.pos_i]
+        key = (self.pos_i, posData.frame_i)
+        source = self.getBrushStrokesImageSource()
+        if source is None:
+            self.brushStrokesImageSources.pop(key, None)
+        else:
+            self.brushStrokesImageSources[key] = source
+
+    def warnBrushStrokesImageSourceMismatch(self, source):
+        if isinstance(source, str):
+            where = f'the {source}'
+        else:
+            where = f'z-slice n. {source+1}'
+        self.titleLabel.setText(
+            f'The brush strokes of this frame were painted on {where}. '
+            'Go back to it to edit them, or clear them to paint on the '
+            'displayed image (with 2D masks, the brush strokes of a frame '
+            'belong to one z-slice or z-projection).', color='r'
+        )
+
+    def getBrushStrokesAnnotDisplay(self):
+        """Get the 2D image of the brush strokes of the current frame as
+        displayed (current z-slice, plane, or max projection)"""
+        annot = self.getBrushStrokesAnnot(create=False)
+        if annot is None:
+            return
+
+        depthAxes = self.getBrushStrokesDepthAxes()
+        if annot.ndim == 2:
+            if depthAxes != 'z':
+                return
+            if self.getBrushStrokesImageSourceMismatch(annot) is not None:
+                # Painted on another z-slice or z-projection
+                return
+            return annot
+
+        idx = max(self.zSliceScrollBar.sliderPosition(), 0)
+        if depthAxes == 'y':
+            return annot[:, min(idx, annot.shape[1]-1)]
+
+        if depthAxes == 'x':
+            return annot[:, :, min(idx, annot.shape[2]-1)]
+
+        if self.zProjComboBox.currentText() != 'single z-slice':
+            return annot.max(axis=0)
+
+        return annot[min(idx, len(annot)-1)]
+
+    def setBrushStrokesLayerImage(self):
+        item = getattr(self, 'brushStrokesLayerImg1', None)
+        if item is None:
+            return
+
+        isActive = self.isBrushStrokesPromptActive()
+        item.setVisible(isActive)
+        self.setBrushStrokesSelectedCellsLayerImage()
+        if not isActive:
+            return
+
+        # Keep brush strokes undo available when coming back to a frame
+        # (`get_data` disables the undo action if there are no masks undo
+        # states)
+        posData = self.data[self.pos_i]
+        undoQueues = getattr(self, 'brushStrokesUndo', {})
+        if undoQueues.get((self.pos_i, posData.frame_i)):
+            self.undoAction.setEnabled(True)
+
+        annot2D = self.getBrushStrokesAnnotDisplay()
+        if annot2D is None:
+            item.clear()
+            return
+
+        item.setImage(annot2D, autoLevels=False)
+
+    def getBrushStrokesDiskMask(self, radius):
+        diskMask = self.brushStrokesDiskMasks.get(radius)
+        if diskMask is None:
+            diskMask = prompt_utils.get_brush_disk_mask(radius)
+            self.brushStrokesDiskMasks[radius] = diskMask
+        return diskMask
+
+    def warnBrushStrokesNotPaintable(self):
+        txt = (
+            'Brush strokes can be painted only in "single z-slice" mode '
+            'viewing the z-slices (z-projections and other planes are '
+            'display-only).'
+        )
+        self.titleLabel.setText(txt, color='r')
+        if self.brushStrokesWarnedNotPaintable:
+            return
+        self.brushStrokesWarnedNotPaintable = True
+        self.logger.warning(f'[WARNING]: {txt}')
+
+    def brushStrokesMousePress(self, event, left_click, modifiers):
+        annot2D, z = self.getBrushStrokesAnnot2D(create=True, return_z=True)
+        if annot2D is None:
+            self.warnBrushStrokesNotPaintable()
+            return
+
+        x, y = event.pos().x(), event.pos().y()
+        Y, X = annot2D.shape
+        if not myutils.is_in_bounds(int(x), int(y), X, Y):
+            return
+
+        otherSource = self.getBrushStrokesImageSourceMismatch(annot2D)
+        if otherSource is not None:
+            self.warnBrushStrokesImageSourceMismatch(otherSource)
+            return
+
+        self.storeBrushStrokesUndo(annot2D, z)
+        self.recordBrushStrokesImageSource()
+
+        if modifiers == Qt.ShiftModifier:
+            # Erase
+            self.brushStrokePaintValue = 0
+        elif left_click:
+            # Foreground
+            self.brushStrokePaintValue = 2
+        else:
+            # Background
+            self.brushStrokePaintValue = 1
+
+        self.brushStrokesChangedSinceTraining = True
+        self.isBrushStrokeDragImg1 = True
+        self.brushStrokeLastYX = None
+        self.brushStrokeDragTarget = self.getBrushStrokesPaintTarget(z)
+        self.brushStrokesPaintAt(x, y)
+
+    def getBrushStrokesPaintTarget(self, z):
+        posData = self.data[self.pos_i]
+        # The image source of 2D brush strokes of z-stack data changes with
+        # the z-slice or z-projection
+        source = self.getBrushStrokesImageSource()
+        return (self.pos_i, posData.frame_i, z, source)
+
+    def brushStrokesPaintAt(self, x, y):
+        annot2D, z = self.getBrushStrokesAnnot2D(create=True, return_z=True)
+        if annot2D is None:
+            self.brushStrokesEndDrag()
+            return
+
+        target = self.getBrushStrokesPaintTarget(z)
+        if target != getattr(self, 'brushStrokeDragTarget', target):
+            # Frame, position or z-slice changed during the stroke (e.g.,
+            # with the keyboard) --> end the stroke (the undo state was
+            # stored for the previous target only)
+            self.brushStrokesEndDrag()
+            return
+
+        radius = self.magicPromptsToolbar.brushSizeSpinbox.value()
+        prompt_utils.paint_brush_stroke(
+            annot2D, y, x, self.brushStrokePaintValue, radius,
+            last_yx=self.brushStrokeLastYX,
+            disk_mask=self.getBrushStrokesDiskMask(radius)
+        )
+        self.brushStrokeLastYX = (y, x)
+        self.brushStrokesLayerImg1.setVisible(True)
+        self.brushStrokesLayerImg1.setImage(annot2D, autoLevels=False)
+
+    def brushStrokesEndDrag(self):
+        self.isBrushStrokeDragImg1 = False
+        self.brushStrokeLastYX = None
+        self.brushStrokeDragTarget = None
+
+    def storeBrushStrokesUndo(self, annot, z=None):
+        """Store a copy of `annot` (2D z-slice `z` or the full annotation of
+        the current frame if `z` is None) to undo brush strokes"""
+        posData = self.data[self.pos_i]
+        key = (self.pos_i, posData.frame_i)
+        undoQueue = self.brushStrokesUndo.get(key)
+        if undoQueue is None:
+            undoQueue = deque(maxlen=20)
+            self.brushStrokesUndo[key] = undoQueue
+        # The image source is restored too (e.g., brush strokes cleared and
+        # painted again on another z-slice)
+        source = self.brushStrokesImageSources.get(key)
+        undoQueue.append((z, annot.copy(), source))
+        self.undoAction.setEnabled(True)
+
+    def undoBrushStrokes(self):
+        posData = self.data[self.pos_i]
+        key = (self.pos_i, posData.frame_i)
+        undoQueue = self.brushStrokesUndo.get(key)
+        if not undoQueue:
+            return False
+
+        z, prevAnnot, prevSource = undoQueue.pop()
+        annot = self.getBrushStrokesAnnot(create=True)
+        target = annot if z is None else annot[z]
+        if target.shape != prevAnnot.shape:
+            return False
+
+        target[...] = prevAnnot
+        if prevSource is None:
+            self.brushStrokesImageSources.pop(key, None)
+        else:
+            self.brushStrokesImageSources[key] = prevSource
+        self.brushStrokesChangedSinceTraining = True
+        self.setBrushStrokesLayerImage()
+        return True
+
+    def getBrushStrokesZoomRegion(self, annot):
+        """Indexing of `annot` corresponding to the zoomed area (all the
+        depth axis)"""
+        ((xmin, xmax), (ymin, ymax)) = self.ax1.viewRange()
+        depthAxes = 'z'
+        if annot.ndim == 3:
+            depthAxes = self.getBrushStrokesDepthAxes()
+
+        if depthAxes == 'y':
+            numRows, numCols = annot.shape[0], annot.shape[2]
+        elif depthAxes == 'x':
+            numRows, numCols = annot.shape[0], annot.shape[1]
+        else:
+            numRows, numCols = annot.shape[-2:]
+
+        row_start, row_end = int(max(0, ymin)), int(min(numRows, ymax))
+        col_start, col_end = int(max(0, xmin)), int(min(numCols, xmax))
+        if row_start >= row_end or col_start >= col_end:
+            return
+
+        rows = slice(row_start, row_end)
+        cols = slice(col_start, col_end)
+        if depthAxes == 'y':
+            return (rows, slice(None), cols)
+
+        if depthAxes == 'x':
+            return (rows, cols, slice(None))
+
+        return (Ellipsis, rows, cols)
+
+    def magicPromptsClearBrushStrokes(self, toolbar, only_zoom=False):
+        annot = self.getBrushStrokesAnnot(create=False)
+        if annot is None or not annot.any():
+            return
+
+        if only_zoom:
+            region = self.getBrushStrokesZoomRegion(annot)
+            if region is None:
+                return
+        else:
+            region = (Ellipsis,)
+
+        self.storeBrushStrokesUndo(annot, None)
+        annot[region] = 0
+        self.brushStrokesChangedSinceTraining = True
+        self.setBrushStrokesLayerImage()
+
+        where = 'in the zoomed area ' if only_zoom else ''
+        self.logger.info(f'Brush strokes {where}of current frame cleared.')
+
+    def isBrushStrokesSelectCellsActive(self):
+        """True if selecting cells to add them to the brush strokes (i.e.,
+        "Select cells" is checked and brush strokes prompts are active)"""
+        try:
+            isChecked = self.magicPromptsToolbar.selectCellsAction.isChecked()
+        except AttributeError:
+            return False
+        return isChecked and self.isBrushStrokesPromptActive()
+
+    def brushStrokesSelectCellsToggled(self, toolbar, checked):
+        if checked:
+            self.brushStrokesEndDrag()
+        self.brushStrokesSelectCellsToolbar.resetSelection()
+        self.applyBrushStrokesSelectCellsMode()
+        if checked:
+            self.titleLabel.setText(
+                'Click on the cells to select them (Ctrl+A to select all), '
+                'then press Enter to add them to the brush strokes.',
+                color=self.titleColor
+            )
+        QTimer.singleShot(20, self.gui_refreshToolCursor)
+
+    def applyBrushStrokesSelectCellsMode(self):
+        """Show the "Select cells" controls only while selecting cells with
+        brush strokes prompts, and update the selected cells layer"""
+        controls = self.brushStrokesSelectCellsToolbar
+        isSelecting = (
+            self.magicPromptsToolButton.isChecked()
+            and self.magicPromptsToolbar.promptType() == 'brush_stroke'
+            and self.magicPromptsToolbar.selectCellsAction.isChecked()
+        )
+        if not isSelecting:
+            controls.resetSelection()
+        controls.setVisible(isSelecting)
+        self.setBrushStrokesSelectedCellsLayerImage()
+        # The brush circle is not used while selecting cells (redrawn on
+        # next hover if needed)
+        self.setHoverToolSymbolData(
+            [], [], (self.ax2_BrushCircle, self.ax1_BrushCircle),
+        )
+
+    def setBrushStrokesSelectedCellsLayerImage(self):
+        """Show the cells selected to be added to the brush strokes (same
+        look as the "Keep IDs" selection)"""
+        item = getattr(self, 'brushStrokesSelectedCellsLayerImg1', None)
+        controls = getattr(self, 'brushStrokesSelectCellsToolbar', None)
+        if item is None or controls is None:
+            return
+
+        selectedIDs = controls.selectedIDs
+        # Objects are drawn on the displayed z-slice/projection only (other
+        # planes are display-only for brush strokes)
+        isVisible = (
+            len(selectedIDs) > 0
+            and self.isBrushStrokesSelectCellsActive()
+            and self.getBrushStrokesDepthAxes() == 'z'
+        )
+        if not isVisible:
+            item.clear()
+            item.setVisible(False)
+            return
+
+        self.initKeepObjLabelsLayers(imageItem=item)
+        item.setImage(self.getObjectsLab2D(selectedIDs), autoLevels=False)
+        item.setVisible(True)
+
+    def brushStrokesSelectCellClick(self, event):
+        """Select (or unselect) the clicked cell to add it to the brush
+        strokes"""
+        x, y = event.pos().x(), event.pos().y()
+        xdata, ydata = int(x), int(y)
+        lab2D = self.currentLab2D
+        Y, X = lab2D.shape[-2:]
+        if not myutils.is_in_bounds(xdata, ydata, X, Y):
+            return
+
+        ID = int(lab2D[ydata, xdata])
+        if ID == 0:
+            self.titleLabel.setText(
+                'You clicked on the background. Click on a cell to select it '
+                '(or press Ctrl+A to select all the cells).', color='r'
+            )
+            return
+
+        controls = self.brushStrokesSelectCellsToolbar
+        isSelected = controls.toggleSelectedID(ID)
+        self.setBrushStrokesSelectedCellsLayerImage()
+        action = 'selected' if isSelected else 'unselected'
+        numSelected = len(controls.selectedIDs)
+        self.titleLabel.setText(
+            f'ID {ID} {action} (number of selected cells = {numSelected}). '
+            'Press Enter to add the selected cells to the brush strokes.',
+            color=self.titleColor
+        )
+
+    def brushStrokesSelectAllCells(self, toolbar):
+        """Select all the cells of the current frame to add them to the
+        brush strokes (e.g., with Ctrl+A)"""
+        if not self.isBrushStrokesPromptActive():
+            return
+
+        if not toolbar.selectCellsAction.isChecked():
+            toolbar.selectCellsAction.setChecked(True)
+
+        posData = self.data[self.pos_i]
+        IDs = [int(ID) for ID in posData.IDs]
+        controls = self.brushStrokesSelectCellsToolbar
+        controls.setSelectedIDs(IDs)
+        self.setBrushStrokesSelectedCellsLayerImage()
+        if not IDs:
+            self.titleLabel.setText(
+                'There are no cells in the current frame.', color='r'
+            )
+            return
+
+        self.titleLabel.setText(
+            f'All the {len(IDs)} cells of the current frame selected. Press '
+            'Enter to add them to the brush strokes.',
+            color=self.titleColor
+        )
+
+    def brushStrokesSelectedIDsEdited(self, controls, IDs):
+        """The IDs of the selected cells were typed in the line edit"""
+        posData = self.data[self.pos_i]
+        existingIDs = set(posData.IDs)
+        validIDs = [ID for ID in IDs if ID in existingIDs]
+        controls.syncSelectedIDs(validIDs)
+        if len(validIDs) < len(IDs):
+            controls.selectedIDsLineEdit.warnNotExistingID()
+        else:
+            controls.selectedIDsLineEdit.setInstructionsText()
+        self.setBrushStrokesSelectedCellsLayerImage()
+
+    def brushStrokesSelectCellsEscape(self):
+        """Escape key while selecting cells: clear the selection, or stop
+        selecting cells if nothing is selected. Returns True if handled."""
+        if not self.isBrushStrokesSelectCellsActive():
+            return False
+
+        controls = self.brushStrokesSelectCellsToolbar
+        if controls.selectedIDs:
+            controls.resetSelection()
+            self.setBrushStrokesSelectedCellsLayerImage()
+            self.titleLabel.setText('Selection cleared.', color=self.titleColor)
+            return True
+
+        self.magicPromptsToolbar.selectCellsAction.setChecked(False)
+        return True
+
+    @exception_handler
+    def magicPromptsAddSelectedCellsToBrushStrokes(self, controls):
+        """Add the selected cells to the brush strokes of the current frame
+        as foreground and the pixels without masks as background. Only the
+        pixels without brush strokes are modified. With 3D masks, only the
+        displayed z-slice is added."""
+        if not self.isBrushStrokesSelectCellsActive():
+            return
+
+        posData = self.data[self.pos_i]
+        existingIDs = set(posData.IDs)
+        selectedIDs = [ID for ID in controls.selectedIDs if ID in existingIDs]
+        if not selectedIDs:
+            self.titleLabel.setText(
+                'None of the selected cells exist in the current frame.',
+                color='r'
+            )
+            return
+
+        annot2D, z = self.getBrushStrokesAnnot2D(create=True, return_z=True)
+        if annot2D is None:
+            self.warnBrushStrokesNotPaintable()
+            return
+
+        otherSource = self.getBrushStrokesImageSourceMismatch(annot2D)
+        if otherSource is not None:
+            self.warnBrushStrokesImageSourceMismatch(otherSource)
+            return
+
+        lab2D = posData.lab if z is None else posData.lab[z]
+        if lab2D.shape != annot2D.shape:
+            self.logger.warning(
+                f'[WARNING]: Cannot add the selected cells to the brush '
+                f'strokes because the segmentation masks shape '
+                f'{lab2D.shape} is different from the brush strokes shape '
+                f'{annot2D.shape}.'
+            )
+            return
+
+        where = 'current frame'
+        if controls.onlyZoomCheckbox.isChecked():
+            region = self.getBrushStrokesZoomRegion(annot2D)
+            if region is None:
+                self.titleLabel.setText(
+                    'The zoomed area is outside of the image.', color='r'
+                )
+                return
+            where = 'zoomed area of the current frame'
+        else:
+            region = (Ellipsis,)
+
+        if z is not None:
+            where = f'{where} (z-slice n. {z+1})'
+
+        # Only the selected cells that are in the added area (displayed
+        # z-slice and/or zoomed area)
+        regionIDs = np.unique(lab2D[region])
+        selectedIDs = [ID for ID in selectedIDs if ID in regionIDs]
+        if not selectedIDs:
+            self.titleLabel.setText(
+                f'None of the selected cells are in the {where}.', color='r'
+            )
+            return
+
+        prevAnnot2D = annot2D.copy()
+        numForeground, numBackground = (
+            prompt_utils.add_objects_to_brush_strokes(
+                annot2D[region], lab2D[region], selectedIDs
+            )
+        )
+        if numForeground + numBackground == 0:
+            self.titleLabel.setText(
+                'No pixels added: all the pixels already have brush strokes '
+                '(clear them first to replace them).', color='r'
+            )
+            return
+
+        # Undo state stored only if something changed (the undo queue has a
+        # maximum length)
+        self.storeBrushStrokesUndo(prevAnnot2D, z)
+        self.recordBrushStrokesImageSource()
+        self.brushStrokesChangedSinceTraining = True
+        controls.resetSelection()
+        self.setBrushStrokesLayerImage()
+
+        numCells = len(selectedIDs)
+        cells = 'cell' if numCells == 1 else 'cells'
+        txt = (
+            f'Added {numCells} {cells} to the brush strokes of the {where} '
+            f'({numForeground} foreground and {numBackground} background '
+            'pixels).'
+        )
+        self.logger.info(txt)
+        self.titleLabel.setText(txt, color='g')
+        if numForeground + numBackground > 1_000_000:
+            self.logger.info(
+                'NOTE: The more pixels are annotated, the slower the '
+                'training. With large images, consider adding only a '
+                'cutout (check "Only in zoomed area").'
+            )
+
+    def getBrushStrokesTrainingItems(self):
+        """List of (pos_i, frame_i, annot) with at least one brush stroke
+        across all loaded positions"""
+        items = []
+        for pos_i, posAnnotData in sorted(self.brushStrokesAnnotData.items()):
+            if pos_i >= len(self.data):
+                continue
+            for frame_i, annot in sorted(posAnnotData.items()):
+                if annot is None or not annot.any():
+                    continue
+                items.append((pos_i, frame_i, annot))
+        return items
+
+    @exception_handler
+    @disableWindow
+    def magicPromptsTrainTriggered(self, toolbar):
+        self.magicPromptsTrainBrushStrokes(toolbar)
+
+    def magicPromptsTrainBrushStrokes(self, toolbar):
+        """Train the promptable model on all the brush strokes. Returns
+        True if training was successful."""
+        if not toolbar.viewModelParamsAction.isEnabled():
+            _warnings.warnPromptSegmentModelNotInit(qparent=self)
+            return False
+
+        items = self.getBrushStrokesTrainingItems()
+        if not items:
+            _warnings.warnBrushStrokesMissing(qparent=self)
+            return False
+
+        hasForeground = any((annot == 2).any() for _, _, annot in items)
+        hasBackground = any((annot == 1).any() for _, _, annot in items)
+        if not hasForeground or not hasBackground:
+            _warnings.warnBrushStrokesMissingClass(
+                hasForeground, hasBackground, qparent=self
+            )
+            return False
+
+        prompts_data = []
+        for pos_i, frame_i, annot in items:
+            # Image displayed when the brush strokes were painted (the
+            # z-slice or z-projection of 2D brush strokes of z-stack data
+            # can be changed afterwards)
+            source = self.brushStrokesImageSources.get((pos_i, frame_i))
+            image = prompt_utils.get_brush_strokes_image(
+                self.data[pos_i], frame_i, annot.ndim, source=source
+            )
+            prompts_data.append((pos_i, frame_i, annot.copy(), image))
+
+        model_name = getattr(toolbar, 'model_name', 'promptable model')
+        desc = f'Training {model_name} on brush strokes...'
+        self.logger.info(
+            f'{desc} (number of annotated images = {len(prompts_data)})'
+        )
+        result = self.magicPromptsRunModelTask(
+            desc, prompt_utils.train_model_on_brush_strokes,
+            toolbar.model, prompts_data, log_func=self.logger.info
+        )
+
+        toolbar.isModelTrained = True
+        toolbar.isModelSaved = False
+        toolbar.savedModelName = None
+        toolbar.loadedModelName = None
+        self.brushStrokesChangedSinceTraining = False
+        self.logger.info(
+            f'{model_name} successfully trained on brush strokes. '
+            f'Training summary: {result}'
+        )
+        self.titleLabel.setText(
+            f'{model_name} successfully trained on brush strokes!',
+            color='g'
+        )
+        return True
+
+    def magicPromptsEnsureBrushStrokesTrained(self, toolbar):
+        """(Re-)train the model if not trained or if the brush strokes
+        changed since last training. Returns True if the model is ready
+        to segment."""
+        if not toolbar.viewModelParamsAction.isEnabled():
+            _warnings.warnPromptSegmentModelNotInit(qparent=self)
+            return False
+
+        hasStrokes = len(self.getBrushStrokesTrainingItems()) > 0
+        isModelTrained = getattr(toolbar, 'isModelTrained', False)
+        needsTraining = (
+            not isModelTrained
+            or (self.brushStrokesChangedSinceTraining and hasStrokes)
+        )
+        if not needsTraining:
+            return True
+
+        if not hasStrokes:
+            _warnings.warnBrushStrokesMissing(qparent=self)
+            return False
+
+        loadedModelName = getattr(toolbar, 'loadedModelName', None)
+        if isModelTrained and loadedModelName is not None:
+            answer = self.askRetrainLoadedPromptModel(
+                toolbar.model_name, loadedModelName
+            )
+            if answer == 'cancel':
+                return False
+            if answer == 'use_loaded':
+                # Do not ask again until the brush strokes change again
+                self.brushStrokesChangedSinceTraining = False
+                return True
+
+        if isModelTrained:
+            self.logger.info(
+                'Brush strokes changed since last training --> '
+                're-training the model...'
+            )
+
+        return self.magicPromptsTrainBrushStrokes(toolbar)
+
+    def askRetrainLoadedPromptModel(self, model_name, loadedModelName):
+        """Ask whether to replace the loaded model by re-training it on the
+        brush strokes. Returns 'retrain', 'use_loaded', or 'cancel'."""
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(f"""
+            The current {model_name} model was <b>loaded</b> from the saved
+            model <code>{loadedModelName}</code> and the brush strokes
+            changed since then.<br><br>
+            <b>Re-training</b> creates a new model trained <b>only on the
+            current brush strokes</b><br>
+            (the loaded model is replaced, but its saved file is not
+            modified).<br><br>
+            What do you want to do?
+        """)
+        _, useLoadedButton, retrainButton = msg.question(
+            self, 'Re-train loaded model?', txt,
+            buttonsTexts=(
+                'Cancel', 'Use loaded model', 'Re-train on brush strokes'
+            )
+        )
+        if msg.clickedButton == retrainButton:
+            return 'retrain'
+        if msg.clickedButton == useLoadedButton:
+            return 'use_loaded'
+        return 'cancel'
+
+    def magicPromptsRunModelTask(self, desc, func, *args, **kwargs):
+        """Run `func(*args, **kwargs)` (e.g., training or loading a model)
+        in a background thread while showing a busy progress window, and
+        return its result."""
+        from .service import model_execution
+
+        self.titleLabel.setText(desc, color=self.titleColor)
+        progressWin = apps.QDialogWorkerProgress(
+            title=desc, parent=self, pbarDesc=desc
+        )
+        progressWin.mainPbar.setMaximum(0)
+        progressWin.show(self.app)
+        wasEnabled = self.isEnabled()
+        self.setDisabled(True)
+        try:
+            return model_execution.run_in_background(
+                self, func, *args, **kwargs
+            )
+        finally:
+            progressWin.workerFinished = True
+            progressWin.close()
+            if wasEnabled:
+                self.setDisabled(False)
+
+    def magicPromptsSavedModelExt(self, toolbar):
+        """Extension of the saved model files of the toolbar's model, or
+        None (with a warning) if the model is not initialized or cannot be
+        saved."""
+        if not toolbar.viewModelParamsAction.isEnabled():
+            _warnings.warnPromptSegmentModelNotInit(qparent=self)
+            return None
+
+        ext = saved_models.get_saved_model_ext(toolbar.model)
+        if ext is None:
+            self.logger.info(
+                f'{toolbar.model_name} cannot save or load trained models.'
+            )
+        return ext
+
+    @exception_handler
+    @disableWindow
+    def magicPromptsSaveModelTriggered(self, toolbar):
+        self.magicPromptsSaveModel(toolbar)
+
+    def magicPromptsSaveModel(self, toolbar, retrain=True):
+        """Ask for a name and save the trained model in the saved models
+        folder. Returns the `saved_models.SavedModel` (None if not saved).
+
+        If `retrain` is True, the model is (re-)trained first if the brush
+        strokes changed since the last training (like "Segment image"),
+        otherwise the current trained model is saved as is.
+        """
+        ext = self.magicPromptsSavedModelExt(toolbar)
+        if ext is None:
+            return None
+
+        model_name = toolbar.model_name
+        if retrain:
+            isReady = self.magicPromptsEnsureBrushStrokesTrained(toolbar)
+        else:
+            isReady = getattr(toolbar, 'isModelTrained', False)
+        if not isReady:
+            self.logger.info(f'Saving {model_name} model cancelled.')
+            return None
+
+        folderpath = saved_models.get_folderpath(model_name)
+        helpText = (f"""
+            The model is saved in the following folder:<br><br>
+            <code>{folderpath}</code><br><br>
+            You can load it later (e.g., to segment other data) with the
+            "<b>Load trained model</b>" button of the promptable models
+            toolbar.
+        """)
+        win = apps.filenameDialog(
+            ext=ext,
+            title=f'Save trained {model_name} model',
+            hintText=html_utils.paragraph(
+                f'Insert a <b>name</b> for the trained {model_name} model:'
+            ),
+            existingNames=saved_models.get_saved_model_names(
+                model_name, ext
+            ),
+            # Model files names are case-insensitive on Windows and macOS
+            caseInsensitiveNames=True,
+            allowEmpty=False,
+            helpText=helpText,
+            parent=self
+        )
+        win.exec_()
+        if win.cancel:
+            self.logger.info(f'Saving {model_name} model cancelled.')
+            return None
+
+        name = saved_models.sanitize_name(win.filename[:-len(ext)])
+        # Saved in a staging folder first: an existing model with the same
+        # name is replaced only if saving succeeds
+        stagedFilepath = saved_models.prepare_save(model_name, name, ext)
+        try:
+            self.magicPromptsRunModelTask(
+                f'Saving {model_name} model "{name}"...',
+                toolbar.model.save_model, stagedFilepath
+            )
+        except Exception:
+            saved_models.cancel_save(stagedFilepath)
+            raise
+        savedModel = saved_models.finish_save(model_name, stagedFilepath)
+
+        toolbar.isModelSaved = True
+        toolbar.savedModelName = savedModel.name
+        self.logger.info(
+            f'Trained {model_name} model "{name}" saved to '
+            f'"{savedModel.filepath}"'
+        )
+        self.titleLabel.setText(
+            f'Trained {model_name} model "{name}" saved!', color='g'
+        )
+        return savedModel
+
+    def magicPromptsRefreshSavedState(self, toolbar, ext):
+        """The model is not saved anymore if its saved model was removed
+        from the list (e.g., with "Remove from list" in the load dialog)."""
+        if not getattr(toolbar, 'isModelSaved', False):
+            return
+
+        name = getattr(toolbar, 'savedModelName', None)
+        savedModel = None
+        if name is not None:
+            savedModel = saved_models.get_saved_model(
+                toolbar.model_name, name, ext
+            )
+        if savedModel is None or not savedModel.exists:
+            toolbar.isModelSaved = False
+            toolbar.savedModelName = None
+
+    def askReplaceUnsavedPromptModel(self, model_name, action):
+        """Ask what to do with the trained model (not saved) before `action`
+        (e.g., 'Loading another model') replaces it. Returns 'save',
+        'replace', or 'cancel'."""
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(f"""
+            The current {model_name} model was <b>trained</b> in this
+            session and it was <b>not saved</b>.<br><br>
+            {action} <b>replaces</b> it.<br><br>
+            Do you want to save the current model first?
+        """)
+        _, replaceButton, saveButton = msg.warning(
+            self, 'Save current model?', txt,
+            buttonsTexts=(
+                'Cancel', 'Continue without saving',
+                'Save current model first...'
+            )
+        )
+        if msg.clickedButton == saveButton:
+            return 'save'
+        if msg.clickedButton == replaceButton:
+            return 'replace'
+        return 'cancel'
+
+    def magicPromptsConfirmReplaceModel(self, toolbar, action):
+        """Before `action` replaces the current model: if it was trained and
+        not saved, ask whether to save it first. Returns False if the action
+        must be cancelled, otherwise the saved model (or True if there was
+        nothing to save)."""
+        ext = saved_models.get_saved_model_ext(getattr(toolbar, 'model', None))
+        if ext is None:
+            return True
+
+        self.magicPromptsRefreshSavedState(toolbar, ext)
+        isUnsaved = (
+            getattr(toolbar, 'isModelTrained', False)
+            and not getattr(toolbar, 'isModelSaved', False)
+        )
+        if not isUnsaved:
+            return True
+
+        answer = self.askReplaceUnsavedPromptModel(toolbar.model_name, action)
+        if answer == 'replace':
+            return True
+        if answer == 'save':
+            # Save the trained model as is (no re-training)
+            savedModel = self.magicPromptsSaveModel(toolbar, retrain=False)
+            if savedModel is not None:
+                return savedModel
+        return False
+
+    def warnLoadedPromptModelClasses(self, model_name, name, classes):
+        """Warn if the loaded classifier does not have exactly the classes
+        1 (background) and 2 (foreground), e.g., trained in napari with more
+        classes."""
+        if classes is None or set(classes) == {1, 2}:
+            return
+
+        classes_str = ', '.join(str(c) for c in classes)
+        if 2 in classes:
+            details = (
+                'Cell-ACDC uses only class <b>2 as foreground</b>, all the '
+                'other classes are considered background.'
+            )
+        else:
+            details = (
+                'The model does <b>not have the class 2</b>, which Cell-ACDC '
+                'uses as foreground, so <b>no objects will be segmented</b>.'
+            )
+        self.logger.warning(
+            f'The loaded {model_name} model "{name}" has the classes '
+            f'{classes_str} (Cell-ACDC uses class 2 as foreground).'
+        )
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(f"""
+            The loaded {model_name} model <code>{name}</code> has the
+            classes <code>{classes_str}</code>.<br><br>
+            {details}
+        """)
+        msg.warning(self, 'Model classes', txt)
+
+    @exception_handler
+    @disableWindow
+    def magicPromptsLoadModelTriggered(self, toolbar):
+        ext = self.magicPromptsSavedModelExt(toolbar)
+        if ext is None:
+            return
+
+        model_name = toolbar.model_name
+        win = apps.LoadSavedPromptableModelDialog(
+            model_name, ext, start_dir=myutils.getMostRecentPath(),
+            parent=self
+        )
+        win.exec_()
+        # The saved model of the current model may have been removed
+        self.magicPromptsRefreshSavedState(toolbar, ext)
+        if win.cancel:
+            self.logger.info(f'Loading trained {model_name} model cancelled.')
+            return
+
+        savedModel = win.selectedModel
+        confirmed = self.magicPromptsConfirmReplaceModel(
+            toolbar, 'Loading another model'
+        )
+        if not confirmed:
+            self.logger.info(f'Loading trained {model_name} model cancelled.')
+            return
+
+        isSelectedOverwritten = (
+            isinstance(confirmed, saved_models.SavedModel)
+            and not win.isNewLink
+            and confirmed.name.casefold() == savedModel.name.casefold()
+        )
+        if isSelectedOverwritten:
+            # The current model was saved with the name of the model
+            # selected for loading --> the selected model does not exist
+            # anymore and loading it would load the current model again
+            msg = widgets.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(f"""
+                The current model was saved as <code>{confirmed.name}</code>,
+                replacing the model selected for loading.<br><br>
+                Loading cancelled.
+            """)
+            msg.warning(self, 'Selected model replaced', txt)
+            self.logger.info(f'Loading trained {model_name} model cancelled.')
+            return
+
+        self.logger.info(
+            f'Loading trained {model_name} model "{savedModel.name}" from '
+            f'"{savedModel.filepath}"...'
+        )
+        # The model will not match its init parameters anymore --> its
+        # worker (isolated environment) must not be reused for them (also if
+        # loading fails half-way)
+        execution = self.promptModelExecutions.get(model_name)
+        if execution is not None:
+            execution.forget_init_kwargs(toolbar.model)
+
+        params = self.magicPromptsRunModelTask(
+            f'Loading {model_name} model "{savedModel.name}"...',
+            toolbar.model.load_model, savedModel.filepath
+        )
+
+        if win.isNewLink:
+            # Selected with "Browse..." --> add it to the list as a link
+            # now that it loaded successfully
+            try:
+                savedModel = saved_models.add_link(
+                    model_name, savedModel.filepath, ext
+                )
+            except Exception as err:
+                self.logger.warning(
+                    f'The model file "{savedModel.filepath}" could not be '
+                    f'added to the list of saved models: {err}'
+                )
+
+        toolbar.isModelTrained = True
+        toolbar.isModelSaved = True
+        toolbar.savedModelName = savedModel.name
+        toolbar.loadedModelName = savedModel.name
+        # The loaded model is used as is until new brush strokes are painted
+        self.brushStrokesChangedSinceTraining = False
+
+        # Show the parameters of the loaded model in "View model parameters"
+        init_kwargs = dict(getattr(toolbar, '_init_kwargs', None) or {})
+        if isinstance(params, dict):
+            for key, value in params.items():
+                if key in init_kwargs and value is not None:
+                    init_kwargs[key] = value
+        toolbar.setInitializedModel(init_kwargs, toolbar.model_segment_kwargs)
+
+        self.logger.info(
+            f'Trained {model_name} model "{savedModel.name}" loaded. '
+            f'Model parameters: {params}'
+        )
+        isCustomFeatureExtractor = (
+            isinstance(params, dict)
+            and 'feature_extractor' in init_kwargs
+            and params.get('feature_extractor', '') is None
+        )
+        if isCustomFeatureExtractor:
+            self.logger.warning(
+                f'The feature extractor of the loaded model '
+                f'("{params.get("fe_name")}", layers {params.get("fe_layers")}) '
+                'is not one of the options of "View model parameters", '
+                'which shows the previous feature extractor. Changing the '
+                'initialization parameters there creates a new model with '
+                'the feature extractor shown.'
+            )
+        self.titleLabel.setText(
+            f'Trained {model_name} model "{savedModel.name}" loaded!',
+            color='g'
+        )
+        if isinstance(params, dict):
+            self.warnLoadedPromptModelClasses(
+                model_name, savedModel.name, params.get('classes')
+            )
+
+    @exception_handler
+    @disableWindow
+    def magicPromptsSegmentImageTriggered(self, toolbar):
+        """Segment the displayed image with the model trained on brush
+        strokes: the current frame with 2D masks, and only the displayed
+        z-slice with 3D masks (see `magicPromptsSegmentZstackTriggered` to
+        segment all the z-slices)."""
+        posData = self.data[self.pos_i]
+        z_slice = None
+        if posData.lab.ndim == 3:
+            if not self.isBrushStrokesViewPaintable(3):
+                _warnings.warnSegmentImageRequiresZslice(qparent=self)
+                self.logger.info('Segmentation with brush strokes cancelled.')
+                return
+            z_slice = self.zSliceScrollBar.sliderPosition()
+            z_slice = min(max(z_slice, 0), len(posData.lab)-1)
+
+        isReady = self.magicPromptsEnsureBrushStrokesTrained(toolbar)
+        if not isReady:
+            self.logger.info('Segmentation with brush strokes cancelled.')
+            return
+
+        self.magicPromptsSegmentCurrentFrame(toolbar, z_slice=z_slice)
+
+    @exception_handler
+    @disableWindow
+    def magicPromptsSegmentZstackTriggered(self, toolbar):
+        """Segment all the z-slices of the current frame with the model
+        trained on brush strokes (3D segmentation masks only)."""
+        posData = self.data[self.pos_i]
+        isZstack = getattr(posData, 'SizeZ', 1) > 1
+        if isZstack and posData.lab.ndim != 3:
+            _warnings.warnSegmentZstackRequires3DMasks(qparent=self)
+            self.logger.info('Segmentation of the z-stack cancelled.')
+            return
+
+        if not isZstack:
+            self.logger.info(
+                'Loaded data is not a z-stack --> segmenting the current '
+                'image.'
+            )
+
+        isReady = self.magicPromptsEnsureBrushStrokesTrained(toolbar)
+        if not isReady:
+            self.logger.info('Segmentation with brush strokes cancelled.')
+            return
+
+        self.magicPromptsSegmentCurrentFrame(toolbar)
+
+    def magicPromptsSegmentCurrentFrame(self, toolbar, z_slice=None):
+        """Segment the current frame (only the z-slice `z_slice` of a
+        z-stack, if not None) with the trained model and show the results
+        to choose how to combine them with the existing masks."""
+        posData = self.data[self.pos_i]
+        image = prompt_utils.get_brush_strokes_image(
+            posData, posData.frame_i, posData.lab.ndim
+        )
+        # New IDs from skimage.measure.label start at 1 --> offset them to
+        # avoid collisions with existing IDs
+        id_offset = self.setBrushID(return_val=True) - 1
+
+        if z_slice is not None:
+            what = f'z-slice n. {z_slice+1} of the current frame'
+        elif image.ndim == 3:
+            what = 'z-stack of the current frame'
+        else:
+            what = 'current image'
+        self.logger.info(f'Segmenting {what} with {toolbar.model_name}...')
+        self.startMagicPromptsWorkerAndWait(
+            image, None, toolbar.model, toolbar.model_segment_kwargs,
+            global_image=image, id_offset=id_offset, z_slice=z_slice
+        )
+
+    @exception_handler
+    def magicPromptsSegmentStackTriggered(self, toolbar):
+        # The dialogs of this flow do not block the main window --> disable
+        # the toolbar (e.g., "Load trained model") until the frames are
+        # segmented (re-enabled by `_magicPromptsSegmStackDone`)
+        self.magicPromptsToolbar.setDisabled(True)
+        isStarted = False
+        try:
+            isStarted = self._magicPromptsSegmentStack(toolbar)
+        finally:
+            if not isStarted:
+                self.magicPromptsToolbar.setDisabled(False)
+
+    def _magicPromptsSegmentStack(self, toolbar):
+        """Returns True if the worker segmenting the frames was started."""
+        posData = self.data[self.pos_i]
+        if posData.SizeT == 1:
+            self.logger.info(
+                'Loaded data has only one frame --> segmenting only the '
+                'current frame.'
+            )
+            # Entire z-stack with 3D masks, the 2D image otherwise
+            if posData.lab.ndim == 3:
+                self.magicPromptsSegmentZstackTriggered(toolbar)
+            else:
+                self.magicPromptsSegmentImageTriggered(toolbar)
+            return
+
+        isReady = self.magicPromptsEnsureBrushStrokesTrained(toolbar)
+        if not isReady:
+            self.logger.info('Segmentation with brush strokes cancelled.')
+            return
+
+        model_name = toolbar.model_name
+        win = apps.startStopFramesDialog(
+            posData.SizeT, currentFrameNum=posData.frame_i+1, parent=self,
+            windowTitle=(
+                f'Select frame range to segment with {model_name} '
+                '(existing masks will be replaced)'
+            )
+        )
+        win.exec_()
+        if win.cancel:
+            self.logger.info('Segmentation of multiple frames cancelled.')
+            return
+
+        startFrameNum, stopFrameNum = win.startFrame, win.stopFrame
+
+        # Never re-initialize past the current frame: the frames after the
+        # last validated frame (incl. the first segmented one when starting
+        # after the current frame) are then tracked when visited
+        from_frame_i = min(startFrameNum-1, posData.frame_i)
+        cancel = self.warnReinitLastSegmFrame(frame_n=from_frame_i+1)
+        if cancel:
+            self.logger.info('Segmentation of multiple frames cancelled.')
+            return
+
+        # Store current edits since `segmVideoWorkerFinished` calls get_data
+        self.store_data(autosave=False)
+        self.extendSegmDataIfNeeded(stopFrameNum)
+        self.reInitLastSegmFrame(
+            from_frame_i=from_frame_i, updateImages=False, force=True
+        )
+
+        # `segmVideoWorkerFinished` releases `self.segmVideoModel` --> make
+        # sure it is not the promptable model (and release stale models)
+        previous = getattr(self, 'segmVideoModel', None)
+        if previous is not None:
+            self.segmVideoModel = None
+            self.releaseSegmModel(*previous)
+
+        annot_ndim = len(self.getBrushStrokesAnnotShape(posData))
+
+        self.titleLabel.setText(
+            f'{model_name} is segmenting frames... '
+            '(check progress in terminal/console)', color=self.titleColor
+        )
+
+        self.progressWin = apps.QDialogWorkerProgress(
+            title=f'Segmenting frames with {model_name}', parent=self,
+            pbarDesc=(
+                f'Segmenting from frame n. {startFrameNum} to '
+                f'{stopFrameNum}...'
+            )
+        )
+        self.progressWin.show(self.app)
+        self.progressWin.mainPbar.setMaximum(stopFrameNum-startFrameNum+1)
+
+        self.magicPromptsSegmStackThread = QThread()
+        self.magicPromptsSegmStackWorker = (
+            workers.MagicPromptsSegmStackWorker(
+                posData, toolbar.model, toolbar.model_segment_kwargs,
+                startFrameNum, stopFrameNum, annot_ndim
+            )
+        )
+        worker = self.magicPromptsSegmStackWorker
+        thread = self.magicPromptsSegmStackThread
+        worker.moveToThread(thread)
+
+        # The worker uses the toolbar's model --> prevent training or
+        # segmenting (or re-initializing the model) while it runs. Connected
+        # first so that the toolbar is re-enabled even if the next slots fail
+        worker.finished.connect(self._magicPromptsSegmStackDone)
+        worker.critical.connect(self._magicPromptsSegmStackDone)
+
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+
+        worker.critical.connect(self.workerCritical)
+        worker.finished.connect(self.segmVideoWorkerFinished)
+        worker.progressBar.connect(self.workerUpdateProgressbar)
+        worker.progress.connect(self.workerProgress)
+
+        thread.started.connect(worker.run)
+        self.magicPromptsToolbar.setDisabled(True)
+        thread.start()
+        return True
+
+    def _magicPromptsSegmStackDone(self, *args):
+        self.magicPromptsToolbar.setDisabled(False)
+
     def manualTracking_cb(self, checked):
         self.manualTrackingToolbar.setVisible(checked)
         if checked:
@@ -19192,7 +19819,8 @@ When working with 3D segmentation masks:
                 'Select model to use for segmentation: ',
                 models,
                 multiSelection=False,
-                parent=self
+                parent=self,
+                allowEmptySelection=False
             )
             win.exec_()
             if win.cancel:
@@ -19279,6 +19907,32 @@ When working with 3D segmentation masks:
         self.postProcessSegmAction.setChecked(False)
         self.postProcessSegmAction.toggled.connect(self.postProcessSegm)
     
+    def closePostProcessSegmWin(self):
+        """Close the post-processing dialog (`postProcessSegm`) when leaving
+        the modes that edit the segmentation (`changeMode`).
+
+        Left open, its `apply` would run `warnEditingWithCca_df` on every
+        parameter and frame change (`postProcessing`) in the other modes,
+        where removing the annotations resets e.g. the live lineage tree.
+
+        The masks are kept as they are shown (the annotations warning of
+        `apply` was answered for them) and nothing is restored (the
+        dialog's Cancel restores the masks of the current frame without
+        asking, `PostProcessSegmDialog.undoChanges`). A preview that was
+        not applied yet (e.g. the one shown when the dialog opens) changed
+        only `posData.lab`: the regionprops are updated, so that the
+        `store_data` of `changeMode` stores labels, regionprops and table
+        of the same objects. The dialog's `sigClosed` unchecks the menu
+        action (`postProcessSegmWinClosed`).
+        """
+        win = self.postProcessSegmWin
+        if win is None:
+            return
+
+        self.update_rp()
+        win.cancel = False
+        win.close()
+
     def postProcessSegmValueChanged(self, lab, delObjs: dict):
         for delObj in delObjs.values():
             self.clearObjContour(obj=delObj, ax=0)
@@ -19305,572 +19959,6 @@ When working with 3D segmentation masks:
         if self.annotSegmMasksCheckboxRight.isChecked():
             self.labelsLayerRightImg.setImage(self.currentLab2D, autoLevels=False)
 
-    def readSavedCustomAnnot(self):
-        tempAnnot = {}
-        if os.path.exists(custom_annot_path):
-            self.logger.info('Loading saved custom annotations...')
-            tempAnnot = load.read_json(
-                custom_annot_path, logger_func=self.logger.info
-            )
-
-        posData = self.data[self.pos_i]
-        self.savedCustomAnnot = tempAnnot
-        for pos_i, posData in enumerate(self.data):
-            self.savedCustomAnnot = {
-                **self.savedCustomAnnot, **posData.customAnnot
-            }
-    
-    def addCustomAnnotButtonAllLoadedPos(self):
-        allPosCustomAnnot = {}
-        for pos_i, posData in enumerate(self.data):
-            self.addCustomAnnotationSavedPos(pos_i=pos_i)
-            allPosCustomAnnot = {**allPosCustomAnnot, **posData.customAnnot}
-        for posData in self.data:
-            posData.customAnnot = allPosCustomAnnot
-
-    def addCustomAnnotationSavedPos(self, pos_i=None):
-        if pos_i is None:
-            pos_i = self.pos_i
-        
-        posData = self.data[pos_i]
-        for name, annotState in posData.customAnnot.items():
-            # Check if button is already present and update only annotated IDs
-            buttons = [b for b in self.customAnnotDict.keys() if b.name==name]
-            if buttons:
-                toolButton = buttons[0]
-                allAnnotedIDs = self.customAnnotDict[toolButton]['annotatedIDs']
-                allAnnotedIDs[pos_i] = posData.customAnnotIDs.get(name, {})
-                continue
-
-            try:
-                symbol = re.findall(r"\'(.+)\'", annotState['symbol'])[0]
-            except Exception as e:
-                self.logger.info(traceback.format_exc())
-                symbol = 'o'
-            
-            symbolColor = QColor(*annotState['symbolColor'])
-            shortcut = annotState['shortcut']
-            if shortcut is not None:
-                keySequence = widgets.macShortcutToWindows(shortcut)
-                keySequence = widgets.KeySequenceFromText(keySequence)
-            else:
-                keySequence = None
-            toolTip = myutils.getCustomAnnotTooltip(annotState)
-            keepActive = annotState.get('keepActive', True)
-            isHideChecked = annotState.get('isHideChecked', True)
-
-            toolButton, action = self.addCustomAnnotationButton(
-                symbol, symbolColor, keySequence, toolTip, name,
-                keepActive, isHideChecked
-            )
-            allPosAnnotIDs = [
-                pos.customAnnotIDs.get(name, defaultdict(list)) 
-                for pos in self.data
-            ]
-            self.customAnnotDict[toolButton] = {
-                'action': action,
-                'state': annotState,
-                'annotatedIDs': allPosAnnotIDs
-            }
-
-            self.addCustomAnnnotScatterPlot(symbolColor, symbol, toolButton)
-
-    def addCustomAnnotationButton(
-            self, symbol, symbolColor, keySequence, toolTip, annotName,
-            keepActive, isHideChecked
-        ):
-        toolButton = widgets.customAnnotToolButton(
-            symbol, symbolColor, parent=self, keepToolActive=keepActive,
-            isHideChecked=isHideChecked
-        )
-        toolButton.setCheckable(True)
-        self.checkableQButtonsGroup.addButton(toolButton)
-        if keySequence is not None:
-            toolButton.setShortcut(keySequence)
-        toolButton.setToolTip(toolTip)
-        toolButton.name = annotName
-        toolButton.toggled.connect(self.customAnnotButtonToggled)
-        toolButton.sigRemoveAction.connect(self.removeCustomAnnotButton)
-        toolButton.sigKeepActiveAction.connect(self.customAnnotKeepActive)
-        toolButton.sigHideAction.connect(self.customAnnotHide)
-        toolButton.sigModifyAction.connect(self.customAnnotModify)
-        action = self.annotateToolbar.addWidget(toolButton)
-        return toolButton, action
-
-    def addCustomAnnnotScatterPlot(
-            self, symbolColor, symbol, toolButton
-        ):
-        # Add scatter plot item
-        symbolColorBrush = [0, 0, 0, 50]
-        symbolColorBrush[:3] = symbolColor.getRgb()[:3]
-        scatterPlotItem = widgets.CustomAnnotationScatterPlotItem()
-        scatterPlotItem.setData(
-            [], [], symbol=symbol, pxMode=False,
-            brush=pg.mkBrush(symbolColorBrush), size=15,
-            pen=pg.mkPen(width=3, color=symbolColor),
-            hoverable=True, hoverBrush=pg.mkBrush(symbolColor),
-            tip=None
-        )
-        scatterPlotItem.sigHovered.connect(self.customAnnotHovered)
-        scatterPlotItem.button = toolButton
-        self.customAnnotDict[toolButton]['scatterPlotItem'] = scatterPlotItem
-        self.ax1.addItem(scatterPlotItem)
-    
-    def addCustomAnnotationItems(
-            self, symbol, symbolColor, keySequence, toolTip, name,
-            keepActive, isHideChecked, state
-        ):
-        toolButton, action = self.addCustomAnnotationButton(
-            symbol, symbolColor, keySequence, toolTip, name,
-            keepActive, isHideChecked
-        )
-
-        self.customAnnotDict[toolButton] = {
-            'action': action,
-            'state': state,
-            'annotatedIDs': [defaultdict(list) for _ in range(len(self.data))]
-        }
-
-        # Save custom annotation to cellacdc/temp/custom_annotations.json
-        state_to_save = state.copy()
-        state_to_save['symbolColor'] = tuple(symbolColor.getRgb())
-        self.savedCustomAnnot[name] = state_to_save
-        for posData in self.data:
-            posData.customAnnot[name] = state_to_save
-
-        # Add scatter plot item
-        self.addCustomAnnnotScatterPlot(symbolColor, symbol, toolButton)
-
-        customAnnotButton = self.customAnnotDict[toolButton]
-        allPosAnnotatedIDs = customAnnotButton['annotatedIDs']
-        # Add 0s column to acdc_df
-        for pos_i, posData in enumerate(self.data):
-            for frame_i, data_dict in enumerate(posData.allData_li):
-                acdc_df = data_dict['acdc_df']
-                if acdc_df is None:
-                    continue
-                if name not in acdc_df.columns:
-                    acdc_df[name] = 0
-                else:
-                    acdc_df[name] = acdc_df[name].astype(int)
-                    acdc_df_annot = acdc_df[acdc_df[name] == 1].reset_index()
-                    annot_IDs = acdc_df_annot['Cell_ID'].to_list()
-                    allPosAnnotatedIDs[pos_i][frame_i].extend(annot_IDs)
-                    
-            if posData.acdc_df is not None:
-                if name not in posData.acdc_df.columns:
-                    posData.acdc_df[name] = 0
-                else:
-                    posData.acdc_df[name] = posData.acdc_df[name].astype(int)
-                    acdc_df_annot = (
-                        posData.acdc_df[posData.acdc_df[name] == 1]
-                        .reset_index()
-                    )
-                    annot_IDs = acdc_df_annot['Cell_ID'].to_list()
-                    allPosAnnotatedIDs[pos_i][frame_i].extend(annot_IDs)
-        
-    def customAnnotHovered(self, scatterPlotItem, points, event):
-        # Show tool tip when hovering an annotation with annotation name and ID
-        vb = scatterPlotItem.getViewBox()
-        if vb is None:
-            return
-        if len(points) > 0:
-            posData = self.data[self.pos_i]
-            point = points[0]
-            x, y = point.pos().x(), point.pos().y()
-            xdata, ydata = int(x), int(y)
-            ID = self.get_2Dlab(posData.lab)[ydata, xdata]
-            vb.setToolTip(
-                f'Annotation name: {scatterPlotItem.button.name}\n'
-                f'ID = {ID}'
-            )
-        else:
-            vb.setToolTip('')
-    
-    def loadCustomAnnotations(self):
-        items = list(self.savedCustomAnnot.keys())
-        if len(items) == 0:
-            msg = widgets.myMessageBox()
-            txt = html_utils.paragraph("""
-            There are no custom annotations saved.<br><br>
-            Click on "Add custom annotation" button to start adding new 
-            annotations.
-            """)
-            msg.warning(self, 'No annotations saved', txt)
-            return
-        
-        self.selectAnnotWin = widgets.QDialogListbox(
-            'Load previously used custom annotation(s)',
-            'Select annotations to load:', items,
-            additionalButtons=('Delete selected annnotations', ),
-            parent=self, multiSelection=True
-        )
-        for button in self.selectAnnotWin._additionalButtons:
-            button.disconnect()
-            button.clicked.connect(self.deleteSavedAnnotation)
-        self.selectAnnotWin.exec_()
-        if self.selectAnnotWin.cancel:
-            return
-        
-        for selectedAnnotName in self.selectAnnotWin.selectedItemsText:
-            selectedAnnot = self.savedCustomAnnot[selectedAnnotName]
-
-            symbol = selectedAnnot['symbol']
-            symbol = re.findall(r"\'(.+)\'", symbol)[0]
-            symbolColor = selectedAnnot['symbolColor']
-            symbolColor = pg.mkColor(symbolColor)
-            keySequence = widgets.KeySequenceFromText(selectedAnnot['shortcut'])
-            Type = selectedAnnot['type']
-            toolTip = (
-                f'Name: {selectedAnnotName}\n\n'
-                f'Type: {Type}\n\n'
-                f'Usage: activate the button and RIGHT-CLICK on cell to annotate\n\n'
-                f'Description: {selectedAnnot["description"]}\n\n'
-                f'Shortcut: "{keySequence}"'
-            )
-            keepActive = selectedAnnot['keepActive']
-            isHideChecked = selectedAnnot['isHideChecked']
-            state = {
-                'type': Type,
-                'name': selectedAnnotName,
-                'symbol':  selectedAnnot['symbol'],
-                'shortcut': selectedAnnot['shortcut'],
-                'description': selectedAnnot["description"],
-                'keepActive': keepActive,
-                'isHideChecked': isHideChecked,
-                'symbolColor': symbolColor
-            }
-            self.addCustomAnnotationItems(
-                symbol, symbolColor, keySequence, toolTip, selectedAnnotName,
-                keepActive, isHideChecked, state
-            )
-            for pos_i, posData in enumerate(self.data):
-                posData.customAnnot[selectedAnnotName] = selectedAnnot
-            
-        self.saveCustomAnnot()
-    
-    def deleteSavedAnnotation(self):
-        for item in self.selectAnnotWin.listBox.selectedItems():
-            name = item.text()
-            self.savedCustomAnnot.pop(name)
-        self.deleteSelectedAnnot(self.selectAnnotWin.listBox.selectedItems())
-        items = list(self.savedCustomAnnot.keys())
-        self.selectAnnotWin.listBox.clear()
-        self.selectAnnotWin.listBox.addItems(items)
-
-    def addCustomAnnotation(self):
-        self.readSavedCustomAnnot()
-
-        self.addAnnotWin = apps.customAnnotationDialog(
-            self.savedCustomAnnot, parent=self
-        )
-        self.addAnnotWin.sigDeleteSelecAnnot.connect(self.deleteSelectedAnnot)
-        self.addAnnotWin.exec_()
-        if self.addAnnotWin.cancel:
-            self.logger.info('Custom annotation process cancelled.')
-            return
-
-        symbol = self.addAnnotWin.symbol
-        symbolColor = self.addAnnotWin.state['symbolColor']
-        keySequence = self.addAnnotWin.shortcutWidget.widget.keySequence
-        toolTip = self.addAnnotWin.toolTip
-        name = self.addAnnotWin.state['name']
-        keepActive = self.addAnnotWin.state.get('keepActive', True)
-        isHideChecked = self.addAnnotWin.state.get('isHideChecked', True)
-        
-        proceed = self.checkNameExists(name)
-        if not proceed:
-            self.logger.info('Custom annotation process cancelled.')
-            return
-
-        self.addCustomAnnotationItems(
-            symbol, symbolColor, keySequence, toolTip, name,
-            keepActive, isHideChecked, self.addAnnotWin.state
-        )
-        self.saveCustomAnnot()
-        self.doCustomAnnotation(0)
-
-    def askCustomAnnotationNameExists(self, name):
-        msg = widgets.myMessageBox(wrapText=False)
-        txt = html_utils.paragraph(f"""
-            The annotationa called <code>{name}</code> already exists in the 
-            acdc_output CSV file.<br><br>
-            If you continue, this column will be used to initialize 
-            pre-annotated objects.<br><br>
-            Do you want to continue?
-        """
-        )
-        noButton, yesButton = msg.question(
-            self, 'Custom annotation name already exists', txt,
-            buttonsTexts=('No, stop process', 'Yes, use existing column')
-        )
-        return msg.clickedButton == yesButton
-        
-    
-    def checkNameExists(self, name):
-        posData = self.data[self.pos_i]
-        for frame_i, data_dict in enumerate(posData.allData_li):
-            acdc_df = data_dict['acdc_df']
-            if acdc_df is None:
-                continue
-            if name in acdc_df.columns:
-                return self.askCustomAnnotationNameExists(name)
-        
-        if posData.acdc_df is not None and name in posData.acdc_df.columns:
-            return self.askCustomAnnotationNameExists(name)
-         
-        return True
-            
-    
-    def viewAllCustomAnnot(self, checked):
-        if not checked:
-            # Clear all annotations before showing only checked
-            for button in self.customAnnotDict.keys():
-                self.clearScatterPlotCustomAnnotButton(button)
-        self.doCustomAnnotation(0)
-
-    def clearScatterPlotCustomAnnotButton(self, button):
-        scatterPlotItem = self.customAnnotDict[button]['scatterPlotItem']
-        scatterPlotItem.setData([], [])
-
-    def saveCustomAnnot(self, only_temp=False):
-        if not hasattr(self, 'savedCustomAnnot'):
-            return
-
-        if not self.savedCustomAnnot:
-            return
-
-        # Save to cell acdc temp path
-        with open(custom_annot_path, mode='w') as file:
-            json.dump(self.savedCustomAnnot, file, indent=2)
-
-        if only_temp:
-            return
-        
-        self.logger.info('Saving custom annotations parameters...')
-        # Save to pos path
-        for _posData in self.data:
-            _posData.saveCustomAnnotationParams()
-
-    def customAnnotKeepActive(self, button):
-        self.customAnnotDict[button]['state']['keepActive'] = button.keepToolActive
-
-    def customAnnotHide(self, button):
-        self.customAnnotDict[button]['state']['isHideChecked'] = button.isHideChecked
-        clearAnnot = (
-            not button.isChecked() and button.isHideChecked
-            and not self.viewAllCustomAnnotAction.isChecked()
-        )
-        if clearAnnot:
-            # User checked hide annot with the button not active --> clear
-            self.clearScatterPlotCustomAnnotButton(button)
-        elif not button.isChecked():
-            # User uncheked hide annot with the button not active --> show
-            self.doCustomAnnotation(0)
-
-    def deleteSelectedAnnot(self, itemsToDelete):
-        self.saveCustomAnnot(only_temp=True)
-
-    def customAnnotModify(self, button):
-        state = self.customAnnotDict[button]['state']
-        self.addAnnotWin = apps.customAnnotationDialog(
-            self.savedCustomAnnot, state=state
-        )
-        self.addAnnotWin.sigDeleteSelecAnnot.connect(self.deleteSelectedAnnot)
-        self.addAnnotWin.exec_()
-        if self.addAnnotWin.cancel:
-            return
-
-        # Rename column if existing
-        posData = self.data[self.pos_i]
-        acdc_df = posData.allData_li[posData.frame_i]['acdc_df']
-        if acdc_df is not None:
-            old_name = self.customAnnotDict[button]['state']['name']
-            new_name = self.addAnnotWin.state['name']
-            acdc_df = acdc_df.rename(columns={old_name: new_name})
-            posData.allData_li[posData.frame_i]['acdc_df'] = acdc_df
-
-        self.customAnnotDict[button]['state'] = self.addAnnotWin.state
-
-        name = self.addAnnotWin.state['name']
-        state_to_save = self.addAnnotWin.state.copy()
-        symbolColor = self.addAnnotWin.state['symbolColor']
-        state_to_save['symbolColor'] = tuple(symbolColor.getRgb())
-        self.savedCustomAnnot[name] = self.addAnnotWin.state
-        self.saveCustomAnnot()
-
-        symbol = self.addAnnotWin.symbol
-        symbolColor = self.customAnnotDict[button]['state']['symbolColor']
-        button.setColor(symbolColor)
-        button.update()
-        symbolColorBrush = [0, 0, 0, 50]
-        symbolColorBrush[:3] = symbolColor.getRgb()[:3]
-        scatterPlotItem = self.customAnnotDict[button]['scatterPlotItem']
-        xx, yy = scatterPlotItem.getData()
-        if xx is None:
-            xx, yy = [], []
-        scatterPlotItem.setData(
-            xx, yy, symbol=symbol, pxMode=False,
-            brush=pg.mkBrush(symbolColorBrush), size=15,
-            pen=pg.mkPen(width=3, color=symbolColor)
-        )
-
-    def doCustomAnnotation(self, ID):
-        mode = self.modeComboBox.currentText()
-        if not self.isSnapshot and mode != 'Custom annotations':
-            # Do not show annotations if timelapse and mode not annotations
-            return
-        
-        if self.switchPlaneCombobox.depthAxes() != 'z': 
-            return
-        
-        # NOTE: pass 0 for ID to not add
-        posData = self.data[self.pos_i]
-        if self.viewAllCustomAnnotAction.isChecked():
-            # User requested to show all annotations --> iterate all buttons
-            # Unless it actively clicked to annotate --> avoid annotating object
-            # with all the annotations present
-            buttons = list(self.customAnnotDict.keys())
-        else:
-            # Annotate if the button is active or isHideChecked is False
-            buttons = [
-                b for b in self.customAnnotDict.keys()
-                if (b.isChecked() or not b.isHideChecked)
-            ]
-            if not buttons:
-                return
-
-        for button in buttons:
-            annotatedIDs = (
-                self.customAnnotDict[button]['annotatedIDs'][self.pos_i]
-            )
-            annotIDs_frame_i = annotatedIDs.get(posData.frame_i, [])
-            state = self.customAnnotDict[button]['state']
-            acdc_df = posData.allData_li[posData.frame_i]['acdc_df']
-            
-            if button.isChecked() and ID > 0:
-                # Annotate only if existing ID and the button is checked
-                if ID in annotIDs_frame_i:
-                    annotIDs_frame_i.remove(ID)
-                    acdc_df.at[ID, state['name']] = 0
-                elif ID != 0:
-                    annotIDs_frame_i.append(ID)
-            
-            annotPerButton = self.customAnnotDict[button]
-            allAnnotedIDs = annotPerButton['annotatedIDs']
-            posAnnotedIDs = allAnnotedIDs[self.pos_i]
-            posAnnotedIDs[posData.frame_i] = annotIDs_frame_i
-            
-            if acdc_df is None:
-                self.store_data(autosave=False)
-            acdc_df = posData.allData_li[posData.frame_i]['acdc_df']
-            
-            xx, yy = [], []
-            for annotID in annotIDs_frame_i:
-                if annotID not in posData.rp.IDs:
-                    continue
-                obj = posData.rp.get_obj_from_ID(annotID)
-                acdc_df.at[annotID, state['name']] = 1
-                if not self.isObjInCurrSlice(obj.bbox):
-                    continue
-                y, x = self.getObjCentroid(
-                    posData.rp.get_centroid(annotID, exact=True))
-                xx.append(x)
-                yy.append(y)
-                
-            scatterPlotItem = self.customAnnotDict[button]['scatterPlotItem']
-            scatterPlotItem.setData(xx, yy)
-
-            posData.allData_li[posData.frame_i]['acdc_df'] = acdc_df
-        
-        # if self.highlightedID != 0:
-        #     self.highlightedID = 0
-        #     self.setHighlightID(False)
-
-        if buttons:
-            return buttons[0]
-
-    def removeCustomAnnotButton(self, button, askHow=True, save=True):
-        if askHow:
-            msg = widgets.myMessageBox()
-            txt = html_utils.paragraph("""
-                Do you want to <b>remove also the column with annotations</b> or 
-                only the annotation button?<br>
-            """)
-            _, removeOnlyButton, removeColButton = msg.question(
-                self, 'Remove only button?', txt, 
-                buttonsTexts=(
-                    'Cancel', 'Remove only button', 
-                    ' Remove also column with annotations '
-                )
-            )
-            if msg.cancel:
-                return
-            removeOnlyButton = msg.clickedButton == removeOnlyButton
-        else:
-            removeOnlyButton = True
-        
-        name = self.customAnnotDict[button]['state']['name']
-        # remove annotation from position
-        for posData in self.data:
-            try:
-                posData.customAnnot.pop(name)
-                posData.saveCustomAnnotationParams()
-            except KeyError as e:
-                # Current pos doesn't have any annotation button. Continue
-                continue
-
-            if posData.acdc_df is None:
-                continue
-            
-            if removeOnlyButton:
-                continue
-
-            posData.acdc_df = posData.acdc_df.drop(
-                columns=name, errors='ignore'
-            )
-            for frame_i, data_dict in enumerate(posData.allData_li):
-                acdc_df = data_dict['acdc_df']
-                if acdc_df is None:
-                    continue
-                acdc_df = acdc_df.drop(columns=name, errors='ignore')
-                posData.allData_li[frame_i]['acdc_df'] = acdc_df
-
-        self.clearScatterPlotCustomAnnotButton(button)
-
-        action = self.customAnnotDict[button]['action']
-        self.annotateToolbar.removeAction(action)
-        self.checkableQButtonsGroup.removeButton(button)
-        self.customAnnotDict.pop(button)
-        # self.savedCustomAnnot.pop(name)
-
-        self.saveCustomAnnot(only_temp=True)
-
-    def customAnnotButtonToggled(self, checked):
-        if checked:
-            self.customAnnotButton = self.sender()
-            # Uncheck the other buttons
-            for button in self.customAnnotDict.keys():
-                if button == self.sender():
-                    continue
-
-                button.toggled.disconnect()
-                self.clearScatterPlotCustomAnnotButton(button)
-                button.setChecked(False)                
-                button.toggled.connect(self.customAnnotButtonToggled)
-            self.doCustomAnnotation(0)
-        else:
-            self.customAnnotButton = None
-            button = self.sender()
-            clearAnnotation = (
-                button.isHideChecked 
-                or not self.viewAllCustomAnnotAction.isChecked()
-            )
-            if clearAnnotation:    
-                self.clearScatterPlotCustomAnnotButton(button)
-            self.setHighlightID(False)
-            self.resetCursor()
-    
     def resetCursor(self):
         if self.app.overrideCursor() is not None:
             while self.app.overrideCursor() is not None:
@@ -20536,32 +20624,6 @@ When working with 3D segmentation masks:
         self.ccaIntegrCheckerToggle.setChecked(False)
         self.ccaIntegrCheckerToggle.blockSignals(False)
         
-    @exception_handler
-    def workerCritical(self, out: Tuple[QObject, Exception]):
-        self.setDisabled(False)
-        try:
-            worker, error = out
-        except TypeError as err:
-            error = out
-        if self.progressWin is not None:
-            self.progressWin.workerFinished = True
-            self.progressWin.close()
-            self.progressWin = None
-        self.logger.info(error)
-        try:
-            worker.thread().quit()
-            worker.deleteLater()
-            worker.thread().deleteLater()
-        except Exception as err:
-            # Worker already closed
-            pass
-
-        if isinstance(error, str):
-            self.logger.critical(error)
-            raise
-        else:
-            raise error
-    
     def workerLog(self, text):
         self.logger.info(text)
     
@@ -20598,13 +20660,6 @@ When working with 3D segmentation masks:
         self.update_rp(wl_update=False)
         self.tracking(enforce=True, against_next=posData.frame_i==0)
         
-        proceed = self.checkHandleTooManyNewItems()
-        if proceed:
-            if self.isSnapshot:
-                self.fixCcaDfAfterEdit('Repeat segmentation')
-                self.updateAllImages()
-            else:
-                self.warnEditingWithCca_df('Repeat segmentation')
         proceed = self.checkHandleTooManyNewItems()
         if proceed:
             if self.isSnapshot:
@@ -20894,104 +20949,12 @@ When working with 3D segmentation masks:
         
         self.updatePropsWidget('')
 
-    def zoomOut(self):
-        self.ax1.autoRange()
-
     def preprocessActionTriggered(self):
         self.preprocessDialog.show()
         self.preprocessDialog.raise_()
         self.preprocessDialog.activateWindow()
         self.preprocessDialog.emitSigPreviewToggled()
     
-    def zoomToObjsActionCallback(self):
-        self.zoomToCells(enforce=True)
-
-    def zoomToCells(self, enforce=False):
-        if not self.enableAutoZoomToCellsAction.isChecked() and not enforce:
-            return
-
-        posData = self.data[self.pos_i]
-        lab_mask = (self.currentLab2D>0).astype(np.uint8)
-        rp = self._acdcRegionProps(lab_mask, precache_centroids=False)
-        if not rp:
-            Y, X = lab_mask.shape
-            xRange = -0.5, X+0.5
-            yRange = -0.5, Y+0.5
-        else:
-            obj = rp[0]
-            min_row, min_col, max_row, max_col = self.getObjBbox(obj.bbox)
-            xRange = min_col-10, max_col+10
-            yRange = max_row+10, min_row-10
-
-        self.ax1.setRange(xRange=xRange, yRange=yRange)
-
-    def viewCcaTable(self):
-        posData = self.data[self.pos_i]
-        zoomIDs = self.getZoomIDs()
-        
-        df = posData.allData_li[posData.frame_i]['acdc_df']        
-        current_cca_df = posData.cca_df
-        if zoomIDs is not None:
-            df = df.loc[zoomIDs]
-            current_cca_df = current_cca_df.loc[zoomIDs]
-            
-        for column in current_cca_df.columns:
-            header = (
-                '================================================\n'
-                f'CURRENT vs STORED `{column}` column '
-                f'for frame number {posData.frame_i+1}:\n'
-            )
-            df_compare = current_cca_df[[column]].copy()
-            df_compare[f'STORED_{column}'] = df[column]
-            text = f'{header}{df_compare}'
-            self.logger.info(text)
-        
-        if 'cell_cycle_stage' in df.columns:
-            cca_df = df[self.cca_df_colnames]
-            cca_df = cca_df.merge(
-                current_cca_df, how='outer', left_index=True, right_index=True,
-                suffixes=('_STORED', '_CURRENT')
-            )
-            cca_df = cca_df.reindex(sorted(cca_df.columns), axis=1)
-            num_cols = len(cca_df.columns)
-            for j in range(0,num_cols,2):
-                df_j_x = cca_df.iloc[:,j]
-                df_j_y = cca_df.iloc[:,j+1]
-                if any(df_j_x!=df_j_y):
-                    self.logger.info('------------------------')
-                    self.logger.info('DIFFERENCES:')
-                    diff_df = cca_df.iloc[:,j:j+2]
-                    diff_mask = diff_df.iloc[:,0]!=diff_df.iloc[:,1]
-                    self.logger.info(diff_df[diff_mask])
-        else:
-            cca_df = None
-            self.logger.info(cca_df)
-        self.logger.info('========================')
-        if current_cca_df is None:
-            return
-        if current_cca_df.empty:
-            msg = widgets.myMessageBox()
-            txt = html_utils.paragraph(
-                'Cell cycle annotations\' table is <b>empty</b>.<br>'
-            )
-            msg.warning(self, 'Table empty', txt)
-            return
-        
-        df = posData.add_tree_cols_to_cca_df(
-            current_cca_df, frame_i=posData.frame_i
-        )
-        if self.ccaTableWin is None:
-            self.ccaTableWin = apps.ViewCcaTableWindow(df, parent=self)
-            self.ccaTableWin.show()
-            self.ccaTableWin.setGeometryWindow()
-            self.ccaTableWin.sigUpdateCcaTable.connect(
-                self.onSigUpdateCcaTableWindow
-            )
-        else:
-            self.ccaTableWin.setFocus()
-            self.ccaTableWin.activateWindow()
-            self.ccaTableWin.updateTable(current_cca_df)
-
     def updateScrollbars(self):
         self.updateItemsMousePos()
         self.updateFramePosLabel()
@@ -21216,9 +21179,14 @@ When working with 3D segmentation masks:
         posData.UndoRedoCcaStates = [[] for _ in range(posData.SizeT)]
         if hasattr(self, 'undoAddPointQueueMapper'):
             self.undoAddPointQueueMapper = defaultdict(list)
-    
+        self.brushStrokesUndo = {}
+        self.magicPromptsBoxesUndo = {}
+
     def updatePos(self):
         self.clearUndoQueue()
+        # IDs of other positions are unrelated --> clear the cells selected
+        # to be added to the brush strokes
+        self.brushStrokesSelectCellsToolbar.resetSelection()
         self.setStatusBarLabel()
         self.checkManageVersions()
         self.removeAlldelROIsCurrentFrame()
@@ -21251,20 +21219,6 @@ When working with 3D segmentation masks:
             self.pos_i = self.num_pos-1
         self.updatePos()
 
-    def updateViewerWindow(self):
-        if self.slideshowWin is None:
-            return
-
-        if self.slideshowWin.linkWindow is None:
-            return
-
-        if not self.slideshowWin.linkWindowCheckbox.isChecked():
-            return
-
-        posData = self.data[self.pos_i]
-        self.slideshowWin.frame_i = posData.frame_i
-        self.slideshowWin.update_img()
-    
     def warnLostObjects(self, do_warn=True):
         if not do_warn:
             return True
@@ -21514,104 +21468,6 @@ When working with 3D segmentation masks:
         self.exportCurrentView(isOnNext=True)
         self.apply_tools_on_new_frame()
     
-    def update3DViewer(self):
-        volume_renderer = getattr(self, '_volume_renderer', None)
-        if volume_renderer is None:
-            return
-
-        # The z-slice might be different in the new frame
-        self.update3DViewerViewRegion()
-
-        if not volume_renderer.are_frames_synced():
-            return
-
-        volume_renderer.set_frame_number(self.navigateScrollBar.value())
-
-    def update3DViewerViewRegion(self, *args):
-        """Send the region visible in ax1 to the 3D viewer (if open).
-
-        Calls are throttled because this is called at every view range
-        change (e.g., while panning).
-        """
-        if getattr(self, '_volume_renderer', None) is None:
-            return
-
-        timer = getattr(self, '_update3DViewerViewRegionTimer', None)
-        if timer is None:
-            timer = QTimer(self)
-            timer.setSingleShot(True)
-            timer.setInterval(30)
-            timer.timeout.connect(self._update3DViewerViewRegion)
-            self._update3DViewerViewRegionTimer = timer
-
-        # Do not restart an active timer, otherwise the 3D viewer would not
-        # be updated until the user stops panning/zooming. The current
-        # state is read when the timer fires.
-        if not timer.isActive():
-            timer.start()
-
-    def _get3DViewerPlaneDepthSlice(self):
-        """Return the plane displayed in ax1 ('xy', 'zy', or 'zx') and the
-        index of the displayed slice along the perpendicular axis (None for
-        z-projections).
-        """
-        plane = self.switchPlaneCombobox.plane()
-        isSingleSlice = (
-            plane != 'xy'
-            or self.zProjComboBox.currentText() == 'single z-slice'
-        )
-        depthSlice = None
-        if isSingleSlice:
-            depthSlice = self.zSliceScrollBar.sliderPosition()
-
-        return plane, depthSlice
-
-    def _update3DViewerViewRegion(self):
-        volume_renderer = getattr(self, '_volume_renderer', None)
-        if volume_renderer is None:
-            return
-
-        xRange, yRange = self.ax1.viewRange()
-        plane, depthSlice = self._get3DViewerPlaneDepthSlice()
-
-        volume_renderer.set_parent_view_region(
-            xRange, yRange, plane=plane, depth_slice=depthSlice
-        )
-
-        # The slice (or plane) might have changed --> move the cursor too
-        self._update3DViewerCursor()
-
-    def update3DViewerCursor(self, xy=None):
-        """Show a mirrored cursor in the 3D viewer (if open) at the position
-        `xy` of the mouse cursor on the image. Pass None to hide it.
-
-        Not throttled: the 3D viewer only repaints a small overlay around
-        the cursor (the volumes are not re-rendered).
-        """
-        # Store also when the 3D viewer is closed to avoid showing a stale
-        # position when it is opened
-        self._3DViewerCursorXY = xy
-
-        if getattr(self, '_volume_renderer', None) is None:
-            return
-
-        self._update3DViewerCursor()
-
-    def _update3DViewerCursor(self):
-        volume_renderer = getattr(self, '_volume_renderer', None)
-        if volume_renderer is None:
-            return
-
-        xy = getattr(self, '_3DViewerCursorXY', None)
-        if xy is None:
-            volume_renderer.set_parent_cursor_pos(None, None)
-            return
-
-        plane, depthSlice = self._get3DViewerPlaneDepthSlice()
-        volume_renderer.set_parent_cursor_pos(
-            *xy, plane=plane, depth_slice=depthSlice
-        )
-
     def applyAllDelROI(self):
         posData = self.data[self.pos_i]
         delROIs_info = posData.allData_li[posData.frame_i]['delROIs_info']
@@ -21651,6 +21507,97 @@ When working with 3D segmentation masks:
             except Exception as e:
                 self.logger.info(f"Error applying tool {name}: {e}")
         
+    def clearLineageTreeBackup(self):
+        """Forget the frame table backed up by `repeat_click_and_backup`
+        (first right-click of a lineage tree edit), which
+        `askLineageTreeChanges` compares with the current table.
+
+        Call it whenever `self.lineage_tree` is set to None and when new data
+        is loaded. A backup left from a lineage tree session that ended would
+        be checked on the next frame change or save in lineage tree mode,
+        when the backed up frame may have lost its annotations (reset after
+        a segmentation edit) or belong to other data.
+        """
+        self.original_df_lin_tree = None
+        self.original_df_lin_tree_i = None
+
+    def lineageTreeBackupMismatch(self, posData):
+        """Why the table backed up by `repeat_click_and_backup` cannot be
+        compared with the current table of its frame anymore.
+
+        The comparison (`get_difference_table`) needs the `parent_ID_tree`
+        values of the same objects in both tables. The backup is stale when
+        its frame does not exist or was not loaded, when the backup or the
+        frame has no lineage tree values (e.g. the frame's annotations were
+        reset after a segmentation edit) or when the frame's objects changed.
+
+        Parameters
+        ----------
+        posData : cellacdc.load.loadData
+            The position data of the backup.
+
+        Returns
+        -------
+        str or None
+            The reason, or None when the backup can be compared (or there
+            is no backup).
+        """
+        from .trackers.CellACDC_normal_division.CellACDC_normal_division_tracker import (
+            has_lineage_tree_values
+        )
+        frame_i = self.original_df_lin_tree_i
+        backup_df = self.original_df_lin_tree
+        if frame_i is None or backup_df is None:
+            return
+
+        if frame_i >= len(posData.allData_li):
+            return f'frame {frame_i+1} does not exist'
+
+        frame_data = posData.allData_li[frame_i]
+        df = frame_data['acdc_df']
+        if frame_data['labels'] is None or df is None:
+            return f'frame {frame_i+1} is not loaded'
+
+        for table in (backup_df, df):
+            if (
+                'parent_ID_tree' not in table.columns
+                or not has_lineage_tree_values(table)
+            ):
+                return f'frame {frame_i+1} has no lineage tree annotations'
+
+        backup_IDs = myutils.checked_reset_index_Cell_ID(backup_df).index
+        IDs = myutils.checked_reset_index_Cell_ID(df).index
+        if set(backup_IDs) != set(IDs):
+            return f'the objects of frame {frame_i+1} changed'
+
+    def clearStaleLineageTreeBackup(self, posData):
+        """Clear the backup of `repeat_click_and_backup` if it cannot be
+        compared with the current table of its frame anymore (see
+        `lineageTreeBackupMismatch`), so that its check neither raises nor
+        brings back the annotations of a reset frame.
+
+        Parameters
+        ----------
+        posData : cellacdc.load.loadData
+            The position data of the backup.
+
+        Returns
+        -------
+        bool
+            True if the backup was stale and was cleared.
+        """
+        reason = self.lineageTreeBackupMismatch(posData)
+        if reason is None:
+            return False
+
+        self.logger.info(
+            '[WARNING]: Lineage tree edits of frame '
+            f'{self.original_df_lin_tree_i+1} are not checked for changes '
+            f'to propagate ({reason}).'
+        )
+        self.clearLineageTreeBackup()
+        return True
+
     @disableWindow
     def get_difference_table(self, return_css_separated=False, return_differece=False):
 
@@ -21658,22 +21605,29 @@ When working with 3D segmentation masks:
             return
 
         posData = self.data[self.pos_i]
+        if self.clearStaleLineageTreeBackup(posData):
+            return
         
         new_df = posData.allData_li[posData.frame_i]['acdc_df']
         original_df = self.original_df_lin_tree.copy()
 
-        if original_df.equals(new_df):
+        if new_df is None or original_df.equals(new_df):
             return
-        
-        compare_columns = ['parent_ID_tree']
 
-        new_df = new_df[original_df.columns]
+        compare_columns = ['parent_ID_tree']
+        for df in (original_df, new_df):
+            if any(col not in df.columns for col in compare_columns):
+                # No lineage tree annotations to compare, e.g. removed by
+                # `resetLin_tree_future` after a segmentation edit
+                return
+
         new_df = myutils.checked_reset_index_Cell_ID(new_df)
-        new_df = new_df[compare_columns]
-        new_df = new_df.sort_index()
         original_df = myutils.checked_reset_index_Cell_ID(original_df)
-        original_df = original_df[compare_columns]
-        original_df = original_df.sort_index()
+        # Segmentation edits can add or remove IDs after the backup:
+        # compare the cells present in both tables
+        IDs = original_df.index.intersection(new_df.index)
+        new_df = new_df.loc[IDs, compare_columns].sort_index()
+        original_df = original_df.loc[IDs, compare_columns].sort_index()
 
         differences = original_df.compare(new_df)
         if differences.empty:
@@ -21804,40 +21758,76 @@ When working with 3D segmentation masks:
                 )
 
     @disableWindow
-    def askLineageTreeChanges(self):
+    def askLineageTreeChanges(self, isLeavingMode=False):
         """
         Asks the user for changes in the lineage tree.
 
-        This method is called when the user selects the 'Normal division: Lineage tree' mode.
-        It compared the backed up df (self.original_df from repeat_click_and_backup) with the current df (self.lineage_tree.export_df(posData.frame_i)) and propts the user to keep, propagate or discard the changes.
+        This method is called in the 'Normal division: Lineage tree' mode
+        before changing frame (next/previous frame) and saving, by
+        `changeMode` when leaving that mode and by `repeat_click_and_backup`
+        before it backs up another frame.
+        It compares the backed up df (self.original_df_lin_tree from
+        repeat_click_and_backup) with the current df of that frame and
+        prompts the user to propagate or discard the changes, or to keep
+        them without propagating (Cancel). A backup of another frame than
+        the current one (frame changed with the scroll bar or spin box) is
+        checked on its frame, then the current frame is loaded again. The
+        backup is cleared afterwards, also when it no longer matches the
+        frame (see `lineageTreeBackupMismatch`).
 
+        Parameters
+        ----------
+        isLeavingMode : bool, optional
+            True when `changeMode` leaves the lineage tree mode: the mode
+            combo box already shows the new mode, so the mode is not
+            checked. Cancel cannot cancel the mode switch there (the combo
+            box already changed): the changes are kept without propagating
+            them, as before a frame change. Default is False.
         """
         mode = str(self.modeComboBox.currentText())
-        if mode != 'Normal division: Lineage tree':
+        if mode != 'Normal division: Lineage tree' and not isLeavingMode:
             return
         
         if not self.lineage_tree:
+            self.clearLineageTreeBackup()
             return
         
         posData = self.data[self.pos_i]
+        if self.clearStaleLineageTreeBackup(posData):
+            return
         
         if self.original_df_lin_tree_i is not None and self.original_df_lin_tree_i != posData.frame_i:
-            printl("!This should not happen!")
+            # Edits of another frame: the frames scroll bar and spin box
+            # change frame without checking them
             self.store_data(autosave=False)
             og_frame = posData.frame_i
             posData.frame_i = self.original_df_lin_tree_i
-            self.get_data()
-            self.logger.info(
-                'Lineage tree changes were not propagated, '
-                'going back to original frame.'
-            )
-            self.askLineageTreeChanges()
-            self.store_data(autosave=False)
-            posData.frame_i = og_frame
-            self.get_data()
+            try:
+                self.get_data()
+                self.logger.info(
+                    'Lineage tree changes were not propagated, '
+                    'going back to original frame.'
+                )
+                self.askLineageTreeChanges(isLeavingMode=isLeavingMode)
+                self.store_data(autosave=False)
+            except Exception as err:
+                # Do not fail again on every frame change and save
+                self.clearLineageTreeBackup()
+                raise err
+            finally:
+                posData.frame_i = og_frame
+                self.get_data()
             return
 
-        result = self.get_difference_table(return_css_separated=True, return_differece=True)
+        try:
+            result = self.get_difference_table(
+                return_css_separated=True, return_differece=True
+            )
+        except Exception as err:
+            # Do not fail again on every frame change and save
+            self.clearLineageTreeBackup()
+            raise err
+
         if result is None:
             self.original_df_lin_tree = None
             self.original_df_lin_tree_i = None
@@ -21890,7 +21880,7 @@ When working with 3D segmentation masks:
             msg.warning(self, 'Changes kept but not propagated!', txt)
             self.original_df_lin_tree = None
             self.original_df_lin_tree_i = None
-            self.logger.info('Lineage tree changes discarded.')
+            self.logger.info('Lineage tree changes kept but not propagated.')
 
     def manualAnnotRestoreLastTrackedFrame(self, last_tracked_i_to_restore):
         if self.navigateScrollBar.maximum()-1 <= last_tracked_i_to_restore:
@@ -21956,6 +21946,9 @@ When working with 3D segmentation masks:
                     i = max(self.lineage_tree.frames_for_dfs)
                 else:
                     i = 0
+                # The current frame is not annotated yet after a reset of
+                # its annotations (`resetLin_tree_future`)
+                i = max(i, posData.frame_i)
                 self.navigateScrollBar.setMaximum(i+1)
                 self.navSpinBox.setMaximum(i+1)
 
@@ -22766,8 +22759,8 @@ When working with 3D segmentation masks:
         self.setStatusBarLabel()
 
         self.initLookupTableLab()
-        if self.invertBwAction.isChecked() and not self.invertBwAlreadyCalledOnce:
-            self.invertBw(True)
+        # First-load `invertBw`, then the LUT saved for the channel
+        self.restoreImageChannelLutAfterLoading()
         self.restoreSavedSettings()
 
         self.initContoursImage()
@@ -22881,17 +22874,6 @@ When working with 3D segmentation masks:
         self.updateFramePosLabel()
         self.updatePos()
     
-    def initImgGradRescaleIntensitiesHowPreference(self):
-        posData = self.data[self.pos_i]
-        channelName = posData.user_ch_name
-        if f'how_rescale_intensities_{channelName}' not in self.df_settings.index:
-            return
-        
-        how = self.df_settings.at[
-            f'how_rescale_intensities_{channelName}', 'value'
-        ]
-        self.imgGrad.setRescaleIntensitiesHow(how)
-    
     def removeAxLimits(self):
         self.ax1.vb.state['limits']['xLimits'] = [-1E307, +1E307]
         self.ax1.vb.state['limits']['yLimits'] = [-1E307, +1E307]
@@ -22934,48 +22916,6 @@ When working with 3D segmentation masks:
         self.resizeGui()
         QTimer.singleShot(200, self.autoRange)
     
-    def resetDefaultAnnotationOptions(self, *args):
-        index_to_drop = []
-        for ax, checkboxes in self.annotOptionsCheckboxes.items():
-            for name, checkbox in checkboxes.items():
-                try:
-                    checkbox.setChecked(False)
-                except Exception as err:
-                    continue
-
-                self.df_settings.at[f'{name};;{ax}', 'value'] = (
-                    'checked' if name in CHECKBOX_OPTION_DEFAULT_VALUES[ax] 
-                    else 'not_checked'
-                )
-        
-        self.df_settings.to_csv(self.settings_csv_path)
-        self.restoreSavedAnnotationOptions()
-
-    def restoreSavedAnnotationOptions(self):
-        for ax, checkboxes in self.annotOptionsCheckboxes.items():
-            for name, checkbox in checkboxes.items():
-                try:
-                    checkbox.setChecked(False)
-                except Exception as err:
-                    continue
-
-                try:
-                    checked = (
-                        self.df_settings.at[f'{name};;{ax}', 'value'] 
-                        == 'checked'
-                    )
-                    checkbox.setChecked(checked)
-                    continue
-                except Exception as err:
-                    pass
-
-                try:
-                    checked = name in CHECKBOX_OPTION_DEFAULT_VALUES[ax]
-                    checkbox.setChecked(checked)
-                    continue
-                except Exception as err:
-                    pass
-
     def restoreSavedSettings(self):        
         if 'addNewIDsWhitelistToggle' in self.df_settings.index:
             self.addNewIDsWhitelistToggle = (
@@ -23174,14 +23114,7 @@ When working with 3D segmentation masks:
 
         if self.data[0].SizeZ > 1:
             self.enableZstackWidgets(True)
-            self.zSliceScrollBar.setMaximum(self.data[0].SizeZ-1)
-            self.zSliceSpinbox.setMaximum(self.data[0].SizeZ)
-            start_value = self.zSliceSpinbox.startValue()
-            if start_value is None:
-                start_value = 1
-            correction = start_value - self.zSliceSpinbox.minimum()
-            maximum = self.zSliceSpinbox.maximum()
-            self.SizeZlabel.setText(f'/{maximum + correction}')
+            self.setZsliceNavigationRange(self.data[0].SizeZ)
             qutils.tryDisconnectSignal(self.zSliceScrollBar, 'actionTriggered')
             qutils.tryDisconnectSignal(self.zSliceScrollBar, 'sliderReleased' )
             qutils.tryDisconnectSignal(self.zProjComboBox, 'currentTextChanged')
@@ -23237,7 +23170,16 @@ When working with 3D segmentation masks:
                 self.rightImageFramesScrollbarValueChanged
             )
 
+    def isZsliceScrollBarActive(self):
+        """False with 2D images: z-stack data loaded before in the same GUI
+        leaves the z-slice scrollbar connected (`connectScrollbars`), and the
+        keys stepping it (Up/Down, Home/End, ...) would reach `update_z_slice`,
+        which needs `segmInfo_df` (None without z-stacks)."""
+        return self.data[self.pos_i].SizeZ > 1
+
     def zSliceScrollBarActionTriggered(self, action):
+        if not self.isZsliceScrollBarActive():
+            return
         singleMove = (
             action == SliderSingleStepAdd
             or action == SliderSingleStepSub
@@ -23274,26 +23216,14 @@ When working with 3D segmentation masks:
             self.setGraphicalAnnotZsliceScrolling()
             self.setOverlayLabelsItems()
             self.drawPointsLayers(computePointsLayers=False)
+            self.setBrushStrokesLayerImage()
+            self.drawMagicPromptsBoxes()
             self.zSliceScrollBarStartedMoving = False
             self.highlightSearchedID(self.highlightedID, force=True)
             
-    def maxProjToggleActionTriggered(self):
-        posData = self.data[self.pos_i]
-        if posData.SizeZ <= 1:
-            return
-        
-        zProjHow_curr = self.zProjComboBox.currentText()
-        if not hasattr(self, 'setMaxProjToggleOld') and zProjHow_curr == 'single z-slice':
-            self.setMaxProjToggleOld = 'max z-projection'
-
-
-        if zProjHow_curr == 'single z-slice':
-            self.zProjComboBox.setCurrentText(self.setMaxProjToggleOld)
-        else:
-            self.setMaxProjToggleOld = zProjHow_curr
-            self.zProjComboBox.setCurrentText('single z-slice')
-
     def zSliceScrollBarReleased(self):
+        if not self.isZsliceScrollBarActive():
+            return
         self.clearTempBrushImage()
         self.zSliceScrollBarStartedMoving = True
         self.update_z_slice(self.zSliceScrollBar.sliderPosition())
@@ -23446,9 +23376,6 @@ When working with 3D segmentation masks:
             200, partial(self.setViewRangeSwitchPlane, previousPlane)
         )
     
-    def onZsliceSpinboxValueChange(self, value):
-        self.zSliceScrollBar.setSliderPosition(value-1)
-
     def update_z_slice(self, z):
         posData = self.data[self.pos_i]
         if self.switchPlaneCombobox.depthAxes() == 'z': 
@@ -23478,18 +23405,6 @@ When working with 3D segmentation masks:
             self.editIDToolbar.setCurrentZslice(z, posData.SizeZ)
 
         self.update3DViewerViewRegion()
-
-    def updateOverlayZslice(self, z):
-        self.setOverlayImages()
-
-    def updateOverlayZproj(self, how):
-        if how.find('max') != -1 or how == 'same as above':
-            self.overlay_z_label.setDisabled(True)
-            self.zSliceOverlay_SB.setDisabled(True)
-        else:
-            self.overlay_z_label.setDisabled(False)
-            self.zSliceOverlay_SB.setDisabled(False)
-        self.setOverlayImages()
 
     def updateZproj(self, how):
         for p, posData in enumerate(self.data[self.pos_i:]):
@@ -23583,6 +23498,8 @@ When working with 3D segmentation masks:
         self.keepIDsTempLayerRight.clear()
         self.highLightIDLayerImg1.clear()
         self.highLightIDLayerRightImage.clear()
+        self.brushStrokesLayerImg1.clear()
+        self.brushStrokesSelectedCellsLayerImg1.clear()
         self.searchedIDitemLeft.clear()
         self.searchedIDitemRight.clear()
         self.ax1_contoursImageItem.clear()
@@ -23615,22 +23532,10 @@ When working with 3D segmentation masks:
                 except Exception as e:
                     continue
 
-    def clearOverlayLabelsItems(self):
-        for segmEndname, drawMode in self.drawModeOverlayLabelsChannels.items():
-            items = self.overlayLabelsItems[segmEndname]
-            imageItem, contoursItem, gradItem = items
-            imageItem.clear()
-            contoursItem.clear()
-
     def clearAllItems(self):
         self.clearAx1Items()
         self.clearAx2Items()
         
-    def clearCustomAnnot(self):
-        for button in self.customAnnotDict.keys():
-            scatterPlotItem = self.customAnnotDict[button]['scatterPlotItem']
-            scatterPlotItem.setData([], [])
-
     def clearCurvItems(self, removeItems=True):
         try:
             posData = self.data[self.pos_i]
@@ -23689,19 +23594,6 @@ When working with 3D segmentation masks:
         self.set_2Dlab(lab2D)
         self.currentLab2D = lab2D
         return newIDMask, curvToolID
-
-    def addFluoChNameContextMenuAction(self, ch_name):
-        posData = self.data[self.pos_i]
-        allTexts = [
-            action.text() for action in self.chNamesQActionGroup.actions()
-        ]
-        if ch_name not in allTexts:
-            action = QAction(self)
-            action.setText(ch_name)
-            action.setCheckable(True)
-            self.chNamesQActionGroup.addAction(action)
-            action.setChecked(True)
-            self.fluoDataChNameActions.append(action)
 
     def computeSegm(self, force=False):
         posData = self.data[self.pos_i]
@@ -23944,13 +23836,6 @@ When working with 3D segmentation masks:
         self.pos_i = self.navigateScrollBar.sliderPosition()-1
         self.updateFramePosLabel()
         self.updatePos()
-
-    def resetNavigateFramesScrollbar(self, frame_i=None):
-        posData = self.data[self.pos_i]
-        if frame_i is None:
-            frame_i = posData.frame_i
-            
-        self.navigateScrollBar.setValueNoSignal(frame_i+1)
     
     def framesScrollBarActionTriggered(self, action):
         if action == SliderSingleStepAdd:
@@ -24302,7 +24187,19 @@ When working with 3D segmentation masks:
         else:
             # Filter or add IDs that were not stored yet
             acdc_df = acdc_df.drop(columns=['time_seconds'], errors='ignore')
+            added_IDs = [ID for ID in IDs if ID not in acdc_df.index]
+            is_lin_tree_annotated = is_lineage_tree_annotated(acdc_df)
             acdc_df = acdc_df.reindex(IDs, fill_value=0)
+            if added_IDs:
+                # Zeros are not valid lineage tree values (no ID 0)
+                frame_i = posData.frame_i
+                prev_acdc_df = None
+                if frame_i > 0:
+                    prev_acdc_df = posData.allData_li[frame_i-1].get('acdc_df')
+                acdc_df = init_lineage_tree_cols_of_added_IDs(
+                    acdc_df, added_IDs, frame_i, is_lin_tree_annotated,
+                    prev_acdc_df=prev_acdc_df
+                )
             acdc_df['is_cell_dead'] = is_cell_dead_li
             acdc_df['is_cell_excluded'] = is_cell_excluded_li
             acdc_df['x_centroid'] = xx_centroid
@@ -24640,7 +24537,9 @@ When working with 3D segmentation masks:
         )
 
         self.store_data(autosave=False)
-        self.get_data()
+        # The tree does not exist yet: without `lin_tree_init=False`
+        # get_data would call `initLinTree` again, repeating its prompt
+        self.get_data(lin_tree_init=False)
 
         posData = self.data[self.pos_i]
         current_frame_i = posData.frame_i
@@ -24969,6 +24868,11 @@ When working with 3D segmentation masks:
         to an ACDC dataframe and adds the current frame to the set of frames that have been
         processed.
 
+        A frame is never annotated from an unannotated previous frame (every
+        cell would become a new root): the frames missing between the last
+        annotated frame and the current one are annotated first, in order
+        (`annotateLinTreeFramesBefore`).
+
         Parameters
         ----------
         enforceAll : bool, optional
@@ -25003,6 +24907,9 @@ When working with 3D segmentation masks:
         
         self.store_data(autosave=False)
         self.get_data()
+        if not self.annotateLinTreeFramesBefore(frame_i):
+            return notEnoughG1Cells, proceed
+
         lab = posData.lab
         prev_lab = posData.allData_li[frame_i-1]['labels']
         rp = posData.rp
@@ -25010,67 +24917,56 @@ When working with 3D segmentation masks:
 
         self.lineage_tree.real_time(frame_i, lab, prev_lab, rp=rp, prev_rp=prev_rp)
         self.store_data()
+        return notEnoughG1Cells, proceed
 
-    def getObjBbox(self, obj_bbox):
-        if self.isSegm3D and len(obj_bbox)==6:
-            obj_bbox = (obj_bbox[1], obj_bbox[2], obj_bbox[4], obj_bbox[5])
-            return obj_bbox
-        else:
-            return obj_bbox
+    def annotateLinTreeFramesBefore(self, frame_i):
+        """Annotate the lineage tree of the frames missing between the last
+        annotated frame before `frame_i` and `frame_i` (excluded), in order,
+        so that `frame_i` is annotated from an annotated previous frame.
 
-    def z_lab(self, checkIfProj=False):
-        if checkIfProj and self.zProjComboBox.currentText() != 'single z-slice':
-            return
-        
-        if not self.isSegm3D:
-            return 
-        
+        A lineage tree reset with a live tree (`resetLin_tree_future`, e.g.
+        after a segmentation edit in lineage tree mode) leaves the current
+        frame unannotated: its labels can still change after the warning
+        (the post-processing dialog warns before it sets the new masks), so
+        it is annotated here, from its stored labels, when the next frame
+        is entered (`autoLinTree_df`).
+
+        Parameters
+        ----------
+        frame_i : int
+            The frame about to be annotated.
+
+        Returns
+        -------
+        bool
+            False if a missing frame was never visited (no stored labels or
+            table): `frame_i` must not be annotated then.
+        """
         posData = self.data[self.pos_i]
+        last_annotated_i = max(
+            (i for i in self.lineage_tree.frames_for_dfs if i < frame_i),
+            default=0
+        )
+        for i in range(last_annotated_i+1, frame_i):
+            data_dict = posData.allData_li[i]
+            if data_dict['labels'] is None or data_dict['acdc_df'] is None:
+                self.logger.info(
+                    f'[WARNING]: Frame n. {i+1} was never visited: the '
+                    f'lineage tree of frames n. {i+1}-{frame_i+1} cannot be '
+                    'annotated.'
+                )
+                return False
 
-        idx = self.zSliceScrollBar.sliderPosition()
-        
-        # ensure idx doesnt exceed the number of z-slices of the position
-        idx_z = min(idx, posData.SizeZ-1)
-         
-        if not self.switchPlaneCombobox.isEnabled():
-            return idx_z
-        
-        depthAxes = self.switchPlaneCombobox.depthAxes()
-        if depthAxes == 'z':
-            return idx_z
-        elif depthAxes == 'y':
-            idx_y = min(idx, posData.SizeY-1)
-            return (slice(None), idx_y)
-        else:
-            idx_x = min(idx, posData.SizeX-1)
-            return (slice(None), slice(None), idx_x)
-                
-    def get_2Dlab(self, lab=None, force_z=True, slice_i=None):
-        if lab is None:
-            posData = self.data[self.pos_i]
-            lab = posData.lab
-        if self.isSegm3D:
-            if force_z:
-                return lab[self.z_lab() if slice_i is None else slice_i]
-            zProjHow = self.zProjComboBox.currentText()
-            isZslice = zProjHow == 'single z-slice'
-            if isZslice:
-                return lab[self.z_lab() if slice_i is None else slice_i]
-            else:
-                if self.switchPlaneCombobox.isEnabled():
-                    slicing = self.switchPlaneCombobox.depthAxes()
-                else:
-                    slicing = 'z'
-
-                posData = self.data[self.pos_i]
-                rp = getattr(posData, 'rp', None)
-                if rp is not None and rp.is3D:
-                    return rp.get_projection_lab_sorted(slicing=slicing)
-
-                rp = self._acdcRegionProps(lab, precache_centroids=False)
-                return rp.get_projection_lab_sorted(slicing=slicing)
-        else:
-            return lab
+            self.logger.info(
+                f'Annotating lineage tree of frame n. {i+1} again...'
+            )
+            prev_data_dict = posData.allData_li[i-1]
+            self.lineage_tree.real_time(
+                i, data_dict['labels'], prev_data_dict['labels'],
+                rp=data_dict['regionprops'],
+                prev_rp=prev_data_dict['regionprops']
+            )
+        return True
 
     # @exec_time
     def applyEraserMask(self, mask):
@@ -25514,9 +25410,30 @@ When working with 3D segmentation masks:
             if df is None or 'cell_cycle_stage' not in df.columns:
                 last_cca_frame_i = max(i-1, 0)
                 break
-        
+
         return last_cca_frame_i
-    
+
+    def get_last_lin_tree_frame_i(self):
+        """Index of the last frame with lineage tree annotations, -1 if no
+        frame has them.
+
+        Same annotated frames as `initLinTree` and the lineage tree's
+        `frames_for_dfs` (`lineage_tree_annotated_frames`: contiguous from
+        frame 0, frames without objects do not end them), but -1 when none
+        of them has lineage tree values (e.g. only empty first frames).
+
+        Returns
+        -------
+        int
+        """
+        posData = self.data[self.pos_i]
+        acdc_dfs = [data_dict['acdc_df'] for data_dict in posData.allData_li]
+        annotated_frames = lineage_tree_annotated_frames(acdc_dfs)
+        if not any(has_lineage_tree_values(acdc_dfs[i]) for i in annotated_frames):
+            return -1
+
+        return annotated_frames[-1]
+
     def initSegmTrackMode(self):
         posData = self.data[self.pos_i]
         last_tracked_i = self.get_last_tracked_i()
@@ -25785,17 +25702,14 @@ When working with 3D segmentation masks:
             return
 
         proceed = True
-        last_lin_tree_frame_i = 0
-        # Determine last annotated frame index
-        for i, dict_frame_i in enumerate(posData.allData_li):
-            df = dict_frame_i['acdc_df']
-            if (df is None or
-                'generation_num_tree' not in df.columns 
-                  or df['generation_num_tree'].isin([np.nan, 0]).all()
-                  ):
-                break
-            else:
-                last_lin_tree_frame_i = i
+        # Last annotated frame index (0 if no frame is annotated), with the
+        # same criterion as the lineage tree's `frames_for_dfs`
+        last_lin_tree_frame_i = max(
+            lineage_tree_annotated_frames(
+                data_dict['acdc_df'] for data_dict in posData.allData_li
+            ),
+            default=0
+        )
 
         if last_lin_tree_frame_i == 0:
             # Remove undoable actions from segmentation mode
@@ -25888,8 +25802,25 @@ When working with 3D segmentation masks:
     def propagateLinTreeAction(self, dummy_for_button=None):
         """
         Propagates the lineage tree based on the current frame_i. Used in self.propagateLinTreeButton.
+
+        Nothing to propagate without a lineage tree or when the current
+        frame has no lineage tree annotations (e.g. reset after a
+        segmentation edit and not annotated again yet, see
+        `resetLin_tree_future`).
         """
         posData = self.data[self.pos_i]
+        df = posData.allData_li[posData.frame_i]['acdc_df']
+        if (
+                self.lineage_tree is None
+                or not has_lineage_tree_values(df)
+                or 'parent_ID_tree' not in df.columns
+            ):
+            self.logger.info(
+                f'Frame n. {posData.frame_i+1} has no lineage tree '
+                'annotations: nothing to propagate.'
+            )
+            return
+
         self.lineage_tree.propagate(posData.frame_i)
         if posData.frame_i == self.original_df_lin_tree_i:
             self.original_df_lin_tree = posData.allData_li[posData.frame_i]['acdc_df'].copy()
@@ -26160,20 +26091,134 @@ When working with 3D segmentation masks:
         self.updateSingleMotherBudPairLastAnnotatedFrame(last_annot_frame_i)
         self.resetCcaFuture(partial_cca_start_frame_i)
     
-    def resetLin_tree_future(self):
-        posData = self.data[self.pos_i]
-        frame_i = posData.frame_i
+    def resetLin_tree_future(self, from_frame_i=None):
+        """Remove the lineage tree annotations from frame `from_frame_i` to
+        the end, from everywhere they could come back from:
 
-        for i in range(frame_i, posData.SizeT):
-            if self.lineage_tree is not None:
-                self.lineage_tree.frames_for_dfs.discard(frame_i)
+        * Visited frames (`allData_li`): their tables lose the lineage tree
+          columns (`lineage_tree_columns`, including the extra
+          `sister_ID_tree_<i>`) and, in frames without cell cycle
+          annotations (no `cell_cycle_stage` column), the cell cycle
+          columns that the lineage tree also writes
+          (`LINEAGE_TREE_SHARED_CCA_COLS`).
+        * The table loaded from file (`posData.acdc_df`, read by `get_data`
+          for frames not visited yet, also after `reInitLastSegmFrame`):
+          the same columns are set to NaN in the rows of these frames,
+          shared columns only in rows without `cell_cycle_stage`. Rows are
+          kept, they hold the other data of the frames.
+        * The lineage tree of "Normal division: Lineage tree" mode
+          (`self.lineage_tree`): the frames leave `frames_for_dfs` and the
+          entries of the per-ID caches `first_frame_i_for_ID` and
+          `ID_frame_i_lookup` that point to them are dropped (the rows
+          there have no lineage values left to read; the tree finds the
+          IDs again by searching the frames). `max_daughters_added` is
+          kept, the earlier frames still have those sister columns. The
+          reset frames, including the current one, are annotated again
+          when the next frame is entered with Next (`autoLinTree_df`
+          annotates the missing frames before it first): the current
+          frame's masks may still change after the warning. When frame 0
+          is reset no annotated frame is left: in lineage tree mode the
+          tree is created again from frame 0 (every object a root, as when
+          the mode starts), elsewhere it is dropped. In lineage tree mode
+          the frames scrollbar maximum is updated.
+        * The backup of the lineage tree edits (`original_df_lin_tree`,
+          see `repeat_click_and_backup`) if it is of one of these frames.
+
+        Nothing is stored: the tables are edited in place.
+
+        Parameters
+        ----------
+        from_frame_i : int, optional
+            First frame to reset. Default is the current frame.
+        """
+        posData = self.data[self.pos_i]
+        if from_frame_i is None:
+            from_frame_i = posData.frame_i
+
+        for i in range(from_frame_i, posData.SizeT):
             df = posData.allData_li[i]['acdc_df']
-            # reste lineage tree columns
             if df is None:
                 continue
-            df = df.drop(columns=lineage_tree_cols, errors='ignore')
-            posData.allData_li[i]['acdc_df'] = df
-    
+            cols = lineage_tree_columns(df)
+            if 'cell_cycle_stage' not in df.columns:
+                cols += [
+                    col for col in LINEAGE_TREE_SHARED_CCA_COLS
+                    if col in df.columns
+                ]
+            if cols:
+                posData.allData_li[i]['acdc_df'] = df.drop(columns=cols)
+
+        self._blankLinTreeLoadedAcdcDf(posData, from_frame_i)
+
+        if self.lineage_tree is not None:
+            mode = str(self.modeComboBox.currentText())
+            isLinTreeMode = mode == 'Normal division: Lineage tree'
+            if from_frame_i > 0:
+                self._removeLinTreeFrames(from_frame_i)
+            elif isLinTreeMode and posData.allData_li[0]['acdc_df'] is not None:
+                # The mode's actions (e.g. Propagate) need a tree: start
+                # it again from frame 0, as `initLinTree` does
+                self.lineage_tree = normal_division_lineage_tree(gui=self)
+            else:
+                self.lineage_tree = None
+
+            if isLinTreeMode:
+                self.setNavigateScrollBarMaximum()
+
+        backup_frame_i = self.original_df_lin_tree_i
+        if backup_frame_i is not None and backup_frame_i >= from_frame_i:
+            self.clearLineageTreeBackup()
+
+    def _blankLinTreeLoadedAcdcDf(self, posData, from_frame_i):
+        # Lineage tree values of frames >= from_frame_i in the table loaded
+        # from file to NaN (see `resetLin_tree_future`)
+        acdc_df = posData.acdc_df
+        if acdc_df is None:
+            return
+
+        reset_rows = acdc_df.index.get_level_values(0) >= from_frame_i
+        if not reset_rows.any():
+            return
+
+        lineage_cols = lineage_tree_columns(acdc_df)
+        shared_cols = [
+            col for col in LINEAGE_TREE_SHARED_CCA_COLS
+            if col in acdc_df.columns
+        ]
+        if not lineage_cols and not shared_cols:
+            return
+
+        if 'cell_cycle_stage' in acdc_df.columns:
+            no_cca_rows = acdc_df['cell_cycle_stage'].isna().to_numpy()
+            shared_cols_rows = reset_rows & no_cca_rows
+        else:
+            shared_cols_rows = reset_rows
+
+        # Shallow copy: the replaced columns do not change the old table
+        acdc_df = acdc_df.copy(deep=False)
+        for col in lineage_cols:
+            acdc_df[col] = acdc_df[col].mask(reset_rows)
+        for col in shared_cols:
+            acdc_df[col] = acdc_df[col].mask(shared_cols_rows)
+        posData.acdc_df = acdc_df
+
+    def _removeLinTreeFrames(self, from_frame_i):
+        # Frames >= from_frame_i are not annotated anymore in the lineage
+        # tree object (see `resetLin_tree_future`)
+        lineage_tree = self.lineage_tree
+        lineage_tree.frames_for_dfs.difference_update([
+            i for i in lineage_tree.frames_for_dfs if i >= from_frame_i
+        ])
+        for lookup in (
+                lineage_tree.first_frame_i_for_ID,
+                lineage_tree.ID_frame_i_lookup
+            ):
+            stale_IDs = [
+                ID for ID, frame_i in lookup.items() if frame_i >= from_frame_i
+            ]
+            for ID in stale_IDs:
+                del lookup[ID]
+
     def get_cca_df(
             self, frame_i=None, 
             return_df=False, 
@@ -26543,206 +26588,6 @@ When working with 3D segmentation masks:
         posData = self.data[self.pos_i]  
         self.ccaIntegrityCheckerWorker.enqueue(posData)
     
-    def drawAllMothBudLines(self):
-        posData = self.data[self.pos_i]
-        for obj in posData.rp:
-            self.drawObjMothBudLines(obj, posData, ax=0)
-            self.drawObjMothBudLines(obj, posData, ax=1)
-
-    def drawObjMothBudLines(self, obj, posData, ax=0):
-        areMothBudLinesRequested = self.areMothBudLinesRequested(ax)
-        if not areMothBudLinesRequested:
-            return
-        
-        if posData.cca_df is None:
-            return 
-
-        mode = str(self.modeComboBox.currentText())
-        if mode == 'Normal division: Lineage tree':
-            return
-
-        ID = obj.label
-        try:
-            cca_df_ID = posData.cca_df.loc[ID]
-        except KeyError:
-            return        
-        
-        if not self.isObjInCurrSlice(obj.bbox):
-            return
-        
-        ccs_ID = cca_df_ID['cell_cycle_stage']
-        if ccs_ID == 'G1':
-            return
-
-        relationship = cca_df_ID['relationship']
-        if relationship != 'bud':
-            return
-
-        emerg_frame_i = cca_df_ID['emerg_frame_i']
-        isNew = emerg_frame_i == posData.frame_i
-        scatterItem = self.getMothBudLineScatterItem(ax, isNew)
-        relative_ID = cca_df_ID['relative_ID']
-
-        relative_ID_obj = posData.rp.get_obj_from_ID(relative_ID)
-        obj_centroid = posData.rp.get_centroid(ID)
-        rel_obj_centroid = posData.rp.get_centroid(relative_ID)
-        y1, x1 = self.getObjCentroid(obj_centroid)
-        y2, x2 = self.getObjCentroid(rel_obj_centroid)
-        xx, yy = core.get_line(y1, x1, y2, x2, dashed=True)
-        scatterItem.addPoints(xx, yy)
-    
-    def clearAllCellToCellLines(self):
-        self.ax1_newMothBudLinesItem.setData([], [])
-        self.ax1_oldMothBudLinesItem.setData([], [])
-        self.ax2_newMothBudLinesItem.setData([], [])
-        self.ax2_oldMothBudLinesItem.setData([], [])
-
-    def isLineageTreeLinesModeActive(self):
-        """Check whether mother-daughter lines should be drawn from the
-        lineage tree annotations (see `drawAllLineageTreeLines`) rather than
-        from the cell cycle annotations (see `drawAllMothBudLines`).
-
-        Lineage tree lines are drawn in "Normal division: Lineage tree" mode
-        and in the other modes (e.g., Viewer) when the current frame does
-        not have cell cycle annotations. Never drawn in
-        "Cell cycle analysis" mode.
-        """
-        mode = self.modeComboBox.currentText()
-        if mode == 'Normal division: Lineage tree':
-            return True
-
-        if mode == 'Cell cycle analysis':
-            return False
-
-        posData = self.data[self.pos_i]
-        if posData.cca_df is not None and not posData.cca_df.empty:
-            return False
-
-        return True
-
-    def drawAllLineageTreeLines(self):
-        """
-        Draw all lineage tree lines on the GUI.
-
-        This method retrieves the lineage tree data and draws the lineage tree lines
-        connecting cells and their respective mothers when the mother has split.
-
-        Outside of the "Normal division: Lineage tree" mode (i.e., when
-        `self.lineage_tree` is None) the lines are drawn from the lineage
-        tree annotations stored in the acdc_df (if present).
-        """
-        if self.lineage_tree is not None:
-            if len(self.lineage_tree.frames_for_dfs) < 2:
-                return
-
-        self.clearAllCellToCellLines()
-        posData = self.data[self.pos_i]
-        frame_i = posData.frame_i
-
-        if frame_i == 0:
-            return
-
-        lin_tree_df = posData.allData_li[frame_i]['acdc_df']
-        if lin_tree_df is None or 'parent_ID_tree' not in lin_tree_df.columns:
-            return
-
-        lin_tree_df_prev = posData.allData_li[frame_i-1]['acdc_df']
-        rp = posData.rp
-        prev_rp = posData.allData_li[frame_i-1]['regionprops']
-        if prev_rp is None:
-            return
-
-        if self.lineage_tree is not None:
-            self.setTitleText()
-
-        # In Viewer mode the previous frame might have never been visited
-        # --> use the IDs from its regionprops
-        if lin_tree_df_prev is not None:
-            prev_IDs = lin_tree_df_prev.index
-        else:
-            prev_IDs = prev_rp.IDs
-        new_cells = lin_tree_df.index.difference(prev_IDs) # I could use this for the if already but this is probably faster for frames where nothing changes
-        if new_cells.shape[0] == 0:
-            return
-
-        for ax in (0, 1):
-            if not self.areMothBudLinesRequested(ax):
-                continue
-
-            for ID in new_cells:
-                curr_obj = rp.get_obj_from_ID(ID, warn=False)
-                if curr_obj is None:
-                    continue
-
-                lin_tree_df_ID = lin_tree_df.loc[ID]
-                parent_ID = lin_tree_df_ID['parent_ID_tree']
-
-                # lin_tree_df_mother_ID = lin_tree_df_prev.loc[lin_tree_df_ID["parent_ID_tree"]]
-                # make sure that new obj where the parents are not known
-                # (or not annotated) get skipped
-                if pd.isna(parent_ID) or parent_ID == -1:
-                    continue
-
-                mother_obj = prev_rp.get_obj_from_ID(int(parent_ID), warn=False)
-                if mother_obj is None:
-                    continue
-
-                isNew = False
-
-                self.drawObjLin_TreeMothBudLines(ax, curr_obj, mother_obj, isNew, ID=ID)
-
-    def drawObjLin_TreeMothBudLines(self, ax, obj, mother_obj, isNew, ID=None):
-        """
-        Draw moth-bud lines between an object and its mother object.
-
-        Parameters
-        ----------
-        ax : cellacdc.widgets.MainPlotItem
-            The Cell-ACDC GUI axes object to draw on.
-        obj : Object
-            The object for which to draw the moth-bud lines.
-        mother_obj : Object
-            The mother object to connect with.
-        isNew : bool
-            Indicates whether the object is new or not.
-        ID : int, optional
-            The ID of the object, by default None.
-        """
-        if not self.areMothBudLinesRequested(ax):
-            return
-
-        if not ID:
-            ID = obj.label
-                
-        if not self.isObjInCurrSlice(obj.bbox):
-            return
-
-        scatterItem = self.getMothBudLineScatterItem(ax, isNew)
-        
-        posData = self.data[self.pos_i]
-        prev_rp = posData.allData_li[posData.frame_i-1]['regionprops']
-        rp = posData.rp
-        if ID is None:
-            ID = obj.label
-        ID_mother = mother_obj.label
-        y1, x1 = self.getObjCentroid(rp.get_centroid(ID))
-        y2, x2 = self.getObjCentroid(prev_rp.get_centroid(ID_mother))
-        xx, yy = core.get_line(y1, x1, y2, x2, dashed=True)
-        scatterItem.addPoints(xx, yy)
-
-    def getObjCentroid(self, obj_centroid):
-        if self.isSegm3D:
-            depthAxes = self.switchPlaneCombobox.depthAxes()
-            zc, yc, xc = obj_centroid
-            if depthAxes == 'z':
-                return yc, xc 
-            elif depthAxes == 'y':
-                return zc, xc 
-            else:
-                return zc, yc 
-        else:
-            return obj_centroid
-
     def getObjOptsSegmLabels(self, obj):
         if not self.labelsGrad.showLabelsImgAction.isChecked():
             return
@@ -27162,42 +27007,10 @@ When working with 3D segmentation masks:
             update_lab=wl_update_lab
         )
 
-    def extendLabelsLUT(self, lenNewLut, return_lut=False):
-        posData = self.data[self.pos_i]
-        # Build a new lut to include IDs > than original len of lut
-        if lenNewLut > len(self.lut):
-            numNewColors = lenNewLut-len(self.lut)
-            # Index original lut
-            _lut = np.zeros((lenNewLut, 3), np.uint8)
-            _lut[:len(self.lut)] = self.lut
-            # Pick random colors and append them at the end to recycle them
-            randomIdx = np.random.randint(0,len(self.lut),size=numNewColors)
-            for i, idx in enumerate(randomIdx):
-                rgb = self.lut[idx]
-                _lut[len(self.lut)+i] = rgb
-            if return_lut:
-                return _lut
-
-            self.lut = _lut
-            self.initLabelsImageItems()
-            return True
-        
-        if return_lut:
-            return self.lut
-
-        return False
-
     def initLookupTableLab(self):
         self.img2.setLookupTable(self.lut)
         self.img2.setLevels([0, len(self.lut)])
         self.initLabelsImageItems()
-    
-    def getLabelsImageLut(self):
-        lut = np.zeros((len(self.lut), 4), dtype=np.uint8)
-        lut[:,-1] = 255
-        lut[:,:-1] = self.lut
-        lut[0] = [0,0,0,0]
-        return lut
     
     def initLabelsImageItems(self):
         lut = self.getLabelsImageLut()
@@ -27209,24 +27022,33 @@ When working with 3D segmentation masks:
         self.labelsLayerImg1.setOpacity(alpha)
         self.labelsLayerRightImg.setOpacity(alpha)
     
-    def initKeepObjLabelsLayers(self):
+    def initKeepObjLabelsLayers(self, imageItem=None):
+        """Set the lookup table (labels colors, transparent background) of
+        the layer showing the selected objects (default "Keep IDs" layer)"""
+        if imageItem is None:
+            imageItem = self.keepIDsTempLayerLeft
         lut = np.zeros((len(self.lut), 4), dtype=np.uint8)
         lut[:,:-1] = self.lut
         lut[:,-1:] = 255
         lut[0] = [0,0,0,0]
-        self.keepIDsTempLayerLeft.setLevels([0, len(lut)])
-        self.keepIDsTempLayerLeft.setLookupTable(lut)
-        
-    
-    def updateTempLayerKeepIDs(self):
-        if not self.keepIDsButton.isChecked():
-            return
-        
-        keptLab = np.zeros_like(self.currentLab2D)
+        imageItem.setLevels([0, len(lut)])
+        imageItem.setLookupTable(lut)
+        if imageItem is self.keepIDsTempLayerLeft:
+            # The linked right image layer does not inherit the lut
+            self.keepIDsTempLayerRight.setLookupTable(lut)
+
+    def getObjectsLab2D(self, IDs):
+        """Get the displayed 2D labels (current z-slice or projection) with
+        only the objects whose ID is in `IDs` (e.g., the "Keep IDs"
+        selection)"""
+        IDs = set(IDs)
+        objsLab2D = np.zeros_like(self.currentLab2D)
+        if not IDs:
+            return objsLab2D
 
         posData = self.data[self.pos_i]
         for obj in posData.rp:
-            if obj.label not in self.keptObjectsIDs:
+            if obj.label not in IDs:
                 continue
 
             if not self.isObjInCurrSlice(obj.bbox):
@@ -27235,8 +27057,15 @@ When working with 3D segmentation masks:
             _slice = self.getObjSlice(obj.slice)
             _objMask = self.getObjImage(obj.image, obj.bbox)
 
-            keptLab[_slice][_objMask] = obj.label
+            objsLab2D[_slice][_objMask] = obj.label
 
+        return objsLab2D
+
+    def updateTempLayerKeepIDs(self):
+        if not self.keepIDsButton.isChecked():
+            return
+
+        keptLab = self.getObjectsLab2D(self.keptObjectsIDs)
         self.keepIDsTempLayerLeft.setImage(keptLab, autoLevels=False)
 
     def highlightLabelID(self, ID, ax=0):        
@@ -27286,22 +27115,29 @@ When working with 3D segmentation masks:
 
         self.clearHighlightedText()
 
+        # The labels can change while "Keep IDs" is active (undo/redo,
+        # applying the selection, visiting new frames) --> refresh the IDs
+        # existing in any frame of the current position (cheap, it reads
+        # the cached regionprops of each frame)
+        self.setAllIDs(pos_i=self.pos_i)
+        existingIDs = posData.allIDs
+
         isAnyIDnotExisting = False
-        # Check if IDs from line edit are present in current keptObjectIDs list
+        # Add the existing IDs from the line edit to the kept IDs
         for ID in IDs:
-            if ID not in posData.allIDs:
+            if ID not in existingIDs:
                 isAnyIDnotExisting = True
                 continue
             if ID not in self.keptObjectsIDs:
                 self.keptObjectsIDs.append(ID, editText=False)
                 self.highlightLabelID(ID)
-        
-        # Check if IDs in current keptObjectsIDs are present in IDs from line edit
-        for ID in self.keptObjectsIDs:
-            if ID not in posData.allIDs:
-                isAnyIDnotExisting = True
-                continue
-            if ID not in IDs:
+
+        # Remove the kept IDs that are not in the line edit anymore or that
+        # do not exist (reported as IGNORED by the line edit)
+        # (iterate over a copy because IDs are removed from the list)
+        typedIDs = set(IDs)
+        for ID in list(self.keptObjectsIDs):
+            if ID not in typedIDs or ID not in existingIDs:
                 self.keptObjectsIDs.remove(ID, editText=False)
         
         self.updateTempLayerKeepIDs()
@@ -27310,8 +27146,48 @@ When working with 3D segmentation masks:
         else:
             self.keptIDsLineEdit.setInstructionsText()
     
+    def askKeepIDsDeleteAllObjectsCurrentFrame(self):
+        """Ask confirmation before applying "Keep IDs" when none of the IDs
+        to keep is in the current frame (e.g., IDs existing only in other
+        frames), since all its objects would be deleted.
+
+        Returns True if the user wants to proceed."""
+        posData = self.data[self.pos_i]
+        currentIDs = set(posData.IDs)
+        if not currentIDs or currentIDs.intersection(self.keptObjectsIDs):
+            return True
+
+        keptIDsText = myutils.format_IDs(self.keptObjectsIDs)
+        txt = html_utils.paragraph(f"""
+            None of the IDs to keep (<code>{keptIDsText}</code>) is present
+            in the current frame.<br><br>
+            Applying "Keep IDs" will <b>delete ALL the objects of the current
+            frame</b>.<br><br>
+            Do you want to continue?
+        """)
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'Delete all objects of the current frame?', txt,
+            buttonsTexts=('Cancel', 'Yes, delete all objects')
+        )
+        return not msg.cancel
+
     @exception_handler
     def applyKeepObjects(self):
+        if not self.keptObjectsIDs:
+            # E.g., Enter pressed in the IDs line edit without (existing)
+            # IDs --> applying would delete all the objects
+            self.keptIDsLineEdit.warnNoIDsSelected()
+            self.logger.warning(
+                '[WARNING]: "Keep IDs" not applied because no existing ID is '
+                'selected (it would delete all the objects).'
+            )
+            return
+
+        proceed = self.askKeepIDsDeleteAllObjectsCurrentFrame()
+        if not proceed:
+            return
+
         # Store undo state before modifying stuff
         self.storeUndoRedoStates(False)
 
@@ -27390,7 +27266,7 @@ When working with 3D segmentation masks:
         )
 
         if UndoFutFrames is None:
-            # Empty keep object list
+            # Future frames dialog cancelled (see `propagateChange`)
             self.keptObjectsIDs = widgets.KeptObjectIDsList(
                 self.keptIDsLineEdit, self.keepIDsConfirmAction
             )
@@ -27551,127 +27427,7 @@ When working with 3D segmentation masks:
         self.ax1_binnedIDs_ScatterPlot.setData(binnedIDs_xx, binnedIDs_yy)
         self.ax1_ripIDs_ScatterPlot.setData(ripIDs_xx, ripIDs_yy)
 
-    def loadNonAlignedFluoChannel(self, fluo_path):
-        posData = self.data[self.pos_i]
-        if posData.filename.find('aligned') != -1:
-            filename, _ = os.path.splitext(os.path.basename(fluo_path))
-            path = f'.../{posData.pos_foldername}/Images/{filename}_aligned.npz'
-            msg = widgets.myMessageBox()
-            msg.critical(
-                self, 'Aligned fluo channel not found!',
-                'Aligned data for fluorescence channel not found!\n\n'
-                f'You loaded aligned data for the cells channel, therefore '
-                'loading NON-aligned fluorescence data is not allowed.\n\n'
-                'Run the script "dataPrep.py" to create the following file:\n\n'
-                f'{path}'
-            )
-            return None
-        fluo_data = np.squeeze(skimage.io.imread(fluo_path))
-        return fluo_data
 
-    def load_fluo_data(self, fluo_path, isGuiThread=True):
-        self.logger.info(f'Loading fluorescence image data from "{fluo_path}"...')
-        fluo_data, bkgrData = load.load_image_and_bkgr_data(fluo_path)
-        return fluo_data, bkgrData
-
-    def setOverlayColors(self):
-        self.overlayRGBs = colors.overlay_rgbs.copy()
-
-    def getFileExtensions(self, images_path):
-        alignedFound = any([f.find('_aligned.np')!=-1
-                            for f in myutils.listdir(images_path)])
-        if alignedFound:
-            extensions = (
-                'Aligned channels (*npz *npy);; Tif channels(*tiff *tif)'
-                ';;All Files (*)'
-            )
-        else:
-            extensions = (
-                'Tif channels(*tiff *tif);; All Files (*)'
-            )
-        return extensions
-
-    def loadOverlayData(self, ol_channels, addToExisting=False):
-        posData = self.data[self.pos_i]
-        for ol_ch in ol_channels:
-            isLoadedInAllPos = all([
-                ol_ch in _posData.loadedFluoChannels for _posData in self.data
-            ])
-            if not isLoadedInAllPos:
-                # Requested channel was never loaded (or only in some
-                # Positions for measurements) --> load it at first iter i == 0
-                success = self.loadFluo_cb(fluo_channels=[ol_ch])
-                if not success:
-                    return False
-
-        lastChannelName = ol_channels[-1]
-        for action in self.fluoDataChNameActions:
-            if action.text() == lastChannelName:
-                action.setChecked(True)
-
-        for p, posData in enumerate(self.data):
-            if addToExisting:
-                ol_data = posData.ol_data
-            else:
-                ol_data = {}
-            for i, ol_ch in enumerate(ol_channels):
-                _, filename = self.getPathAndFilenameNoExtFromChName(ol_ch, posData)
-                ol_data[filename] = (
-                    posData.ol_data_dict[filename].copy()
-                )                        
-                self.addFluoChNameContextMenuAction(ol_ch)
-            posData.ol_data = ol_data
-
-        return True
-
-    def askSelectOverlayChannel(self):
-        ch_names = [ch for ch in self.ch_names if ch != self.user_ch_name]
-        selectFluo = widgets.QDialogListbox(
-            'Select channel',
-            'Select channel names to overlay:\n',
-            ch_names, multiSelection=True, parent=self
-        )
-        selectFluo.exec_()
-        if selectFluo.cancel:
-            return
-
-        return selectFluo.selectedItemsText
-    
-    def overlayLabels_cb(self, checked, selectedLabelsEndnames=None):
-        if checked:
-            if not self.drawModeOverlayLabelsChannels:
-                if selectedLabelsEndnames is None:
-                    selectedLabelsEndnames = self.askLabelsToOverlay()
-                if selectedLabelsEndnames is None:
-                    self.logger.info('Overlay labels cancelled.')
-                    self.overlayLabelsButton.setChecked(False)
-                    return
-                for selectedEndname in selectedLabelsEndnames:
-                    self.loadOverlayLabelsData(selectedEndname)
-                    for action in self.overlayLabelsContextMenu.actions():
-                        if not action.isCheckable():
-                            continue
-                        if action.text() == selectedEndname:
-                            action.setChecked(True)
-                lastSelectedName = selectedLabelsEndnames[-1]
-                for action in self.selectOverlayLabelsActionGroup.actions():
-                    if action.text() == lastSelectedName:
-                        action.setChecked(True)
-        self.updateAllImages()
-    
-    def askLabelsToOverlay(self):
-        selectOverlayLabels = widgets.QDialogListbox(
-            'Select segmentation to overlay',
-            'Select segmentation file to overlay:\n',
-            natsorted(self.existingSegmEndNames), 
-            multiSelection=True, 
-            parent=self
-        )
-        selectOverlayLabels.exec_()
-        if selectOverlayLabels.cancel:
-            return
-
-        return selectOverlayLabels.selectedItemsText
 
     def closeToolbars(self):
         for toolbar in self.sender().toolbars:
@@ -27740,6 +27496,8 @@ When working with 3D segmentation masks:
             hideWithMouseClicksSection=False,
             SizeT=posData.SizeT,
             parent=self,
+            # Called on OK: the dialog is not modal
+            reservedShortcuts=self.reservedShortcuts,
         )
         cmap = matplotlib.colormaps['gist_rainbow']
         i = np.random.default_rng(seed=123).uniform()
@@ -27891,7 +27649,13 @@ When working with 3D segmentation masks:
         self.undoAction.setEnabled(True)
         
     def undoAddPoint(self, action):
-        undoAddPointQueue = self.undoAddPointQueueMapper.get(action)
+        undoAddPointQueueMapper = getattr(
+            self, 'undoAddPointQueueMapper', None
+        )
+        if not undoAddPointQueueMapper:
+            # No point added yet
+            return False
+        undoAddPointQueue = undoAddPointQueueMapper.get(action)
         if undoAddPointQueue is None:
             return False
         
@@ -28182,11 +27946,7 @@ When working with 3D segmentation masks:
             return
         
         self.goToZsliceSearchedID(obj)  
-        min_row, min_col, max_row, max_col = self.getObjBbox(obj.bbox)
-        xRange = min_col-5, max_col+5
-        yRange = max_row+5, min_row-5
-
-        self.ax1.setRange(xRange=xRange, yRange=yRange)
+        self.setViewRangeToObjBbox(obj.bbox, padding=5)
         
     def addPointsByClickingButtonToggled(self, checked=True, sender=None):
         if sender is None:
@@ -28451,9 +28211,18 @@ When working with 3D segmentation masks:
             self.promptSegmentPointsLayerToolbar.isPointsLayerInit = True
             self.magicPromptsToolbar.clearPointsAction.setDisabled(False)
             self.magicPromptsToolbar.clearPointsActionOnZoom.setDisabled(False)
-            QTimer.singleShot(
-                200, self.magicPromptsToolbar.selectModelAction.trigger
+            isModelInit = (
+                self.magicPromptsToolbar.viewModelParamsAction.isEnabled()
             )
+            if not isModelInit:
+                QTimer.singleShot(
+                    200, self.magicPromptsToolbar.selectModelAction.trigger
+                )
+            elif self.magicPromptsToolbar.promptType() == 'brush_stroke':
+                # Layer created from a dialog left open while switching to
+                # a brush-strokes model --> do not add points with clicks
+                self.promptSegmentPointsLayerToolbar.setVisible(False)
+                self.deactivatePromptPointsLayerClickButtons()
         
         self.addPointsWin = None
     
@@ -28552,9 +28321,9 @@ When working with 3D segmentation masks:
             is_already_new = self.isPointIdAlreadyNew(current_id, action)
             if is_already_new:
                 return current_id
-            
-            new_ID = self.setBrushID(return_val=True)
-            new_id = max(current_id, new_ID) + 1
+
+            # New ID not used by the masks nor by the point and box prompts
+            new_id = max(current_id + 1, self.magicPromptsNewObjectId())
             return new_id
         else:
             pointsDataPos = action.pointsData.get(self.pos_i)
@@ -28590,7 +28359,12 @@ When working with 3D segmentation masks:
         posData = self.data[self.pos_i]
         if point_id in posData.rp.IDs:
             return False
-        
+
+        # Used by a box prompt (e.g., micro-sam)
+        boxes = self.getMagicPromptsBoxes()
+        if any(box['id'] == point_id for box in boxes):
+            return False
+
         is_ID = point_id in posData.rp.IDs
         pointsDataPos = action.pointsData.get(self.pos_i)
         if pointsDataPos is None:
@@ -28914,144 +28688,6 @@ When working with 3D segmentation masks:
                     xx, yy, data=data, brush=brushes, pen=pens
                 )
 
-    def setOverlaySingleChannel(self, *args, **kwargs):
-        if self.overlayToolbar.isSingleChannel():
-            self.overlayToolbarAreChannelsChecked = {
-                channel:toolbutton.isChecked() 
-                for channel, toolbutton in self.allOverlayToolbuttons.items()
-            }
-            firstActiveToolbutton = [
-                toolbutton for toolbutton in self.allOverlayToolbuttons.values()
-                if toolbutton.isChecked()
-            ][0]
-            firstActiveToolbutton.click()
-        else:
-            for ch, checked in self.overlayToolbarAreChannelsChecked.items():
-                toolbutton = self.allOverlayToolbuttons[ch]
-                toolbutton.setChecked(checked)
-            
-            self.setOverlayImages()
-    
-    def updateTransparentOverlayRgba(self, *args, **kwargs):
-        self.setOverlayImages()
-    
-    def setOverlayTransparency(self, transparent: bool):
-        opacity = float(transparent)
-        opacity = opacity if opacity < 1.0 else 0.999
-        self.rgbaImg1.setOpacity(opacity)
-
-        if transparent:
-            self.rgbaImg1.setVisible(True)
-            self.img1.setOpacity(0.001, applyToLinked=False)
-            self.imgGrad.sigLookupTableChanged.connect(
-                self.updateTransparentOverlayRgba
-            )
-            self.imgGrad.sigLevelsChanged.connect(
-                self.updateTransparentOverlayRgba
-            )
-            
-            for channel, items in self.overlayLayersItems.items():
-                imageItem, lutItem, alphaSB = items[:3]
-                if transparent:
-                    alphaSB.valueChanged.connect(
-                        self.updateTransparentOverlayRgba
-                    )
-                    lutItem.sigLookupTableChanged.connect(
-                        self.updateTransparentOverlayRgba
-                    )
-                    lutItem.sigLevelsChanged.connect(
-                        self.updateTransparentOverlayRgba
-                    )
-                    imageItem.setOpacity(0)
-        else:
-            self.rgbaImg1.clear()
-            self.rgbaImg1.setVisible(False)
-            self.img1.setOpacity(1.0, applyToLinked=False)
-            for channel, items in self.overlayLayersItems.items():
-                imageItem, lutItem, alphaSB = items[:3]
-                imageItem.setOpacity(1.0)
-                try:
-                    lutItem.sigLookupTableChanged.disconnect(
-                        self.updateTransparentOverlayRgba
-                    )
-                except:
-                    pass
-                try:
-                    lutItem.sigLevelsChanged.disconnect(
-                        self.updateTransparentOverlayRgba
-                    )
-                except:
-                    pass
-                try:
-                    alphaSB.valueChanged.disconnect(
-                        self.updateTransparentOverlayRgba
-                    )
-                except:
-                    pass
-
-            self.setOverlayItemsOpacities()
-
-        self.setOverlayImages()
-        
-    def overlay_cb(self, checked):
-        self.overlayToolbar.setVisible(checked)
-        
-        self.UserNormAction, _, _ = self.getCheckNormAction()
-        posData = self.data[self.pos_i]
-        if checked:
-            if posData.ol_data is None:
-                selectedChannels = self.askSelectOverlayChannel()
-                if selectedChannels is None:
-                    self.overlayButton.toggled.disconnect()
-                    self.overlayButton.setChecked(False)
-                    self.overlayButton.toggled.connect(self.overlay_cb)
-                    return
-                
-                success = self.loadOverlayData(selectedChannels)         
-                if not success:
-                    return False
-                lastChannel = selectedChannels[-1]
-                self.setCheckedOverlayContextMenusActions(selectedChannels)
-                imageItem = self.overlayLayersItems[lastChannel][0]
-                self.setOpacityOverlayLayersItems(None, imageItem=imageItem)
-                self.setOverlayChannelsToolbuttonsChecked()
-
-            self.setRetainSizePolicyLutItems()
-            self.normalizeRescale0to1Action.setChecked(True)
-
-            self.updateAllImages()
-            self.updateImageValueFormatter()
-            self.enableOverlayWidgets(True)
-        else:
-            self.img1.setOpacity(1.0)
-            self.updateAllImages()
-            self.updateImageValueFormatter()
-            self.enableOverlayWidgets(False)
-            self.clearOverlayImageItems()
-            
-        
-        self.setOverlayItemsVisible()
-    
-    def countObjectsCb(self, checked):
-        if self.countObjsWindow is None:
-            categoryCountMapper = self.countObjects()
-            self.countObjsWindow = apps.ObjectCountDialog(
-                categoryCountMapper=categoryCountMapper, 
-                parent=self,
-                data=self.data
-            )
-            self.countObjsWindow.sigShowEvent.connect(self.updateObjectCounts)
-            self.countObjsWindow.sigUpdateCounts.connect(self.updateObjectCounts)
-            self.countObjsWindow.sigClose.connect(self.countObjsWindowClosed)
-        if checked:
-            self.countObjsWindow.show()
-        else:
-            self.countObjsWindow.hide()
-    
-    def countObjsWindowClosed(self, event):
-        event.ignore()
-        self.countObjsButton.setChecked(False)
-
     def showLabelRoiContextMenu(self, event):
         menu = QMenu(self.labelRoiButton)
         action = QAction('Re-initialize magic labeller model...')
@@ -29092,18 +28728,6 @@ When working with 3D segmentation masks:
         self.initLabelRoiModelDialog = None
         return False
 
-    def showOverlayContextMenu(self, event):
-        if not self.overlayButton.isChecked():
-            return
-
-        self.overlayContextMenu.exec_(QCursor.pos())
-    
-    def showOverlayLabelsContextMenu(self, event):
-        if not self.overlayLabelsButton.isChecked():
-            return
-
-        self.overlayLabelsContextMenu.exec_(QCursor.pos())
-
     def showInstructionsCustomModel(self):
         modelFilePath = apps.addCustomModelMessages(self)
         if modelFilePath is None:
@@ -29143,212 +28767,15 @@ When working with 3D segmentation masks:
         )
         blinker.start()
     
-    def setCheckedOverlayContextMenusActions(self, channelNames):
-        for action in self.overlayContextMenu.actions():
-            if action.text() in channelNames:
-                action.setChecked(True)
-                self.checkedOverlayChannels.add(action.text())
-
-    def enableOverlayWidgets(self, enabled):
-        posData = self.data[self.pos_i]   
-        if enabled:
-            self.overlayColorButton.setDisabled(False)
-            self.editOverlayColorAction.setDisabled(False)
-
-            if posData.SizeZ == 1:
-                return
-
-            self.zSliceOverlay_SB.setMaximum(posData.SizeZ-1)
-            if self.zProjOverlay_CB.currentText().find('max') != -1:
-                self.overlay_z_label.setDisabled(True)
-                self.zSliceOverlay_SB.setDisabled(True)
-            else:
-                z = self.zSliceOverlay_SB.sliderPosition()
-                start_value = self.zSliceSpinbox.getStartValue()
-                correction = start_value - self.zSliceSpinbox.minimum()
-                self.overlay_z_label.setText(
-                    f'Overlay z-slice {z+start_value:02}'
-                    f'/{posData.SizeZ+correction}'
-                )
-                self.zSliceOverlay_SB.setDisabled(False)
-                self.overlay_z_label.setDisabled(False)
-            self.zSliceOverlay_SB.show()
-            self.overlay_z_label.show()
-            self.zProjOverlay_CB.show()
-            self.zSliceOverlay_SB.valueChanged.connect(self.updateOverlayZslice)
-            self.zProjOverlay_CB.currentTextChanged.connect(self.updateOverlayZproj)
-            self.zProjOverlay_CB.activated.connect(self.clearComboBoxFocus)
-        else:
-            self.zSliceOverlay_SB.setDisabled(True)
-            self.zSliceOverlay_SB.hide()
-            self.overlay_z_label.hide()
-            self.zProjOverlay_CB.hide()
-            self.overlayColorButton.setDisabled(True)
-            self.editOverlayColorAction.setDisabled(True)
-
-            if posData.SizeZ == 1:
-                return
-
-            self.zSliceOverlay_SB.valueChanged.disconnect()
-            self.zProjOverlay_CB.currentTextChanged.disconnect()
-            self.zProjOverlay_CB.activated.disconnect()
-            
-    def criticalFluoChannelNotFound(self, fluo_ch, posData):
-        msg = widgets.myMessageBox(showCentered=False, wrapText=False)
-        ls = "\n".join(myutils.listdir(posData.images_path))
-        detailsText = (
-            f'Files present in the {posData.relPath} folder:\n'
-            f'{ls}'
-        )
-        title = 'Requested channel data not found!'
-        href = f'<a href="{issues_url}">GitHub page</a>'
-        txt = html_utils.paragraph(f"""
-            The folder
-            <copiable>{posData.images_path}</copiable>
-            <b>does not contain</b> valid image data files.<br><br>
-            Valid files are <code>.tif</code>, 
-            <code>_aligned.npz</code>, <code>.h5</code>, 
-            or <code>_symlink.ini</code>.<br><br>
-            If you need help understanding this, feel free to contact us by 
-            opening an issue on our {href}.<br><br>
-            Thank you for your patience!
-        """)
-        msg.warning(
-            self, title, txt, buttonsTexts=('Ok'), 
-            path_to_browse=posData.images_path,
-            detailsText=detailsText,
-        )
-
     def imgGradLUTfinished_cb(self):
-        posData = self.data[self.pos_i]
-        ticks = self.imgGrad.gradient.listTicks()
+        if self.isSettingChannelLutsFromCode():
+            return
 
-        self.img1ChannelGradients[self.user_ch_name] = {
-            'ticks': [(x, t.color.getRgb()) for t,x in ticks],
-            'mode': 'rgb'
-        }
-        
         self.df_settings = self.imgGrad.saveState(self.df_settings)
+        # LUT of the displayed channel (`gui_navigation.LutGuiElements`)
+        self.saveImageChannelLut()
         self.df_settings.to_csv(self.settings_csv_path)
 
-    def updateContColour(self, colorButton):
-        color = colorButton.color().getRgb()
-        self.df_settings.at['contLineColor', 'value'] = str(color)
-        self._updateContColour(color)
-        self.updateAllImages()
-    
-    def _updateContColour(self, color):
-        self.gui_createContourPens()
-        for items in self.overlayLayersItems.values():
-            lutItem = items[1]
-            lutItem.contoursColorButton.setColor(color)
-        
-    def saveContColour(self, colorButton):
-        self.df_settings.to_csv(self.settings_csv_path)
-    
-    def updateMothBudLineColour(self, colorButton):
-        color = colorButton.color().getRgb()
-        self.df_settings.at['mothBudLineColor', 'value'] = str(color)
-        self._updateMothBudLineColour(color)
-        self.updateAllImages()
-    
-    def _updateMothBudLineColour(self, color):
-        self.gui_createMothBudLinePens()
-        self.ax1_newMothBudLinesItem.setBrush(self.newMothBudLineBrush)
-        self.ax1_oldMothBudLinesItem.setBrush(self.oldMothBudLineBrush)
-        self.ax2_newMothBudLinesItem.setBrush(self.newMothBudLineBrush)
-        self.ax2_oldMothBudLinesItem.setBrush(self.oldMothBudLineBrush)
-        for items in self.overlayLayersItems.values():
-            lutItem = items[1]
-            lutItem.mothBudLineColorButton.setColor(color)
-
-    def saveMothBudLineColour(self, colorButton):
-        self.df_settings.to_csv(self.settings_csv_path)
-
-    def contLineWeightToggled(self, checked=True):
-        if not checked:
-            return
-        self.imgGrad.uncheckContLineWeightActions()
-        w = self.sender().lineWeight
-        self.df_settings.at['contLineWeight', 'value'] = w
-        self.df_settings.to_csv(self.settings_csv_path)
-        self._updateContLineThickness()
-        self.updateAllImages()
-    
-    def _updateContLineThickness(self):
-        self.gui_createContourPens()
-        for act in self.imgGrad.contLineWightActionGroup.actions():
-            if act == self.sender():
-                act.setChecked(True)
-            act.toggled.connect(self.contLineWeightToggled)
-    
-    def mothBudLineWeightToggled(self, checked=True):
-        if not checked:
-            return
-        self.imgGrad.uncheckContLineWeightActions()
-        w = self.sender().lineWeight
-        self.df_settings.at['mothBudLineSize', 'value'] = w
-        self.df_settings.to_csv(self.settings_csv_path)
-        self._updateMothBudLineSize(w)
-        self.updateAllImages()
-    
-    def _updateMothBudLineSize(self, size):
-        self.gui_createMothBudLinePens()
-        
-        for act in self.imgGrad.mothBudLineWightActionGroup.actions():
-            if act == self.sender():
-                act.setChecked(True)
-            act.toggled.connect(self.mothBudLineWeightToggled)
-        
-        self.ax1_oldMothBudLinesItem.setSize(size)
-        self.ax1_newMothBudLinesItem.setSize(size)
-        self.ax2_oldMothBudLinesItem.setSize(size)
-        self.ax2_newMothBudLinesItem.setSize(size)
-
-    def getOlImg(self, key, frame_i=None):
-        posData = self.data[self.pos_i]
-        if frame_i is None:
-            frame_i = posData.frame_i
-
-        img = posData.ol_data[key][frame_i]
-        if posData.SizeZ > 1:
-            zProjHow = self.zProjOverlay_CB.currentText()
-            z = self.zSliceOverlay_SB.sliderPosition()
-            if zProjHow == 'same as above':
-                zProjHow = self.zProjComboBox.currentText()
-                z = self.zSliceScrollBar.sliderPosition()
-                reconnect = False
-                try:
-                    self.zSliceOverlay_SB.valueChanged.disconnect()
-                    reconnect = True
-                except TypeError:
-                    pass
-                self.zSliceOverlay_SB.setSliderPosition(z)
-                if reconnect:
-                    self.zSliceOverlay_SB.valueChanged.connect(
-                        self.updateOverlayZslice
-                    )
-            if zProjHow == 'single z-slice':
-                start_value =  self.zSliceSpinbox.getStartValue()
-                if start_value is None:
-                    start_value = self.zSliceSpinbox.minimum()
-                correction = start_value - self.zSliceSpinbox.minimum()
-                self.overlay_z_label.setText(
-                    f'Overlay z-slice {z-correction:02}'
-                    f'/{posData.SizeZ+correction}'
-                )
-                ol_img = img[z].copy()
-            elif zProjHow == 'max z-projection':
-                ol_img = img.max(axis=0)
-            elif zProjHow == 'mean z-projection':
-                ol_img = img.mean(axis=0)
-            elif zProjHow == 'median z-proj.':
-                ol_img = np.median(img, axis=0)
-        else:
-            ol_img = img.copy()
-
-        return ol_img
-    
     def setTextAnnotZsliceScrolling(self):
         pass
     
@@ -29364,27 +28791,6 @@ When working with 3D segmentation masks:
             self.setOverlaySegmMasks()
         self.updateContoursImage(0)
         self.updateContoursImage(1)
-
-    def initContoursImage(self):
-        posData = self.data[self.pos_i]
-        z_slice = self.z_lab()
-        img = posData.img_data[posData.frame_i]
-        Y, X = img[z_slice].shape[-2:]
-            
-        self.contoursImage = np.zeros((Y, X, 4), dtype=np.uint8)
-    
-    def initOverlayLabelsContoursImages(self):
-        posData = self.data[self.pos_i]
-        z_slice = self.z_lab()
-        img = posData.img_data[posData.frame_i]
-        Y, X = img[z_slice].shape[-2:]
-        
-        self.overlayLabelsContoursImages = {}
-        for segmEndname in self.drawModeOverlayLabelsChannels.keys():
-            overlayLabelsContoursImage = np.zeros((Y, X, 4), dtype=np.uint8)
-            self.overlayLabelsContoursImages[segmEndname] = (
-                overlayLabelsContoursImage
-            )
 
     
     def initLostObjContoursImage(self):
@@ -29423,15 +28829,6 @@ When working with 3D segmentation masks:
         if posData.manualBackgroundLab is None:
             posData.manualBackgroundLab = np.zeros((Y, X), dtype=np.uint32)
     
-    def initTextAnnot(self, force=False):
-        posData = self.data[self.pos_i]
-        if hasattr(posData, 'lab'):
-            Y, X = posData.lab.shape[-2:]
-        else:
-            Y, X = posData.img_data.shape[-2:]
-        self.textAnnot[0].initItem((Y, X))
-        self.textAnnot[1].initItem((Y, X))  
-
     # def _get_obj_for_current_view_rp(self, obj, posData):
     #     # 2D segmentation already has the correct regionprops object.
     #     if not self.isSegm3D or not posData.rp.is3D:
@@ -29452,103 +28849,6 @@ When working with 3D segmentation masks:
     #     )
     #     return obj_current_view or obj
 
-    def getObjContours(
-            self, obj, all_external=False, local=False,
-            include_internal=False, rp=None
-        ):        
-        try:
-            contours = core.get_obj_contours(
-                obj=obj,
-                local=local,
-                all_external=all_external,
-                all=include_internal
-            )
-                
-        except Exception as e:
-            if all_external:
-                contours = []
-            else:
-                contours = None
-            self.logger.warning(
-                f'Object ID {obj.label} contours drawing failed. '
-                f'(bounding box = {obj.bbox})'
-                f'Error: {e}'
-            )
-        return contours
-     
-    def setOverlaySegmMasks(self, force=False, forceIfNotActive=False):
-        if not hasattr(self, 'currentLab2D'):
-            return
-
-        isOverlaySegmLeftActive = self.isOverlaySegmMaskChecked(0)
-        isOverlaySegmRightActive = self.isOverlaySegmMaskChecked(1)
-
-        isOverlaySegmActive = (
-            isOverlaySegmLeftActive or isOverlaySegmRightActive
-            or force
-        )
-        if not isOverlaySegmActive and not forceIfNotActive:
-            return 
-
-        alpha = self.imgGrad.labelsAlphaSlider.value()
-        if alpha == 0:
-            return
-
-        posData = self.data[self.pos_i]
-        maxID = max(posData.IDs, default=0)
-
-        if maxID >= len(self.lut):
-            self.extendLabelsLUT(maxID+10)
-
-        currentLab2D = self.currentLab2D
-        if (
-            self.isSegm3D
-            and self.zProjComboBox.currentText() != 'single z-slice'
-            and getattr(posData, 'rp', None) is not None
-            and posData.rp.is3D
-        ):
-            slicing = self.switchPlaneCombobox.depthAxes()
-            currentLab2D = posData.rp.get_projection_lab_sorted(slicing=slicing)
-            self.currentLab2D = currentLab2D
-
-        if isOverlaySegmLeftActive:
-            self.labelsLayerImg1.setImage(currentLab2D, autoLevels=False)
-
-        if isOverlaySegmRightActive: 
-            self.labelsLayerRightImg.setImage(currentLab2D, autoLevels=False)
-
-    def isObjInCurrSlice(self, obj_bbox, debug=False, z_slice=None):
-        if z_slice is None:
-            z_slice = self.z_lab()
-            
-        if self.isSegm3D:
-            zProjHow = self.zProjComboBox.currentText()
-            isZslice = zProjHow == 'single z-slice'
-            if not isZslice:
-                # required a projection --> all obj are visible
-                return True
-            
-            depthAxes = self.switchPlaneCombobox.depthAxes()
-            
-            min_z, min_y, min_x, max_z, max_y, max_x = obj_bbox
-            if depthAxes == 'z':
-                min_val, max_val = min_z, max_z
-                val = z_slice
-            elif depthAxes == 'y':
-                min_val, max_val = min_y, max_y
-                val = z_slice[-1]
-            else:
-                min_val, max_val = min_x, max_x
-                val = z_slice[-1]
-            
-            if val >= min_val and val < max_val:
-                return True
-            else:
-                return False
-        else:
-            return True
-
-            
     # This funciton actually returns if its visible, not only on z slice
     # def isObjVisible(self, obj_bbox, debug=False, z_slice=None):
     #     if obj_bbox is None:
@@ -29638,306 +28938,8 @@ When working with 3D segmentation masks:
         else:
             return obj_slice
     
-    def setOverlayImages(self, frame_i=None, mode=None):
-        if not self.overlayButton.isChecked():
-            return
-        
-        posData = self.data[self.pos_i]
-        if posData.ol_data is None:
-            return
-        
-        if mode is None:
-            if self.overlayToolbar.isAlphaEncodedIntensity():
-                mode = 'intensity_to_alpha'
-            elif self.overlayToolbar.isTransparent():
-                mode = 'transparent'
-            else:
-                mode = 'normal'
-        
-        rgba_imgs_info = {}
-        for filename in posData.ol_data:
-            chName = myutils.get_chname_from_basename(
-                filename, posData.basename, remove_ext=False
-            )
-            if chName not in self.checkedOverlayChannels:
-                continue
-            
-            items = self.overlayLayersItems[chName]
-            imageItem, lutItem, alphaSB = items[:3]
-
-            ol_img = self.getOlImg(filename, frame_i=frame_i)
-
-            if mode == 'transparent' or mode == 'intensity_to_alpha':
-                toolbutton = items[3]
-                if not toolbutton.isChecked():
-                    continue
-                
-                rescale_lut_action = (
-                    imageItem.lutItem.rescaleActionGroup.checkedAction()
-                )
-                rescale_lut_how = rescale_lut_action.text()
-                in_range = 'image'
-                if rescale_lut_how == 'Choose custom levels...':
-                    in_range = tuple(imageItem.getLevels())
-                    
-                alpha_val = alphaSB.value()/alphaSB.maximum()
-                ol_img = skimage.exposure.rescale_intensity(
-                    ol_img, in_range=in_range, out_range=(0.0, 1.0)
-                )               
-                rgba_imgs_info[chName] = (ol_img, alpha_val, lutItem, imageItem)
-            else:
-                self.rescaleIntensitiesLut(setImage=False, imageItem=imageItem)
-                imageItem.setImage(ol_img)
-        
-        if not (mode == 'transparent' or mode == 'intensity_to_alpha'):
-            self.rgbaImg1.clear()
-            self.rgbaImg1.setVisible(False)
-            return
-
-        self.rgbaImg1.setVisible(True)
-        
-        alpha_values = []
-        images = []
-        luts = []
-        for channel, info in rgba_imgs_info.items():
-            ol_img, alpha_val, lutItem, imageItem = info
-            alpha_values.append(alpha_val)
-            images.append(ol_img)
-            luts.append(lutItem.gradient.getLookupTable(256, alpha=255)/255)
-        
-        if self.baseLayerToolbutton.isChecked():
-            image1 = self._getImageupdateAllImages()
-            rescale_lut_action = (
-                self.imgGrad.rescaleActionGroup.checkedAction()
-            )
-            rescale_lut_how = rescale_lut_action.text()
-            in_range = 'image'
-            if rescale_lut_how == 'Choose custom levels...':
-                in_range = tuple(self.img1.getLevels())
-                
-            image1 = skimage.exposure.rescale_intensity(
-                image1, in_range=in_range, out_range=(0.0, 1.0)
-            )        
-            images.append(image1)
-            baseLut = (
-                self.imgGrad.gradient.getLookupTable(256, alpha=255)/255
-            )
-            luts.append(baseLut)
-            
-        if mode == 'intensity_to_alpha':
-            # get base image item lut
-            if self.baseLayerToolbutton.isChecked():
-                base_img = images.pop()
-                base_lut = luts.pop()
-            else:
-                base_img = np.zeros_like(images[0])
-                base_lut = None
-                
-            rgba_merge = colors.combine_grayscale_images_with_alpha(
-                base_img=base_img,
-                images=images,
-                alphas=alpha_values,
-                luts=luts,
-                base_lut=base_lut
-            )
-            self.rgbaImg1.setImage(rgba_merge)
-            return
-        
-        images_rgba = []
-        for img, lut in zip(images, luts):
-            rgba = colors.grayscale_apply_lut(img, lut)            
-            images_rgba.append(rgba)
-        
-        weights = colors.hierarchical_weights(alpha_values)
-        rgba_merge = colors.hierarchical_blend(images_rgba, weights)        
-        self.rgbaImg1.setImage(rgba_merge)
-    
-    def getOpacitiesFromAlphaScrollbarValues(self):
-        alpha_values = []
-        activeOverlayImageItems = []
-        for items in self.overlayLayersItems.values():
-            imgItem, lutItem, alphaSB = items[:3]
-            _toolbutton = alphaSB.toolbutton
-            if not _toolbutton.isChecked() or not _toolbutton.isVisible():
-                continue
-
-            alpha_values.append(alphaSB.value()/alphaSB.maximum())
-            activeOverlayImageItems.append(imgItem)
-        
-        opacities = colors.hierarchical_weights(alpha_values)[::-1]
-        channel_opacity_mapper = {}
-        for i, imgItem in enumerate(activeOverlayImageItems):
-            channel_opacity_mapper[imgItem.channelName] = opacities[i+1]
-        
-        channel_opacity_mapper[self.user_ch_name] = opacities[0]
-        
-        return channel_opacity_mapper
-    
-    def initShortcuts(self):
-        from . import config
-        cp = config.ConfigParser()
-        if os.path.exists(shortcut_filepath):
-            cp.read(shortcut_filepath)
-        
-        if 'keyboard.shortcuts' not in cp:
-            cp['keyboard.shortcuts'] = {}
-        
-        if cp.has_option('keyboard.shortcuts', 'Zoom out'):
-            zoomOutKeyValueStr = cp['keyboard.shortcuts']['Zoom out']
-            try:
-                self.zoomOutKeyValue = int(zoomOutKeyValueStr)
-            except Exception as err:
-                self.logger.warning(
-                    f'{zoomOutKeyValueStr} is not a valid key '
-                    'zooming out action. Restoring default key "H".'
-                )
-        
-        if 'delete_object.action' not in cp:
-            self.delObjAction = None
-        else:
-            delObjKeySequenceText = cp['delete_object.action']['Key sequence']
-            delObjButtonText = cp['delete_object.action']['Mouse button']
-            delObjQtButton = (
-                Qt.MouseButton.LeftButton if delObjButtonText == 'Left click'
-                else Qt.MouseButton.MiddleButton
-            )
-            if not delObjKeySequenceText:
-                delObjKeySequence = None
-            else:
-                delObjKeySequence = widgets.KeySequenceFromText(
-                    delObjKeySequenceText
-                )
-            self.delObjToolAction.setChecked(True)
-            self.delObjAction = delObjKeySequence, delObjQtButton
-        shortcuts = {}
-        for name, widget in self.widgetsWithShortcut.items():
-            if name not in cp.options('keyboard.shortcuts'):
-                if name in self.defaultMouseShortcuts:
-                    button = self.defaultMouseShortcuts[name]
-                    if PYQT6:
-                        btn_name = button.name
-                    else:
-                        btn_name = QtScoped.mouse_button_name(button)
-                    shortcut_text = f'Mouse {btn_name}' # for easier finding keep this pattern
-                    self.mouseBindings[name] = button
-                    shortcut = button
-                else:
-                    if hasattr(widget, 'keyPressShortcut'):
-                        key = widget.keyPressShortcut
-                        shortcut = widgets.KeySequenceFromText(key)
-                    else:
-                        shortcut = widget.shortcut()
-                    shortcut_text = shortcut.toString()
-                cp['keyboard.shortcuts'][name] = shortcut_text
-            else:
-                shortcut_text = cp['keyboard.shortcuts'][name]
-                if shortcut_text.startswith('Mouse '):
-                    button_name = shortcut_text.split('Mouse ')[-1]
-                    if PYQT6:
-                        button = Qt.MouseButton[button_name]
-                    else:
-                        button =  getattr(Qt, button_name)
-                    self.mouseBindings[name] = button
-                    shortcut = button
-                else:
-                    shortcut = widgets.KeySequenceFromText(shortcut_text)
-            
-            shortcuts[name] = (shortcut_text, shortcut)
-        self.setShortcuts(shortcuts, save=False)
-        with open(shortcut_filepath, 'w') as ini:
-            cp.write(ini)
-    
-    def setShortcuts(self, shortcuts: dict, save=True):
-        for name, (text, shortcut) in shortcuts.items():
-            widget = self.widgetsWithShortcut[name]
-            if shortcut is None or text.startswith('Mouse '):
-                shortcut = QKeySequence()
-            if hasattr(widget, 'keyPressShortcut'):
-                widget.keyPressShortcut = shortcut
-            else:
-                widget.setShortcut(shortcut)
-            s = widget.toolTip()
-            toolTip = re.sub(r'Shortcut: "(.*)"', f'Shortcut: "{text}"', s)
-            widget.setToolTip(toolTip)
-        
-        if not save: 
-            return
-        
-        from . import config
-        cp = config.ConfigParser()
-        if os.path.exists(shortcut_filepath):
-            cp.read(shortcut_filepath)
-        
-        if 'keyboard.shortcuts' not in cp:
-            cp['keyboard.shortcuts'] = {}
-
-        for name, (text, shortcut) in shortcuts.items():
-            cp['keyboard.shortcuts'][name] = text
-        
-        cp['keyboard.shortcuts']['Zoom out'] = str(self.zoomOutKeyValue)
-        
-        if self.delObjAction is None:
-            with open(shortcut_filepath, 'w') as ini:
-                cp.write(ini)
-            return
-    
-        delObjKeySequence, delObjQtButton = self.delObjAction
-        try:
-            if delObjKeySequence is None:
-                delObjKeySequenceText = ''
-            else:
-                delObjKeySequenceText = delObjKeySequence.toString()
-                
-            delObjKeySequenceText = (
-                delObjKeySequenceText
-                .encode('ascii', 'ignore')
-                .decode('utf-8')
-            )
-            delObjButtonText = (
-                'Left click' if delObjQtButton == Qt.MouseButton.LeftButton
-                else 'Middle click'
-            )
-            cp['delete_object.action'] = {
-                'Key sequence': delObjKeySequenceText, 
-                'Mouse button': delObjButtonText
-            }
-        except Exception as err:
-            self.logger.warning(
-                f'{delObjKeySequence} is not a valid keys sequence for '
-                'deleting objects. Setting default action'
-            )
-            self.delObjAction = None
-            cp.remove_section('delete_object.action')
-            
-        with open(shortcut_filepath, 'w') as ini:
-            cp.write(ini)
-    
-    def editShortcuts_cb(self, highlighted_shortcut=None):
-        if hasattr(self, 'showingShortcutEditorDialog') and self.showingShortcutEditorDialog:
-            return
-        self.showingShortcutEditorDialog = True
-            
-        if is_mac:
-            delObjKeySequenceText = 'Ctrl'
-            delObjButtonText = 'Left click'
-        else:
-            delObjKeySequenceText = ''
-            delObjButtonText = 'Middle click'
-            
-        if self.delObjAction is not None:
-            delObjKeySequence, delObjQtButton = self.delObjAction
-            if delObjKeySequence is None:
-                delObjKeySequenceText = ''
-            else:
-                delObjKeySequenceText = delObjKeySequence.toString()
-            delObjKeySequenceText = (
-                delObjKeySequenceText.encode('ascii', 'ignore').decode('utf-8')
-            )
-            delObjButtonText = (
-                'Left click' if delObjQtButton == Qt.MouseButton.LeftButton
-                else 'Middle click'
-            )
-
+    def getHardcodedShortcuts(self):
+        """Shortcuts displayed (not editable) in the shortcuts editor"""
         hard_shortcuts = {
             'Ctrl+Shift+N': ('New Window', self.newWindowAction),
             'Ctrl+N': ('New Segmentation File', self.newAction),
@@ -29985,66 +28987,124 @@ When working with 3D segmentation masks:
             'Left': 'Go to previous frame',
             'Right': 'Go to next frame',
         }
-            
-        win = apps.ShortcutEditorDialog(
-            self.widgetsWithShortcut, 
-            delObjectKey=delObjKeySequenceText,
-            delObjectButton=delObjButtonText,
-            zoomOutKeyValue=self.zoomOutKeyValue,
-            parent=self,
-            mouseBindings=self.mouseBindings,
-            hard_shortcuts=hard_shortcuts,
-            highlighted_shortcut=highlighted_shortcut
+        # Keys of custom annotations and points layers (edited in their own
+        # dialogs), so that the editor flags a tool key that collides
+        for name, button in self.userKeyButtons():
+            shortcut = button.shortcut().toString()
+            if shortcut and shortcut not in hard_shortcuts:
+                hard_shortcuts[shortcut] = (name, button)
+        return hard_shortcuts
+
+    # Keys handled in `keyPressEvent` and `keyReleaseEvent` (not shortcuts
+    # of actions or buttons)
+    KEY_EVENT_KEYS = {
+        'Left': 'Go to previous frame',
+        'Right': 'Go to next frame',
+        'Up': 'Up arrow (navigation and tool size)',
+        'Down': 'Down arrow (navigation and tool size)',
+        'PgUp': 'Page up (navigation)',
+        'PgDown': 'Page down (navigation)',
+        'Home': 'Next z-slice',
+        'End': 'Previous z-slice',
+        'Space': 'Hide annotations (double press)',
+        'Esc': 'Escape (cancel the current action)',
+        'Return': 'Confirm (Enter)',
+        'Enter': 'Confirm (Enter)',
+        'Z': 'Toggle z-slice/projection (Z key)',
+        # Opacity of the overlaid segmentation (`isOverlaySegmLeft`)
+        'Ctrl+Up': 'Increase overlay segmentation opacity',
+        'Ctrl+Down': 'Decrease overlay segmentation opacity',
+    }
+    # Digits toggle the overlay channels (`checkOverlayToolbuttonClicked`,
+    # 0 = base layer)
+    KEY_EVENT_KEYS.update({
+        str(n): f'Toggle overlay channel {n} (overlay active)'
+        for n in range(10)
+    })
+
+    def userKeyButtons(self):
+        """[(name, button)] of the buttons whose key is chosen in their own
+        dialogs (custom annotations and points layers)."""
+        buttons = [
+            (f'Annotation "{annot["state"]["name"]}"', button)
+            for button, annot in self.customAnnotDict.items()
+        ]
+        for toolbar in getattr(self, 'pointsLayersToolbars', []):
+            for action in toolbar.actions():
+                button = toolbar.widgetForAction(action)
+                if isinstance(button, widgets.PointsLayerToolButton):
+                    name = getattr(action, 'layerType', '') or 'Points layer'
+                    buttons.append((f'Points layer "{name}"', button))
+        return buttons
+
+    def reservedShortcuts(self, excludeWidget=None):
+        """Key sequences already used in the main window {sequence: used by},
+        refused as keys of new custom annotations and points layers.
+
+        Includes the keys of every action and tool button of the window in
+        any mode (e.g., the edit tools of snapshots are shown next to the
+        custom annotations, and two buttons with the same key trigger
+        neither), the brush/eraser keys, the key of the "Delete object"
+        action (`delObjAction`) and the keys handled in `keyPressEvent`
+        (including the overlay digits). The key of `excludeWidget` (e.g.,
+        the custom annotation being edited) is not included.
+
+        The dialogs call it on OK (they are not modal), so that keys
+        assigned while they are open are refused too."""
+        reserved = dict(self.KEY_EVENT_KEYS)
+        zoomOutKey = QKeySequence(self.zoomOutKeyValue).toString()
+        reserved[zoomOutKey] = 'Zoom out'
+        delObjAction = getattr(self, 'delObjAction', None)
+        delObjKeySequence = None if delObjAction is None else delObjAction[0]
+        if delObjKeySequence is not None:
+            # Plain QKeySequence text (`KeySequenceFromText.toString` gives
+            # macOS key names on macOS)
+            delObjKey = QKeySequence(delObjKeySequence).toString()
+            if delObjKey:
+                reserved[delObjKey] = 'Delete object'
+        for name, widget in self.widgetsWithShortcut.items():
+            shortcut = getattr(widget, 'keyPressShortcut', None)
+            if shortcut is None:
+                continue
+            shortcut = QKeySequence(shortcut).toString()
+            if shortcut:
+                reserved[shortcut] = name
+        widgets_ = self.findChildren(QAction) + self.findChildren(QAbstractButton)
+        for widget in widgets_:
+            if widget is excludeWidget:
+                continue
+            shortcut = widget.shortcut().toString()
+            if not shortcut or shortcut in reserved:
+                continue
+            owner = widget.parent() if isinstance(widget, QAction) else widget
+            if isinstance(owner, QWidget):
+                ownerWindow = owner.window()
+                if ownerWindow is not self and not isinstance(ownerWindow, QMenu):
+                    # e.g., buttons of a dialog parented to this window
+                    continue
+            text = widget.text() or widget.toolTip().split('\n')[0]
+            text = re.sub(r'<[^>]+>', '', text).replace('&', '').strip()
+            text = re.sub(r'^Name:\s*', '', text)
+            if text.endswith('...'):
+                text = text[:-3]
+            reserved[shortcut] = text or shortcut
+        for name, button in self.userKeyButtons():
+            if button is excludeWidget:
+                continue
+            shortcut = button.shortcut().toString()
+            if shortcut:
+                reserved[shortcut] = name
+        return reserved
+
+    def customAnnotationDialogKwargs(self, state=None):
+        button = (
+            None if state is None
+            else self.customAnnotButtonByName(state['name'])
         )
-        win.exec_()
-        if win.cancel:
-            self.showingShortcutEditorDialog = False
-            return
-
-        self.mouseBindings = win.mouseBindings
-        self.delObjAction = win.delObjAction
-        self.zoomOutKeyValue = win.zoomOutKeyValue
-        self.setShortcuts(win.customShortcuts)
-        self.showingShortcutEditorDialog = False
-            
-    def toggleOverlayColorButton(self, checked=True):
-        self.mousePressColorButton(None)
-
-    def toggleTextIDsColorButton(self, checked=True):
-        self.textIDsColorButton.selectColor()
-
-    def updateTextAnnotColor(self, button):
-        r, g, b = np.array(self.textIDsColorButton.color().getRgb()[:3])
-        self.imgGrad.textColorButton.setColor((r, g, b))
-        for items in self.overlayLayersItems.values():
-            lutItem = items[1]
-            lutItem.textColorButton.setColor((r, g, b))
-        self.gui_createTextAnnotColors(r,g,b, custom=True)
-        self.gui_setTextAnnotColors()
-        self.updateAllImages()
-
-    def saveTextIDsColors(self, button):
-        self.df_settings.at['textIDsColor', 'value'] = self.objLabelAnnotRgb
-        self.df_settings.to_csv(self.settings_csv_path)
-
-    def setLut(self, shuffle=True):
-        self.lut = self.labelsGrad.item.colorMap().getLookupTable(0,1,255)     
-        if shuffle:
-            np.random.shuffle(self.lut)
-        
-        # Insert background color
-        if 'labels_bkgrColor' in self.df_settings.index:
-            rgbString = self.df_settings.at['labels_bkgrColor', 'value']
-            try:
-                r, g, b = rgbString
-            except Exception as e:
-                r, g, b = colors.rgb_str_to_values(rgbString)
-        else:
-            r, g, b = 25, 25, 25
-            self.df_settings.at['labels_bkgrColor', 'value'] = (r, g, b)
-
-        self.lut = np.insert(self.lut, 0, [r, g, b], axis=0)
-
+        # Called on OK (the dialog does not block the window), still without
+        # the key of the edited annotation
+        return {'reservedShortcuts': partial(self.reservedShortcuts, button)}
+    
     def useCenterBrushCursorHoverIDtoggled(self, checked):
         if checked:
             self.df_settings.at['useCenterBrushCursorHoverID', 'value'] = 'Yes'
@@ -30052,50 +29112,6 @@ When working with 3D segmentation masks:
             self.df_settings.at['useCenterBrushCursorHoverID', 'value'] = 'No'
         self.df_settings.to_csv(self.settings_csv_path)
 
-    def shuffle_cmap(self):
-        np.random.shuffle(self.lut[1:])
-        self.initLabelsImageItems()
-        self.updateAllImages()
-    
-    def setPermanentGreedyCmapPreferences(self):
-        if self.isSnapshot:
-            option_name = 'permanent_greedy_lut_snapshots'
-        else:
-            option_name = 'permanent_greedy_lut_timelapse'
-
-        if option_name not in self.df_settings.index:
-            return
-        
-        checked = self.df_settings.at[option_name, 'value'] == 'yes'
-        self.labelsGrad.permanentGreedyCmapAction.setChecked(checked)
-        
-    def permanentGreedyCmapToggled(self, checked):
-        if checked:
-            settings_value = 'yes'
-        else:
-            self.setLut()
-            self.updateLookuptable()
-            self.initLabelsImageItems()
-            settings_value = 'no'
-        
-        self.updateAllImages()
-        
-        if self.isSnapshot:
-            option_name = 'permanent_greedy_lut_snapshots'
-        else:
-            option_name = 'permanent_greedy_lut_timelapse'
-            
-        self.df_settings.at[option_name, 'value'] = settings_value
-        self.df_settings.to_csv(self.settings_csv_path)
-    
-    def greedyShuffleCmap(self, updateImages=True):
-        lut = self.labelsGrad.item.colorMap().getLookupTable(0,1,255)
-        greedy_lut = colors.get_greedy_lut(self.currentLab2D, lut)
-        self.lut = greedy_lut
-        self.initLabelsImageItems()
-        if updateImages:
-            self.updateAllImages()
-    
     def setTwoImagesLayout(self, isTwoImages):
         self.isTwoImageLayout = isTwoImages
         if isTwoImages:
@@ -30253,24 +29269,11 @@ When working with 3D segmentation masks:
             self.bottomLayout.setStretch(4, 1)
             self.bottomLayout.setStretch(5, 1)
 
-    def setCheckedInvertBW(self, checked):
-        self.invertBwAction.setChecked(checked)
-
     def ticksCmapMoved(self, gradient):
         pass
         # posData = self.data[self.pos_i]
         # self.setLut(posData, shuffle=False)
         # self.updateLookuptable()
-
-    def updateLabelsCmap(self, gradient):
-        self.setLut()
-        self.updateLookuptable()
-        self.initLabelsImageItems()
-
-        self.df_settings = self.labelsGrad.saveState(self.df_settings)
-        self.df_settings.to_csv(self.settings_csv_path)
-
-        self.updateAllImages()
 
     def updateBkgrColor(self, button):
         color = button.color().getRgb()[:3]
@@ -30297,18 +29300,6 @@ When working with 3D segmentation masks:
         self.df_settings.to_csv(self.settings_csv_path)
         self.updateAllImages()
 
-    def changeOverlayColor(self, button):
-        rgb = button.color().getRgb()[:3]
-        lutItem = self.overlayLayersItems[button.channel][1]
-        self.initColormapOverlayLayerItem(rgb, lutItem)
-        lutItem.overlayColorButton.setColor(rgb)
-    
-    def saveOverlayColor(self, button):
-        rgb = button.color().getRgb()[:3]
-        rgb_text = '_'.join([str(val) for val in rgb])
-        self.df_settings.at[f'{button.channel}_rgb', 'value'] = rgb_text
-        self.df_settings.to_csv(self.settings_csv_path)
-
     def getImageDataFromFilename(self, filename):
         posData = self.data[self.pos_i]
         if filename == posData.filename:
@@ -30316,28 +29307,6 @@ When working with 3D segmentation masks:
         else:
             return posData.ol_data_dict.get(filename)
 
-    def z_slice_index(self):
-        posData = self.data[self.pos_i]
-        if posData.SizeZ == 1:
-            return None
-        zProjHow = self.zProjComboBox.currentText()
-        if zProjHow != 'single z-slice':
-            return zProjHow
-        
-        axis_slice = self.zSliceScrollBar.sliderPosition()
-        if self.switchPlaneCombobox.depthAxes() == 'x':
-            z_slice = (
-                slice(None, None, None), slice(None, None, None), axis_slice
-            )
-        elif self.switchPlaneCombobox.depthAxes() == 'y':
-            z_slice = (
-                slice(None, None, None), axis_slice
-            )
-        else:
-            z_slice = axis_slice
-            
-        return z_slice
-    
     def get_2Dimg_from_3D(self, imgData, isLayer0=True, frame_i=None, yx=None):
         """Return the 2D image displayed from the 3D `imgData` (slice or
         z-projection depending on the GUI settings).
@@ -30352,16 +29321,10 @@ When working with 3D segmentation masks:
         if frame_i < 0:
             frame_i = 0
             frame_i = posData.frame_i = 0
-
-        axis_slice = self.zSliceScrollBar.sliderPosition()
-        if self.switchPlaneCombobox.depthAxes() == 'x':
-            if yx is not None:
-                return imgData[yx[0], yx[1], axis_slice]
-            return imgData[:, :, axis_slice].copy()
-        elif self.switchPlaneCombobox.depthAxes() == 'y':
-            if yx is not None:
-                return imgData[yx[0], axis_slice, yx[1]]
-            return imgData[:, axis_slice].copy()
+        
+        img = self.get_2Dimg_from_switched_plane(imgData, yx=yx)
+        if img is not None:
+            return img
         
         idx = (posData.filename, frame_i)
         zProjHow_L0 = self.zProjComboBox.currentText()
@@ -30382,16 +29345,8 @@ When working with 3D segmentation masks:
         if yx is not None:
             # Only the z-column at (y, x)
             imgData = imgData[:, yx[0], yx[1]]
-
-        if zProjHow == 'single z-slice':
-            img = imgData[z] #.copy()
-        elif zProjHow == 'max z-projection':
-            img = imgData.max(axis=0)
-        elif zProjHow == 'mean z-projection':
-            img = imgData.mean(axis=0)
-        elif zProjHow == 'median z-proj.':
-            img = np.median(imgData, axis=0)
-        return img
+        
+        return self.zProjectImage(imgData, zProjHow, z)
 
     def updateZsliceScrollbar(self, frame_i):
         posData = self.data[self.pos_i]
@@ -30427,28 +29382,6 @@ When working with 3D segmentation masks:
                 self.zSliceScrollBarReleased
             )
         self.zSliceSpinbox.setValueNoEmit(z+1)
-    
-    def getRawImage(self, frame_i=None, filename=None, yx=None):
-        """Return the raw 2D image displayed (or only its value at (y, x)
-        if `yx` is not None, much faster for z-projections)."""
-        posData = self.data[self.pos_i]
-        if frame_i is None:
-            frame_i = posData.frame_i
-        if filename is None:
-            rawImgData = posData.img_data[frame_i]
-            isLayer0 = True
-        else:
-            rawImgData = posData.ol_data[filename][frame_i]
-            isLayer0 = False
-        if posData.SizeZ > 1:
-            rawImg = self.get_2Dimg_from_3D(
-                rawImgData, isLayer0=isLayer0, yx=yx
-            )
-        elif yx is not None:
-            rawImg = rawImgData[yx[0], yx[1]]
-        else:
-            rawImg = rawImgData
-        return rawImg
     
     def getRawImageLayer0(self, frame_i):
         posData = self.data[self.pos_i]
@@ -30574,6 +29507,7 @@ When working with 3D segmentation masks:
         self.hideItemsHoverBrush(ID=ID, force=True)
         Y, X = self.img1.image.shape[:2]
         tempImage = np.zeros((Y, X), dtype=np.uint32)
+        kwargs = {}
         if self.isContoursChecked(ax):
             # Keep the currently edited object visible while painting.
             rp_2D = self.get2DRP()
@@ -30600,8 +29534,19 @@ When working with 3D segmentation masks:
             lut[1,-1] = 255
             lut[1,:-1] = color
             self.tempLayerImg1.setLookupTable(lut)
+            # The linked right image layer (painting on the right image is
+            # forwarded to the left image) does not inherit the lut
+            self.tempLayerRightImage.setLookupTable(lut)
+            kwargs['levels'] = self.getTempLayerBrushLevels(ID)
         self.tempLayerImg1.setOpacity(opacity)
-        self.tempLayerImg1.setImage(tempImage, force_set_linked=True)
+        self.tempLayerImg1.setImage(tempImage, force_set_linked=True, **kwargs)
+
+    def getTempLayerBrushLevels(self, ID):
+        """Levels of the brush temp layer in overlay masks mode (values 0 and
+        `ID`, 2-entry lut). Explicit levels because auto-levels are computed
+        on a subsample of the pixels and can miss a small brush stroke on
+        large images (the stroke would be mapped to the transparent color)."""
+        return (0, max(int(ID), 1))
     
     def _setTempImageBrushContour(self):
         pass
@@ -30649,7 +29594,10 @@ When working with 3D segmentation masks:
             cv2.drawContours(img, objContour, -1, color, 1)
             self.tempLayerImg1.setImage(img, force_set_linked=True)
         else:
-            self.tempLayerImg1.setImage(brushImage, force_set_linked=True)
+            self.tempLayerImg1.setImage(
+                brushImage, force_set_linked=True,
+                levels=self.getTempLayerBrushLevels(ID)
+            )
     
     def getLabelsLayerImage(self, ax=0):
         if ax == 0:
@@ -30991,49 +29939,125 @@ When working with 3D segmentation masks:
 
         return 'cell_cycle_stage' in acdc_df.columns
 
+    def getLastAnnotatedFrames(self):
+        """Indices of the last frame with cell cycle annotations and of the
+        last frame with lineage tree annotations, -1 for none.
+
+        Both annotations start at frame 0 and have no gaps
+        (`get_last_cca_frame_i`, `get_last_lin_tree_frame_i`). Unlike
+        `get_last_cca_frame_i`, which returns 0 also when no frame is
+        annotated, frame 0 counts only if it has cell cycle annotations.
+
+        Returns
+        -------
+        tuple of int
+            (last_cca_frame_i, last_lin_tree_frame_i)
+        """
+        posData = self.data[self.pos_i]
+        first_acdc_df = posData.allData_li[0]['acdc_df']
+        last_cca_frame_i = -1
+        if (
+                first_acdc_df is not None
+                and 'cell_cycle_stage' in first_acdc_df.columns
+            ):
+            last_cca_frame_i = self.get_last_cca_frame_i()
+        return last_cca_frame_i, self.get_last_lin_tree_frame_i()
+
     def warnEditingWithCca_df(
-            self, editTxt, return_answer=False, get_answer=False, 
+            self, editTxt, return_answer=False, get_answer=False,
             get_cancelled=False, update_images=True
         ):
-        # Function used to warn that the user is editing in "Segmentation and
-        # Tracking" mode a frame that contains cca annotations.
-        # Ask whether to remove annotations from all future frames 
+        """Warn that the segmentation of the current frame was edited while
+        the frame has annotations that the edit most likely makes wrong,
+        and ask whether to remove them from the current frame to the end.
+
+        Cell cycle annotations are recognized by the `cell_cycle_stage`
+        column, lineage tree annotations by their values
+        (`has_lineage_tree_values`): tables loaded from file have the
+        lineage tree columns on every frame, all NaN where nothing is
+        annotated.
+
+        If the user ticked "Remember my choice and do not ask again" for
+        this edit (edits of `warnEditingWithAnnotActions`), the remembered
+        answer is applied without asking. Both prompted and remembered
+        answers are applied by `_applyEditingWithAnnotAnswer`.
+
+        Parameters
+        ----------
+        editTxt : str
+            The edit, shown in the warning.
+        return_answer : bool, optional
+            If True, only return whether the user chose to remove the
+            annotations, without removing or updating anything: the caller
+            handles the answer. Only cell cycle annotations are considered
+            (the caller re-initializes those of the first frame). Default
+            is False.
+        get_answer : bool, optional
+            If True, return whether the annotations were removed. Default
+            is False.
+        get_cancelled : bool, optional
+            If True, return 'cancelled' when the user cancels. Default is
+            False.
+        update_images : bool, optional
+            If True, update the images also when there is nothing to ask.
+            Default is True.
+
+        Returns
+        -------
+        bool or str
+            False (or 'cancelled' with `get_cancelled`) if the user
+            cancelled, the answer with `return_answer` or `get_answer`,
+            otherwise True.
+        """
         if self.isSnapshot:
             return True
 
         posData = self.data[self.pos_i]
         acdc_df = posData.allData_li[posData.frame_i]['acdc_df']
-                
-        if acdc_df is None and self.lineage_tree is None:
-            if update_images:
-                self.updateAllImages()
-            return True
-        
+
         cell_cycle_stage_present = (
             acdc_df is not None and 'cell_cycle_stage' in acdc_df.columns
-            )
+        )
         lineage_tree_present = (
-            self.lineage_tree is not None or 'parent_ID_tree' in acdc_df.columns
+            not return_answer and has_lineage_tree_values(acdc_df)
         )
         if not cell_cycle_stage_present and not lineage_tree_present:
             if update_images:
                 self.updateAllImages()
             return True
-            
+
+        dropDelIDsNoteText = (
+            '' if editTxt.find('Delete') == -1 else ' (drop removed IDs)'
+        )
         action = self.warnEditingWithAnnotActions.get(editTxt, None)
         if action is not None and not action.isChecked():
-            # user has checked that he does not want to be asked again AND he doesnt want to delete
-            if update_images:
-                self.updateAllImages()
+            # The user ticked "Remember my choice and do not ask again"
+            # --> apply the remembered answer without asking
+            removeAnnot = action.removeAnnot
+            if return_answer:
+                return removeAnnot
+
+            self._applyEditingWithAnnotAnswer(
+                removeAnnot, cell_cycle_stage_present, lineage_tree_present,
+                bool(dropDelIDsNoteText)
+            )
+            if get_answer:
+                return removeAnnot
             return True
 
+        annot_names = []
+        if cell_cycle_stage_present:
+            annot_names.append('cell cycle')
+        if lineage_tree_present:
+            annot_names.append('lineage tree')
+        warn_type = f'{" and ".join(annot_names)} annotations'
+
         msg = widgets.myMessageBox()
-        warn_type = 'cell cycle annotations' if cell_cycle_stage_present else 'lineage tree annotations'
         txt = html_utils.paragraph(
             f'You modified a frame that <b>has {warn_type}</b>.<br><br>'
             f'The change <b>"{editTxt}"</b> most likely makes the '
             '<b>annotations wrong</b>.<br><br>'
-            'If you really want to apply this change we reccommend to remove'
+            'If you really want to apply this change we recommend to remove '
             f'ALL {warn_type}<br>'
             'from current frame to the end.<br><br>'
             'What do you want to do?'
@@ -31042,10 +30066,7 @@ When working with 3D segmentation masks:
             checkBox = QCheckBox('Remember my choice and do not ask again')
         else:
             checkBox = None
-        
-        dropDelIDsNoteText = (
-            '' if editTxt.find('Delete') == -1 else ' (drop removed IDs)'
-        )
+
         _, removeAnnotButton, _ = msg.warning(
             self, 'Edited segmentation with annotations!', txt,
             buttonsTexts=(
@@ -31059,23 +30080,80 @@ When working with 3D segmentation masks:
                 return 'cancelled'
             removeAnnotations = False
             return removeAnnotations
-        
+
+        removeAnnot = msg.clickedButton == removeAnnotButton
         if action is not None:
-            action.setChecked(not checkBox.isChecked())
-            action.removeAnnot = msg.clickedButton == removeAnnotButton
-        
+            remember = checkBox.isChecked()
+            action.setChecked(not remember)
+            # Replay only a remembered answer: a warning turned off from
+            # the Settings menu keeps the annotations (see
+            # `warnEditingWithAnnotActionTriggered`)
+            action.removeAnnot = removeAnnot if remember else False
+
         if return_answer:
-            return msg.clickedButton == removeAnnotButton
-        
-        if (msg.clickedButton == removeAnnotButton) and cell_cycle_stage_present:
-            self.resetFutureCcaColCurrentFrame()
-            self.resetCcaFuture(posData.frame_i)
-            self.updateAllImages()
-        elif (msg.clickedButton == removeAnnotButton) and lineage_tree_present:
-            self.resetLin_tree_future()
-            self.updateAllImages()
+            return removeAnnot
+
+        self._applyEditingWithAnnotAnswer(
+            removeAnnot, cell_cycle_stage_present, lineage_tree_present,
+            bool(dropDelIDsNoteText)
+        )
+
+        if get_answer:
+            return removeAnnot
         else:
-            if dropDelIDsNoteText and posData.cca_df is not None:
+            return True
+
+    def warnEditingWithAnnotActionTriggered(self, action, checked=False):
+        """The user toggled one of the "Show warning when ..." items of
+        Settings > Warnings and pop-ups (`warnEditingWithAnnotActions`).
+
+        Forget the answer remembered with "Remember my choice": a warning
+        turned off from the menu means "do not ask" and keeps the
+        annotations, it must not replay an earlier "Remove".
+
+        Parameters
+        ----------
+        action : QAction
+            The toggled item (passed explicitly, not via `sender()`).
+        checked : bool, optional
+            New checked state (unused).
+        """
+        action.removeAnnot = False
+
+    def _applyEditingWithAnnotAnswer(
+            self, removeAnnot, cell_cycle_stage_present, lineage_tree_present,
+            dropDelIDs
+        ):
+        """Apply the answer to `warnEditingWithCca_df`, prompted or
+        remembered.
+
+        Parameters
+        ----------
+        removeAnnot : bool
+            True to remove the annotations of the types present from the
+            current frame to the end, False to keep them. Kept cell cycle
+            annotations are updated to the edited objects (with
+            `dropDelIDs` the deleted IDs are dropped from them); frames
+            without cell cycle annotations never get a cell cycle table.
+        cell_cycle_stage_present : bool
+            Whether the current frame has cell cycle annotations.
+        lineage_tree_present : bool
+            Whether the current frame has lineage tree annotations.
+        dropDelIDs : bool
+            Whether the edit deleted objects.
+        """
+        posData = self.data[self.pos_i]
+        if removeAnnot:
+            if cell_cycle_stage_present:
+                self.resetFutureCcaColCurrentFrame()
+                self.resetCcaFuture(posData.frame_i)
+            if lineage_tree_present:
+                self.resetLin_tree_future()
+            self.updateAllImages()
+            return
+
+        if cell_cycle_stage_present:
+            if dropDelIDs and posData.cca_df is not None:
                 delIDs = [
                     ID for ID in posData.cca_df.index if ID not in posData.IDs
                 ]
@@ -31083,14 +30161,9 @@ When working with 3D segmentation masks:
                     posData, delIDs, dropInPast=False
                 )
             self.addMissingIDs_cca_df(posData)
-            self.updateAllImages()
-            self.store_data()
-        
-        if get_answer:
-            return msg.clickedButton == removeAnnotButton
-        else:
-            return True
-    
+        self.updateAllImages()
+        self.store_data()
+
     def warnRepeatTrackingVideoOnVisitedFrames(self, last_tracked_i, start_n):
         msg = widgets.myMessageBox()
         txt = html_utils.paragraph(
@@ -31118,11 +30191,14 @@ When working with 3D segmentation masks:
         else:
             return True
     
-    def warnRepeatTrackingVideoWithAnnotations(self, last_tracked_i, start_n):
+    def warnRepeatTrackingVideoWithAnnotations(
+            self, last_tracked_i, start_n,
+            annotations='cell cycle annotations'
+        ):
         msg = widgets.myMessageBox()
         txt = html_utils.paragraph(
-            'You are repeating tracking on frames that <b>have cell cycle '
-            'annotations</b>.<br><br>'
+            'You are repeating tracking on frames that <b>have '
+            f'{annotations}</b>.<br><br>'
             'This will very likely make the <b>annotations wrong</b>.<br><br>'
             'If you really want to repeat tracking on the frames before '
             f'{last_tracked_i+1} the <b>annotations from frame '
@@ -31255,22 +30331,6 @@ When working with 3D segmentation masks:
         for ID in self.keptObjectsIDs:
             self.highlightLabelID(ID)
 
-    def getHighlightedID(self):
-        if self.highlightedID > 0:
-            return self.highlightedID
-        
-        doHighlight = (
-            self.propsDockWidget.isVisible() 
-            and (
-                self.guiTabControl.highlightCheckbox.isChecked()
-                or self.guiTabControl.highlightSearchedCheckbox.isChecked()
-            )
-        )
-        if not doHighlight:
-            return 0
-        
-        return self.guiTabControl.propsQGBox.idSB.value()
-    
     def clearHighlightedKeepIDs(self):
         self.setAllTextAnnotations()
         self.highlightedID = 0
@@ -31457,41 +30517,6 @@ When working with 3D segmentation masks:
         else:
             self._drawGhostMask(x, y)
 
-    def restoreDefaultSettings(self):
-        df = self.df_settings
-        df.at['contLineWeight', 'value'] = 1
-        df.at['mothBudLineSize', 'value'] = 1
-        df.at['mothBudLineColor', 'value'] = (255, 165, 0, 255)
-        df.at['contLineColor', 'value'] = (205, 0, 0, 220)
-
-        self._updateContColour((205, 0, 0, 220))
-        self._updateMothBudLineColour((255, 165, 0, 255))
-        self._updateMothBudLineSize(1)
-        self._updateContLineThickness()
-
-        df.at['overlaySegmMasksAlpha', 'value'] = 0.3
-        df.at['img_cmap', 'value'] = 'grey'
-        self.imgCmap = self.imgGrad.cmaps['grey']
-        self.imgCmapName = 'grey'
-        self.labelsGrad.item.loadPreset('viridis')
-        df.at['labels_bkgrColor', 'value'] = (25, 25, 25)
-        
-        if df.at['is_bw_inverted', 'value'] == 'Yes':
-            self.invertBw(update=False)
-        
-        df = df[~df.index.str.contains('lab_cmap')]
-        df.to_csv(self.settings_csv_path)
-        self.imgGrad.restoreState(df)
-        for items in self.overlayLayersItems.values():
-            lutItem = items[1]
-            lutItem.restoreState(df)
-
-        self.labelsGrad.saveState(df)
-        self.labelsGrad.restoreState(df, loadCmap=False)
-
-        self.df_settings.to_csv(self.settings_csv_path)
-        self.updateAllImages()
-
     def updateLabelsAlpha(self, value):
         self.df_settings.at['overlaySegmMasksAlpha', 'value'] = value
         self.df_settings.to_csv(self.settings_csv_path)
@@ -31500,13 +30525,6 @@ When working with 3D segmentation masks:
         self.labelsLayerImg1.setOpacity(value)
         self.labelsLayerRightImg.setOpacity(value)
 
-    
-    def _getImageupdateAllImages(self, image=None):
-        if image is not None:
-            return image
-        
-        img = self.getImage()
-        return img
     
     def setImageImg1(self, image=None):
         img = self._getImageupdateAllImages(image=image)
@@ -31526,15 +30544,6 @@ When working with 3D segmentation masks:
             img, next_frame_image=self.nextFrameImage(),
             scrollbar_value=posData.frame_i+2
         )
-    
-    def getContoursImageItem(self, ax, force=False):
-        if not self.areContoursRequested(ax) and not force:
-            return
-                
-        if ax == 0:
-            return self.ax1_contoursImageItem
-        else:
-            return self.ax2_contoursImageItem
     
     def getLostObjImageItem(self, ax):
         if ax == 0:
@@ -31649,39 +30658,6 @@ When working with 3D segmentation masks:
             if obj.label in self.manualBackgroundTextItems:
                 continue
             self.manualBackgroundTextItems[obj.label] = textItem
-    
-    def updateContoursImage(self, ax, delROIsIDs=None, compute=True):
-        if delROIsIDs is None:
-            delROIsIDs = []
-        imageItem = self.getContoursImageItem(ax)
-        if imageItem is None:
-            return
-        
-        if not hasattr(self, 'contoursImage'):
-            self.initContoursImage()
-        else:
-            self.contoursImage[:] = 0
-        
-        contours = []
-        display_rp = self.get2DRP()
-
-        for obj in display_rp:
-            if delROIsIDs and obj.label in delROIsIDs:
-                continue
-            contours_obj = self.getObjContours(
-                obj,
-                all_external=True,
-                include_internal=self.showAllContoursToggle.isChecked(),
-            )
-            contours.extend(contours_obj)
-            
-        thickness = self.contLineWeight
-        color = self.contLineColor
-        self.setContoursImage(imageItem, contours, thickness, color)
-    
-    def setContoursImage(self, imageItem, contours, thickness, color):
-        cv2.drawContours(self.contoursImage, contours, -1, color, thickness)
-        imageItem.setImage(self.contoursImage)
     
     def getObjFromID(self, ID):
         posData = self.data[self.pos_i]
@@ -31979,88 +30955,6 @@ When working with 3D segmentation masks:
         
         imageItem.setImage(self.contoursImage)        
     
-    def clearAnnotItems(self):
-        self.textAnnot[0].clear()
-        self.textAnnot[1].clear()
-
-    def get2DRP(
-            self, 
-            pos_i=None, 
-            frame_i=None, 
-            slice_i=None, 
-            zProjHow=None, 
-            depthAxes=None,
-        ):
-        posData = self.data[self.pos_i if pos_i is None else pos_i]
-        frame_i = posData.frame_i if frame_i is None else frame_i
-
-        if frame_i == posData.frame_i:
-            rp = posData.rp
-        else:
-            rp = posData.allData_li[frame_i]['regionprops']
-
-        if rp is None:
-            self.logger.warning(
-                f"[WARNING] rp for displaying contours was requested before being set properly"
-            )
-            if frame_i == posData.frame_i:
-                lab = posData.lab
-            else:
-                lab = posData.allData_li[frame_i]['labels']
-            rp = self._acdcRegionProps(lab, precache_centroids=False)
-            if frame_i == posData.frame_i:
-                posData.rp = rp
-            posData.allData_li[frame_i]['regionprops'] = rp
-        if not self.isSegm3D:
-            return rp
-
-        if zProjHow is None:
-            zProjHow = self.zProjComboBox.currentText()
-        if depthAxes is None:
-            depthAxes = self.switchPlaneCombobox.depthAxes()
-        
-        if zProjHow != 'single z-slice':
-            rp_2D = rp.get_proj_rp('most_common', slicing=depthAxes)
-            return rp_2D
-
-        if slice_i is None:
-            slice_i = self.zSliceScrollBar.sliderPosition()
-
-        rp_2D = rp.get_slice_rp(slice_i, depthAxes)
-        return rp_2D
-
-    # @exec_time
-    def setAllTextAnnotations(self, labelsToSkip=None):
-        self.setLostNewOldPrevIDs()
-        posData = self.data[self.pos_i]
-        
-        self.textAnnot[0].setAnnotations(
-            posData=posData, 
-            labelsToSkip=labelsToSkip, 
-            isVisibleCheckFunc=self.isObjInCurrSlice,
-            highlightedID=self.highlightedID, 
-            annotateLost=self.annotLostObjsToggle.isChecked(), 
-            getCurrentZfunc=self.z_lab, 
-            getObjCentroidFunc=self.getObjCentroid,
-            rp_func=self.get2DRP,
-            rp3D=posData.rp
-        )
-        self.textAnnot[1].setAnnotations(
-            posData=posData, labelsToSkip=labelsToSkip, 
-            isVisibleCheckFunc=self.isObjInCurrSlice,
-            highlightedID=self.highlightedID, 
-            annotateLost=self.annotLostObjsToggle.isChecked(), 
-            getObjCentroidFunc=self.getObjCentroid,
-            rp_func=self.get2DRP,
-            rp3D=posData.rp
-        )
-        self.textAnnot[0].update()
-        self.textAnnot[1].update()
-    
-    def setAllContoursImages(self, delROIsIDs=None, compute=True):
-        self.updateContoursImage(ax=0, delROIsIDs=delROIsIDs, compute=compute) #almost all from here
-        self.updateContoursImage(ax=1, delROIsIDs=delROIsIDs, compute=compute)
-
     def setAllLostObjContoursImage(self, delROIsIDs=None):
         self.updateLostContoursImage(ax=0, delROIsIDs=None)
         self.updateLostContoursImage(ax=1, delROIsIDs=None)
@@ -32233,6 +31127,8 @@ When working with 3D segmentation masks:
         self.updateTempLayerKeepIDs()
         self.whitelistUpdateTempLayer()
         self.drawPointsLayers(computePointsLayers=computePointsLayers)
+        self.setBrushStrokesLayerImage()
+        self.drawMagicPromptsBoxes()
         self.setManualBackgroundImage()
         self.annotateAssignedObjsAcdcTrackerSecondStep()
         
@@ -32243,16 +31139,6 @@ When working with 3D segmentation masks:
         
         posData.visited = True
 
-    def updateTimestampFrame(self):
-        if not hasattr(self, 'timestamp'):
-            return
-        
-        if not self.addTimestampAction.isChecked():
-            return
-        
-        posData = self.data[self.pos_i]
-        self.timestamp.setText(posData.frame_i)
-    
     def deleteIDFromLab(
             self, lab, delID, 
             frame_i=None, 
@@ -32451,135 +31337,6 @@ When working with 3D segmentation masks:
         )
         return delID_mask
     
-    def hideOverlayLabelsItems(self, specific=None):
-        if specific is None:
-            specific = self.overlayLabelsItems.keys()
-        for segmEndname in specific:
-            imageItem, contoursItem, gradItem = self.overlayLabelsItems[segmEndname]
-            imageItem.setVisible(False)
-            contoursItem.setVisible(False)
-            gradItem.setVisible(False)
-    
-    def showOverlayLabelsItems(self, specific=None):
-        if specific is None:
-            specific = self.overlayLabelsItems.keys()
-        for segmEndname in specific:
-            imageItem, contoursItem, gradItem = self.overlayLabelsItems[segmEndname]
-            drawMode = self.drawModeOverlayLabelsChannels[segmEndname]
-            if drawMode == 'Draw contours':
-                contoursItem.setVisible(True)
-            elif drawMode == 'Overlay labels':
-                imageItem.setVisible(True)
-                gradItem.setVisible(True)
-        
-    def setOverlayLabelsItems(self, specific=None):
-        if not self.overlayLabelsButton.isChecked():
-            self.hideOverlayLabelsItems(specific=specific)
-            return
-
-        if specific is None:
-            specific = self.drawModeOverlayLabelsChannels.keys()
-        
-        if not hasattr(self, 'overlayLabelsContoursImages'):
-            self.initOverlayLabelsContoursImages()
-
-        for segmEndname in specific:
-            drawMode = self.drawModeOverlayLabelsChannels[segmEndname]
-            overlayLabelsContoursImage = (
-                self.overlayLabelsContoursImages[segmEndname]
-            )
-            overlayLabelsContoursImage[:] = 0
-            ol_lab = self.getOverlayLabelsData(segmEndname)
-            items = self.overlayLabelsItems[segmEndname]
-            imageItem, contoursItem, gradItem = items
-            contours = []
-            if drawMode == 'Draw contours':
-                rp = self._acdcRegionProps(ol_lab, precache_centroids=False)
-                for obj in rp:
-                    contours_obj = self.getObjContours(
-                        obj,
-                        all_external=True,
-                        include_internal=self.showAllContoursToggle.isChecked()
-                    )
-                    contours.extend(contours_obj)
-                cv2.drawContours(
-                    overlayLabelsContoursImage, 
-                    contours, 
-                    -1, 
-                    self.contLineColor, 
-                    self.contLineWeight
-                )
-                contoursItem.setImage(overlayLabelsContoursImage)
-            elif drawMode == 'Overlay labels':
-                imageItem.setImage(ol_lab, autoLevels=False)
-        self.showOverlayLabelsItems(specific=specific)
-    
-    def getOverlayLabelsData(self, segmEndname):
-        posData = self.data[self.pos_i]
-        
-        if posData.ol_labels_data is None:
-            self.loadOverlayLabelsData(segmEndname)            
-        elif segmEndname not in posData.ol_labels_data:
-            self.loadOverlayLabelsData(segmEndname)
-        
-        comb_seg = False
-        if 'combined segm.' == segmEndname:
-            comb_seg = True
-            if not self.isSegm3D:
-                zStackImg = self.data[0].SizeZ > 1
-                if zStackImg:
-                    z_slice = self.zSliceScrollBar.sliderPosition()
-                else:
-                    z_slice = 0
-                ol_labels_data = posData.ol_labels_data['combined segm.']
-                out = ol_labels_data[posData.frame_i][z_slice]
-                return out.astype(np.uint32)
-        
-        ol_labels_data = posData.ol_labels_data[segmEndname][posData.frame_i]
-        if ol_labels_data.ndim == 3:
-            zProjHow = self.zProjComboBox.currentText()
-            isZslice = zProjHow == 'single z-slice'
-            if isZslice:
-                z = self.zSliceScrollBar.sliderPosition()
-                ol_lab = ol_labels_data[z]
-                if comb_seg:
-                    ol_lab = ol_lab.astype(np.uint32)
-                return ol_lab
-            else:
-                ol_lab = ol_labels_data.max(axis=0)
-                if comb_seg:
-                    ol_lab = ol_lab.astype(np.uint32)
-                return ol_lab
-        else:
-            return ol_labels_data
-    
-    def loadOverlayLabelsData(self, segmEndname, pos_i=None):
-        if pos_i is None:
-            pos_i = self.pos_i
-        posData = self.data[pos_i]
-
-        if posData.ol_labels_data is None:
-            posData.ol_labels_data = {}
-        if segmEndname == 'combined segm.':
-             posData.ol_labels_data['combined segm.'] = posData.combine_img_data
-             return
-        
-        filePath, filename = load.get_path_from_endname(
-            segmEndname, posData.images_path
-        )
-        self.logger.info(f'Loading "{segmEndname}.npz"...')
-        labelsData = np.load(filePath)['arr_0']
-        if posData.SizeT == 1:
-            labelsData = labelsData[np.newaxis]
-
-        if self.isSegm3D and labelsData.ndim == 3:
-            # 2D segm --> stack to 3D
-            T, Y, X = labelsData.shape
-            repeat = [labelsData]*posData.SizeZ
-            labelsData = np.stack(repeat, axis=1)
-
-        posData.ol_labels_data[segmEndname] = labelsData
-
     def startBlinkingModeCB(self):
         try:
             self.timer.stop()
@@ -32687,63 +31444,6 @@ When working with 3D segmentation masks:
                 self.ax1_lostObjScatterItem.addPoints(xx, yy)
             self.ax1_lostObjScatterItem.setSize(self.contLineWeight+2)
     
-    def annotLostObjsToggled(self, checked):
-        if not self.isDataLoaded:
-            return
-        self.updateAllImages()
-
-    def getPrevFrameIDs(self, current_frame_i=None):
-        posData = self.data[self.pos_i]
-        if current_frame_i is None:
-            current_frame_i = posData.frame_i
-        
-        if current_frame_i is None:
-            return []
-        
-        if current_frame_i == 0:
-            return []
-        
-        prev_frame_i = current_frame_i - 1
-        if posData.allData_li[prev_frame_i]['regionprops'] is not None:
-            prevIDs = posData.allData_li[prev_frame_i]['regionprops'].IDs
-            return prevIDs
-        
-        # IDs in previous frame were not stored --> load prev lab from HDD
-        prev_lab = self.get_labels_array(
-            from_store=False, 
-            frame_i=prev_frame_i,
-            return_copy=False
-        )
-        rp = self._acdcRegionProps(
-            prev_lab, precache_centroids=False
-        )
-        posData.allData_li[prev_frame_i]['regionprops'] = rp
-        prevIDs = rp.IDs
-        return prevIDs
-            
-    # @exec_time
-    def setLostNewOldPrevIDs(self):
-        posData = self.data[self.pos_i]
-        if posData.frame_i == 0:
-            posData.lost_IDs = []
-            posData.new_IDs = []
-            posData.old_IDs = []
-            # posData.multiContIDs = set()
-            self.setLookingGoodTitle()
-            return []
-        
-        # elif self.modeComboBox.currentText() == 'Viewer':
-        #     pass
-        
-        out = self.updateLostNewCurrentIDs()
-        lost_IDs, new_IDs, IDs_with_holes, tracked_lost_IDs = (
-            out
-        )
-        self.setTitleText(
-            lost_IDs, new_IDs, IDs_with_holes, tracked_lost_IDs
-        )
-        return
-
     def setLookingGoodTitle(self):
         self._titleIDsPopupHtmlByLink.clear()
         self.titleIDsPopup.hide()
@@ -33579,385 +32279,10 @@ When working with 3D segmentation masks:
             new_objs_1st_step_new, lost_objs_1st_step_new
         )
 
-    # settings helper
-    def _get_setting_value(self, index_name, default, cast=int):
-        if self.df_settings is None or index_name not in self.df_settings.index:
-            return default
-        value = self.df_settings.at[index_name, 'value']
-        if cast is bool:
-            return value in ('Yes', 'True', '1') if isinstance(value, str) else bool(int(value))
-        try:
-            return cast(value)
-        except Exception:
-            printl(f"Warning: Could not cast setting '{index_name}' value '{value}' to {cast}. Using default '{default}'.")
-            return default
-        
-    def _set_setting_value(self, index_name, value):
-        if self.df_settings is None:
-            return
-        self.df_settings.at[index_name, 'value'] = value
-        self.df_settings.to_csv(self.settings_csv_path)
-        
-    def initannotateObjTrackSettings(self):
-        if hasattr(self, 'annotateObjTrackSettings'):
-            return
-
-        default_settings = {
-            'length': 5,
-            'against_prev': False,
-            'color': (255, 100, 0),
-            'n_fade': 15,
-            'max_width': 4,
-            'min_width': 1,
-            'max_alpha_perc': 100,
-            'min_alpha_perc': 10,
-            'against_prev_line_color': (255, 165, 0),
-            'against_prev_line_width': 2,
-            'against_prev_contour_color': (245, 184, 0),
-            'against_prev_contour_width': 2,
-            '3D_show_only_visible': False
-        }
-
-        def _parse_color_setting(value, default):
-            if value is None:
-                return tuple(default)
-            if isinstance(value, str):
-                parts = value.lstrip('(').rstrip(')').split(',')
-                parts = [int(p.strip()) for p in parts if p.strip()]
-                if len(parts) >= 3:
-                    return tuple(parts[:3])
-                return tuple(default)
-
-            try:
-                return tuple(int(v) for v in value[:3])
-            except Exception:
-                return tuple(default)
-
-        if (self.df_settings is not None
-            and 'annotateObjTrackLength' in self.df_settings.index):
-            self.annotateObjTrackSettings = {
-                'length': self._get_setting_value(
-                    'annotateObjTrackLength', default_settings['length']
-                ),
-                'against_prev': self._get_setting_value(
-                    'annotateObjTrackAgainstPrev',
-                    default_settings['against_prev'],
-                    cast=bool
-                ),
-                'n_fade': self._get_setting_value(
-                    'annotateObjTrackNFade', default_settings['n_fade']
-                ),
-                'max_width': self._get_setting_value(
-                    'annotateObjTrackMaxWidth', default_settings['max_width']
-                ),
-                'min_width': self._get_setting_value(
-                    'annotateObjTrackMinWidth', default_settings['min_width']
-                ),
-                'max_alpha_perc': self._get_setting_value(
-                    'annotateObjTrackMaxAlphaPerc',
-                    default_settings['max_alpha_perc']
-                ),
-                'min_alpha_perc': self._get_setting_value(
-                    'annotateObjTrackMinAlphaPerc',
-                    default_settings['min_alpha_perc']
-                ),
-                'against_prev_line_width': self._get_setting_value(
-                    'annotateObjTrackAgainstPrevLineWidth',
-                    default_settings['against_prev_line_width']
-                ),
-                'against_prev_contour_width': self._get_setting_value(
-                    'annotateObjTrackAgainstPrevContourWidth',
-                    default_settings['against_prev_contour_width']
-                ),
-            }
-            color = self.df_settings.at['annotateObjTrackColor', 'value']
-            self.annotateObjTrackSettings['color'] = _parse_color_setting(
-                color, default=default_settings['color']
-            )
-            against_prev_line_color = self._get_setting_value(
-                'annotateObjTrackAgainstPrevLineColor',
-                default_settings['against_prev_line_color'],
-                cast=str
-            )
-            self.annotateObjTrackSettings['against_prev_line_color'] = (
-                _parse_color_setting(
-                    against_prev_line_color,
-                    default=default_settings['against_prev_line_color']
-                )
-            )
-
-            against_prev_contour_color = self._get_setting_value(
-                'annotateObjTrackAgainstPrevContourColor',
-                default_settings['against_prev_contour_color'],
-                cast=str
-            )
-            self.annotateObjTrackSettings['against_prev_contour_color'] = (
-                _parse_color_setting(
-                    against_prev_contour_color,
-                    default=default_settings['against_prev_contour_color']
-                )
-            )
-            self.annotateObjTrackSettings['3D_show_only_visible'] = (
-                self._get_setting_value(
-                    'annotateObjTrack3DShowOnlyVisible',
-                    default_settings['3D_show_only_visible'],
-                    cast=bool
-                )
-            )
-            return
-
-        self.annotateObjTrackSettings = dict(default_settings)
-        
-    def setAnnotateObjTrackSettings(self, *args):
-        self.initannotateObjTrackSettings()
-        win = apps.AnnotateObjTrackSettingsDialog(
-            settings=self.annotateObjTrackSettings,
-            parent=self,
-        )
-        win.sigValuesChanged.connect(
-            self.onSetAnnotateObjTrackSettingsSigValuesChanged
-            )
-        win.show(block=True)
-        if win.cancel:
-            self.annotateAllObjectTracks() # restore original
-            return
-
-        self.annotateObjTrackSettings = win.settings
-        self.annotateAllObjectTracks()
-        
-        self.df_settings.at[
-            'annotateObjTrackLength', 'value'
-            ] = self.annotateObjTrackSettings['length']
-        self.df_settings.at[
-            'annotateObjTrackAgainstPrev', 'value'
-            ] = self.annotateObjTrackSettings['against_prev']
-        self.df_settings.at[
-            'annotateObjTrackColor', 'value'
-            ] = str(self.annotateObjTrackSettings['color'])
-        self.df_settings.at[
-            'annotateObjTrackNFade', 'value'
-            ] = self.annotateObjTrackSettings['n_fade']
-        self.df_settings.at[
-            'annotateObjTrackMaxWidth', 'value'
-            ] = self.annotateObjTrackSettings['max_width']
-        self.df_settings.at[
-            'annotateObjTrackMinWidth', 'value'
-            ] = self.annotateObjTrackSettings['min_width']
-        self.df_settings.at[
-            'annotateObjTrackMaxAlphaPerc', 'value'
-            ] = self.annotateObjTrackSettings['max_alpha_perc']
-        self.df_settings.at[
-            'annotateObjTrackMinAlphaPerc', 'value'
-            ] = self.annotateObjTrackSettings['min_alpha_perc']
-        self.df_settings.loc[
-            'annotateObjTrackAgainstPrevLineColor', 'value'
-            ] = str(self.annotateObjTrackSettings['against_prev_line_color'])
-        self.df_settings.loc[
-            'annotateObjTrackAgainstPrevLineWidth', 'value'
-            ] = self.annotateObjTrackSettings['against_prev_line_width']
-        self.df_settings.loc[
-            'annotateObjTrackAgainstPrevContourColor', 'value'
-            ] = str(self.annotateObjTrackSettings['against_prev_contour_color'])
-        self.df_settings.loc[
-            'annotateObjTrackAgainstPrevContourWidth', 'value'
-            ] = self.annotateObjTrackSettings['against_prev_contour_width']
-        self.df_settings.loc[
-            'annotateObjTrack3DShowOnlyVisible', 'value'
-            ] = self.annotateObjTrackSettings['3D_show_only_visible']
-        self.df_settings.to_csv(self.settings_csv_path)
-        
-    def onSetAnnotateObjTrackSettingsSigValuesChanged(self, settings):
-        self.annotateAllObjectTracks(settings=settings)
-
     # def annotateAllObjectTracks(self, settings=None):
     #     self.annotateObjTrack(0, settings=settings)
     #     self.annotateObjTrack(1, settings=settings)
 
-    def getMovementAgainstPrevLinesItem(self, ax: int):
-        itemName = f'ax{ax+1}_movementAgainstPrevLinesItem'
-        return getattr(self, itemName)
-    
-    def getMovementAgainstPrevScatterItem(self, ax: int):
-        itemName = f'ax{ax+1}_movementAgainstPrevScatterItem'
-        return getattr(self, itemName)
-
-    def _setAgainstPrevAppearance(self, ax: int, settings: dict):
-        line_item = self.getMovementAgainstPrevLinesItem(ax)
-        contour_item = self.getMovementAgainstPrevScatterItem(ax)
-
-        line_color = tuple(settings['against_prev_line_color'])
-        contour_color = tuple(settings['against_prev_contour_color'])
-        line_width = max(1, int(settings['against_prev_line_width']))
-        contour_width = max(1, int(settings['against_prev_contour_width']))
-
-        appearance_key = (
-            line_color,
-            line_width,
-            contour_color,
-            contour_width,
-        )
-        cache = getattr(self, '_againstPrevAppearanceCache', {})
-        if cache.get(ax) == appearance_key:
-            return
-
-        line_item.setBrush(pg.mkBrush((*line_color, 255)))
-        line_item.setSize(line_width)
-
-        contour_item.setBrush(pg.mkBrush((*contour_color, 150)))
-        contour_item.setPen(pg.mkPen(contour_color, width=1))
-        contour_item.setSize(contour_width)
-        cache[ax] = appearance_key
-        self._againstPrevAppearanceCache = cache
-
-    def annotateAllObjectTracks(self, settings=None):
-        if settings is None:
-            self.initannotateObjTrackSettings()
-            settings = self.annotateObjTrackSettings
-
-        to_annotate_ax = []
-        for ax in [0, 1]:
-            movementAgainstPrevLinesItem = self.getMovementAgainstPrevLinesItem(ax)
-            movementAgainstPrevScatterItem = (
-                self.getMovementAgainstPrevScatterItem(ax)
-            )
-            movementAgainstPrevLinesItem.setData([], [])
-            movementAgainstPrevScatterItem.clear()
-
-            if not self.isObjectTracksChecked(ax):
-                continue
-            to_annotate_ax.append(ax)
-            
-        self.clearObjTracks()
-        if not to_annotate_ax:
-            return
-
-        if settings['against_prev'] is True:
-            for ax in to_annotate_ax:
-                self.annotateObjTrackAgainstPrev(ax, settings=settings)
-            return
-                
-        posData = self.data[self.pos_i]
-        frame_i = posData.frame_i
-        
-        length_requested = settings['length']
-        length = min(length_requested, frame_i)
-        centroids = dict()
-        rp = posData.rp
-        for ID in rp.IDs:
-            obj = rp.get_obj_from_ID(ID)
-            if settings['3D_show_only_visible'] and self.isSegm3D:
-                if not self.isObjInCurrSlice(obj.bbox):
-                    continue
-            centroids[ID] = {frame_i: self.getObjCentroid(
-                rp.get_centroid(ID, as_ints=True, exact=True)
-                )}
-            
-        for idx in range(frame_i-1, frame_i-length-1, -1):
-            _rp = posData.allData_li[idx]['regionprops']
-            if _rp is None:
-                lab = posData.allData_li[idx]['labels']
-                if lab is None:
-                    lab = posData.segm_data[idx]
-                _rp = self._acdcRegionProps(lab)
-                posData.allData_li[idx]['regionprops'] = _rp
-                
-            for ID, centroid_dict in centroids.items():
-                obj = _rp.get_obj_from_ID(ID, warn=False)
-                if obj is None:
-                    continue
-                
-                centroid_dict[idx] = self.getObjCentroid(
-                    _rp.get_centroid(ID, as_ints=True, exact=True)
-                )                    
-        
-        color = settings['color']
-        max_width = settings['max_width']
-        min_width = settings['min_width']
-        max_alpha = (settings['max_alpha_perc'] / 100) * 255
-        min_alpha= (settings['min_alpha_perc'] / 100) * 255
-        n_fade = settings['n_fade']
-
-        tracks = []
-        for track in centroids.values():
-            frames = sorted(track.keys())
-            points = [(track[f][1], track[f][0]) for f in frames]
-            tracks.append((points, frames))
-            
-            
-        for ax in to_annotate_ax:
-            if ax in self.tracksPlotItems:
-                tracksPlotItem = self.tracksPlotItems[ax]
-                tracksPlotItem.setAppearance(
-                    color=color, n_fade=n_fade, max_width=max_width,
-                    min_width=min_width, max_alpha=max_alpha, min_alpha=min_alpha
-                )
-            else:
-                tracksPlotItem = annotate.FadingTracksItem(
-                    color=color, n_fade=n_fade, max_width=max_width,
-                    min_width=min_width, max_alpha=max_alpha, min_alpha=min_alpha
-                )
-                self.tracksPlotItems[ax] = tracksPlotItem
-                if ax == 0:
-                    self.ax1.addItem(tracksPlotItem)
-                else:
-                    self.ax2.addItem(tracksPlotItem)
-            
-            tracksPlotItem.setTracks(tracks)
-            tracksPlotItem.show()
-            
-    def clearObjTracks(self):
-        for tracksPlotItem in self.tracksPlotItems.values():
-            # tracksPlotItem.clear()
-            tracksPlotItem.hide()
-            
-    def annotateObjTrackAgainstPrev(self, ax: int, settings: dict=None):
-        self.initannotateObjTrackSettings()
-        settings = settings or self.annotateObjTrackSettings
-        self._setAgainstPrevAppearance(ax, settings)
-
-        posData = self.data[self.pos_i]
-        frame_i = posData.frame_i
-        
-        if frame_i == 0:
-            return        
-
-        movementAgainstPrevScatterItem = (
-            self.getMovementAgainstPrevScatterItem(ax)
-        )
-        movementAgainstPrevLinesItem = self.getMovementAgainstPrevLinesItem(ax)
-        rp_2D = self.get2DRP()
-        prev_rp_2D = self.get2DRP(frame_i=frame_i-1)
-        rp_3D = posData.rp
-        if rp_2D is None or prev_rp_2D is None:
-            self.logger.warning(
-                f"[WARNING] rp or prev rp could not be retrieved"
-            )
-            return
-
-        for ID in rp_2D.IDs:
-            obj = rp_2D.get_obj_from_ID(ID)    
-            obj_prev = prev_rp_2D.get_obj_from_ID(ID, warn=False)
-            if obj_prev is None:
-                continue
-
-            allContours = self.getObjContours(
-                obj_prev,
-                all_external=True,
-                include_internal=self.showAllContoursToggle.isChecked()
-            )
-            obj_3D = rp_3D.get_obj_from_ID(ID, warn=False)
-            for objContours in allContours:
-                if not self.isObjInCurrSlice(obj_3D.bbox):
-                    continue
-                xx = objContours[:,0] + 0.5
-                yy = objContours[:,1] + 0.5
-                movementAgainstPrevScatterItem.addPoints(xx, yy)
-                
-            y1, x1 = obj_prev.centroid
-            y2, x2 = obj.centroid
-            xx, yy = core.get_line(y1, x1, y2, x2, dashed=False)
-            movementAgainstPrevLinesItem.addPoints(xx, yy)
-                                
     def setTrackedLostCentroids(self, prev_rp, tracked_lost_IDs):
         """Store centroids of those IDs the tracker decided is fine to lose 
         (e.g., upon standard cell division the ID of the mother is fine)
@@ -34000,55 +32325,6 @@ When working with 3D segmentation masks:
             except KeyError:
                 posData.tracked_lost_centroids[frame_i] = {int_centroid}  
 
-    def getTrackedLostIDs(self, prev_lab=None, IDs_in_frames=None, frame_i=None):
-        trackedLostIDs = set()
-        posData = self.data[self.pos_i]
-        if self.isExportingVideo:
-            posData.trackedLostIDs = trackedLostIDs
-            return trackedLostIDs
-        
-        retrackedLostcent = set()
-        if frame_i is None:
-            frame_i = posData.frame_i
-            
-        if prev_lab is None:
-            prev_lab = self.get_labels_array(
-                from_store=True, 
-                frame_i=posData.frame_i-1, 
-                return_existing=False,
-                return_copy=False
-            )
-
-        if IDs_in_frames is None:
-            IDs_in_frames = posData.IDs
-
-        try:
-            tracked_lost_centroids = posData.tracked_lost_centroids[frame_i]
-        except KeyError or TypeError:
-            tracked_lost_centroids = set()
-
-        for centroid in tracked_lost_centroids:
-            if len(centroid) < 3 and prev_lab.ndim == 3:
-                # Ignore wrongly stored centroids
-                continue
-
-            ID = prev_lab[centroid]
-            if ID == 0:
-                continue
-
-            if ID in IDs_in_frames:
-                retrackedLostcent.add(centroid)
-                continue
-
-            trackedLostIDs.add(ID)
-
-        posData.tracked_lost_centroids[frame_i] = (
-            tracked_lost_centroids - retrackedLostcent
-        )
-        posData.trackedLostIDs = trackedLostIDs
-
-        return trackedLostIDs
-        
     def manuallyEditTracking(self, tracked_lab, assignments):
         posData = self.data[self.pos_i]
         infoToRemove = []
@@ -34102,8 +32378,11 @@ When working with 3D segmentation masks:
             
         return tracked_lab, assignments
     
-    def warnReinitLastSegmFrame(self):
-        current_frame_n = self.navigateScrollBar.value()
+    def warnReinitLastSegmFrame(self, frame_n=None):
+        if frame_n is None:
+            current_frame_n = self.navigateScrollBar.value()
+        else:
+            current_frame_n = frame_n
         msg = widgets.myMessageBox()
         txt = html_utils.paragraph(f"""
             Are you sure you want to <b>re-initialize the last visited and 
@@ -34718,32 +32997,17 @@ When working with 3D segmentation masks:
         
         return msg.cancel
     
-    def removeOverlayItems(self):
-        self.lutItemsLayout.clear()
-        
-        try:
-            for toolbutton in self.allOverlayToolbuttonsByIdx.values():
-                self.overlayToolbar.removeAction(toolbutton.action)
-            
-            self.overlayToolbuttonsSep.removeFromToolbar()
-        except Exception as err:
-            pass
-    
-    def clearOverlayImageItems(self):
-        for items in self.overlayLayersItems.values():
-            imageItem = items[0]
-            imageItem.clear()
-        
-        self.rgbaImg1.clear()
-    
     def reInitGui(self):
         cancel = self.checkAskSavePointsLayers()
         if cancel:
             return False
         
-        if self.overlayToolbar.isTransparent():
-            self.overlayToolbar.setTransparent(False)
-        
+        # The overlay modes keep the user's check states (saved in the
+        # settings): `overlay_cb` applies them to the new data's items
+
+        # LUT of the channel to load: restored in `loadingDataCompleted`
+        self.resetImageChannelLut()
+
         self.secondLevelToolbar.setVisible(False)
         
         self.gui_createLazyLoader()
@@ -34766,6 +33030,7 @@ When working with 3D segmentation masks:
             self.saveAnnotationOptions()
 
         self.lineage_tree = None
+        self.clearLineageTreeBackup()
         self.getDistanceListMissingIDsCachedFrame = None
         self.isZmodifier = False
         self.zKeptDown = False
@@ -34827,13 +33092,6 @@ When working with 3D segmentation masks:
         
         return True
     
-    def setBottomLayoutHeight(self):
-        if 'bottomLayoutHeight' in self.df_settings.index:
-            bottomLayoutHeight = int(
-                self.df_settings.at['bottomLayoutHeight', 'value']
-            )
-            self.bottomScrollArea.setFixedHeight(bottomLayoutHeight)
-    
     def reinitPointsLayers(self):
         for toolbar in self.pointsLayersToolbars:
             for action in toolbar.actions()[1:]:
@@ -34843,18 +33101,6 @@ When working with 3D segmentation masks:
     
     def reinitWidgetsPos(self):
         pass
-
-    def reinitCustomAnnot(self):
-        buttons = list(self.customAnnotDict.keys())
-        for button in buttons:
-            self.clearScatterPlotCustomAnnotButton(button)
-            action = self.customAnnotDict[button]['action']
-            self.annotateToolbar.removeAction(action)
-            self.checkableQButtonsGroup.removeButton(button)
-            self.customAnnotDict.pop(button)
-            # self.savedCustomAnnot.pop(name)
-
-            self.saveCustomAnnot(only_temp=True)
 
     def loadingDataAborted(self):
         self.openFolderAction.setEnabled(True)
@@ -34901,12 +33147,6 @@ When working with 3D segmentation masks:
         self._openFolder(
             exp_path=exp_path, imageFilePath=imageFilePath
         )
-
-    def addToRecentPaths(self, path, logger=None):
-        myutils.addToRecentPaths(path, logger=self.logger)
-    
-    def getMostRecentPath(self):
-        return myutils.getMostRecentPath()
 
     @exception_handler
     def _openFolder(
@@ -35125,114 +33365,6 @@ When working with 3D segmentation masks:
             self, 'Incompatible folder', txt
         )
 
-    def createOverlayContextMenu(self):
-        ch_names = [ch for ch in self.ch_names if ch != self.user_ch_name]
-        self.overlayContextMenu = QMenu()
-        self.overlayContextMenu.addSeparator()
-        self.checkedOverlayChannels = set()
-        for chName in ch_names:
-            action = QAction(chName, self.overlayContextMenu)
-            action.setCheckable(True)
-            action.toggled.connect(self.overlayChannelToggled)
-            self.overlayContextMenu.addAction(action)
-    
-    def createOverlayLabelsContextMenu(self, segmEndnames):
-        self.overlayLabelsContextMenu = QMenu()
-        self.overlayLabelsContextMenu.addSeparator()
-        self.drawModeOverlayLabelsChannels = {}
-        segmEndnames_extended = list(segmEndnames.copy())
-        segmEndnames_extended = ['combined segm.'] + segmEndnames_extended
-        for segmEndname in segmEndnames_extended:
-            action = QAction(segmEndname, self.overlayLabelsContextMenu)
-            if segmEndname == 'combined segm.':
-                action.setCheckable(False)
-                self.combineSegmViewToggle = action
-            else:
-                action.setCheckable(True)
-            action.toggled.connect(self.addOverlayLabelsToggled)
-            self.overlayLabelsContextMenu.addAction(action)
-    
-    def createOverlayLabelsItems(self, segmEndnames):
-        selectActionGroup = QActionGroup(self)
-        segmEndnames_extended = list(segmEndnames.copy())
-        segmEndnames_extended = ['combined segm.'] + segmEndnames_extended
-        for segmEndname in segmEndnames_extended:
-            action = QAction(segmEndname)
-            if segmEndname == 'combined segm.':
-                action.setCheckable(False)
-            else:
-                action.setCheckable(True)
-            action.toggled.connect(self.setOverlayLabelsItemsVisible)
-            selectActionGroup.addAction(action)
-        self.selectOverlayLabelsActionGroup = selectActionGroup
-
-        self.overlayLabelsItems = {}
-        for segmEndname in segmEndnames_extended:
-            imageItem = pg.ImageItem()
-
-            gradItem = widgets.overlayLabelsGradientWidget(
-                imageItem, selectActionGroup, segmEndname
-            )
-            gradItem.hide()
-            gradItem.drawModeActionGroup.triggered.connect(
-                self.overlayLabelsDrawModeToggled
-            )
-            self.mainLayout.addWidget(gradItem, 0, 0)
-
-            contoursItem = pg.ImageItem()
-
-            items = (imageItem, contoursItem, gradItem)
-            self.overlayLabelsItems[segmEndname] = items
-    
-    def addOverlayLabelsToggled(self, checked, name=None):
-        if name is None:
-            name = self.sender().text()
-        if checked:
-            gradItem = self.overlayLabelsItems[name][-1]
-            drawMode = gradItem.drawModeActionGroup.checkedAction().text()
-            self.drawModeOverlayLabelsChannels[name] = drawMode
-        else:
-            self.drawModeOverlayLabelsChannels.pop(name)
-            self.hideOverlayLabelsItems(specific=[name])
-        self.setOverlayLabelsItems()
-    
-    def overlayLabelsDrawModeToggled(self, action):
-        segmEndname = action.segmEndname
-        drawMode = action.text()
-        if segmEndname in self.drawModeOverlayLabelsChannels:
-            self.drawModeOverlayLabelsChannels[segmEndname] = drawMode
-            items = self.overlayLabelsItems[segmEndname]
-            imageItem, contoursItem, gradItem = items
-            if drawMode == 'Draw contours':
-                imageItem.clear()
-            else:
-                contoursItem.clear()
-            self.setOverlayLabelsItems()
-    
-    def overlayChannelToggled(self, checked):
-        # Action toggled from overlayButton context menu
-        channelName = self.sender().text()
-        posData = self.data[self.pos_i]
-        if checked:
-            if channelName not in posData.loadedFluoChannels:
-                self.loadOverlayData([channelName], addToExisting=True)
-            else:
-                _, filename = self.getPathAndFilenameNoExtFromChName(channelName, posData)
-                posData.ol_data[filename] = (
-                    posData.ol_data_dict[filename].copy()
-                )
-            
-            self.checkedOverlayChannels.add(channelName)    
-        else:
-            self.checkedOverlayChannels.remove(channelName)
-            imageItem = self.overlayLayersItems[channelName][0]
-            imageItem.clear()
-        
-        self.setOverlayChannelsToolbuttonsChecked()
-        self.setOverlayItemsVisible()
-        self.setRetainSizePolicyLutItems()
-        self.updateAllImages()
-
     @exception_handler
     def loadDataWorkerDataIntegrityWarning(self, pos_foldername):
         err_msg = (
@@ -35367,59 +33499,6 @@ When working with 3D segmentation masks:
             # Remove the channel name since it was already loaded in init_tracker
             del self.track_frame_params['image_channel_name']
 
-    def initFluoData(self):
-        if len(self.ch_names) <= 1:
-            return
-        
-        if 'ask_load_fluo_at_init' in self.df_settings.index:
-            if self.df_settings.at['ask_load_fluo_at_init', 'value'] == 'No':
-                return   
-        msg = widgets.myMessageBox(allowClose=False)
-        txt = (
-            'Do you also want to <b>load fluorescence images?</b><br>'
-            'You can load <b>as many channels as you want</b>.<br><br>'
-            'If you load fluorescence images then the software will '
-            '<b>calculate metrics</b> for each loaded fluorescence channel '
-            'such as min, max, mean, quantiles, etc. '
-            'of each segmented object.<br><br>'
-            'NOTE: You can always load them later from the menu '
-            '<code>File --> Load fluorescence images...</code> or when you set '
-            'measurements from the menu '
-            '<code>Measurements --> Set measurements...</code>'
-        )
-        msg.addDoNotShowAgainCheckbox(text="Don't ask again")
-        no, yes = msg.question(
-            self, 'Load fluorescence images?', html_utils.paragraph(txt),
-            buttonsTexts=('No', 'Yes')
-        )
-        if msg.doNotShowAgainCheckbox.isChecked():
-            self.df_settings.at['ask_load_fluo_at_init', 'value'] = 'No'
-            self.df_settings.to_csv(self.settings_csv_path)
-        if msg.clickedButton == yes:
-            self.loadFluo_cb(None)
-        self.AutoPilotProfile.storeClickMessageBox(
-            'Load fluorescence images?', msg.clickedButton.text()
-        )
-
-    def getPathAndFilenameNoExtFromChName(self, chName, posData):
-        channel_file_path = load.get_filename_from_channel(
-            posData.images_path, chName
-        )
-        if not channel_file_path:
-            self.app.restoreOverrideCursor()
-            return None, None
-        
-        # The function `get_filename_from_channel` will append ';;channel_name' 
-        # when the imgPath is the symlink.ini file
-        filename = os.path.basename(channel_file_path)
-        filename_no_ext, ext = os.path.splitext(filename)
-        if not ext.startswith('.ini;;'):
-            filename = filename_no_ext
-        else:
-            filename_no_ext = filename.replace('.ini', '')
-        
-        return channel_file_path, filename_no_ext
-    
     def loadPosTriggered(self):
         if not self.isDataLoaded:
             return
@@ -35575,90 +33654,6 @@ When working with 3D segmentation masks:
                 pass
         CCA_CHECKER_ORPHAN_THREADS[:] = stillRunning
     
-    def loadFluo_cb(
-            self, checked=True, fluo_channels=None,
-            skipPosWithoutChannel=False
-        ):
-        if fluo_channels is None:
-            posData = self.data[self.pos_i]
-            ch_names = [
-                ch for ch in self.ch_names if ch != self.user_ch_name
-                and ch not in posData.loadedFluoChannels
-            ]
-            if not ch_names:
-                msg = widgets.myMessageBox()
-                txt = html_utils.paragraph(
-                    'You already <b>loaded ALL channels</b>.<br><br>'
-                    'To <b>change the overlaid channel</b> '
-                    '<b>right-click</b> on the overlay button.'
-                )
-                msg.information(self, 'All channels are loaded', txt)
-                return False
-            selectFluo = widgets.QDialogListbox(
-                'Select channel to load',
-                'Select channel names to load:\n',
-                ch_names, multiSelection=True, parent=self
-            )
-            selectFluo.exec_()
-
-            if selectFluo.cancel:
-                return False
-
-            fluo_channels = selectFluo.selectedItemsText
-            self.AutoPilotProfile.storeLoadedFluoChannels(fluo_channels)
-
-        if skipPosWithoutChannel:
-            # Positions can have different channels --> load only where
-            # present, but fail if the channel is not present anywhere
-            for fluo_ch in fluo_channels:
-                isChannelPresent = any([
-                    self.getPathAndFilenameNoExtFromChName(
-                        fluo_ch, _posData
-                    )[0] is not None
-                    for _posData in self.data
-                ])
-                if not isChannelPresent:
-                    self.criticalFluoChannelNotFound(
-                        fluo_ch, self.data[self.pos_i]
-                    )
-                    return False
-
-        for p, posData in enumerate(self.data):
-            # posData.ol_data = None
-            for fluo_ch in fluo_channels:
-                fluo_path, filename = self.getPathAndFilenameNoExtFromChName(fluo_ch, posData)
-                if fluo_path is None and skipPosWithoutChannel:
-                    self.logger.info(
-                        f'Channel "{fluo_ch}" not present in '
-                        f'"{posData.relPath}" --> skipping it.'
-                    )
-                    continue
-                if fluo_path is None:
-                    self.criticalFluoChannelNotFound(fluo_ch, posData)
-                    return False
-                fluo_data, bkgrData = self.load_fluo_data(fluo_path)
-                if fluo_data is None:
-                    return False
-                posData.loadedFluoChannels.add(fluo_ch)
-
-                if posData.SizeT == 1:
-                    fluo_data = fluo_data[np.newaxis]
-
-                posData.fluo_data_dict[filename] = fluo_data
-                posData.fluo_bkgrData_dict[filename] = bkgrData
-                posData.ol_data_dict[filename] = fluo_data.copy()
-                
-        self.overlayButton.setStyleSheet(f'background-color: {GREEN_HEX}')
-        allLoadedFluoChannels = []
-        for _posData in self.data:
-            for fluo_ch in _posData.loadedFluoChannels:
-                if fluo_ch not in allLoadedFluoChannels:
-                    allLoadedFluoChannels.append(fluo_ch)
-        self.guiTabControl.addChannels([
-            posData.user_ch_name, *allLoadedFluoChannels
-        ])
-        return True
-    
     def labelRoiCancelled(self):
         self.labelRoiRunning = False
         self.app.restoreOverrideCursor() 
@@ -35742,14 +33737,6 @@ When working with 3D segmentation masks:
             else:
                 return self.get_2Dimg_from_3D(fluo_img_data)
     
-    def addActionsLutItemContextMenu(self, lutItem):      
-        lutItem.gradient.menu.addSection('Visible channels: ')
-        for action in self.overlayContextMenu.actions():
-            if action.isSeparator():
-                continue
-            lutItem.gradient.menu.addAction(action)
-        lutItem.gradient.menu.addSeparator()
-
         # annotationMenu = lutItem.gradient.menu.addMenu('Annotations settings')
         # ID_menu = annotationMenu.addMenu('IDs')
         # self.annotSettingsIDmenu = QActionGroup(annotationMenu)
@@ -35869,307 +33856,6 @@ When working with 3D segmentation masks:
         self.annotIDsCheckbox(0).setCheckedAlwaysEmit(False)
         self.annotLineageInfoCheckbox(0).setCheckedAlwaysEmit(True)
         self.annotMotherDaughterLineCheckbox(0).setCheckedAlwaysEmit(True)
-        
-    def getOverlayItems(self, channelName, index):
-        imageItem = widgets.OverlayImageItem()
-        imageItem.setOpacity(0.5)
-        imageItem.channelName = channelName
-
-        lutItem = widgets.myHistogramLUTitem(
-            parent=self, name='image', axisLabel=channelName
-        )
-        imageItem.lutItem = lutItem
-        for action in lutItem.rescaleActionGroup.actions():
-            if action.text() == self.defaultRescaleIntensHow:
-                action.setChecked(True)
-            break
-        
-        lutItem.removeAddScaleBarAction()
-        lutItem.removeAddTimestampAction()
-        lutItem.restoreState(self.df_settings)
-        lutItem.setImageItem(imageItem)
-        lutItem.vb.raiseContextMenu = lambda x: None
-        initColor = self.overlayColors[channelName]
-        self.initColormapOverlayLayerItem(initColor, lutItem)
-        lutItem.addOverlayColorButton(initColor, channelName)
-        lutItem.initColor = initColor
-        lutItem.hide()
-
-        lutItem.overlayColorButton.sigColorChanging.connect(
-            self.changeOverlayColor
-        )
-        lutItem.overlayColorButton.sigColorChanged.connect(
-            self.saveOverlayColor
-        )
-
-        lutItem.invertBwAction.toggled.connect(self.setCheckedInvertBW)
-
-        lutItem.contoursColorButton.disconnect() 
-        lutItem.contoursColorButton.clicked.connect(
-            self.imgGrad.contoursColorButton.click
-        )
-        for act in lutItem.contLineWightActionGroup.actions():
-            act.toggled.connect(self.contLineWeightToggled)
-        
-        lutItem.mothBudLineColorButton.disconnect() 
-        lutItem.mothBudLineColorButton.clicked.connect(
-            self.imgGrad.mothBudLineColorButton.click
-        )
-        for act in lutItem.mothBudLineWightActionGroup.actions():
-            act.toggled.connect(self.mothBudLineWeightToggled)
-
-        lutItem.textColorButton.disconnect()
-        lutItem.textColorButton.clicked.connect(
-            self.editTextIDsColorAction.trigger
-        )
-
-        lutItem.defaultSettingsAction.triggered.connect(
-            self.restoreDefaultSettings
-        )
-        lutItem.labelsAlphaSlider.valueChanged.connect(
-            self.setValueLabelsAlphaSlider
-        )
-        lutItem.sigRescaleIntes.connect(
-            partial(self.rescaleIntensitiesLut, imageItem=imageItem)
-        )
-        if f'how_rescale_intensities_{channelName}' in self.df_settings.index:
-            how = self.df_settings.at[
-                f'how_rescale_intensities_{channelName}', 'value'
-            ]
-            if not 'custom' in how:
-                lutItem.setRescaleIntensitiesHow(how)
-        
-        self.rescaleIntensChannelHowMapper[channelName] = (
-            'Rescale each 2D image'
-        )
-
-        self.addActionsLutItemContextMenu(lutItem)
-
-        alphaScrollBar = self.addAlphaScrollbar(channelName, imageItem)
-        
-        toolbutton = widgets.OverlayChannelToolButton(
-            channelName, lutItem, shortcut=str(index)
-        )
-        toolbutton.action = self.overlayToolbar.addWidget(toolbutton)
-        toolbutton.setVisible(False)
-        
-        toolbutton.clicked.connect(self.overlayChannelToolbuttonClicked)
-        
-        alphaScrollBar.toolbutton = toolbutton
-        
-        return imageItem, lutItem, alphaScrollBar, toolbutton
-    
-    def addAlphaScrollbar(self, channelName, imageItem):
-        alphaScrollBar = widgets.ScrollBar(Qt.Horizontal)
-        imageItem.alphaScrollBar = alphaScrollBar
-        alphaScrollBar.channelName = channelName
-        
-        label = QLabel(f'Alpha {channelName}')
-        label.setFont(_font)
-        label.hide()
-        alphaScrollBar.imageItem = imageItem
-        alphaScrollBar.label = label
-        alphaScrollBar.setFixedHeight(self.h)
-        alphaScrollBar.hide()
-        alphaScrollBar.setMinimum(0)
-        alphaScrollBar.setMaximum(40)
-        alphaScrollBar.setValue(20)
-        alphaScrollBar.setToolTip(
-            f'Control the alpha value of the overlaid channel {channelName}.\n'
-            'alpha=0 results in NO overlay,\n'
-            'alpha=1 results in only fluorescence data visible'
-        )
-        self.bottomLeftLayout.addWidget(
-            alphaScrollBar.label, self.alphaScrollbarRow, 0, 
-            alignment=Qt.AlignRight
-        )
-        self.bottomLeftLayout.addWidget(
-            alphaScrollBar, self.alphaScrollbarRow, 1, 1, 2
-        )
-
-        alphaScrollBar.valueChanged.connect(
-            partial(self.setOpacityOverlayLayersItems, scrollbar=alphaScrollBar)
-        )
-
-        self.alphaScrollbarRow += 1
-        return alphaScrollBar
-    
-    def setValueLabelsAlphaSlider(self, value):
-        self.imgGrad.labelsAlphaSlider.setValue(value)
-        self.updateLabelsAlpha(value)
-    
-    def setOverlayLabelsItemsVisible(self, checked):  
-        for _segmEndname, drawMode in self.drawModeOverlayLabelsChannels.items():
-            items = self.overlayLabelsItems[_segmEndname]
-            gradItem = items[-1]
-            gradItem.hide()
-        
-        if checked:
-            segmEndname = self.sender().text()
-            gradItem = self.overlayLabelsItems[segmEndname][-1]
-            gradItem.show()
-    
-    def setRetainSizePolicyLutItems(self):
-        if not self.retainSizeLutItems:
-            return
-        for channel, items in self.overlayLayersItems.items():
-            _, lutItem, alphaSB = items[:3]
-            myutils.setRetainSizePolicy(lutItem, retain=True)
-        QTimer.singleShot(300, self.autoRange)
-
-    def setOverlayChannelsToolbuttonsChecked(self):
-        for channel, items in self.overlayLayersItems.items():
-            _, lutItem, alphaSB, toolbutton = items[:4]
-            toolbutton.setChecked(
-                not self.overlayToolbar.isSingleChannel()
-                and channel in self.checkedOverlayChannels
-            )
-    
-    def setOverlayItemsVisible(self):
-        for channel, items in self.overlayLayersItems.items():
-            _, lutItem, alphaSB, toolbutton = items[:4]
-            lutItem.hide()
-            alphaSB.hide()
-            alphaSB.label.hide()
-            toolbutton.setVisible(False)    
-        
-        if not self.overlayButton.isChecked():
-            return
-        
-        for channel, items in self.overlayLayersItems.items():
-            _, lutItem, alphaSB, toolbutton = items[:4]
-            if channel in self.checkedOverlayChannels:
-                lutItem.show()
-                alphaSB.show()
-                alphaSB.label.show()
-                toolbutton.setVisible(True)
-
-    def overlayChannelToolbuttonClicked(self, checked=False, toolbutton=None):
-        if toolbutton is None:
-            toolbutton = self.sender()
-        
-        n_checked_buttons = (
-            sum([b.isChecked() for b in self.allOverlayToolbuttons.values()])
-        )
-        
-        channelName = toolbutton.channelName()
-        
-        if n_checked_buttons == 0 or self.overlayToolbar.isSingleChannel():
-            # At least one button must be checked
-            toolbutton.setChecked(True)
-        
-        if self.overlayToolbar.isSingleChannel():
-            # Exclusive buttons 
-            for channel, otherToolbutton in self.allOverlayToolbuttons.items():
-                if channel == channelName:
-                    continue
-
-                otherToolbutton.setChecked(False)
-        
-        if self.overlayToolbar.isTransparent():            
-            self.setOverlayImages()
-            return
-        
-        self.setOverlayItemsOpacities()
-    
-    def setOverlayItemsOpacities(self):
-        n_checked_buttons = (
-            sum([b.isChecked() for b in self.allOverlayToolbuttons.values()])
-        )
-        
-        isSingleChannel = (
-            self.overlayToolbar.isSingleChannel()
-            or n_checked_buttons == 1
-        )
-        
-        channel_opacity_mapper = self.getOpacitiesFromAlphaScrollbarValues()
-        
-        # Set opacity of every layer accordingly
-        for channel, otherToolbutton in self.allOverlayToolbuttons.items():          
-            if channel == self.user_ch_name:
-                otherImageItem = self.img1
-                alphaScrollbar = None
-                # alpha_value = channel_opacity_mapper[channel]
-            else:
-                otherItems = self.overlayLayersItems[channel]
-                otherImageItem = otherItems[0]
-                alphaScrollbar = otherItems[2]
-                # alpha_value = alphaScrollbar.value()/alphaScrollbar.maximum()
-            
-            if otherToolbutton.isChecked() and isSingleChannel:
-                op_val = 1.0
-            elif otherToolbutton.isChecked():
-                op_val = channel_opacity_mapper.get(channel, 0.01)
-            else:
-                op_val = 0.0
-            
-            if op_val == 0:
-                op_val = 0.01
-
-            op_val = op_val if op_val < 1.0 else 0.999
-            
-            otherImageItem.setOpacity(op_val, applyToLinked=False)
-            
-            if alphaScrollbar is None:
-                continue
-            
-            alphaScrollbar.setDisabled(bool(op_val == 0))
-    
-    def initColormapOverlayLayerItem(self, foregrColor, lutItem):
-        if self.invertBwAction.isChecked():
-            bkgrColor = (255,255,255,255)
-        else:
-            bkgrColor = (0,0,0,255)
-        gradient = colors.get_pg_gradient((bkgrColor, foregrColor))
-        lutItem.setGradient(gradient)
-    
-    def setOpacityOverlayLayersItems(self, value, imageItem=None, scrollbar=None):
-        if self.overlayToolbar.isTransparent():
-            return
-
-        if scrollbar is None:
-            scrollbar = imageItem.alphaScrollBar
-
-        channel = scrollbar.channelName
-        toolbutton = self.allOverlayToolbuttons[channel]
-        if not toolbutton.isChecked() or not toolbutton.isVisible():
-            return
-
-        if value is None:
-            value = scrollbar.value()
-
-        if imageItem is None:
-            imageItem = scrollbar.imageItem
-            alpha = value/scrollbar.maximum()
-        elif value > 1:
-            alpha = value/scrollbar.maximum()
-        else:
-            alpha = value
-
-        alpha_values = []
-        activeOverlayImageItems = []
-        for items in self.overlayLayersItems.values():
-            imgItem, lutItem, alphaSB = items[:3]
-            _toolbutton = alphaSB.toolbutton
-            if alphaSB.channelName == channel:
-                alpha_values.append(alpha)
-            elif not _toolbutton.isChecked() or not _toolbutton.isVisible():
-                continue
-            else:
-                alpha_values.append(alphaSB.value()/alphaSB.maximum())
-
-            activeOverlayImageItems.append(imgItem)
-
-        if not alpha_values:
-            self.img1.setOpacity(1.0, applyToLinked=False)
-            return
-
-        opacities = colors.hierarchical_weights(alpha_values)[::-1]
-
-        for i, imgItem in enumerate(activeOverlayImageItems):
-            imgItem.setOpacity(opacities[i+1])
-
-        self.img1.setOpacity(opacities[0], applyToLinked=False)
         
     def showInExplorer_cb(self):
         posData = self.data[self.pos_i]
@@ -36299,13 +33985,18 @@ When working with 3D segmentation masks:
 
         posData = self.data[self.pos_i]
         allPos_acdc_df_cols = set()
+        # Columns of each Position (classified with its combined measurements)
+        allPos_acdc_df_cols_per_pos = []
         for _posData in self.data:
+            pos_acdc_df_cols = set()
             for frame_i, data_dict in enumerate(_posData.allData_li):
                 acdc_df = data_dict['acdc_df']
                 if acdc_df is None:
                     continue
-                
-                allPos_acdc_df_cols.update(acdc_df.columns)
+
+                pos_acdc_df_cols.update(acdc_df.columns)
+            allPos_acdc_df_cols.update(pos_acdc_df_cols)
+            allPos_acdc_df_cols_per_pos.append(sorted(pos_acdc_df_cols))
         loadedChNames = posData.setLoadedChannelNames(returnList=True)
         posData.fluo_data_dict.pop(self.user_ch_name, None)
         if self.user_ch_name not in loadedChNames:
@@ -36318,6 +34009,7 @@ When working with 3D segmentation masks:
             loadedChNames, notLoadedChNames, posData.SizeZ > 1, self.isSegm3D,
             favourite_funcs=favourite_funcs, 
             allPos_acdc_df_cols=list(allPos_acdc_df_cols),
+            allPos_acdc_df_cols_per_pos=allPos_acdc_df_cols_per_pos,
             acdc_df_path=posData.images_path, posData=posData,
             addCombineMetricCallback=self.addCombineMetric,
             allPosData=self.data, 
@@ -36335,24 +34027,30 @@ When working with 3D segmentation masks:
         posData = self.data[self.pos_i]
         if self.measurementsWin.delExistingCols:
             self.logger.info('Removing existing unchecked measurements...')
+            # Exact column names (also the `<prop>-<i>` regionprops columns,
+            # see `measurements.unselected_measurement_columns`). The
+            # measurements kernel drops them again when saving
+            # (`delete_unselected_existing_measurements`)
             delCols = self.measurementsWin.existingUncheckedColnames
-            delRps = self.measurementsWin.existingUncheckedRps
             delCols_format = [f'  *  {colname}' for colname in delCols]
-            delRps_format = [f'  *  {colname}' for colname in delRps]
-            delCols_format.extend(delRps_format)
             delCols_format = '\n'.join(delCols_format)
             self.logger.info(delCols_format)
+            # Only from the Positions where the column was listed
+            locations = self.measurementsWin.existingUncheckedLocations
             for _posData in self.data:
+                posDelCols = [
+                    col for col in delCols
+                    if not locations
+                    or _posData.pos_foldername in locations.get(col, [])
+                ]
+                if not posDelCols:
+                    continue
                 for frame_i, data_dict in enumerate(_posData.allData_li):
                     acdc_df = data_dict['acdc_df']
                     if acdc_df is None:
                         continue
-                    
-                    acdc_df = acdc_df.drop(columns=delCols, errors='ignore')
-                    for col_rp in delRps:
-                        drop_df_rp = acdc_df.filter(regex=fr'{col_rp}.*', axis=1)
-                        drop_cols_rp = drop_df_rp.columns
-                        acdc_df = acdc_df.drop(columns=drop_cols_rp, errors='ignore')
+
+                    acdc_df = acdc_df.drop(columns=posDelCols, errors='ignore')
                     _posData.allData_li[frame_i]['acdc_df'] = acdc_df
         self.setMeasWinState = self.measurementsWin.state()
         self.logger.info('Setting measurements...')
@@ -36385,8 +34083,9 @@ When working with 3D segmentation masks:
     def addCombineMetric(self):
         posData = self.data[self.pos_i]
         isZstack = posData.SizeZ > 1
-        win = apps.combineMetricsEquationDialog(
-            self.getAllPosChNames(), isZstack, self.isSegm3D, parent=self
+        win = apps.CombineMetricsEquationDialog(
+            self.getAllPosChNames(), isZstack, self.isSegm3D, parent=self,
+            acdc_df=posData.acdc_df
         )
         win.sigOk.connect(self.saveCombineMetricsToPosData)
         win.exec_()
@@ -36460,7 +34159,14 @@ When working with 3D segmentation masks:
             return last_tracked_i
 
     def computeVolumeRegionprop(self):
-        if 'cell_vol_vox' not in self._measurements_kernel.sizeMetricsToSave:
+        # Selected or needed by the selected measurements (e.g. input of a
+        # concentration or of a combined measurement)
+        kernel = self._measurements_kernel
+        posToCompute = [
+            posData for posData in self.data
+            if kernel.needs_rotational_volume(posData)
+        ]
+        if not posToCompute:
             return
 
         # We compute the cell volume in the main thread because calling
@@ -36473,6 +34179,9 @@ When working with 3D segmentation masks:
             if self.posToSave is not None:
                 if posData.pos_foldername not in self.posToSave:
                     continue
+            
+            if not any(posData is _posData for _posData in posToCompute):
+                continue
                 
             PhysicalSizeY = posData.PhysicalSizeY
             PhysicalSizeX = posData.PhysicalSizeX
@@ -36990,7 +34699,9 @@ When working with 3D segmentation masks:
         
         if activateTransparencyMode:
             self.overlayToolbar.setTransparent(True)
-        
+            # The user chose it and it stays on after the export
+            self.saveOverlayModes()
+
         return True
     
     def exportToVideoTriggered(self):
@@ -37074,47 +34785,6 @@ When working with 3D segmentation masks:
         #     self.ax1.vb, viewRange, updateExportMaskImage=False
         # )
         self.setExportMaskImage(viewRange)
-    
-    def getZoomIDs(self, viewRange=None):
-        if viewRange is None:
-            viewRange = self.ax1.viewRange()
-        
-        lab = self.currentLab2D
-        Y, X = lab.shape
-        ((xmin, xmax), (ymin, ymax)) = viewRange
-        if xmin <= 0 and ymin <= 0 and xmax >= X and ymax >= Y:
-            posData = self.data[self.pos_i]
-            return None
-        
-        xmin = xmin if xmin >= 0 else 0
-        ymin = ymin if ymin >= 0 else 0
-        xmax = xmax if xmax < X else X
-        ymax = ymax if ymax < Y else Y
-        
-        zoomSlice = (
-            slice(round(ymin), round(ymax)), 
-            slice(round(xmin), round(xmax)), 
-        )
-        
-        zoomLab = skimage.segmentation.clear_border(lab[zoomSlice])
-        zoomRp = self._acdcRegionProps(
-            zoomLab, precache_centroids=False
-        )
-        zoomIDs = [obj.label for obj in zoomRp]
-        return zoomIDs
-    
-    def onSigUpdateCcaTableWindow(self, *args):
-        if not self.isDataLoaded:
-            return
-        
-        if self.ccaTableWin is None:
-            return
-        
-        viewRange = self.ax1.viewRange()
-        posData = self.data[self.pos_i]
-        zoomIDs = self.getZoomIDs(viewRange=viewRange)
-        
-        self.ccaTableWin.updateTable(posData.cca_df, IDs=zoomIDs)
     
     def setOverlaySegmMasksRgba(self):
         # Use RGBA for overlay segm masks to make sure they are transparent
@@ -37840,9 +35510,6 @@ When working with 3D segmentation masks:
         self.logger.info(f'Opening recent folder: {path}')
         self.addToRecentPaths(path, logger=self.logger)
         self.openFolder(exp_path=path)
-    
-    def showOpenRecentMoreWidget(self):
-        self.openRecentMoreDialog.show()
 
     def _waitCloseAutoSaveWorker(self):
         didWorkersFinished = [True]
@@ -38106,65 +35773,12 @@ When working with 3D segmentation masks:
             self.sigClosed.emit(self)
         
         gc.collect()
-
-    def readSettings(self):
-        settings = QSettings('schmollerlab', 'acdc_gui')
-        if settings.value('geometry') is not None:
-            self.restoreGeometry(settings.value("geometry"))
-        # self.restoreState(settings.value("windowState"))
-
-    def saveWindowGeometry(self):
-        settings = QSettings('schmollerlab', 'acdc_gui')
-        settings.setValue("geometry", self.saveGeometry())
-        # settings.setValue("windowState", self.saveState())
     
-    def saveAnnotationOptions(self):
-        if not hasattr(self, 'annotOptionsToRestore'):
-            return
-        
-        self.storeCurrentAnnotationsOptions()
-        for ax, states in self.annotOptionsToRestore.items():
-            for name, checked in states.items():
-                self.df_settings.at[f'{name};;{ax}', 'value'] = (
-                    'checked' if checked else 'not_checked'
-                )
-                self.df_settings.to_csv(self.settings_csv_path)
-
     def storeDefaultAndCustomColors(self):
         c = self.overlayButton.palette().button().color().name()
         self.defaultToolBarButtonColor = c
         self.doublePressKeyButtonColor = '#fa693b'
 
-    def initPixelSizePropsDockWidget(self):
-        posData = self.data[self.pos_i]
-        PhysicalSizeX = posData.PhysicalSizeX
-        PhysicalSizeY = posData.PhysicalSizeY
-        PhysicalSizeZ = posData.PhysicalSizeZ
-        self.guiTabControl.initPixelSize(
-            PhysicalSizeX, PhysicalSizeY, PhysicalSizeZ
-        )
-    
-    def showPropsDockWidget(self, checked=False):
-        if self.showPropsDockButton.isExpand:
-            self.propsDockWidget.setVisible(False)
-            self.setHighlightID(False)
-        else:
-            self.highlightedID = self.guiTabControl.propsQGBox.idSB.value()
-            if self.isSegm3D:
-                self.guiTabControl.propsQGBox.cellVolVox3D_SB.show()
-                self.guiTabControl.propsQGBox.cellVolVox3D_SB.label.show()
-                self.guiTabControl.propsQGBox.cellVolFl3D_DSB.show()
-                self.guiTabControl.propsQGBox.cellVolFl3D_DSB.label.show()
-            else:
-                self.guiTabControl.propsQGBox.cellVolVox3D_SB.hide()
-                self.guiTabControl.propsQGBox.cellVolVox3D_SB.label.hide()
-                self.guiTabControl.propsQGBox.cellVolFl3D_DSB.hide()
-                self.guiTabControl.propsQGBox.cellVolFl3D_DSB.label.hide()
-
-            self.propsDockWidget.setVisible(True)
-            self.propsDockWidget.setEnabled(True)
-        self.updateAllImages()
-    
     def showEvent(self, event):
         if self.mainWin is not None:
             if not self.mainWin.isMinimized():
@@ -38241,6 +35855,9 @@ When working with 3D segmentation masks:
         newFont = QFont()
         newFont.setPixelSize(newFontSize)
         _font = newFont
+        # Read by mixin methods in other modules (e.g.
+        # gui_overlay.addAlphaScrollbar) that cannot see gui.py's _font
+        self.bottomLayoutFont = newFont
         self.zProjComboBox.setFont(newFont)
         self.t_label.setFont(newFont)
         self.zProjOverlay_CB.setFont(newFont)
@@ -38367,62 +35984,6 @@ When working with 3D segmentation masks:
             (newX0, newX1), (newY0, newY1), emitSignal=False
         )
         
-    def viewRangeChanged(self, viewBox, viewRange, updateExportImageMask=True):
-        # self.updateViewRangeExportToImage(viewRange) 
-        self.updateValuesStatusBar()
-               
-        if hasattr(self, 'scaleBar'):
-            isScaleBarMoveWithZoom = (
-                self.scaleBar.properties()['move_with_zoom']
-            )
-        else:
-            isScaleBarMoveWithZoom = False
-        doMoveScaleBar = (
-            self.scaleBarDialog is not None or isScaleBarMoveWithZoom
-        )
-        if doMoveScaleBar:
-            self.scaleBar.updatePosViewRangeChanged(viewRange)
-        
-        if hasattr(self, 'timestamp'):
-            isTimestampMoveWithZoom = (
-                self.timestamp.properties()['move_with_zoom']
-            )
-        else:
-            isTimestampMoveWithZoom = False
-            
-        doMoveTimestamp = (
-            self.timestampDialog is not None or isTimestampMoveWithZoom
-        )
-        if doMoveTimestamp:
-            self.timestamp.updatePosViewRangeChanged(viewRange)
-
-        self._viewRange = viewRange
-
-        self.update3DViewerViewRegion()
-
-    def onSearchTriggerBlink(self, target):
-        button = getattr(self, target, None) if isinstance(target, str) else target
-        if button is None:
-            return
-        
-        targets = self.searchWidget.highlightTargets(button)
-        blinker = qutils.QControlBlink(targets, qparent=self)
-        blinker.start()
-        
-    def onSearchId(self, ID):
-        if not self.isDataLoaded:
-            self.logger.warning(
-                'Data not loaded yet. Key pressing events are not connected.'
-            )
-            return
-        self.findID(ID=ID)
-        
-    def focusOnSearch(self, dummy=None, blinking=False):
-        self.searchWidget.search_input.setFocus()
-        if blinking:
-            blinker = qutils.QControlBlink(self.searchWidget, qparent=self)
-            blinker.start()
-
     def exportCurrentViewDataToggled(self, checked: bool):
         self.exportCurrentViewToolbar.setVisible(checked)
 

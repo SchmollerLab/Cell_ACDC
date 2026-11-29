@@ -36,7 +36,7 @@ warnings.simplefilter(action='ignore', category=FutureWarning)
 from . import prompts
 from . import myutils, measurements, config
 from . import base_cca_dict, base_acdc_df, html_utils, settings_folderpath
-from . import cca_df_colnames, printl
+from . import cca_df_colnames, printl, lineage_tree_cols
 from . import ignore_exception, cellacdc_path
 from . import models_path
 from . import tooltips_rst_filepath
@@ -617,14 +617,29 @@ def read_acdc_df_csv(acdc_df_filepath, index_col=None):
     )
     return acdc_df
 
+def _lineage_tree_columns(df):
+    # Same as `CellACDC_normal_division_tracker.lineage_tree_columns`
+    # (not imported here to keep `load` free of tracker imports)
+    return [
+        col for col in df.columns
+        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
+    ]
+
 def _load_acdc_df_file(acdc_df_file_path):
     acdc_df = read_acdc_df_csv(acdc_df_file_path)
     acdc_df = _remove_redundant_columns(acdc_df)
     try:
-        acdc_df_drop_cca = acdc_df.drop(columns=cca_df_colnames).fillna(0)
-        acdc_df[acdc_df_drop_cca.columns] = acdc_df_drop_cca
+        acdc_df_drop_cca = acdc_df.drop(columns=cca_df_colnames)
     except KeyError:
         pass
+    else:
+        # NaN lineage tree values mean "not annotated" (frames never
+        # annotated or reset after a segmentation edit): 0 would make the
+        # lineage tree treat them as annotated, so keep them NaN
+        acdc_df_drop_cca = acdc_df_drop_cca.drop(
+            columns=_lineage_tree_columns(acdc_df_drop_cca)
+        ).fillna(0)
+        acdc_df[acdc_df_drop_cca.columns] = acdc_df_drop_cca
     
     acdc_df = _ensure_acdc_df_latest_compatibility(acdc_df)
     return acdc_df
@@ -880,6 +895,26 @@ def get_acdc_output_files(images_path):
         if file.find('acdc_output') != -1 and file.endswith('.csv')
     ]
     return acdc_output_files
+
+def get_linked_acdc_df_columns(images_path, basename, end_filename_segm):
+    """Columns of the acdc_output table linked to the segmentation file
+    ending with `end_filename_segm` (only the header is read). Empty list
+    when the table does not exist."""
+    if not end_filename_segm:
+        return []
+
+    end_filename_segm = end_filename_segm.replace('.npz', '')
+    acdc_df_end_fn = end_filename_segm.replace('segm', 'acdc_output')
+    acdc_df_path = os.path.join(
+        images_path, f'{basename}{acdc_df_end_fn}.csv'
+    )
+    if not os.path.exists(acdc_df_path):
+        return []
+
+    try:
+        return list(pd.read_csv(acdc_df_path, nrows=0).columns)
+    except Exception as err:
+        return []
 
 def get_segm_files(images_path):
     ls = myutils.listdir(images_path)
@@ -1200,10 +1235,43 @@ def pd_int_to_bool(acdc_df, colsToCast=None):
         colsToCast = acdc_df_bool_cols
     for col in colsToCast:
         try:
-            acdc_df[col] = acdc_df[col] > 0
+            # Plain numpy bool, missing values False: the columns come as
+            # Int64 from `pd_bool_and_float_to_int_to_str`, where `> 0` gives
+            # nullable 'boolean'. `reindex(fill_value=0)` (main GUI's
+            # `store_data`) corrupts 'boolean' arrays, and concatenating the
+            # frames at save then raises "values should be boolean numpy
+            # array"
+            acdc_df[col] = (acdc_df[col] > 0).fillna(False).astype(bool)
         except KeyError:
             continue
     return acdc_df
+
+def bool_cols_as_plain_bool(df):
+    """Return `df` with its yes/no columns (`acdc_df_bool_cols`) as plain
+    numpy bool (missing values are False).
+
+    Combined measurement equations ("Add combined measurement" of the main
+    GUI and the compute utility) are evaluated on this both by the dialog's
+    test (`apps._CombineMetricsDialog.getTestData`) and at save
+    (`cli.ComputeMeasurementsKernel._df_eval_equation`, where the frames were
+    cast to Int64 0/1 by `pd_bool_and_float_to_int_to_str`), so both give
+    the same values: ``~is_cell_excluded`` is a logical not (on Int64 it is
+    a bitwise not, -1/-2) and nullable dtypes do not break `DataFrame.eval`.
+
+    `df` is not modified: a shallow copy is returned (or `df` itself when it
+    has none of these columns).
+    """
+    cols = [col for col in acdc_df_bool_cols if col in df.columns]
+    if not cols:
+        return df
+    # Same cast as at save: Int64 0/1 (pd.NA where missing)
+    casted = pd_bool_and_float_to_int_to_str(
+        df[cols], colsToCastBool=cols, colsToCastInt=[], inplace=False
+    )
+    df = df.copy(deep=False)
+    for col in cols:
+        df[col] = casted[col].fillna(0).astype(bool)
+    return df
 
 def pd_bool_and_float_to_int_to_str(
         acdc_df, 
@@ -4545,8 +4613,10 @@ def read_measurements_workflow_from_config(filepath):
         'regionprops_to_save',
         'channel_indipendent_custom_metrics_to_save',
         'mixed_combine_metrics_to_skip',
+        'mixed_combine_metrics_to_save',
         'channel_names_to_skip',
-        'channel_names_to_process'
+        'channel_names_to_process',
+        'existing_measurements_to_delete',
     }
     ini_items = {}
     for section in configPars.sections():
