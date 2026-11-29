@@ -283,10 +283,12 @@ def test_permission_error_moving_raw_files(tmp_path, monkeypatch):
     backend = SpyBackend()
     run = WorkerRun(src, files, dst, backend=backend,
                     move_raw_microscopy_files=True).run()
+    # The files are moved after the first dialog (GV-22);
     # createDataStructWin.moveRawMicroscopyFilesFailed emits `finished`
-    assert run.signals == [('sigMoveRawMicrFilesFailed', True)]
+    assert run.names[-2:] == ['confirmMetadata', 'sigMoveRawMicrFilesFailed']
+    assert run.signals[-1] == ('sigMoveRawMicrFilesFailed', True)
     assert run.worker.cancelled and not run.worker.isCriticalError
-    assert backend.calls == []
+    assert backend.tasks == ['read_metadata', 'read_sample']
     assert sorted(os.listdir(src)) == files
 
 
@@ -746,6 +748,10 @@ def drop_last_dialog(record, golden) -> None:
     del record['dialogs'][-1]
 
 
+def first_dialog_shows_the_second_file(record, golden) -> None:
+    record['confirm'][0]['rawFilePath'] = '<SRC>/pos2.tif'
+
+
 def asy015(p: int, name: str) -> str:
     """Output file of input position p of an 'ASY015_' layout-2 set."""
     return f'Position_{p}/Images/ASY015__s{p}_{name}'
@@ -802,6 +808,8 @@ def pos(n: int, name: str) -> str:
                  id='S02-third_channel_missing'),
     pytest.param('S02', replace_last_log_line, id='S02-log_changed'),
     pytest.param('S02', drop_last_dialog, id='S02-dialog_of_file_3_missing'),
+    pytest.param('S13', first_dialog_shows_the_second_file,
+                 id='S13-first_dialog_path_changed'),
 ])
 def test_registry_claims_are_exact(scenario_record, scenario_id, mutate):
     """The registry claims exactly the expected diffs: a scenario whose

@@ -471,15 +471,19 @@ def test_default_warn_logs_the_gui_lines(tmp_path):
     assert expected[1] == str(src / 'pos1.czi')
 
 
-def test_interactive_moves_first(tmp_path):
-    """GUI order (07e572d5): raw files are moved before the first dialog;
-    the metadata is read from the moved file."""
+def test_interactive_moves_after_the_first_dialog(tmp_path):
+    """GUI order (GV-22): the raw files are moved after the first dialog,
+    before anything is written; the first file's metadata is read where it
+    is, the later files' from the moved files. The symbolic links point to
+    the moved files."""
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     files = layout1_inputs(src, count=2)
     seen = []
 
     def confirm(ctx):
-        seen.append((ctx.raw_path, sorted(os.listdir(src))))
+        seen.append((
+            ctx.raw_path, sorted(os.listdir(src)), os.path.exists(dst)
+        ))
         return dialog(ctx)
 
     dialog = ScriptedDialog(('ok', {}), ('ok', {}))
@@ -489,11 +493,27 @@ def test_interactive_moves_first(tmp_path):
         confirm=confirm
     )
     raw_dir = dst / RAW
-    assert seen == [(str(raw_dir / 'pos1.czi'), []),
-                    (str(raw_dir / 'pos2.czi'), [])]
+    assert seen == [(str(src / 'pos1.czi'), files, False),
+                    (str(raw_dir / 'pos2.czi'), [], True)]
     assert result.moved == [
         (str(src / name), str(raw_dir / name)) for name in files
     ]
+    symlink_ini = next((dst / 'Position_1' / 'Images').glob('*symlink.ini'))
+    assert str(raw_dir / 'pos1.czi') in symlink_ini.read_text()
+
+
+def test_interactive_cancel_in_the_first_dialog_moves_nothing(tmp_path):
+    """GV-22: a Cancel in the first dialog (also the GUI's "Save and run
+    later") leaves the source folder unchanged."""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    files = layout1_inputs(src, count=2)
+    result, _ = run(
+        interactive(src, dst, LAYOUT1, files, move_raw=True),
+        confirm=ScriptedDialog(None)
+    )
+    assert result.cancelled and result.moved == []
+    assert sorted(os.listdir(src)) == files
+    assert not dst.exists()
 
 
 def test_interactive_layout2_one_dialog(tmp_path):
@@ -548,8 +568,9 @@ def test_interactive_move_permission_error(tmp_path, monkeypatch):
 
     monkeypatch.setattr(acdc_io, 'move_raw_microscopy_file', move_or_deny)
     with pytest.raises(errors.MoveRawFilesError) as info:
+        # The files are moved after the first dialog (GV-22)
         run(interactive(src, dst, LAYOUT1, files, move_raw=True),
-            confirm=ScriptedDialog())
+            confirm=ScriptedDialog(('ok', {})))
     assert info.value.permission
     assert convert.partial_result(info.value).moved == [
         (str(src / 'pos1.czi'), str(dst / RAW / 'pos1.czi'))

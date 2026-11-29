@@ -1,7 +1,7 @@
 """Expected GUI-visible changes of Module 0 compared with main.
 
 Registry used by `test_golden_module0.py`: the `ExpectedChange` entries of
-every change id (GV-01 ... GV-20) that the refactor makes visible in a
+every change id (GV-01 ... GV-22) that the refactor makes visible in a
 golden scenario. `assert_golden` requires every golden diff to be claimed by
 an entry listed for that scenario and every listed entry to claim at least
 one diff, so this list is the reviewed list of GUI changes of the PR (one
@@ -46,7 +46,9 @@ reaches the error dialog (`createDataStructWin.workerCritical`), also when
 the destination would keep both files, because `raw_microscopy_files` can
 be on a file system that ignores case (network share, exFAT, macOS), where
 main moved the second file over the first and converted both Positions
-from it (test_planning, test_module0_adapter).
+from it (test_planning, test_module0_adapter). GV-22 also covers Cancel in
+the first dialog with "Move raw microscopy files", which no golden scenario
+shows (test_convert_inprocess).
 """
 from __future__ import annotations
 
@@ -70,6 +72,13 @@ _SAMPLE_LOG = ['progress', 'Reading sample image data...']
 
 def _none_text_became_metadata(diff: manifest.Diff) -> bool:
     return diff.old is True and diff.new is False
+
+
+def _first_file_read_in_the_source(diff: manifest.Diff) -> bool:
+    return (
+        diff.old == '<DST>/raw_microscopy_files/pos1.tif'
+        and diff.new == '<SRC>/pos1.tif'
+    )
 
 
 def _nm_value_now_in_um(diff: manifest.Diff) -> bool:
@@ -512,4 +521,24 @@ CHANGES: list[ExpectedChange] = [
     # wrote `exp_ome__s1_metadata.csv` next to `exp_ome_s1_GFP.tif`.
     *_file_changes(_GV_14, 'S07', **_renamed(_S07_RENAMES)),
     *_file_changes(_GV_14, 'S07b', **_renamed(_S07B_RENAMES)),
+    # `convert.run_interactive` moves the raw files after the first dialog:
+    # file 1's metadata warnings and dialog name the file in the source.
+    ExpectedChange(
+        gv='GV-22',
+        scenarios=('S13',),
+        key_glob=('signals/*/1', 'confirm/0/rawFilePath'),
+        predicate=_first_file_read_in_the_source,
+        description=(
+            '"Move raw microscopy files": the raw files are moved after the '
+            'first metadata dialog, right before anything is written (main '
+            'moved them before it), so Cancel in the first dialog, "Save '
+            'and run later" and an error while planning the first file '
+            '(invalid settings, unknown positions, existing Position '
+            'folders, missing channel files) leave the source folder '
+            'unchanged; a raw file that does not fit the plan is still '
+            'found when it is written, after the move (as on main). The '
+            'first file\'s metadata is read, and named in the log and the '
+            'dialog, in the source folder.'
+        ),
+    ),
 ]

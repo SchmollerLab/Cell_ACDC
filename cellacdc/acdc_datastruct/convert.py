@@ -6,10 +6,12 @@ metadata unit, asks ``callbacks.confirm`` for the settings, plans the
 Positions and lets the backend write them. Two schedules call the same core
 functions:
 
-- ``'interactive'`` (GUI): the raw files are moved first, then per file:
-  read the metadata, confirm (the metadata dialog; "Trust" and "Use the
-  above metadata" skip it for the next files and re-open it for a file that
-  does not fit), write.
+- ``'interactive'`` (GUI): per file: read the metadata, confirm (the
+  metadata dialog; "Trust" and "Use the above metadata" skip it for the
+  next files and re-open it for a file that does not fit), write. The raw
+  files are moved once, after the first file was confirmed and planned and
+  before anything is written, so a Cancel in the first dialog changes
+  nothing.
 - ``'upfront'`` (command line): read every file's metadata in one task,
   confirm (never prompts) and plan everything, check the destination for
   existing Positions, check every planned Position against all its raw
@@ -513,18 +515,23 @@ class _Conversion:
 
     # ---------------------------------------------------------- schedules
     def run_interactive(self) -> None:
-        """GUI order: move first, then per unit read, confirm (or Trust /
-        Reuse), plan and write."""
+        """GUI order: per unit read, confirm (or Trust / Reuse), plan and
+        write. The raw files are renamed/moved once, after the first unit
+        was confirmed and planned and before its first write; until then
+        they are read where they are, so a Cancel in the first dialog (or
+        the GUI's "Save and run later") leaves the source unchanged."""
         ctx, callbacks = self.ctx, self.callbacks
-        if not ctx.mutations.is_empty():
-            self._execute_mutations()
+        mutations_pending = not ctx.mutations.is_empty()
         mode: metadata.ApplyToNext = 'ask'
         previous = None
         initialised = False
         for unit in self.units:
             self._check_cancelled()
             callbacks.log(READING_METADATA_TEXT)
-            raw_path = ctx.mutations.final_paths[unit.metadata_file]
+            if mutations_pending:
+                raw_path = os.path.join(ctx.src_dir, unit.metadata_file)
+            else:
+                raw_path = ctx.mutations.final_paths[unit.metadata_file]
             raw = self.backend.read_metadata([raw_path])[0]
             resolved, warnings = self._resolve(raw)
             settings = None
@@ -542,6 +549,10 @@ class _Conversion:
                 settings, mode = answer.settings, answer.apply_to_next
             jobs, skipped = self._plan(unit, raw, settings)
             planning.check_conflicts(jobs, ctx.existing, ctx.on_existing)
+            if mutations_pending:
+                self._check_cancelled()
+                self._execute_mutations()
+                mutations_pending = False
             if not initialised:
                 num_positions = planning.num_positions(
                     ctx.layout, settings, num_files=len(ctx.files),
