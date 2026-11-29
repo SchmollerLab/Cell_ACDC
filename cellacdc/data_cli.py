@@ -5,17 +5,18 @@ Commands (the same core as the GUI, ``cellacdc.acdc_datastruct``):
 - ``metadata``: read the metadata of one raw microscopy file (in a worker
   process) and print it as text, JSON or the metadata.csv rows.
 - ``convert``: convert raw microscopy files into ``Position_n/Images``
-  folders, like module 0 of the GUI (``convert.convert`` with the 'upfront'
-  schedule: read every file, plan and check everything, then write).
+  folders, like the data structure module of the GUI (``convert.convert``
+  with the 'upfront' schedule: read every file, plan and check everything,
+  then write).
 - ``restructure``: organize loose TIFF files into ``Position_n/Images``
   folders, like "Re-structure image files" (``restructure`` core, in this
   process).
 
-Data structure workflow files (saved by GUI Module 0, run with ``acdc -p``,
-see ``acdc_datastruct.workflow``) are run by ``run_workflow_file``:
-``workflow_argv`` turns their ``[convert]`` section into these arguments
-(option names = long options) and ``check_argv`` checks arguments without
-running them (the GUI checks a file before keeping it).
+Data structure workflow files (saved by the data structure module of the
+GUI, run with ``acdc -p``, see ``acdc_datastruct.workflow``) are run by
+``run_workflow_file``: ``workflow_argv`` turns their ``[convert]`` section
+into these arguments (option names = long options) and ``check_argv`` checks
+arguments without running them (the GUI checks a file before keeping it).
 
 This module only parses the command line, wires the core together and owns
 the process conventions: standard output carries only the result (in the
@@ -258,12 +259,12 @@ def _add_convert_parser(subparsers) -> None:
         help='Convert raw microscopy files into Position_n folders.',
         description=(
             'Convert the raw microscopy files of SRC into Position_n/Images '
-            'folders in DST, like module 0 of the GUI ("Create data '
-            'structure from microscopy/image file(s)"). One worker process '
-            'reads the metadata of all files, every position is planned, a '
-            'second worker process checks every raw file against the plan, '
-            'then a third one writes all positions. When a check fails '
-            'nothing is changed (exit code 2).'
+            'folders in DST, like the data structure module of the GUI '
+            '("Create data structure from microscopy/image file(s)"). One '
+            'worker process reads the metadata of all files, every position '
+            'is planned, a second worker process checks every raw file '
+            'against the plan, then a third one writes all positions. When a '
+            'check fails nothing is changed (exit code 2).'
         ),
     )
     inputs = parser.add_argument_group('input options')

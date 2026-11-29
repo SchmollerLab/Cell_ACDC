@@ -184,8 +184,8 @@ Command-line data tools (acdc-data)
 The ``acdc-data`` command creates the same data structure without the
 graphical user interface, for example on a computer without a display, in
 a script, or for many experiments with the same settings. It uses the same
-code as Module 0 and **Re-structure image files**, so it writes the same
-files as the GUI.
+code as **Create data structure from microscopy/image file(s)...** and
+**Re-structure image files**, so it writes the same files as the GUI.
 
 ``acdc-data`` is installed together with Cell-ACDC. To read microscopy
 files, it needs BioIO and the reader plugin of your file format, for

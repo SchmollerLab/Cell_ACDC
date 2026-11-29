@@ -9,7 +9,7 @@ without the graphical user interface (GUI). It has three commands:
 * ``acdc-data metadata``: read and print the metadata of one raw microscopy
   file.
 * ``acdc-data convert``: convert raw microscopy files into ``Position_n``
-  folders, like **0. Create data structure from microscopy/image file(s)...**
+  folders, like **Create data structure from microscopy/image file(s)...**
   in the main menu (see :ref:`creating-data-structure`).
 * ``acdc-data restructure``: organize loose TIFF files into ``Position_n``
   folders, like **Re-structure image files** (see
@@ -335,12 +335,12 @@ acdc-data convert
     acdc-data convert -i SRC -o DST --layout {single-multi-pos,one-per-pos,one-per-channel} [options] [common options]
 
 Converts the raw microscopy files in SRC into ``Position_n/Images`` folders
-in DST, like Module 0 of the GUI. One worker process reads the metadata of
-all files, then every position is planned and checked, a second worker
-process checks the planned frames, z-slices and channels against every raw
-file and scene, and a third worker process writes all positions
-(``--dry-run`` stops after the second one). ``convert`` never asks for
-confirmation: it uses the metadata of the files, with the defaults
+in DST, like the data structure module of the GUI. One worker process reads
+the metadata of all files, then every position is planned and checked, a
+second worker process checks the planned frames, z-slices and channels
+against every raw file and scene, and a third worker process writes all
+positions (``--dry-run`` stops after the second one). ``convert`` never asks
+for confirmation: it uses the metadata of the files, with the defaults
 described in `acdc-data metadata`_, and the metadata options below change
 single values.
 
@@ -798,7 +798,7 @@ Workflow files (acdc -p)
 ------------------------
 
 After you confirm the metadata of the first file in
-**0. Create data structure from microscopy/image file(s)...**, the GUI asks
+**Create data structure from microscopy/image file(s)...**, the GUI asks
 whether to **Run now** or **Save and run later**. **Save and run later**
 saves the conversion to a workflow file (``.ini``) and converts nothing: no
 file is moved or written. Run the file later, also on a computer without a
