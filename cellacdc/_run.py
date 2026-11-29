@@ -601,6 +601,34 @@ def run_measurements_workflow(workflow_params, logger, log_path):
         pbar.update()
     pbar.close()
 
+def run_data_structure_workflow(ini_filepath):
+    """Run a data structure workflow file (saved by the module "Create data
+    structure from microscopy/image file(s)", see
+    `acdc_datastruct.workflow`) as the equivalent `acdc-data convert`
+    command. `acdc -y` and `acdc -d` add `--yes` and `--debug`. Exits with
+    the exit code of `acdc-data` when it is not 0.
+
+    `acdc-data` gets the terminal streams that `myutils.setupLogger`
+    wrapped (it needs their file descriptors and TTY state for its
+    standard output, prompts and progress bar) and writes its own log
+    file."""
+    from cellacdc import data_cli
+    from cellacdc.config import parser_args
+    extra_args = []
+    if parser_args.get('yes'):
+        extra_args.append('--yes')
+    if parser_args.get('debug'):
+        extra_args.append('--debug')
+    stdout, stderr = sys.stdout, sys.stderr
+    sys.stdout = getattr(stdout, '_stdout', None) or stdout
+    sys.stderr = getattr(stderr, '_sys_stderr', None) or stderr
+    try:
+        exit_code = data_cli.run_workflow_file(ini_filepath, extra_args)
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
+    if exit_code != 0:
+        sys.exit(exit_code)
+
 def run_cli(ini_filepath):
     from cellacdc import myutils
     logger, logs_path, log_path, log_filename = myutils.setupLogger(
@@ -610,6 +638,11 @@ def run_cli(ini_filepath):
     download_model_params()
     
     logger.info(f'Reading workflow file "{ini_filepath}"...')
+    from cellacdc.acdc_datastruct import workflow as datastruct_workflow
+    if datastruct_workflow.is_workflow_file(ini_filepath):
+        run_data_structure_workflow(ini_filepath)
+        return
+    
     from cellacdc import load
     workflow_params = load.read_segm_workflow_from_config(ini_filepath)
     workflow_type = workflow_params['workflow']['type']

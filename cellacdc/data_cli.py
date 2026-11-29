@@ -11,6 +11,12 @@ Commands (the same core as the GUI, ``cellacdc.acdc_datastruct``):
   folders, like "Re-structure image files" (``restructure`` core, in this
   process).
 
+Data structure workflow files (saved by GUI Module 0, run with ``acdc -p``,
+see ``acdc_datastruct.workflow``) are run by ``run_workflow_file``:
+``workflow_argv`` turns their ``[convert]`` section into these arguments
+(option names = long options) and ``check_argv`` checks arguments without
+running them (the GUI checks a file before keeping it).
+
 This module only parses the command line, wires the core together and owns
 the process conventions: standard output carries only the result (in the
 ``--format`` of the command), logs go to standard error and to a log file,
@@ -282,10 +288,11 @@ def _add_convert_parser(subparsers) -> None:
         )
     )
     inputs.add_argument(
-        '--files', nargs='+', metavar='NAME',
+        '--files', nargs='+', action='extend', metavar='NAME',
         help=(
-            'Only use these file names (in natural sort order). Required '
-            'for single-multi-pos when SRC has several files.'
+            'Only use these file names (in natural sort order; the option '
+            'can be repeated, e.g. --files=-a.czi for a name starting with '
+            '"-"). Required for single-multi-pos when SRC has several files.'
         )
     )
     inputs.add_argument(
@@ -2047,6 +2054,175 @@ _COMMANDS = {
     'convert': _ConvertCommand,
     'restructure': _RestructureCommand,
 }
+
+
+# ======================================================== workflow files
+_WORKFLOW_PATH_OPTIONS = ('input', 'output', 'metadata-csv', 'log-file')
+"""Workflow options whose relative paths are relative to the workflow
+file's folder."""
+
+
+def command_line(argv: Sequence[str]) -> str:
+    """``acdc-data <argv>`` quoted for the shell of this platform."""
+    return _shell_join([PROG, *argv])
+
+
+def _subcommand_actions(command: str) -> dict[str, argparse.Action]:
+    """Option string -> action of the ``command`` parser."""
+    parser = build_parser()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return dict(action.choices[command]._option_string_actions)
+    raise KeyError(command)
+
+
+def _workflow_bool(text: str, where: str) -> bool:
+    import configparser
+    states = configparser.ConfigParser.BOOLEAN_STATES
+    try:
+        return states[text.strip().lower()]
+    except KeyError:
+        raise _usage_error(
+            f'Invalid value "{text}" of {where}: use True or False.'
+        ) from None
+
+
+def _workflow_path(text: str, base_dir: str) -> str:
+    path = os.path.expanduser(text)
+    if os.path.isabs(path):
+        return path
+    return os.path.join(base_dir, path)
+
+
+def workflow_argv(path: str) -> list[str]:
+    """``acdc-data`` arguments equivalent to the data structure workflow
+    file ``path`` (``acdc_datastruct.workflow``): the command (the name of
+    its section), then one argument per option, in file order.
+
+    Booleans give ``--name`` (or ``--no-name`` for the options that have
+    it), a store-true option set to False and empty values are left out,
+    options with several values (``files``) take one value per line (one
+    ``--files=<name>`` each) and relative ``input``, ``output``,
+    ``metadata-csv`` and ``log-file`` paths are made relative to the folder
+    of ``path``. The values are checked when the command parses them, as on
+    the command line.
+
+    Raises
+    ------
+    UsageError
+        The file cannot be read or is not a data structure workflow file;
+        an option is not a long option of the command (or was removed); a
+        boolean is not True/False; a single-value option has several
+        lines.
+    """
+    from .acdc_datastruct import workflow
+    command, options = workflow.read_workflow_file(path)
+    actions = _subcommand_actions(command)
+    base_dir = os.path.dirname(os.path.abspath(path))
+    argv = [command]
+    for name, text in options:
+        flag = f'--{name}'
+        action = actions.get(flag)
+        where = f'"{name}" in the [{command}] section of {path}'
+        if (
+            action is None or flag == '--help'
+            or action.help == argparse.SUPPRESS
+        ):
+            removed = getattr(action, 'hint', None)
+            raise _usage_error(
+                f'Unknown option {where}.' if removed is None else
+                f'The option {where} was removed: {removed}.',
+                hint=(
+                    'Options are the long options of '
+                    f'"{PROG} {command} -h" without "--".'
+                )
+            )
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines:
+            continue
+        if action.nargs == 0:
+            if len(lines) > 1:
+                raise _usage_error(f'{where} takes True or False.')
+            value = _workflow_bool(lines[0], where)
+            if isinstance(action, argparse.BooleanOptionalAction):
+                positive = flag == action.option_strings[0]
+                argv.append(action.option_strings[0 if value == positive
+                                                    else 1])
+            elif value:
+                argv.append(flag)
+            continue
+        if isinstance(action, argparse._ExtendAction):
+            # One '--name=value' per value: a value starting with '-' is
+            # never taken for an option
+            argv.extend(f'{flag}={line}' for line in lines)
+            continue
+        if action.nargs in ('+', '*'):
+            argv.append(flag)
+            argv.extend(lines)
+            continue
+        if len(lines) > 1:
+            raise _usage_error(
+                f'{where} has {len(lines)} lines: it takes one value.'
+            )
+        value = lines[0]
+        if name in _WORKFLOW_PATH_OPTIONS:
+            value = _workflow_path(value, base_dir)
+        argv.append(f'{flag}={value}')
+    return argv
+
+
+def check_argv(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse ``argv`` and run the option checks of ``convert`` that need no
+    file other than ``--metadata-csv`` (option combinations, numbers > 0,
+    lists, time range, positions), without running the command.
+
+    Raises
+    ------
+    UsageError
+        ``argv`` does not parse (the argparse message) or an option check
+        fails.
+    """
+    import types
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr):
+            args = build_parser().parse_args(list(argv))
+    except (SystemExit, _VersionRequested):
+        lines = stderr.getvalue().strip().splitlines()
+        raise _usage_error(
+            lines[-1] if lines else 'Invalid command line.'
+        ) from None
+    _normalize_paths(args)
+    if args.command == 'convert':
+        from .acdc_datastruct import sources
+        command = _ConvertCommand(types.SimpleNamespace(args=args))
+        command._check_options(sources.RawLayout.from_cli(args.layout))
+        command._overrides()
+    return args
+
+
+def run_workflow_file(
+        path: str, extra_args: Sequence[str] = (), *,
+        backend_factory: Callable[[], ConvertBackend] | None = None
+    ) -> int:
+    """Run the data structure workflow file ``path`` (``acdc -p``): print
+    the equivalent command line on standard error, then run
+    ``main(workflow_argv(path) + extra_args)`` and return its exit code
+    (2, without running anything, for an invalid workflow file)."""
+    try:
+        argv = workflow_argv(path) + list(extra_args)
+    except Exception as err:
+        errors, _ = _core_modules()
+        if errors is None or not isinstance(err, errors.UsageError):
+            raise
+        hint = '' if err.hint is None else f'\n{err.hint}'
+        _write_stream(sys.stderr, f'ERROR: {err.message}{hint}\n')
+        return EXIT_USAGE
+    _write_stream(
+        sys.stderr,
+        f'Running the workflow file {path}:\n  {command_line(argv)}\n'
+    )
+    return main(argv, backend_factory=backend_factory)
 
 
 if __name__ == '__main__':

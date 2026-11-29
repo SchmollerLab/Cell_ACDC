@@ -48,7 +48,9 @@ be on a file system that ignores case (network share, exFAT, macOS), where
 main moved the second file over the first and converted both Positions
 from it (test_planning, test_module0_adapter). GV-22 also covers Cancel in
 the first dialog with "Move raw microscopy files", which no golden scenario
-shows (test_convert_inprocess).
+shows (test_convert_inprocess). GV-23, the "Run now / Save and run later"
+question after the first metadata dialog (`createDataStructWin`, which the
+golden harness does not drive), is pinned by test_workflow_file.
 """
 from __future__ import annotations
 

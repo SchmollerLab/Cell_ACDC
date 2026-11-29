@@ -12,7 +12,9 @@ Layering (lower layers never import higher ones):
    folders, file moves (imports ``planning``, never the reverse).
 4. ``tasks`` (run in a worker process or in-process), ``runner`` and
    ``_worker`` (subprocess transport, standard library only),
-   ``backends``, ``convert`` (orchestrator) and ``restructure``.
+   ``backends``, ``convert`` (orchestrator) and ``restructure``;
+   ``workflow``: the data structure workflow files of the GUI
+   ("Save and run later", run with ``acdc -p``).
 
 Every module imports without Qt. Other ``cellacdc`` modules are imported at
 module level only as module objects (``from .. import myutils``), never as
