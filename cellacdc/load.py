@@ -1877,9 +1877,14 @@ class loadData:
         if stop_frame_n is None:
             stop_frame_n = len(self.segm_data)
 
+        # Only the GUI builds allData_li: without it no frame was visited
+        allData_li = getattr(self, 'allData_li', None)
         numObjsPerFrame = {}
         for frame_i in range(stop_frame_n):
-            lab = self.allData_li[frame_i]['labels']
+            if allData_li is None:
+                lab = None
+            else:
+                lab = allData_li[frame_i]['labels']
             if lab is not None:
                 if hasattr(self.allData_li[frame_i]['regionprops'], 'IDs'):
                     IDsFrame = self.allData_li[frame_i]['regionprops'].IDs
@@ -1905,8 +1910,7 @@ class loadData:
             else:
                 lab = self.segm_data[frame_i]
                 
-                if numObjsTotal is not None or numObjsTotal is not None:
-                    rp = skimage.measure.regionprops(self.segm_data[frame_i])
+                rp = skimage.measure.regionprops(self.segm_data[frame_i])
                 
                 numObjsFrame = len(rp)
                 if numObjsTotal is not None:
