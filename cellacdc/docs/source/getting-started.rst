@@ -126,6 +126,12 @@ You can also configure these optional settings:
 Click **OK** to start the conversion. Cell-ACDC creates a folder for each
 position and stores the channel images in its ``Images`` subfolder.
 
+After you confirm the metadata of the first file, Cell-ACDC asks whether to
+**Run now** or **Save and run later**. **Save and run later** saves the
+conversion to a workflow file (``.ini``) without moving or writing any file.
+Run it later, also on a computer without a display, with
+``acdc -p "path/to/workflow_file.ini"`` (see :ref:`data-cli-workflow-files`).
+
 If your images are already TIFF files that need to be reorganized, open
 **0. Create data structure from microscopy/image file(s)…**, choose
 **Re-structure image files**, and follow the separate

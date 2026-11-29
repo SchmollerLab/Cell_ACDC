@@ -18,7 +18,8 @@ without the graphical user interface (GUI). It has three commands:
 The commands run the same code as the GUI modules, so they write the same
 files as the GUI does with the same settings. Use them on computers without
 a display, in scripts, or to process many experiments with the same
-settings.
+settings. The GUI module can also save a conversion to a workflow file that
+``acdc -p`` runs later (see `Workflow files (acdc -p)`_).
 
 The ``acdc-data`` command and the names of its commands were first proposed
 by keejkrej in
@@ -389,7 +390,8 @@ fewer frames needs a ``--time-range`` that fits it.
    * - ``--files NAME [NAME ...]``
      - all files
      - Only use these file names (in natural sort order). Required for
-       ``single-multi-pos`` when SRC has several files.
+       ``single-multi-pos`` when SRC has several files. The option can be
+       repeated; write ``--files=-a.czi`` for a name that starts with ``-``.
    * - ``--ext EXT``
      - none
      - Only use files with this extension (case-insensitive, e.g. ``.czi``
@@ -789,6 +791,95 @@ Examples
 
     # Use the last setup of the Re-structure dialog
     acdc-data restructure -i tiffs -o exp --recipe last --on-existing create-new
+
+.. _data-cli-workflow-files:
+
+Workflow files (acdc -p)
+------------------------
+
+After you confirm the metadata of the first file in
+**0. Create data structure from microscopy/image file(s)...**, the GUI asks
+whether to **Run now** or **Save and run later**. **Save and run later**
+saves the conversion to a workflow file (``.ini``) and converts nothing: no
+file is moved or written. Run the file later, also on a computer without a
+display, with:
+
+.. code-block:: bash
+
+    acdc -p "path/to/workflow_file.ini"
+
+After Cell-ACDC's start-up lines, ``acdc -p`` prints the equivalent
+``acdc-data convert`` command and runs it: the result, the log file and the
+exit code are those of ``acdc-data convert`` (``acdc -p`` exits with the
+same code when it is not 0). Add ``-y`` (``acdc -p FILE -y``) to install
+missing reader packages without asking (``--yes``). For a standard output
+that holds only the result (e.g. with ``format = json``), run the printed
+``acdc-data`` command instead.
+
+A workflow file looks like this:
+
+.. code-block:: ini
+
+    [workflow]
+    type = data structure
+
+    [convert]
+    input = C:/data/raw
+    output = C:/data/experiment
+    layout = one-per-pos
+    files =
+        pos1.czi
+        pos2.czi
+    on-existing = error
+    move-raw = True
+    use-symlinks = False
+    lazy-load = True
+    image-format = tif
+    channels = phase,GFP
+
+The ``[convert]`` section has one line per option of ``acdc-data convert``,
+named as the option without the leading ``--`` (common options such as
+``yes`` or ``log-file`` work too). Booleans are ``True`` or ``False``
+(``move-raw = False`` gives ``--no-move-raw``), ``files`` takes one file
+name per line, an empty value uses the default, and relative paths are
+relative to the folder of the workflow file. Edit the file to run the same
+conversion on other folders or with other options.
+
+What the GUI writes:
+
+* the folders, the layout, the selected files and the setup options;
+  ``on-existing`` is the choice of the "existing Position folders" box when
+  the destination already had ``Position_n`` folders, else ``error``;
+* the metadata values that differ from what ``convert`` reads from the
+  first file, so a single file is converted exactly as with **Run now**.
+  The values read from the first file are listed as comments. With several
+  files (one file per position):
+
+  * **Use the above metadata for all the next positions**: every metadata
+    value is written, so every file gets the confirmed values;
+  * **Ok** or **Trust metadata reader**: only the changed values are
+    written, so the other files use their own metadata with the same
+    changes, without a dialog. A value that differs from the file only by
+    the rounding of its dialog field counts as unchanged: every file gets
+    its exact value.
+
+  When this can give another result than **Run now**, the question lists
+  the differences and the file repeats them as comments: with **Trust
+  metadata reader**, a changed LensNA, frame interval, pixel size or
+  emission wavelength reaches every file, not only the first one; and when
+  channel names, emission wavelengths, channels to save or frames are
+  written, a later file with another number of channels, other channel
+  names or fewer frames stops the whole run before anything is written,
+  where **Run now** asks again for that file.
+
+The GUI refuses to save a conversion that ``convert`` cannot reproduce:
+SizeT, SizeZ, SizeC or SizeS changed in the dialog (``convert`` reads them
+from the files), channel names that are empty or not unique (also of
+channels that are not saved, when channel names or channels to save are
+written), and folder or file names that a workflow file or ``convert``
+cannot keep (leading or trailing spaces, a file name starting with ``#`` or
+``;``, invalid characters that ``convert`` would replace). Run such a
+conversion now instead.
 
 Not supported
 -------------
