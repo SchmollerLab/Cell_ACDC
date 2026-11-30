@@ -9,6 +9,7 @@ import requests
 
 from cellacdc.service.schema import HealthResponse, InfoResponse, Capabilities, JobStatusResponse
 from cellacdc.service.client import LocalBackend, ModelClient, RemoteBackend
+from cellacdc.service import worker_output
 from cellacdc import cli, myutils_models
 
 
@@ -23,6 +24,8 @@ def test_local_backend_forwards_worker_output(capsys):
         b'SAM: reusing loaded full-image embeddings; skipping image encoder.\n'
     ))
     backend._output = collections.deque(maxlen=200)
+    backend.signal_relay = worker_output.SignalRelay()
+    backend.output_func = None
 
     backend._read_output()
 

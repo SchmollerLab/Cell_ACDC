@@ -92,6 +92,7 @@ from cellacdc.service.schema import (
     VersionResponse,
 )
 from cellacdc.service.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
+from cellacdc.service import worker_output
 from cellacdc._model_startup import startup_timer
 
 # Endpoints that clients of any protocol version may call: the version check
@@ -789,6 +790,10 @@ def create_app(
         ):
         """Like `/segment`, but for a whole time-lapse via `model.segment3DT`.
 
+        With `worker_output.RELAY_KWARG` in the kwargs, the model gets
+        `signals` whose emits are printed as marker lines, followed by the
+        end marker (see `worker_output`).
+
         HTTP 400 if the model has no `segment3DT` method.
         """
         if not hasattr(model, "segment3DT"):
@@ -800,9 +805,18 @@ def create_app(
             p = await _read_kwargs(params)
             content = await image.read()
             arr = np.load(io.BytesIO(content))
-            out = await run_in_threadpool(
-                call_model_method_with_files, "segment3DT", arr, **p
-            )
+            inner_pbar_available = p.pop(worker_output.RELAY_KWARG, None)
+            if inner_pbar_available is not None:
+                p['signals'] = (
+                    worker_output.WorkerSignals(), inner_pbar_available
+                )
+            try:
+                out = await run_in_threadpool(
+                    call_model_method_with_files, "segment3DT", arr, **p
+                )
+            finally:
+                if inner_pbar_available is not None:
+                    worker_output.print_end_marker()
             return _npy_response(out)
         except Exception as e:
             import traceback
