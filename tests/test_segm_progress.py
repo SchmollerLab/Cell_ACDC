@@ -86,4 +86,7 @@ def test_segm_window_draws_the_bar_in_the_log_window_and_the_terminal(
     lines = _lines(host.logTerminal)
     assert lines[0] == 'cellpose.core: >>>> using CPU'
     assert '2/2' in lines[1]
-    assert '2/2' in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert '2/2' in err
+    # Drawn on the terminal's current line, not one line lower
+    assert '\x1b[A' not in err

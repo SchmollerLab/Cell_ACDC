@@ -1510,13 +1510,15 @@ class segmWin(QMainWindow):
         self.innerQPbar.setMaximum(num_frames)
 
     def create_tqdm_pbar(self, num_frames):
-        # One bar in the log window, one in the terminal
+        # One bar in the log window, one in the terminal. `position=0`:
+        # tqdm would draw the second open bar one line lower in the
+        # terminal, but the first one is not in the terminal
         self.tqdm_pbars = [
             tqdm(
                 total=num_frames, unit=' frames', ncols=75,
                 file=self.logTerminal
             ),
-            tqdm(total=num_frames, unit='frame', ncols=100),
+            tqdm(total=num_frames, unit='frame', ncols=100, position=0),
         ]
 
     def update_tqdm_pbar(self, step):
