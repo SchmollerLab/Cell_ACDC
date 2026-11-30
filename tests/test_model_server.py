@@ -580,6 +580,21 @@ def _patch_model_execution(monkeypatch, use_model_env=True, **overrides):
     return mocks
 
 
+def test_model_execution_passes_worker_output_to_its_backends(monkeypatch):
+    from cellacdc.service import model_execution
+
+    mocks = _patch_model_execution(monkeypatch)
+    lines = []
+    execution = model_execution.ModelExecution(
+        'm', output_func=lines.append
+    )
+    execution.prepare()
+
+    assert mocks['LocalBackend'].call_args.kwargs['output_func'] == (
+        lines.append
+    )
+
+
 @pytest.mark.parametrize("use_model_env", [False, True])
 def test_gui_model_execution_modes(monkeypatch, use_model_env):
     from types import SimpleNamespace

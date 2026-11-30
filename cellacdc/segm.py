@@ -54,10 +54,35 @@ if os.name == 'nt':
 SEGM_ORPHAN_THREADS = []
 
 class QTerminal(QTextEdit):
+    """The log window. As the file of a tqdm bar, it redraws only the bar's
+    own line."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.barCursor = None
+
     def write(self, message):
-        message = message.replace('\r ', '')
-        if message:
-            self.setText(message)
+        # tqdm writes '\r<bar>' to draw the bar and '\n' to close it
+        text = message.replace('\r', '').rstrip()
+        if text and self.barCursor is None:
+            self.append(text)
+            self.barCursor = QtGui.QTextCursor(self.document().lastBlock())
+        elif text:
+            self.barCursor.movePosition(QtGui.QTextCursor.StartOfBlock)
+            self.barCursor.movePosition(
+                QtGui.QTextCursor.EndOfBlock, QtGui.QTextCursor.KeepAnchor
+            )
+            self.barCursor.insertText(text)
+        if '\n' in message:
+            self.barCursor = None
+
+    def appendLine(self, text):
+        """Append `text`, above the bar while a bar is drawn."""
+        if self.barCursor is None:
+            self.append(text)
+            return
+        cursor = QtGui.QTextCursor(self.barCursor.block())
+        cursor.insertText(text)
+        cursor.insertBlock()
 
 class SegmWorkerSignals(QObject):
     finished = Signal(object)
@@ -164,6 +189,8 @@ class SegmWorker(QObject):
     
 class segmWin(QMainWindow):
     sigClosed = Signal()
+    # A line printed by the model worker, emitted from its reader thread
+    sigWorkerOutput = Signal(str)
 
     # Maximum time to wait for the thread of a finished segmentation worker
     # to stop (see `stopSegmWorkerThread`)
@@ -177,6 +204,7 @@ class segmWin(QMainWindow):
 
         self.allowExit = allowExit
         self.buttonToRestore = buttonToRestore
+        self.sigWorkerOutput.connect(self.appendWorkerOutput)
         self.mainWin = mainWin
         if mainWin is not None:
             self.app = mainWin.app
@@ -1405,6 +1433,7 @@ class segmWin(QMainWindow):
             run_in_background=self.runInBackground,
             prompt_func=lambda p: service_prompts.QtHandler(self).ask(p),
             log_func=self.log,
+            output_func=self.sigWorkerOutput.emit,
         )
         spec = self.modelExecution.prepare()
         self._syncModelExecution()
@@ -1462,6 +1491,12 @@ class segmWin(QMainWindow):
         except AttributeError:
             pass
 
+    def appendWorkerOutput(self, text):
+        # Not `self.log`: the worker's lines are already in the terminal
+        self.logTerminal.appendLine(text)
+        maxScrollbar = self.logTerminal.verticalScrollBar().maximum()
+        self.logTerminal.verticalScrollBar().setValue(maxScrollbar)
+
     def addlogTerminal(self):
         self.logTerminal = QTerminal()
         self.logTerminal.setReadOnly(True)
@@ -1475,15 +1510,22 @@ class segmWin(QMainWindow):
         self.innerQPbar.setMaximum(num_frames)
 
     def create_tqdm_pbar(self, num_frames):
-        self.tqdm_pbar = tqdm(
-            total=num_frames, unit=' frames', ncols=75, file=self.logTerminal
-        )
+        # One bar in the log window, one in the terminal
+        self.tqdm_pbars = [
+            tqdm(
+                total=num_frames, unit=' frames', ncols=75,
+                file=self.logTerminal
+            ),
+            tqdm(total=num_frames, unit='frame', ncols=100),
+        ]
 
     def update_tqdm_pbar(self, step):
-        self.tqdm_pbar.update(step)
+        for pbar in self.tqdm_pbars:
+            pbar.update(step)
 
     def close_tqdm(self):
-        self.tqdm_pbar.close()
+        for pbar in self.tqdm_pbars:
+            pbar.close()
 
     def setPredictBuddingModel(self):
         self.downloadYeastMate = apps.downloadModel('YeastMate', parent=self)

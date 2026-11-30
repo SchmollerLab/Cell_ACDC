@@ -41,6 +41,31 @@ class ProgressCliSignal:
     def emit(self, text):
         self.logger_func(text)
 
+class CallbackCliSignal:
+    def __init__(self, func):
+        self.func = func
+
+    def emit(self, *args):
+        self.func(*args)
+
+class TerminalProgressBar:
+    """Draws the frames that a model's `segment3DT` reports with the
+    `create_tqdm`, `progress_tqdm` and `signal_close_tqdm` signals."""
+    def __init__(self):
+        self.pbar = None
+
+    def create(self, total):
+        self.close()
+        self.pbar = tqdm(total=total, ncols=100, unit='frame')
+
+    def update(self, step):
+        self.pbar.update(step)
+
+    def close(self):
+        if self.pbar is not None:
+            self.pbar.close()
+        self.pbar = None
+
 class KernelCliSignals:
     def __init__(self, logger_func):
         self.finished = HeadlessSignal(float)
@@ -48,9 +73,10 @@ class KernelCliSignals:
         self.progressBar = HeadlessSignal(int)
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
-        self.progress_tqdm = HeadlessSignal(int)
-        self.signal_close_tqdm = HeadlessSignal()
-        self.create_tqdm = HeadlessSignal(int)
+        pbar = TerminalProgressBar()
+        self.progress_tqdm = CallbackCliSignal(pbar.update)
+        self.signal_close_tqdm = CallbackCliSignal(pbar.close)
+        self.create_tqdm = CallbackCliSignal(pbar.create)
         self.debug = HeadlessSignal(object)
         self.critical = HeadlessSignal(object)
 
