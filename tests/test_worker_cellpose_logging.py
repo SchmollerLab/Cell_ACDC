@@ -25,17 +25,17 @@ def _worker_handlers(logger):
 
 
 def test_cellpose_logger_gets_one_handler_at_info(cellpose_logger):
-    worker._show_cellpose_progress()
-    worker._show_cellpose_progress()
+    worker._show_cellpose_logs()
+    worker._show_cellpose_logs()
 
     assert cellpose_logger.level == logging.INFO
     assert len(_worker_handlers(cellpose_logger)) == 1
 
 
-def test_cellpose_progress_is_printed_to_stdout(cellpose_logger, capsys):
-    worker._show_cellpose_progress()
+def test_cellpose_logs_are_printed_to_stdout(cellpose_logger, capsys):
+    worker._show_cellpose_logs()
 
-    logging.getLogger('cellpose.models').info('3/6 [00:30<00:30, 10.0s/it]')
+    logging.getLogger('cellpose.core').info('>>>> using GPU (CUDA)')
 
     out = capsys.readouterr().out
-    assert out == 'cellpose.models: 3/6 [00:30<00:30, 10.0s/it]\n'
+    assert out == 'cellpose.core: >>>> using GPU (CUDA)\n'

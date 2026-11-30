@@ -216,13 +216,13 @@ def _check_gpu() -> bool:
 
 _CELLPOSE_HANDLER_NAME = 'acdc_worker_cellpose'
 
-def _show_cellpose_progress():
-    """Print cellpose's INFO logs, among them its frame counter, to stdout.
+def _show_cellpose_logs():
+    """Print cellpose's INFO logs to stdout, among them the device it uses
+    (`>>>> using GPU (CUDA)`) and the weights it loads.
 
-    Cellpose counts the frames of a time-lapse on the `cellpose.models`
-    logger at INFO. In the GUI, `setupLogger` used to route it to Cell-ACDC's
+    In-process, `setupLogger` routes cellpose's logger to Cell-ACDC's
     logger, but a logger can't reach a worker process
-    (`ModelClient.setupLogger` does nothing), so the counter was dropped.
+    (`ModelClient.setupLogger` does nothing), so these lines were dropped.
     The client prints the worker's stdout as `[<model> worker] <line>`.
     """
     logger = logging.getLogger('cellpose')
@@ -1075,7 +1075,7 @@ def main():
         )
     init_kwargs = json.loads(args.init_kwargs) if args.init_kwargs else {}
 
-    _show_cellpose_progress()
+    _show_cellpose_logs()
     app = create_app(
         args.model, init_kwargs=init_kwargs, defer_init=args.defer_init,
         model_kind=args.model_kind,
