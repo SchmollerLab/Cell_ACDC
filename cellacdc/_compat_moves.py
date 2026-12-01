@@ -30,6 +30,48 @@ MODULE_ALIASES = {
     'cellacdc.segm': 'cellacdc.segmentation_module.main_window',
 }
 
+# Old modules that have no file any more, served by the import hook of
+# _compat.py (OldPathFinder): 'alias' = the module at its new path
+# (MODULE_ALIASES), 'split' = its names are forwarded lazily (NAME_MOVES)
+OLD_MODULES = {
+    'cellacdc.QtScoped': 'split',
+    'cellacdc._base_widgets': 'alias',
+    'cellacdc._core': 'split',
+    'cellacdc._debug': 'split',
+    'cellacdc._main': 'alias',
+    'cellacdc._process': 'alias',
+    'cellacdc._torch_utils': 'alias',
+    'cellacdc._warnings': 'split',
+    'cellacdc._window_stacking': 'alias',
+    'cellacdc.annotate': 'alias',
+    'cellacdc.apps': 'split',
+    'cellacdc.apps_measurements_viewer': 'split',
+    'cellacdc.autopilot': 'alias',
+    'cellacdc.core_split_IDs': 'alias',
+    'cellacdc.custom_annotation_predictors': 'alias',
+    'cellacdc.dataPrep': 'alias',
+    'cellacdc.dataReStruct': 'alias',
+    'cellacdc.dataStruct': 'alias',
+    'cellacdc.exporters': 'alias',
+    'cellacdc.gui_annotations': 'alias',
+    'cellacdc.gui_combine': 'split',
+    'cellacdc.gui_core': 'split',
+    'cellacdc.gui_custom_annotations': 'alias',
+    'cellacdc.gui_navigation': 'alias',
+    'cellacdc.gui_overlay': 'alias',
+    'cellacdc.gui_utils': 'split',
+    'cellacdc.gui_viewer_tools': 'split',
+    'cellacdc.info': 'alias',
+    'cellacdc.measurements_viewer_utils': 'split',
+    'cellacdc.myutils_models': 'alias',
+    'cellacdc.phase_translator': 'alias',
+    'cellacdc.rst_utils': 'split',
+    'cellacdc.segm': 'alias',
+    'cellacdc.segm_utils': 'split',
+    'cellacdc.widgets': 'split',
+    'cellacdc.workers': 'split',
+}
+
 # Module -> {name: (home module, attribute)}; attribute None: the name is
 # the home module itself
 NAME_MOVES = {

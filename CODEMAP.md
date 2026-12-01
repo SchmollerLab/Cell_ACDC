@@ -41,18 +41,21 @@ listed, or when a path or `path::Name` named here does not exist.
   `gui/main_window/`, `gui/dialogs/`, `gui/widgets/`, `gui/workers/` and
   `gui/helpers.py`; `gui/mixins/` and `measurements_viewer/` never import
   them.
-- **Compat shims**: the files at the old module paths (`apps.py`,
-  `widgets.py`, `workers.py`, `gui_navigation.py`, `_main.py`, ...) and the
-  `__getattr__` of `gui/__init__.py`, `measurements_viewer/__init__.py`,
-  `myutils/__init__.py` and `core/__init__.py` only forward old names to
-  their new homes, with a `MovedWarning` (`_compat.py`, tables in
-  `_compat_moves.py`). They exist for external code (spotMAX, user plugins,
+- **Old import paths (compat)**: the old modules (`cellacdc.apps`,
+  `cellacdc.widgets`, `cellacdc.workers`, `cellacdc.gui_navigation`,
+  `cellacdc._main`, ...) have no files any more: an import hook of
+  `_compat.py` (`OldPathFinder`, installed by `__init__.py`, table
+  `OLD_MODULES` in `_compat_moves.py`) serves them, and the `__getattr__`
+  of `gui/__init__.py`, `measurements_viewer/__init__.py`,
+  `myutils/__init__.py` and `core/__init__.py` forwards the old names of
+  those packages. Both give the objects at their new homes, with a
+  `MovedWarning`. They exist for external code (spotMAX, user plugins,
   notebooks). Cell-ACDC code and tests never use them: pytest turns the
   warning into an error and `tests/test_no_old_paths.py` scans for old
-  paths. Exception: the plugin API names of `cellacdc.myutils`
-  (`PLUGIN_API` in `_compat_moves.py`, e.g.
-  `myutils.check_install_package`) stay reachable without a warning for
-  external models.
+  paths (and fails when a file exists at an old module path). Exception:
+  the plugin API names of `cellacdc.myutils` (`PLUGIN_API` in
+  `_compat_moves.py`, e.g. `myutils.check_install_package`) stay
+  reachable without a warning for external models.
 
 ## 2. Where new code goes
 
@@ -94,8 +97,8 @@ Placement rules:
 ## 3. Package tree
 
 One line per package, module and data folder (indented by folder level), its
-line count (`1.4k` = about 1400 lines) and its theme. Not listed: the
-compat shims at old paths, `qrc_resources*.py` (generated Qt resources), the
+line count (`1.4k` = about 1400 lines) and its theme. Not listed:
+`qrc_resources*.py` (generated Qt resources), the
 contents of `docs/` and `bioformats/` (vendored) and the plugin folders
 (`models/<Name>/`, ...: one folder per plugin).
 
@@ -104,7 +107,7 @@ contents of `docs/` and `bioformats/` (vendored) and the plugin folders
 cellacdc/                                    the package root; library modules (no program part) live here
   __init__.py                          940   package globals: paths, settings files, GUI_INSTALLED, printl, exception_handler, disableWindow
   __main__.py                          170   entry point run() of cellacdc/acdc/Cell-ACDC: launcher GUI, or headless CLI with --params
-  _compat.py                           380   compat layer of old import paths: MovedWarning, alias_module, moved_module, package_compat
+  _compat.py                           460   compat layer of old import paths: import hook OldPathFinder (install), MovedWarning, alias_module, moved_module, package_compat
   _compat_moves.py                    2.3k   GENERATED tables old module -> new home of every moved name (do not edit)
   _equations.py                         65   input-token detection of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
@@ -562,7 +565,7 @@ cellacdc/                                    the package root; library modules (
   ones). `gui/main_window/constants.py` `_font` is read and written
   through the module (`gui_main_constants._font`), never with `global`.
 - **No old paths** in `cellacdc/`, `tests/` and notebooks (section 1,
-  compat shims).
+  old import paths).
 - **Checks**: `tests/test_import_paths.py` (every import names something
   that exists, no relative import leaves its part),
   `tests/test_import_layering.py` (library and `shared/` modules never import
