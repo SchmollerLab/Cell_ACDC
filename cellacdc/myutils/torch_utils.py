@@ -1,7 +1,6 @@
-"""PyTorch installation, wheel discovery, version checks and device helpers.
-
-from collections.abc import Callable, Generator
-from typing import Optional, Union, Tuple, Literal
+"""PyTorch installation, wheel discovery, version checks and device helpers
+(fix_sparse_directML from core.py), and the log message when PyTorch is not
+installed (log_pytorch_not_installed from _warnings.py).
 """
 
 import ctypes

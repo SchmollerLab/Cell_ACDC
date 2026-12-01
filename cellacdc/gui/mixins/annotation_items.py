@@ -1,3 +1,11 @@
+"""pyqtgraph items of the annotation layers (was annotate.py), drawn by
+gui/mixins/annotations.py: the object text annotations (TextAnnotations
+with its image and scatter items TextAnnotationsImageItem and
+TextAnnotationsScatterItem, also used by the points layers of
+gui/widgets/points_layer_widgets.py), the text and color helpers of the
+cell cycle annotations and the fading object tracks item
+FadingTracksItem.
+"""
 import os
 import traceback
 

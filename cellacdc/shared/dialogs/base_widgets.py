@@ -1,3 +1,10 @@
+"""The non-modal QBaseDialog (was _base_widgets.py) that the QBaseDialog of
+base.py and the message box myMessageBox (shared/widgets/message_box.py)
+subclass: exec_ shows the dialog and runs a local event loop, Escape is
+ignored and the window stays above its parent
+(shared/widgets/window_stacking.py). Foundation leaf: at module level it
+imports only Qt, window_stacking.py and printl of the package.
+"""
 from qtpy.QtWidgets import QDialog
 from ..widgets import window_stacking as _window_stacking
 from cellacdc import printl

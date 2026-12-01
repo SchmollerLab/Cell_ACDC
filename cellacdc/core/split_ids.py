@@ -1,3 +1,7 @@
+"""Splitting merged objects: 2D cuts and convexity defects, 3D
+convexity-defect planes, connected components, slice-by-slice splits and
+the mother-bud line split of the main GUI (was core_split_IDs.py).
+"""
 import cv2
 import numpy as np
 import scipy.ndimage

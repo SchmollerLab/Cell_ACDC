@@ -664,7 +664,7 @@ def loading_window(app, monkeypatch):
 
 
 def record_load_threads(monkeypatch):
-    """Wrap `load_position` and `core.count_objects_and_init_rps` to record
+    """Wrap `load_position` and `table_utils.count_objects_and_init_rps` to record
     the thread they run in."""
     threads = {'load_position': [], 'regionprops': []}
     load_position = viewer_utils.load_position

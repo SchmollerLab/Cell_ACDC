@@ -68,7 +68,7 @@ class ObjectEditingGuiElements:
         
         # elif posData:
         #     self.storeUndoRedoStates(False)
-        #     posData.lab, oldIDs, newIDs = core.relabel_sequential(posData.lab)
+        #     posData.lab, oldIDs, newIDs = core_labels.relabel_sequential(posData.lab)
         #     # Update annotations based on relabelling
         #     self.update_cca_df_relabelling(posData, oldIDs, newIDs)
         #     self.updateAnnotatedIDs(oldIDs, newIDs, logger=self.logger.info)

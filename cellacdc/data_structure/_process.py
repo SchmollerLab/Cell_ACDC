@@ -1,3 +1,9 @@
+"""Command line script (was _process.py) that data_struct.py runs in a
+separate Python process (python <this file> -c <commands>): it runs the
+comma-separated command in a multiprocessing.Process (the Bio-Formats
+readers and writers of acdc_bioio_bioformats). data_struct.py imports it
+only for its file path (__file__). Standard library only.
+"""
 import subprocess
 import sys
 

@@ -1,3 +1,7 @@
+"""Rotational volume of 2D objects: rotational_volume (also used by
+spotMAX) and _calc_rotational_vol (from _core.py, used by features.py;
+cca_functions._calc_rot_vol is a copy of it).
+"""
 import numpy as np
 
 import skimage.transform

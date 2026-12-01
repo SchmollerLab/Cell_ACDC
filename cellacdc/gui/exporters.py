@@ -1,3 +1,8 @@
+"""Exporters of the main GUI (was exporters.py), used by
+gui/main_window/exports.py: ImageExporter and SVGExporter (the pyqtgraph
+exporters of the displayed image), VideoExporter (frames to a video file
+with ffmpeg) and avi_to_mp4.
+"""
 import os
 import tempfile
 import shutil

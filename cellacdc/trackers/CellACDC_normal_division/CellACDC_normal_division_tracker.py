@@ -180,7 +180,7 @@ LINEAGE_TREE_SHARED_CCA_COLS = (
 )
 
 # Values of `LINEAGE_TREE_SHARED_CCA_COLS` of a cell whose history is not
-# known (as in `core.getBaseCca_df`), used for continuing cells when the
+# known (as in `table_utils.getBaseCca_df`), used for continuing cells when the
 # previous frame lacks these columns
 UNKNOWN_HISTORY_VALUES = {
     col: base_cca_dict[col] for col in LINEAGE_TREE_SHARED_CCA_COLS

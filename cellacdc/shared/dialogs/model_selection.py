@@ -2,8 +2,9 @@
 
 QDialogSelectModel (main GUI, segmentation module) with the custom model
 instructions addCustomModelMessages, the weights download window
-downloadModel (also myutils/segm_models.py, test_segm_model.py) and the
-PyTorch install prompt InstallPyTorchDialog (myutils/torch_utils.py,
+downloadModel (also myutils/segm_models.py and the dev script
+tools/dev/try_segm_model.py) and the PyTorch install prompt
+InstallPyTorchDialog (myutils/torch_utils.py,
 service/prompts.py), plus the model picker widgets only they use.
 """
 from collections import defaultdict
@@ -1234,7 +1235,7 @@ class InstallPyTorchDialog(dialogs_base.QBaseDialog):
         Parameters
         ----------
         possible_links : tuple, optional
-            Precomputed result of `_torch_utils.get_torch_options`, i.e.
+            Precomputed result of `torch_utils.get_torch_options`, i.e.
             (options, preferred_index). If None, it is fetched here
             (needs network access).
         torch_version : str, optional

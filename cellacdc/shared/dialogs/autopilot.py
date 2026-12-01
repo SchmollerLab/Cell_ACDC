@@ -1,3 +1,8 @@
+"""Auto-pilot of the loading dialogs (was autopilot.py): AutoPilotProfile
+records the answers given while loading a Position and AutoPilot replays
+them on the next Position; used by the main GUI and the data prep
+window.
+"""
 import os
 
 from qtpy.QtCore import (

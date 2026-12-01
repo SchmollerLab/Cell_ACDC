@@ -1,3 +1,7 @@
+"""Help texts of the batch utilities (was info.py): utilsInfo maps the text
+of each utility action of the launcher menus to the description that the
+launcher shows for it.
+"""
 from cellacdc import urls, html_utils
 
 forum_href = html_utils.href_tag('forum page', urls.forum_url)
