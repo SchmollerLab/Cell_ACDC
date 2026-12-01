@@ -27,6 +27,10 @@ import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
 from cellacdc import html_path
 from cellacdc import load
+from typing import Literal
+from tqdm import tqdm
+from cellacdc import GUI_INSTALLED
+from qtpy import QtGui
 
 
 class ContourItem(pg.PlotCurveItem):
@@ -1075,3 +1079,158 @@ class FadingTrackItem(pg.GraphicsObject):
         xs = [p[0] for p in self.points]
         ys = [p[1] for p in self.points]
         return QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+
+VisPyMarkerSymbols = Literal[
+    'disc', 
+    'arrow', 
+    'ring', 
+    'clobber', 
+    'square', 
+    'diamond', 
+    'vbar', 
+    'hbar', 
+    'cross', 
+    'tailed_arrow', 
+    'x', 
+    'triangle_up', 
+    'triangle_down', 
+    'star'
+]
+PyQtGraphScatterPlotSymbolToVispyMapper = {
+    'o': 'disc',
+    's': 'square', 
+    'd': 'diamond',
+    't': 'triangle_up', 
+    't1': 'triangle_down',
+    't2': 'triangle_down',
+    't3': 'triangle_down',
+    'p': 'diamond',
+    'h': 'diamond',
+    'arrow_up': 'arrow',
+    '+': 'cross',
+    'x': 'x',
+    'star': 'star',
+    '|': 'vbar',
+    '_': 'hbar',
+    'arrow_right': 'arrow',
+    'arrow_down': 'arrow',
+    'arrow_left': 'arrow',
+    'crosshair': 'cross',
+}
+
+
+PyQtGraphScatterPlotSymbolPathMatter = {}
+if GUI_INSTALLED:
+    PyQtGraphScatterPlotSymbolPathMatter = (
+        pg.graphicsItems.ScatterPlotItem.Symbols.copy()
+    )
+    # VisPy -> PyQtGraph
+    PyQtGraphScatterPlotSymbolPathMatter['disc'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['o']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['ring'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['o']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['square'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['s']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['diamond'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['d']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['triangle_up'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['t']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['triangle_down'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['t1']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['arrow'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['arrow_up']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['cross'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['+']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['x'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['x']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['star'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['star']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['vbar'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['|']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['hbar'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['_']
+    )
+
+    # Closest available approximations
+    PyQtGraphScatterPlotSymbolPathMatter['clobber'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['x']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['tailed_arrow'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['arrow_up']
+    )
+
+
+def text_to_pg_scatter_symbol(text: str, font=None, return_scale=False):
+    if font is None:
+        font = QtGui.QFont()
+        font.setPixelSize(11)
+
+    symbol = QtGui.QPainterPath()
+    symbol.addText(0, 0, font, text)
+    br = symbol.boundingRect()
+    scale = min(1. / br.width(), 1. / br.height())
+    tr = QtGui.QTransform()
+    tr.scale(scale, scale)
+    tr.translate(-br.x() - br.width()/2., -br.y() - br.height()/2.)
+    symbol = tr.map(symbol)
+    if return_scale:
+        return symbol, scale
+    else:
+        return symbol
+
+def get_symbol_sizes(scales: dict, symbols: dict, size: int):
+    scales_arr = np.array([scales[text] for text in symbols.keys()])
+    normalized_scales = scales_arr/scales_arr.max()
+    sizes = np.round(size/normalized_scales).astype(int)
+    sizes = {text:scale for text, scale in zip(symbols.keys(), sizes)}
+    return sizes
+
+def texts_to_pg_scatter_symbols(
+        texts: Union[str, list], font=None, progress=True,
+        return_scales=False
+    ):
+    if font is None:
+        font = QtGui.QFont()
+        font.setPixelSize(11)
+    if isinstance(texts, str):
+        texts = [texts]
+
+    if progress:
+        pbar = tqdm(total=len(texts)*2, ncols=100)
+
+    symbols = {}
+    scales = {}
+    for text in texts:
+        symbol = QtGui.QPainterPath()
+        symbol.addText(0, 0, font, text)
+        br = symbol.boundingRect()
+        scale = min(1. / br.width(), 1. / br.height())
+        if progress:
+            pbar.update()
+        tr = QtGui.QTransform()
+        tr.scale(scale, scale)
+        tr.translate(-br.x() - br.width()*0.5, -br.y() - br.height()*0.5)
+        symbols[text] = tr.map(symbol)
+        scales[text] = scale
+        if progress:
+            pbar.update()
+    
+    if progress:
+        pbar.close()
+    
+    if return_scales:
+        return symbols, scales
+    else:
+        return symbols
