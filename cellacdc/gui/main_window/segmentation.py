@@ -425,6 +425,10 @@ class SegForLostIDsGuiElements:
             return
 
         self.storeUndoRedoStates(False)
+        # Starting it again while it runs replaces the running QThread (crash).
+        # Re-enabled in SegForLostIDsWorkerFinished or workerCritical;
+        # disabled before creating the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Segmenting for lost IDs', parent=self,
             pbarDesc=f'Segmenting for lost IDs...'
@@ -650,6 +654,7 @@ class SegForLostIDsGuiElements:
         waitcond.wakeAll()
 
     def SegForLostIDsWorkerFinished(self):
+        self.setDisabled(False)
         self.updateAllImages()
         self.update_rp() # will update when updating segoforlostIDs
         self.store_data(autosave=True)

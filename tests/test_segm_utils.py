@@ -1,12 +1,16 @@
 import types
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from qtpy.QtWidgets import QApplication, QToolButton, QWidget
 from skimage.measure import regionprops
 from types import SimpleNamespace
 
 from cellacdc.regionprops import acdcRegionprops
 from cellacdc.gui.workers.segmentation_tracking import SegForLostIDsWorker
+from cellacdc.gui.main_window.segmentation import SegForLostIDsGuiElements
+from cellacdc.shared.dialogs import generic as dialogs_generic
 
 from cellacdc.models.thresholding.acdcSegment import Model as ThresholdingModel
 from cellacdc.core.segmentation import get_best_overlapping_label
@@ -300,3 +304,51 @@ def test_seg_for_lost_ids_worker_does_not_replay_inherited_labels_from_later_mod
     assert posData.lab[4:6, 4:6].max() == 10
     assert posData.lab[7:9, 7:9].min() == 11
     assert posData.lab[7:9, 7:9].max() == 11
+
+@pytest.fixture(scope='module')
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+class _LostIDsHost(QWidget):
+    segForLostIDsButtonClicked = (
+        SegForLostIDsGuiElements.segForLostIDsButtonClicked
+    )
+    SegForLostIDsWorkerFinished = (
+        SegForLostIDsGuiElements.SegForLostIDsWorkerFinished
+    )
+
+
+def test_seg_for_lost_ids_cannot_be_started_again_while_running(
+        app, monkeypatch
+    ):
+    # Issue #1335: a second start replaced the running QThread (hard crash)
+    monkeypatch.setattr(dialogs_generic, 'QDialogWorkerProgress', Mock())
+    prev_lab = np.zeros((10, 10), dtype=np.uint16)
+    prev_lab[3:7, 3:7] = 5
+    posData = SimpleNamespace(
+        frame_i=1,
+        rp=acdcRegionprops(np.zeros_like(prev_lab)),
+        allData_li=[{'regionprops': acdcRegionprops(prev_lab)}],
+    )
+    host = _LostIDsHost()
+    host.data, host.pos_i, host.app, host.progressWin = [posData], 0, app, None
+    for name in (
+            'setFrameNavigationDisabled', 'storeUndoRedoStates',
+            'startSegForLostIDsWorker', 'updateAllImages', 'update_rp',
+            'store_data'
+        ):
+        setattr(host, name, Mock())
+    host.getTrackedLostIDs = Mock(return_value=[])
+    button = QToolButton(host)
+    button.clicked.connect(host.segForLostIDsButtonClicked)
+
+    button.click()
+    button.click()
+
+    assert host.startSegForLostIDsWorker.call_count == 1
+    assert not host.isEnabled()
+
+    host.SegForLostIDsWorkerFinished()
+
+    assert host.isEnabled()
