@@ -1,40 +1,10 @@
-from qtpy.QtWidgets import QDialog
-from . import _window_stacking
-from . import printl
-from qtpy.QtCore import (
-    Qt, QEventLoop
-)
+"""Deprecated: moved to shared/dialogs/base_widgets.py.
 
-class QBaseDialog(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
+Importing this module gives the module at the new path (the same object)
+and emits a DeprecationWarning. See CODEMAP.md.
+"""
+__cellacdc_compat__ = True
 
-    def exec_(self, resizeWidthFactor=None):
-        if resizeWidthFactor is not None:
-            self.show()
-            self.resize(int(self.width()*resizeWidthFactor), self.height())
-        self.show(block=True)
+from cellacdc import _compat
 
-    def show(self, block=False):
-        _window_stacking.set_window_flags_on_top(self, Qt.Window)
-        super().show()
-
-        try:
-            self.setEnabled(True)
-        except Exception as err:
-            pass
-
-        if block:
-            self.loop = QEventLoop()
-            self.loop.exec_()
-
-    def closeEvent(self, event):
-        if hasattr(self, 'loop'):
-            self.loop.exit()
-    
-    def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key_Escape:
-            event.ignore()
-            return
-            
-        super().keyPressEvent(event)
+_compat.alias_module(__name__)
