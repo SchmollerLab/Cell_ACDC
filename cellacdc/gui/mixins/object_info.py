@@ -24,7 +24,6 @@ from . import (
     overlay as gui_overlay,
     widgets as gui_mixin_widgets,
 )
-from cellacdc import settings_csv_path
 from cellacdc import qutils
 from cellacdc.core import labels as core_labels
 from cellacdc.cca_functions import _calc_rot_vol
@@ -645,14 +644,6 @@ class HoverInfoGuiElements:
 
         txt = self._addRulerMeasurementText(txt)
         return txt
-
-    def showMirroredCursorToggled(self, checked):
-        value = 'Yes' if checked else 'No'
-        self.df_settings.at['showMirroredCursor', 'value'] = value
-        self.df_settings.to_csv(settings_csv_path)
-        
-        if not checked:
-            self.clearCursors()
 
     def getRawImage(self, frame_i=None, filename=None, yx=None):
         """Return the raw 2D image displayed (or only its value at (y, x)
