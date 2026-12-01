@@ -3554,7 +3554,7 @@ def launchDataPrepSelectROI(
         exp_path, user_ch_file_paths, user_ch_name
     )
     if SizeZ == 1:
-        dataPrepWin.prepData(None)
+        win.prepData(None)
 
     loop = QEventLoop(parent)
     win.loop = loop
