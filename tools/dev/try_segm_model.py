@@ -118,12 +118,6 @@ class TestSegmModelInitalDialog(dialogs_base.QBaseDialog):
         self.close()
 
 
-try:
-    import pytest
-    pytest.skip('skipping this test since it is gui based', allow_module_level=True)
-except Exception as e:
-    pass
-
 test_data = None
 # test_data = data.Cdc42TimeLapseData()
 # # image_data = test_data.image_data()
