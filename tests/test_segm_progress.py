@@ -11,7 +11,7 @@ import pytest
 from qtpy.QtWidgets import QApplication
 from tqdm import tqdm
 
-from cellacdc import cli, segm
+from cellacdc import _run, cli, segm
 
 
 @pytest.fixture(scope='module')
@@ -21,6 +21,10 @@ def app():
 
 def _lines(terminal):
     return terminal.toPlainText().splitlines()
+
+
+def _widest_line(err):
+    return max(len(line) for line in re.split('[\r\n]', err))
 
 
 def test_cli_signals_draw_a_terminal_bar(capsys):
@@ -108,7 +112,51 @@ def test_terminal_bars_fit_in_an_80_column_terminal(app, capsys, monkeypatch):
 
     err = capsys.readouterr().err
     assert err.count('1/3') == 2
-    assert max(len(line) for line in re.split('[\r\n]', err)) <= 80
+    assert _widest_line(err) <= 80
+
+
+class _FakeKernel:
+    """Two Positions of one frame, nothing loaded or segmented."""
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def init_args_from_params(self, *args):
+        pass
+
+    def set_metrics_from_workflow_config_params(self, *args):
+        pass
+
+    def parse_paths(self, workflow_params):
+        return ['Position_1', 'Position_2']
+
+    def parse_stop_frame_numbers(self, workflow_params):
+        return [1, 1]
+
+    def run(self, *args, **kwargs):
+        pass
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize('kernel_name, run_workflow', [
+    ('SegmKernel', _run.run_segm_workflow),
+    ('ComputeMeasurementsKernel', _run.run_measurements_workflow),
+])
+def test_position_bars_of_acdc_p_fit_in_an_80_column_terminal(
+        kernel_name, run_workflow, capsys, monkeypatch
+    ):
+    # The frame bar is drawn under this one, so both must fit
+    monkeypatch.delenv('COLUMNS', raising=False)
+    monkeypatch.setattr(cli, kernel_name, _FakeKernel)
+    logger = types.SimpleNamespace(info=print)
+    workflow_params = {'measurements': {'end_filename_segm': 'segm.npz'}}
+
+    run_workflow(workflow_params, logger, None)
+
+    err = capsys.readouterr().err
+    assert '2/2' in err
+    assert _widest_line(err) <= 80
 
 
 def test_main_bar_counts_the_first_frame(app):
