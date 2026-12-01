@@ -3,6 +3,7 @@
 `acdc -p`, and in the GUI in the log window of the segmentation module and
 in the terminal."""
 
+import re
 import types
 
 import pytest
@@ -90,3 +91,20 @@ def test_segm_window_draws_the_bar_in_the_log_window_and_the_terminal(
     assert '2/2' in err
     # Drawn on the terminal's current line, not one line lower
     assert '\x1b[A' not in err
+
+
+def test_terminal_bars_fit_in_an_80_column_terminal(app, capsys, monkeypatch):
+    # A wider line wraps, and every redraw then leaves a line behind
+    monkeypatch.delenv('COLUMNS', raising=False)
+    signals = cli.KernelCliSignals(print)
+    signals.create_tqdm.emit(3)
+    signals.progress_tqdm.emit(1)
+    signals.signal_close_tqdm.emit()
+    host = types.SimpleNamespace(logTerminal=segm.QTerminal())
+    segm.segmWin.create_tqdm_pbar(host, 3)
+    segm.segmWin.update_tqdm_pbar(host, 1)
+    segm.segmWin.close_tqdm(host)
+
+    err = capsys.readouterr().err
+    assert err.count('1/3') == 2
+    assert max(len(line) for line in re.split('[\r\n]', err)) <= 80

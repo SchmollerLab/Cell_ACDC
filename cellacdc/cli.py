@@ -56,7 +56,9 @@ class TerminalProgressBar:
 
     def create(self, total):
         self.close()
-        self.pbar = tqdm(total=total, ncols=100, unit='frame')
+        # No fixed width: a line wider than the terminal wraps, and every
+        # redraw then leaves a line behind
+        self.pbar = tqdm(total=total, unit='frame')
 
     def update(self, step):
         self.pbar.update(step)
