@@ -553,6 +553,10 @@ def _setup_app(splashscreen=False, icon_path=None, logo_path=None, scheme=None):
         _copy_qrc_resources_file(
             qrc_resources_scheme_path, qrc_resources_path
         )
+        # The splash screen stays on top of every window: the restart
+        # prompt (not on top) would open hidden under it
+        if splashScreen is not None:
+            splashScreen.close()
         dialogs_warning_boxes.warnRestartAcdcIconsUpdated()
         exit()
             
