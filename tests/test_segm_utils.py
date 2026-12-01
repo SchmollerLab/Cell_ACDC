@@ -352,3 +352,68 @@ def test_seg_for_lost_ids_cannot_be_started_again_while_running(
     host.SegForLostIDsWorkerFinished()
 
     assert host.isEnabled()
+
+
+def test_seg_for_lost_ids_does_not_cut_cells_where_cutouts_overlap(monkeypatch):
+    # Issue #1335: the box of lost ID 3 overlaps those of IDs 1 and 2, which do
+    # not overlap each other. One merging pass left two overlapping cutouts:
+    # the cell was segmented cut at the edge of the first one and accepted
+    # (cut) by the second one, which contains that edge.
+    prev_lab = np.zeros((22, 15), dtype=np.uint16)
+    prev_lab[12:20, 0:10] = 1
+    prev_lab[19, 12] = 1
+    prev_lab[0:10, 0:10] = 2
+    prev_lab[0, 12] = 2
+    prev_lab[5:15, 11] = 3
+
+    curr_lab = np.zeros_like(prev_lab)
+    curr_img = np.zeros(prev_lab.shape, dtype=np.float32)
+    curr_img[2:8, 2:8] = 10.0
+
+    posData = SimpleNamespace(
+        frame_i=1,
+        lab=curr_lab.copy(),
+        rp=acdcRegionprops(curr_lab),
+        allData_li=[
+            {'labels': prev_lab, 'regionprops': acdcRegionprops(prev_lab)},
+            {'labels': curr_lab, 'regionprops': acdcRegionprops(curr_lab)},
+        ],
+    )
+    model_settings = {
+        'base_model_name': 'thresholding',
+        'init_kwargs_new': {},
+        'args_new': {
+            'distance_filler_growth': 1.0,
+            'overlap_threshold': 0.3,
+            'padding': 0,
+            'size_perc_diff': 10.0,
+            'allow_only_tracked_cells': False,
+            'fill_other_cells_with_background': False,
+        },
+        'model_kwargs': {'gauss_sigma': 0, 'threshold_method': 'threshold_otsu'},
+    }
+    guiWin = SimpleNamespace(
+        data=[posData],
+        pos_i=0,
+        SegForLostIDsSettings={'models_settings': [model_settings]},
+        get_2Dlab=lambda lab: lab,
+        getTrackedLostIDs=lambda: [],
+        setBrushID=lambda useCurrentLab=True, return_val=True: 10,
+    )
+    worker = SegForLostIDsWorker(guiWin, mutex=None, waitCond=None)
+    worker.signals = _DummySignals()
+    worker.logger = _DummyLogger()
+    worker.gpu_go = True
+    worker.dont_force_cpu = True
+    monkeypatch.setattr(worker, 'emitSigAskInstallGPU', lambda *args: None)
+    monkeypatch.setattr(worker, 'emitSigUpdateRP', lambda **kwargs: None)
+    monkeypatch.setattr(worker, 'emitSigStoreData', lambda **kwargs: None)
+    monkeypatch.setattr(worker, 'emitTrackManuallyAddedObject', lambda *args: None)
+    monkeypatch.setattr(worker, 'emitSigInitModel', lambda *args: (ThresholdingModel(), None))
+    monkeypatch.setattr(worker, 'emitGetSegForLostIDsInputImg', lambda ch: curr_img)
+
+    worker.run()
+
+    expected = np.zeros_like(prev_lab)
+    expected[2:8, 2:8] = 10
+    assert (posData.lab == expected).all()
