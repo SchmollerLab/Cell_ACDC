@@ -647,3 +647,9 @@ def _debug_lineage_tree(guiWin):
         pgshow(acdc_df)
 
     # printl(posData.tracked_lost_centroids)
+
+
+def qt_debug_trace():
+    from qtpy.QtCore import pyqtRemoveInputHook
+    pyqtRemoveInputHook()
+    import pdb; pdb.set_trace()
