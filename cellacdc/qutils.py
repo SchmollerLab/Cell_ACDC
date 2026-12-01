@@ -614,3 +614,9 @@ def mouse_button_name(button):
         return button.name
     else:
         return mouse_button_names_mapper.get(button, str(button))
+
+
+def setRetainSizePolicy(widget, retain=True):
+    sp = widget.sizePolicy()
+    sp.setRetainSizeWhenHidden(retain)
+    widget.setSizePolicy(sp)
