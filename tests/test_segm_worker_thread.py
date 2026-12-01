@@ -35,8 +35,20 @@ def test_segm_worker_threads_are_finished_before_release(mode, delay):
 
     `runSegmWorkers` must return how the run ended, so that `main` does not
     report an interrupted or stopped run as finished.
+
+    The workers must be destroyed in the main thread, not in their own
+    thread with `deleteLater`: that deadlocked at random (rare CI hang of
+    "error-finish") when the main thread held the GIL while waiting for a
+    Qt signal-slot mutex held by `~QObject` of the worker, which waited for
+    the GIL to call `disconnectNotify` of the Python `SegmWorkerSignals`.
     """
     script = textwrap.dedent("""
+        import faulthandler
+        import sys
+        # Print the stacks of all threads if the run hangs (before the
+        # timeout of `subprocess.run` kills it without any information)
+        faulthandler.dump_traceback_later(50, exit=True, file=sys.__stderr__)
+
         import gc
         import os
         import sys
@@ -45,7 +57,7 @@ def test_segm_worker_threads_are_finished_before_release(mode, delay):
         import traceback
         import weakref
 
-        from qtpy.QtCore import QEventLoop, QTimer, Qt
+        from qtpy.QtCore import QEventLoop, QObject, QTimer, Qt, Slot
         from qtpy.QtWidgets import QApplication
 
         import cellacdc
@@ -124,7 +136,27 @@ def test_segm_worker_threads_are_finished_before_release(mode, delay):
                 return getattr(self._signals, name)
 
         processed = []
+        destroyed_in_main_thread = []
+        class DestroyedWatcher(QObject):
+            # A decorated slot of a QObject is a plain Qt connection. PyQt
+            # removes the connections of other callables (lambdas, ...)
+            # when Python releases the sender, before `destroyed` is emitted
+            @Slot()
+            def onDestroyed(self):
+                destroyed_in_main_thread.append(
+                    threading.current_thread() is threading.main_thread()
+                )
+
+        destroyed_watcher = DestroyedWatcher()
+
         def init_kernel(worker, mainWin):
+            # The worker must be destroyed in the main thread: destroying
+            # it in the worker thread can deadlock on the GIL (see
+            # `segmWin.startSegmWorker`)
+            worker.destroyed.connect(
+                destroyed_watcher.onDestroyed,
+                Qt.ConnectionType.DirectConnection
+            )
             if delay == 'run':
                 worker.signals = WorkerSignals(worker.signals)
             if mode == 'orphan':
@@ -188,6 +220,9 @@ def test_segm_worker_threads_are_finished_before_release(mode, delay):
         assert not segm.SEGM_ORPHAN_THREADS, segm.SEGM_ORPHAN_THREADS
         alive_threads = [ref() for ref in thread_refs if ref() is not None]
         assert all(thread.isFinished() for thread in alive_threads)
+        assert destroyed_in_main_thread == [True]*len(thread_refs), (
+            destroyed_in_main_thread
+        )
         print('Segmentation worker threads released safely', flush=True)
     """)
     try:
