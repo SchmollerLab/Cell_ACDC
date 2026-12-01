@@ -35,9 +35,13 @@ from qtpy.QtWidgets import QWidget, QGridLayout
 
 import pyqtgraph as pg
 
-from cellacdc import widgets, html_utils
+from cellacdc import html_utils
+from cellacdc.shared.widgets import basic_widgets as widgets_basic_widgets
+from . import widgets as gui_mixin_widgets
 from . import annotation_items as annotate
-from cellacdc import core, colors, apps
+from cellacdc import colors
+from cellacdc.core import labels as core_labels
+from . import dialogs as gui_mixin_dialogs
 
 # (row, col, rowSpan, colSpan, slot)
 CHECKBOX_OPTION_NAME_TO_LAYOUT_LOC_MAPPER = {
@@ -99,9 +103,9 @@ class AnnotationsGuiElements:
 
             if name.startswith('Separator'):
                 checkbox = None
-                widget = widgets.QVLine()
+                widget = widgets_basic_widgets.QVLine()
             else:
-                checkbox = widgets.CheckBox(
+                checkbox = gui_mixin_widgets.CheckBox(
                     name, keyPressCallback=self.resetFocus
                 )
                 widget = checkbox
@@ -764,7 +768,7 @@ class AnnotationsGuiElements:
             include_internal=False, rp=None
         ):        
         try:
-            contours = core.get_obj_contours(
+            contours = core_labels.get_obj_contours(
                 obj=obj,
                 local=local,
                 all_external=all_external,
@@ -1012,7 +1016,7 @@ class AnnotationsGuiElements:
         rel_obj_centroid = posData.rp.get_centroid(relative_ID)
         y1, x1 = self.getObjCentroid(obj_centroid)
         y2, x2 = self.getObjCentroid(rel_obj_centroid)
-        xx, yy = core.get_line(y1, x1, y2, x2, dashed=True)
+        xx, yy = core_labels.get_line(y1, x1, y2, x2, dashed=True)
         scatterItem.addPoints(xx, yy)
 
     def isLineageTreeLinesModeActive(self):
@@ -1145,7 +1149,7 @@ class AnnotationsGuiElements:
         ID_mother = mother_obj.label
         y1, x1 = self.getObjCentroid(rp.get_centroid(ID))
         y2, x2 = self.getObjCentroid(prev_rp.get_centroid(ID_mother))
-        xx, yy = core.get_line(y1, x1, y2, x2, dashed=True)
+        xx, yy = core_labels.get_line(y1, x1, y2, x2, dashed=True)
         scatterItem.addPoints(xx, yy)
 
     def clearAllCellToCellLines(self):
@@ -1283,7 +1287,7 @@ class AnnotationsGuiElements:
 
     def setAnnotateObjTrackSettings(self, *args):
         self.initannotateObjTrackSettings()
-        win = apps.AnnotateObjTrackSettingsDialog(
+        win = gui_mixin_dialogs.AnnotateObjTrackSettingsDialog(
             settings=self.annotateObjTrackSettings,
             parent=self,
         )
@@ -1524,7 +1528,7 @@ class AnnotationsGuiElements:
                 
             y1, x1 = obj_prev.centroid
             y2, x2 = obj.centroid
-            xx, yy = core.get_line(y1, x1, y2, x2, dashed=False)
+            xx, yy = core_labels.get_line(y1, x1, y2, x2, dashed=False)
             movementAgainstPrevLinesItem.addPoints(xx, yy)
 
     def getPrevFrameIDs(self, current_frame_i=None):

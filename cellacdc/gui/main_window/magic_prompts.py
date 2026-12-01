@@ -6,10 +6,18 @@ from functools import partial
 import pandas as pd
 from qtpy.QtCore import QEventLoop, QTimer, QThread
 from cellacdc import exception_handler, disableWindow
-from cellacdc import prompts, apps, workers, html_utils
-from cellacdc import myutils
-from cellacdc import widgets
-from cellacdc import _warnings
+from cellacdc import html_utils
+from cellacdc.shared.dialogs import (
+    file_selection as dialogs_file_selection,
+    generic as dialogs_generic,
+    model_params as dialogs_model_params,
+    model_selection as dialogs_model_selection,
+)
+from ..dialogs import segmentation as gui_dialogs_segmentation
+from ..workers import segmentation_tracking as gui_workers_segmentation_tracking
+from cellacdc.myutils import filesystem, segm_models
+from cellacdc.shared.widgets import message_box as widgets_message_box
+from ..dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc import qutils
 from cellacdc.promptable_models import utils as prompt_utils
 from cellacdc.promptable_models import saved_models
@@ -64,7 +72,7 @@ class MagicPromptsGuiElements:
             self, model_name, posData, win, acdcPromptSegment, toolbar
         ):
         self.logger.info(f'Initializing promptable model {model_name}...')
-        apps.downloadModel(model_name, parent=self).download()
+        dialogs_model_selection.downloadModel(model_name, parent=self).download()
         init_kwargs = win.init_kwargs
         execution = self.getPromptModelExecution(model_name)
         # `prepare` returns the cached spec if already prepared (it is needed
@@ -138,7 +146,7 @@ class MagicPromptsGuiElements:
         init_argspecs, segment_argspecs, help_url = model_spec
         acdcPromptSegment = None
 
-        out = prompts.init_prompt_model_params(
+        out = dialogs_model_params.init_prompt_model_params(
             posData, model_name, init_argspecs, segment_argspecs,
             help_url=help_url, qparent=self, init_last_params=True
         )
@@ -185,14 +193,14 @@ class MagicPromptsGuiElements:
         ):
         posData = self.data[self.pos_i]
         
-        init_argspecs = myutils.setDefaultValueArgSpecsFromKwargs(
+        init_argspecs = segm_models.setDefaultValueArgSpecsFromKwargs(
             init_argspecs, init_kwargs
         )
-        segment_argspecs = myutils.setDefaultValueArgSpecsFromKwargs(
+        segment_argspecs = segm_models.setDefaultValueArgSpecsFromKwargs(
             segment_argspecs, segment_kwargs
         )
         
-        out = prompts.init_prompt_model_params(
+        out = dialogs_model_params.init_prompt_model_params(
             posData, model_name, init_argspecs, segment_argspecs, 
             help_url=help_url, qparent=self, init_last_params=False
         )
@@ -231,7 +239,7 @@ class MagicPromptsGuiElements:
     def getMagicPromptsInputs(self, toolbar):
         isModelInit = self.magicPromptsToolbar.viewModelParamsAction.isEnabled()
         if not isModelInit:
-            _warnings.warnPromptSegmentModelNotInit(qparent=self)
+            gui_dialogs_warning_boxes.warnPromptSegmentModelNotInit(qparent=self)
             return
 
         isPointsLayerInit = (
@@ -240,9 +248,9 @@ class MagicPromptsGuiElements:
         df_boxes = self.getMagicPromptsBoxesDf(toolbar)
         if not isPointsLayerInit and df_boxes is None:
             if toolbar.promptType() == 'box':
-                _warnings.warnNoBoxPrompts(qparent=self)
+                gui_dialogs_warning_boxes.warnNoBoxPrompts(qparent=self)
             else:
-                _warnings.warnPromptSegmentPointsLayerNotInit(qparent=self)
+                gui_dialogs_warning_boxes.warnPromptSegmentPointsLayerNotInit(qparent=self)
             return
 
         posData = self.data[self.pos_i]
@@ -412,14 +420,14 @@ class MagicPromptsGuiElements:
         if global_image is None:
             global_image = posData.img_data[posData.frame_i]
 
-        self.progressWin = apps.QDialogWorkerProgress(
+        self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title=desc, parent=self, pbarDesc=desc
         )
         self.progressWin.mainPbar.setMaximum(0)
         self.progressWin.show(self.app)
 
         self.magicPromptsThread = QThread()
-        self.magicPromptsWorker = workers.MagicPromptsWorker(
+        self.magicPromptsWorker = gui_workers_segmentation_tracking.MagicPromptsWorker(
             posData, image, df_points, model, model_segment_kwargs,
             image_origin=image_origin,
             global_image=global_image,
@@ -750,7 +758,7 @@ class MagicPromptsGuiElements:
     def askRetrainLoadedPromptModel(self, model_name, loadedModelName):
         """Ask whether to replace the loaded model by re-training it on the
         brush strokes. Returns 'retrain', 'use_loaded', or 'cancel'."""
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(f"""
             The current {model_name} model was <b>loaded</b> from the saved
             model <code>{loadedModelName}</code> and the brush strokes
@@ -780,7 +788,7 @@ class MagicPromptsGuiElements:
         from cellacdc.service import model_execution
 
         self.titleLabel.setText(desc, color=self.titleColor)
-        progressWin = apps.QDialogWorkerProgress(
+        progressWin = dialogs_generic.QDialogWorkerProgress(
             title=desc, parent=self, pbarDesc=desc
         )
         progressWin.mainPbar.setMaximum(0)
@@ -802,7 +810,7 @@ class MagicPromptsGuiElements:
         None (with a warning) if the model is not initialized or cannot be
         saved."""
         if not toolbar.viewModelParamsAction.isEnabled():
-            _warnings.warnPromptSegmentModelNotInit(qparent=self)
+            gui_dialogs_warning_boxes.warnPromptSegmentModelNotInit(qparent=self)
             return None
 
         ext = saved_models.get_saved_model_ext(toolbar.model)
@@ -846,7 +854,7 @@ class MagicPromptsGuiElements:
             "<b>Load trained model</b>" button of the promptable models
             toolbar.
         """)
-        win = apps.filenameDialog(
+        win = dialogs_file_selection.filenameDialog(
             ext=ext,
             title=f'Save trained {model_name} model',
             hintText=html_utils.paragraph(
@@ -911,7 +919,7 @@ class MagicPromptsGuiElements:
         """Ask what to do with the trained model (not saved) before `action`
         (e.g., 'Loading another model') replaces it. Returns 'save',
         'replace', or 'cancel'."""
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(f"""
             The current {model_name} model was <b>trained</b> in this
             session and it was <b>not saved</b>.<br><br>
@@ -980,7 +988,7 @@ class MagicPromptsGuiElements:
             f'The loaded {model_name} model "{name}" has the classes '
             f'{classes_str} (Cell-ACDC uses class 2 as foreground).'
         )
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(f"""
             The loaded {model_name} model <code>{name}</code> has the
             classes <code>{classes_str}</code>.<br><br>
@@ -996,8 +1004,8 @@ class MagicPromptsGuiElements:
             return
 
         model_name = toolbar.model_name
-        win = apps.LoadSavedPromptableModelDialog(
-            model_name, ext, start_dir=myutils.getMostRecentPath(),
+        win = gui_dialogs_segmentation.LoadSavedPromptableModelDialog(
+            model_name, ext, start_dir=filesystem.getMostRecentPath(),
             parent=self
         )
         win.exec_()
@@ -1024,7 +1032,7 @@ class MagicPromptsGuiElements:
             # The current model was saved with the name of the model
             # selected for loading --> the selected model does not exist
             # anymore and loading it would load the current model again
-            msg = widgets.myMessageBox(wrapText=False)
+            msg = widgets_message_box.myMessageBox(wrapText=False)
             txt = html_utils.paragraph(f"""
                 The current model was saved as <code>{confirmed.name}</code>,
                 replacing the model selected for loading.<br><br>
@@ -1116,7 +1124,7 @@ class MagicPromptsGuiElements:
         z_slice = None
         if posData.lab.ndim == 3:
             if not self.isBrushStrokesViewPaintable(3):
-                _warnings.warnSegmentImageRequiresZslice(qparent=self)
+                gui_dialogs_warning_boxes.warnSegmentImageRequiresZslice(qparent=self)
                 self.logger.info('Segmentation with brush strokes cancelled.')
                 return
             z_slice = self.zSliceScrollBar.sliderPosition()
@@ -1137,7 +1145,7 @@ class MagicPromptsGuiElements:
         posData = self.data[self.pos_i]
         isZstack = getattr(posData, 'SizeZ', 1) > 1
         if isZstack and posData.lab.ndim != 3:
-            _warnings.warnSegmentZstackRequires3DMasks(qparent=self)
+            gui_dialogs_warning_boxes.warnSegmentZstackRequires3DMasks(qparent=self)
             self.logger.info('Segmentation of the z-stack cancelled.')
             return
 
@@ -1212,7 +1220,7 @@ class MagicPromptsGuiElements:
             return
 
         model_name = toolbar.model_name
-        win = apps.startStopFramesDialog(
+        win = gui_dialogs_segmentation.startStopFramesDialog(
             posData.SizeT, currentFrameNum=posData.frame_i+1, parent=self,
             windowTitle=(
                 f'Select frame range to segment with {model_name} '
@@ -1256,7 +1264,7 @@ class MagicPromptsGuiElements:
             '(check progress in terminal/console)', color=self.titleColor
         )
 
-        self.progressWin = apps.QDialogWorkerProgress(
+        self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title=f'Segmenting frames with {model_name}', parent=self,
             pbarDesc=(
                 f'Segmenting from frame n. {startFrameNum} to '
@@ -1268,7 +1276,7 @@ class MagicPromptsGuiElements:
 
         self.magicPromptsSegmStackThread = QThread()
         self.magicPromptsSegmStackWorker = (
-            workers.MagicPromptsSegmStackWorker(
+            gui_workers_segmentation_tracking.MagicPromptsSegmStackWorker(
                 posData, toolbar.model, toolbar.model_segment_kwargs,
                 startFrameNum, stopFrameNum, annot_ndim
             )
@@ -1301,14 +1309,14 @@ class MagicPromptsGuiElements:
         self.magicPromptsToolbar.setDisabled(False)
 
     def showInstructionsCustomPromptModel(self):
-        modelFilePath = apps.addCustomPromptModelMessages(QParent=self)
+        modelFilePath = gui_dialogs_segmentation.addCustomPromptModelMessages(QParent=self)
         if modelFilePath is None:
             self.logger.info('Adding custom promptable model process stopped.')
             return
         
-        myutils.store_custom_promptable_model_path(modelFilePath)
+        segm_models.store_custom_promptable_model_path(modelFilePath)
         
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         info_txt = html_utils.paragraph(f"""
             Done!<br><br>
             The custom promptable model has been added to the list of models.<br><br>

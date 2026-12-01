@@ -25,9 +25,10 @@ from qtpy.QtWidgets import (
 )
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
-from cellacdc import myutils, html_utils
+from cellacdc import html_utils
+from cellacdc.myutils import filesystem
 from cellacdc import colors
-from cellacdc import QtScoped
+from cellacdc import qutils
 from . import message_box as widgets_message_box
 from . import basic_widgets as widgets_basic_widgets
 
@@ -53,9 +54,9 @@ class PushButton(QPushButton):
         self.setSizePolicy(sp)
     
     def eventFilter(self, object, event):
-        if event.type() == QtScoped.QEventTypeAttribute('HoverEnter'):
+        if event.type() == qutils.QEventTypeAttribute('HoverEnter'):
             self.setFlat(False)
-        elif event.type() == QtScoped.QEventTypeAttribute('HoverLeave'):
+        elif event.type() == qutils.QEventTypeAttribute('HoverLeave'):
             self.setFlat(True)
         return False
     
@@ -457,12 +458,12 @@ class showInFileManagerButton(PushButton):
             self.setDefaultText()
     
     def setDefaultText(self):
-        self._text = myutils.get_show_in_file_manager_text()
+        self._text = filesystem.get_show_in_file_manager_text()
         self.setText(self._text)
 
     def setPathToBrowse(self, path: os.PathLike):
         self._path_to_browse = path
-        self.clicked.connect(partial(myutils.showInExplorer, path))
+        self.clicked.connect(partial(filesystem.showInExplorer, path))
 
 
 
@@ -1171,9 +1172,9 @@ class expandCollapseButton(PushButton):
         self.sigClicked.emit()
 
     def eventFilter(self, object, event):
-        if event.type() == QtScoped.QEventTypeAttribute('HoverEnter'):
+        if event.type() == qutils.QEventTypeAttribute('HoverEnter'):
             self.setFlat(False)
-        elif event.type() == QtScoped.QEventTypeAttribute('HoverLeave'):
+        elif event.type() == qutils.QEventTypeAttribute('HoverLeave'):
             self.setFlat(True)
         return False
 

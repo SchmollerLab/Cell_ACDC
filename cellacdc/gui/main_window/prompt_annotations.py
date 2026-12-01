@@ -11,9 +11,10 @@ from qtpy.QtWidgets import QApplication
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
 from cellacdc import exception_handler, disableWindow
-from cellacdc import myutils
-from cellacdc import widgets
-from cellacdc import _warnings
+from cellacdc.myutils import image_utils
+from ..mixins import widgets as gui_mixin_widgets
+from ..widgets import points_layer_widgets as gui_widgets_points_layer_widgets
+from ..dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc.promptable_models import utils as prompt_utils
 
 
@@ -292,7 +293,7 @@ class BoxPromptsGuiElements:
         for box in boxes:
             if z is not None and box['z'] != z:
                 continue
-            roi = widgets.PromptBoxROI(
+            roi = gui_widgets_points_layer_widgets.PromptBoxROI(
                 (box['xmin'], box['ymin']),
                 (box['xmax']-box['xmin'], box['ymax']-box['ymin']),
                 box['id'], self.magicPromptsBoxColor(box['id']),
@@ -405,7 +406,7 @@ class BoxPromptsGuiElements:
         x, y = event.pos().x(), event.pos().y()
 
         if not self.isMagicPromptsBoxViewEditable():
-            _warnings.warnCannotAddRemoveBoxesProjection(qparent=self)
+            gui_dialogs_warning_boxes.warnCannotAddRemoveBoxesProjection(qparent=self)
             return
 
         Y, X = self.currentLab2D.shape
@@ -422,7 +423,7 @@ class BoxPromptsGuiElements:
 
         xdata, ydata = int(x), int(y)
         pen = pg.mkPen((255, 255, 0), width=2, style=Qt.DashLine)
-        roi = widgets.ROI(
+        roi = gui_mixin_widgets.ROI(
             (xdata, ydata), (0, 0), pen=pen, hoverPen=pen,
             movable=False, rotatable=False, resizable=False
         )
@@ -767,7 +768,7 @@ class BrushStrokesPromptsGuiElements:
 
         x, y = event.pos().x(), event.pos().y()
         Y, X = annot2D.shape
-        if not myutils.is_in_bounds(int(x), int(y), X, Y):
+        if not image_utils.is_in_bounds(int(x), int(y), X, Y):
             return
 
         otherSource = self.getBrushStrokesImageSourceMismatch(annot2D)
@@ -990,7 +991,7 @@ class BrushStrokesPromptsGuiElements:
         xdata, ydata = int(x), int(y)
         lab2D = self.currentLab2D
         Y, X = lab2D.shape[-2:]
-        if not myutils.is_in_bounds(xdata, ydata, X, Y):
+        if not image_utils.is_in_bounds(xdata, ydata, X, Y):
             return
 
         ID = int(lab2D[ydata, xdata])
@@ -1189,18 +1190,18 @@ class BrushStrokesPromptsGuiElements:
         """Train the promptable model on all the brush strokes. Returns
         True if training was successful."""
         if not toolbar.viewModelParamsAction.isEnabled():
-            _warnings.warnPromptSegmentModelNotInit(qparent=self)
+            gui_dialogs_warning_boxes.warnPromptSegmentModelNotInit(qparent=self)
             return False
 
         items = self.getBrushStrokesTrainingItems()
         if not items:
-            _warnings.warnBrushStrokesMissing(qparent=self)
+            gui_dialogs_warning_boxes.warnBrushStrokesMissing(qparent=self)
             return False
 
         hasForeground = any((annot == 2).any() for _, _, annot in items)
         hasBackground = any((annot == 1).any() for _, _, annot in items)
         if not hasForeground or not hasBackground:
-            _warnings.warnBrushStrokesMissingClass(
+            gui_dialogs_warning_boxes.warnBrushStrokesMissingClass(
                 hasForeground, hasBackground, qparent=self
             )
             return False
@@ -1246,7 +1247,7 @@ class BrushStrokesPromptsGuiElements:
         changed since last training. Returns True if the model is ready
         to segment."""
         if not toolbar.viewModelParamsAction.isEnabled():
-            _warnings.warnPromptSegmentModelNotInit(qparent=self)
+            gui_dialogs_warning_boxes.warnPromptSegmentModelNotInit(qparent=self)
             return False
 
         hasStrokes = len(self.getBrushStrokesTrainingItems()) > 0
@@ -1259,7 +1260,7 @@ class BrushStrokesPromptsGuiElements:
             return True
 
         if not hasStrokes:
-            _warnings.warnBrushStrokesMissing(qparent=self)
+            gui_dialogs_warning_boxes.warnBrushStrokesMissing(qparent=self)
             return False
 
         loadedModelName = getattr(toolbar, 'loadedModelName', None)

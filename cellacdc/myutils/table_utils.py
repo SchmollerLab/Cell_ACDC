@@ -13,14 +13,12 @@ import os
 import numpy as np
 from natsort import natsorted
 from tqdm import tqdm
-from cellacdc import myutils
 from cellacdc import default_index_cols
 from . import model_modules as myutils_models
 import pandas as pd
 import skimage
 import skimage.io
 import skimage.measure
-from cellacdc import core
 
 if TYPE_CHECKING:
     from cellacdc import load
@@ -110,7 +108,7 @@ def count_objects_and_init_rps(posData: 'load.loadData', logger_func=print):
     logger_func('Counting total number of segmented objects...')
     pbar = tqdm(total=len(segm_data), ncols=100)
     for i, lab in enumerate(segm_data):
-        posData.allData_li[i] = myutils.get_empty_stored_data_dict()
+        posData.allData_li[i] = get_empty_stored_data_dict()
         rp = regionprops.acdcRegionprops(lab)
         IDs = rp.IDs_set      
         posData.allData_li[i]['regionprops'] = rp
@@ -290,7 +288,7 @@ def df_ctc_to_acdc_df(
     for frame_i, lab in enumerate(tracked_segm):
         rp = skimage.measure.regionprops(lab)
         IDs = [obj.label for obj in rp]
-        cca_df = core.getBaseCca_df(IDs, with_tree_cols=True)
+        cca_df = getBaseCca_df(IDs, with_tree_cols=True)
         keys.append(frame_i)
         if frame_i == 0:
             cca_dfs.append(cca_df)

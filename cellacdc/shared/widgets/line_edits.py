@@ -23,9 +23,10 @@ from qtpy.QtWidgets import (
     QHBoxLayout, QCheckBox, QWidget, QLineEdit, QGridLayout, QPushButton,
     QFrame
 )
-from cellacdc import myutils, is_mac, html_utils
-from cellacdc import apps
-from cellacdc import QtScoped
+from cellacdc import is_mac, html_utils
+from cellacdc.myutils import filesystem
+from ..dialogs import generic as dialogs_generic
+from cellacdc import qutils
 from cellacdc.acdc_regex import float_regex
 from cellacdc.config import STANDARD_MOUSE_BUTTONS
 from . import style as widgets_style
@@ -97,7 +98,7 @@ class ElidingLineEdit(ValidLineEdit):
         event.accept()
     
     def eventFilter(self, a0: 'QObject', a1: 'QEvent') -> bool:
-        isFocusIn = a1.type() == QtScoped.QEventTypeAttribute('FocusIn')
+        isFocusIn = a1.type() == qutils.QEventTypeAttribute('FocusIn')
         if isFocusIn and (self.isReadOnly() or not self.isEnabled()):
             self.clearFocus()
             return True
@@ -186,10 +187,10 @@ class filePathControl(QFrame):
         if not os.path.isdir(path):
             path = os.path.dirname(path)
         
-        myutils.showInExplorer(path)      
+        filesystem.showInExplorer(path)      
 
     def browseRecentPaths(self):
-        recent_paths, dates = myutils.get_recent_paths(self)
+        recent_paths, dates = filesystem.get_recent_paths(self)
         if not recent_paths:
             msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
             txt = html_utils.paragraph(
@@ -204,7 +205,7 @@ class filePathControl(QFrame):
         except Exception as err:
             pass
 
-        self.recentPathsDialog = apps.SearchableListboxDialog(
+        self.recentPathsDialog = dialogs_generic.SearchableListboxDialog(
             recent_paths,
             title='Select recent paths',
             searchLineEditText='Search recent paths...',
@@ -437,13 +438,13 @@ class ShortcutLineEdit(QLineEdit):
         self._allowMouseButtons = allowMouseButtons
         
     def eventFilter(self, obj, event):
-        if event.type() == QtScoped.QEventTypeAttribute('MouseButtonPress'):
+        if event.type() == qutils.QEventTypeAttribute('MouseButtonPress'):
             button = event.button()
             if (
                     self._allowMouseButtons 
                     and button not in STANDARD_MOUSE_BUTTONS
                 ):
-                btn_name = QtScoped.mouse_button_name(button)
+                btn_name = qutils.mouse_button_name(button)
                 self.setText(f'Mouse {btn_name}')
                 return True  
             
@@ -495,7 +496,7 @@ class ShortcutLineEdit(QLineEdit):
             super().mousePressEvent(event)
         else:
             # covers XButton1, XButton2, and any further extra buttons
-            btn_name = QtScoped.mouse_button_name(button)
+            btn_name = qutils.mouse_button_name(button)
             self.setText(f'Mouse {btn_name}')
             
     def focusInEvent(self, event):

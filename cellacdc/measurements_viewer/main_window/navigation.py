@@ -7,7 +7,8 @@ import numpy as np
 import skimage.measure
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QApplication, QAbstractSlider
-from cellacdc import core, qutils
+from cellacdc import qutils
+from cellacdc.core import labels as core_labels
 
 
 # Left/Right: frames (or z-slices), Up/Down: Cell IDs (`navigateWithArrowKey`)
@@ -454,7 +455,7 @@ class ViewerNavigationGuiElements:
         depthAxes = self.switchPlaneCombobox.depthAxes()
         if depthAxes == 'z':
             current_z = self.zSliceScrollBar.sliderPosition()
-            z = core.nearest_nonzero_z_idx_from_z_centroid(
+            z = core_labels.nearest_nonzero_z_idx_from_z_centroid(
                 obj, current_z=current_z
             )
         elif depthAxes == 'y':

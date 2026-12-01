@@ -21,15 +21,14 @@ from cellacdc import GUI_INSTALLED
 from cellacdc import is_linux, is_win, is_mac
 from cellacdc import cellacdc_path
 from cellacdc import user_profile_path
-from cellacdc import _warnings
 if GUI_INSTALLED:
-    from cellacdc import widgets
+    from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.myutils import installs
 from cellacdc.myutils import downloads
 
 
 def warn_download_bioformats_jar_failed(jar_dst_filepath, qparent=None):
-    from cellacdc import widgets
+    from cellacdc.shared.widgets import message_box as widgets_message_box
     href = html_utils.href_tag('here', urls.bioformats_download_page)
     txt = html_utils.paragraph(f"""
         [WARNING]: <b>Download of <code>bioformats_package.jar</code> failed.
@@ -37,7 +36,7 @@ def warn_download_bioformats_jar_failed(jar_dst_filepath, qparent=None):
         
         Please, download it from {href}, and place the jar file here:
     """)
-    msg = widgets.myMessageBox(wrapText=False)
+    msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.warning(
         qparent, 'Download of bioformats failed', txt, 
         commands=(jar_dst_filepath,), 
@@ -55,7 +54,7 @@ def check_git_installed(parent=None):
         traceback.print_exc()
         print('='*20)
         git_url = 'https://git-scm.com/book/en/v2/Getting-Started-Installing-Git'
-        msg = widgets.myMessageBox()
+        msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(f"""
             In order to install <code>javabridge</code> you first need to <b>install
             Git</b> (it was not found).<br><br>
@@ -75,8 +74,8 @@ def install_java():
         subprocess.check_call(['javac', '-version'], shell=True)
         return False
     except Exception as e:
-        from cellacdc import widgets
-        win = widgets.installJavaDialog()
+        from .dialogs import metadata as data_structure_dialogs_metadata
+        win = data_structure_dialogs_metadata.installJavaDialog()
         win.exec_()
         return win.clickedButton == win.cancelButton
 
@@ -304,7 +303,7 @@ def download_bioformats_jar(
     if success:
         return True, dst_filepath
 
-    _warnings.warn_download_bioformats_jar_failed(dst_filepath, qparent=qparent)
+    warn_download_bioformats_jar_failed(dst_filepath, qparent=qparent)
     raise ModuleNotFoundError(
         'Bioformats package jar could not be downloaded. Please, '
         f'download it from here {urls.bioformats_download_page} and '
@@ -428,7 +427,7 @@ def install_javabridge_instructions_text():
         return _java_instructions_linux()
 
 def install_javabridge_help(parent=None):
-    msg = widgets.myMessageBox()
+    msg = widgets_message_box.myMessageBox()
     txt = html_utils.paragraph(f"""
         Cell-ACDC is going to <b>download and install</b>
         <code>javabridge</code>.<br><br>

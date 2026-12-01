@@ -22,13 +22,15 @@ from . import GUI_INSTALLED
 
 if GUI_INSTALLED:
     from qtpy import QtGui
-    from . import widgets
+    from cellacdc.shared.widgets import imshow_window as widgets_imshow_window
     import pyqtgraph as pg
     
     
 from . import printl
-from . import _core, error_below, error_close
-from . import _run, core, myutils
+from . import error_below, error_close
+from cellacdc.myutils import misc
+from . import _run
+from cellacdc.core import labels as core_labels
     
     
 def matplotlib_cmap_to_lut(
@@ -114,7 +116,7 @@ def imshow(
         casted_images.append(image)
 
     app = _run._setup_app()
-    win = widgets.ImShow(
+    win = widgets_imshow_window.ImShow(
         parent=parent, 
         link_scrollbars=link_scrollbars,
         infer_rgb=infer_rgb,
@@ -245,7 +247,7 @@ def _get_groups_data(
         if normalize_x: 
             max_xx = group_xx.max()
             norm_dx = min_dx/max_xx
-            min_dx_rounded = _core.round_to_significant(norm_dx, 2)
+            min_dx_rounded = misc.round_to_significant(norm_dx, 2)
             n_decimals = len(str(min_dx_rounded).split('.')[1])
             if n_decimals > max_n_decimals:
                 max_n_decimals = n_decimals
@@ -339,7 +341,7 @@ def _get_heatmap_yticks(
 def _raise_convert_time_how(convert_time_how):
     print(error_below)
     conversion_methods = [
-        f'    * {how}' for how in _core.time_units_converters.keys()
+        f'    * {how}' for how in misc.time_units_converters.keys()
     ]
     conversion_methods = '\n'.join(conversion_methods)
     print(
@@ -385,7 +387,7 @@ def _get_heatmap_xticks(
         return xticks, xticks_labels
     
     from_unit, to_unit = convert_time_how.split('->')
-    xticks_labels = _core.convert_time_units(xticks_labels, from_unit, to_unit)
+    xticks_labels = misc.convert_time_units(xticks_labels, from_unit, to_unit)
     if xticks_labels is None:
         _raise_convert_time_how(convert_time_how)
     
@@ -741,7 +743,7 @@ def plt_contours(
         if only_IDs is not None and obj.label not in only_IDs:
             continue
         
-        contours = core.get_obj_contours(obj=obj, **obj_contours_kwargs)
+        contours = core_labels.get_obj_contours(obj=obj, **obj_contours_kwargs)
         if not isinstance(contours, list):
             contours = [contours]        
         

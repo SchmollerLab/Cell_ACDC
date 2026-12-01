@@ -31,7 +31,7 @@ from qtpy.QtWidgets import (
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
 from cellacdc import measurements
-from cellacdc import _core
+from cellacdc.myutils import misc
 from cellacdc.shared.widgets import toolbars as widgets_toolbars
 from cellacdc.shared.widgets import line_edits as widgets_line_edits
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
@@ -943,7 +943,7 @@ class ScaleBar(QGraphicsObject):
     def updatePhysicalLength(self, PhysicalSizeX):
         length_unit = self._length_unit
         unit = self._unit
-        length_um = _core.convert_length(length_unit, unit, 'μm')
+        length_um = misc.convert_length(length_unit, unit, 'μm')
         length_pixel = length_um/PhysicalSizeX
         self._length = length_pixel
         self.update()

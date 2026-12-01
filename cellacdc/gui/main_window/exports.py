@@ -10,9 +10,12 @@ from functools import partial
 import numpy as np
 from qtpy.QtCore import QEventLoop, QTimer, QThread
 from cellacdc import exception_handler, disableWindow
-from cellacdc import prompts, apps, workers, html_utils
-from cellacdc import widgets
-from cellacdc import _warnings
+from cellacdc import html_utils
+from cellacdc.shared.dialogs import generic as dialogs_generic
+from cellacdc.shared.workers import base as workers_base
+from ..dialogs import data_io as gui_dialogs_data_io
+from cellacdc.shared.widgets import message_box as widgets_message_box
+from ..dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc import qutils
 from .. import exporters
 from cellacdc import io
@@ -57,7 +60,7 @@ class ExportsGuiElements:
                 qparent=self
             )
             blinker.start()
-            _warnings.warnExportCurrentViewDstFolderPathInvalid(
+            gui_dialogs_warning_boxes.warnExportCurrentViewDstFolderPathInvalid(
                 dstFolderPath, qparent=self
             )
             return
@@ -66,7 +69,7 @@ class ExportsGuiElements:
 
         posData = self.data[self.pos_i]
         self.exportCurrentViewThread = QThread()
-        self.exportCurrentViewWorker = workers.SimpleWorker(
+        self.exportCurrentViewWorker = workers_base.SimpleWorker(
             posData, 
             io.export_current_view, 
             func_args=(
@@ -139,7 +142,7 @@ class ExportsGuiElements:
             
         self.setDisabled(True)
         
-        self.progressWin = apps.QDialogWorkerProgress(
+        self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Exporting to video', parent=self.mainWin,
             pbarDesc='Exporting to video...'
         )
@@ -284,7 +287,7 @@ class ExportsGuiElements:
             # --> restore what the user had before starting to export
             self.overlayToolbar.setTransparent(False)
         
-        prompts.exportToVideoFinished(
+        gui_dialogs_data_io.exportToVideoFinished(
             self.exportToVideoPreferences, conversion_to_mp4_successful, 
             qparent=self
         )
@@ -311,7 +314,7 @@ class ExportsGuiElements:
             Do you want to record a video of scrolling through the z-slices or 
             a Timelapse video?
         """)
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         _, timelapseButton = msg.question(
             self, 'Z-slices or Timelapse video?', txt,
             buttonsTexts=('Z-slices', 'Timelapse')
@@ -334,7 +337,7 @@ class ExportsGuiElements:
         blinker.start()
         
         cancel, activateTransparencyMode = (
-            _warnings.warnAskTransparencyModeNeededForExport(
+            gui_dialogs_warning_boxes.warnAskTransparencyModeNeededForExport(
                 self, output=output
             )
         )
@@ -369,7 +372,7 @@ class ExportsGuiElements:
         mode = 'timelapse' if doTimelapseVideo else 'z_slices'
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         filename = f'{timestamp}_acdc_exported_{mode}_video'
-        win = apps.ExportToVideoParametersDialog(
+        win = gui_dialogs_data_io.ExportToVideoParametersDialog(
             channels,
             parent=self, 
             startFolderpath=posData.pos_path, 
@@ -390,7 +393,7 @@ class ExportsGuiElements:
             self.logger.info('Export to video process cancelled')
             return
         
-        cancel = _warnings.warnExportToVideo(qparent=self)
+        cancel = gui_dialogs_warning_boxes.warnExportToVideo(qparent=self)
         if cancel:
             self.logger.info('Export to video process cancelled')
             return
@@ -466,7 +469,7 @@ class ExportsGuiElements:
         self.exportMaskImageItem.setImage(self.exportMaskImage)
 
         QTimer.singleShot(300, partial(
-            prompts.exportToImageFinished, filepath, qparent=self
+            gui_dialogs_data_io.exportToImageFinished, filepath, qparent=self
         ))
 
     def exportToImageTriggered(self):
@@ -478,7 +481,7 @@ class ExportsGuiElements:
         posData = self.data[self.pos_i]
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         filename = f'{timestamp}_acdc_exported_image'
-        win = apps.ExportToImageParametersDialog(
+        win = gui_dialogs_data_io.ExportToImageParametersDialog(
             parent=self, 
             startFolderpath=posData.pos_path, 
             startFilename=filename, 

@@ -18,7 +18,7 @@ from qtpy.QtWidgets import (
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
 from cellacdc import html_utils
-from cellacdc import plot
+from . import plot_items as widgets_plot_items
 from . import basic_widgets as widgets_basic_widgets
 from . import numeric_inputs as widgets_numeric_inputs
 from . import combo_boxes as widgets_combo_boxes
@@ -389,7 +389,7 @@ class ToolButtonCustomColor(rightClickToolButton):
             sf = 0.6
             p.scale(w*sf, h*sf)
             p.translate(0.5/sf, 0.5/sf)
-            symbol = plot.PyQtGraphScatterPlotSymbolPathMatter[self.symbol]
+            symbol = widgets_plot_items.PyQtGraphScatterPlotSymbolPathMatter[self.symbol]
             pen = pg.mkPen(color=self.penColor, width=2)
             brush = pg.mkBrush(color=self.brushColor)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)

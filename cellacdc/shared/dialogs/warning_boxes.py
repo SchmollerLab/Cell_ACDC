@@ -12,8 +12,8 @@ from cellacdc import issues_url
 def warnRestartCellACDCcolorModeToggled(
         scheme, app_name='Cell-ACDC', parent=None
     ):
-    from cellacdc import widgets
-    msg = widgets.myMessageBox(wrapText=False)
+    from ..widgets import message_box as widgets_message_box
+    msg = widgets_message_box.myMessageBox(wrapText=False)
     txt = (
         'In order for the change to take effect, '
         f'<b>please restart {app_name}</b>'
@@ -33,7 +33,7 @@ def warnRestartCellACDCcolorModeToggled(
 
 
 def warnRestartAcdcIconsUpdated(qparent=None):
-    from cellacdc import widgets
+    from ..widgets import message_box as widgets_message_box
     txt = (
         'Cell-ACDC had to update the GUI icons. '
         'Please re-start the application.\n\n'
@@ -43,5 +43,5 @@ def warnRestartAcdcIconsUpdated(qparent=None):
     print(txt)
     print('^'*100)
     html_txt = html_utils.paragraph(txt.replace('\n', '<br>'))
-    msg = widgets.myMessageBox(wrapText=False)
+    msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.information(qparent, 'GUI icons updated', txt)

@@ -12,7 +12,6 @@ import itertools
 import tifffile
 import skimage.io
 import skimage.measure
-from cellacdc import _warnings
 
 
 class DataTypeWarning(RuntimeWarning):
@@ -218,17 +217,17 @@ def img_to_float(img, force_dtype=None, force_missing_dtype=None, warn=True):
     elif img_max <= uint8_max:
         # Input image is probably 8-bit
         if warn:
-            _warnings.warn_image_overflow_dtype(input_img_dtype, img_max, '8-bit')
+            warn_image_overflow_dtype(input_img_dtype, img_max, '8-bit')
         img = img/uint8_max
     elif img_max <= uint16_max:
         # Input image is probably 16-bit
         if warn:
-            _warnings.warn_image_overflow_dtype(input_img_dtype, img_max, '16-bit')
+            warn_image_overflow_dtype(input_img_dtype, img_max, '16-bit')
         img = img/uint16_max
     elif img_max <= uint32_max:
         # Input image is probably 32-bit
         if warn:
-            _warnings.warn_image_overflow_dtype(input_img_dtype, img_max, '32-bit')
+            warn_image_overflow_dtype(input_img_dtype, img_max, '32-bit')
         img = img/uint32_max
     else:
         # Input image is a non-supported data type

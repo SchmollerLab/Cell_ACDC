@@ -13,7 +13,7 @@ from importlib import import_module
 import skimage.measure
 from tqdm import tqdm
 
-from . import core, base_cca_dict, cca_df_colnames, html_utils, config, printl
+from . import base_cca_dict, cca_df_colnames, html_utils, config, printl
 from . import user_profile_path, cca_functions
 from ._equations import equation_variable_spans
 

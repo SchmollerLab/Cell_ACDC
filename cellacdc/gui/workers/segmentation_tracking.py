@@ -20,12 +20,15 @@ from tqdm import tqdm
 from qtpy.QtCore import (
     Signal, QObject, QMutex, QWaitCondition
 )
-from cellacdc import load, myutils
+from cellacdc import load
+from cellacdc.myutils import model_installs
 from cellacdc import transformation
 from cellacdc import features
-from cellacdc import core
+from cellacdc.core import (
+    labels as core_labels,
+    segmentation as core_segmentation,
+)
 from cellacdc import cca_df_colnames_with_tree
-from cellacdc import segm_utils
 from cellacdc.shared.workers import base as workers_base
 
 
@@ -236,7 +239,7 @@ class SegForLostIDsWorker(QObject):
                 customPostProcessFeatures = win.customPostProcessFeatures
                 customPostProcessGroupedFeatures = win.customPostProcessGroupedFeatures
 
-            use_gpu = myutils.check_gpu_requested_segm_model(effective_init_kwargs)
+            use_gpu = model_installs.check_gpu_requested_segm_model(effective_init_kwargs)
             use_gpu = use_gpu or effective_init_kwargs.get('device_type', 'cpu').lower() != 'cpu'
 
             # self.logger.info('[SegForLostIDs] Checking GPU availability...')
@@ -315,7 +318,7 @@ class SegForLostIDsWorker(QObject):
             
             # self.logger.info('[SegForLostIDs] Running single-cell segmentation...')
             
-            out = segm_utils.single_cell_seg(
+            out = core_segmentation.single_cell_seg(
                 model, prev_lab, posData.lab, curr_img,
                 missing_IDs, new_unique_ID,
                 posData,
@@ -484,13 +487,13 @@ class LabelRoiWorker(QObject):
                 img, secondChannelImg
             )
         
-        lab = core.segm_model_segment(
+        lab = core_segmentation.segm_model_segment(
             self.Gui.labelRoiModel, img, self.Gui.model_kwargs, 
             preproc_recipe=self.Gui.preproc_recipe, 
             posData=self.posData
         )
         if self.Gui.applyPostProcessing:
-            lab = core.post_process_segm(
+            lab = core_segmentation.post_process_segm(
                 lab, **self.Gui.standardPostProcessKwargs
             )
             if self.Gui.customPostProcessFeatures:
@@ -586,7 +589,7 @@ class segmWorker(QObject):
             idx = (posData.filename, posData.frame_i)
             start_z_slice = posData.segmInfo_df.at[idx, 'z_slice_used_gui']
         
-        _lab = core.segm_model_segment(
+        _lab = core_segmentation.segm_model_segment(
             self.mainWin.model, img, 
             self.mainWin.model_kwargs, 
             frame_i=posData.frame_i, 
@@ -596,7 +599,7 @@ class segmWorker(QObject):
         posData.saveSamEmbeddings(logger_func=self.logger.info)
 
         if self.mainWin.applyPostProcessing:
-            _lab = core.post_process_segm(
+            _lab = core_segmentation.post_process_segm(
                 _lab, **self.mainWin.standardPostProcessKwargs
             )
             if self.mainWin.customPostProcessFeatures:
@@ -696,14 +699,14 @@ class segmVideoWorker(QObject):
                 z_slice = zz.loc[frame_i]
                 img = img[z_slice]
                 
-            lab = core.segm_model_segment(
+            lab = core_segmentation.segm_model_segment(
                 self.model, img, self.model_kwargs, frame_i=frame_i, 
                 preproc_recipe=self.preproc_recipe, 
                 posData=self.posData
             )
             self.posData.saveSamEmbeddings(logger_func=self.logger.log)
             if self.applyPostProcessing:
-                lab = core.post_process_segm(
+                lab = core_segmentation.post_process_segm(
                     lab, **self.standardPostProcessKwargs
                 )
                 if self.customPostProcessFeatures:
@@ -788,7 +791,7 @@ class trackingWorker(QObject):
 
             trackerInputImage = trackerInputImage[start_frame_i:stop_frame_n]
         
-        tracked_video = core.tracker_track(
+        tracked_video = core_segmentation.tracker_track(
             self.video_to_track, self.tracker, self.track_params, 
             intensity_img=trackerInputImage,
             logger_func=self.progress.emit
@@ -917,7 +920,7 @@ class PostProcessSegmWorker(QObject):
 
                 image = posData.img_data[frame_i]
                 
-                processed_lab = core.post_process_segm(
+                processed_lab = core_segmentation.post_process_segm(
                     lab, return_delIDs=False, **kwargs
                 )
                 if self.customPostProcessFeatures:
@@ -1102,7 +1105,7 @@ class relabelSequentialWorker(QObject):
                 segm_data = np.array([current_lab])
 
             segm_data = np.array(segm_data)
-            segm_data, oldIDs, newIDs = core.relabel_sequential(
+            segm_data, oldIDs, newIDs = core_labels.relabel_sequential(
                 segm_data, is_timelapse=posData.SizeT>1
             )
             self.progressNewIDs(oldIDs, newIDs)

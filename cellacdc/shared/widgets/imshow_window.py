@@ -27,7 +27,7 @@ pg.setConfigOption('imageAxisOrder', 'row-major')
 from . import window_stacking as _window_stacking
 from cellacdc import colors
 from cellacdc import plot
-from cellacdc import core
+from cellacdc.core import labels as core_labels
 from . import plot_items as widgets_plot_items
 from . import numeric_inputs as widgets_numeric_inputs
 from . import combo_boxes as widgets_combo_boxes
@@ -375,7 +375,7 @@ class ImShow(QBaseWindow):
         contours = []
         rp = regionprops.acdcRegionprops(overlay_lab,precache_centroids=False)
         for obj in rp:
-            contours_obj = core.get_obj_contours(
+            contours_obj = core_labels.get_obj_contours(
                 obj,
                 all_external=True,
             )

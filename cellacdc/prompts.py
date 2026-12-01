@@ -17,9 +17,9 @@ if GUI_INSTALLED:
     )
     from qtpy.QtCore import Qt
     from qtpy.QtGui import QFont
-    from . import widgets, apps
 
-from . import myutils, printl, html_utils, load
+from . import printl, html_utils, load
+from cellacdc.myutils import filesystem
 from . import settings_folderpath
 
 class select_channel_name:
@@ -103,7 +103,7 @@ class select_channel_name:
         ):
         # First check if metadata.csv already has the channel names
         metadata_csv_path = None
-        for file in myutils.listdir(images_path):
+        for file in filesystem.listdir(images_path):
             if file.endswith('metadata.csv'):
                 metadata_csv_path = os.path.join(images_path, file)
                 break
@@ -119,7 +119,7 @@ class select_channel_name:
                 return channel_names, False
         
         # Next, check if there is the symlink.ini file
-        for file in myutils.listdir(images_path):
+        for file in filesystem.listdir(images_path):
             if file.endswith('_symlink.ini'):
                 channel_names = load.get_channel_names_from_symlink(
                     os.path.join(images_path, file)
@@ -132,7 +132,7 @@ class select_channel_name:
         
         # Find basename as intersection of filenames
         self.basenameNotFound = False
-        isBasenamePresent = myutils.checkDataIntegrity(filenames, images_path)
+        isBasenamePresent = filesystem.checkDataIntegrity(filenames, images_path)
         if basename is None:
             basename = filenames[0]
         basename = filenames[0]
@@ -227,7 +227,7 @@ class select_channel_name:
                 txt.write(selection)
     
     def askChannelName(self, filenames, images_path, ask, ch_names):
-        from . import apps
+        from cellacdc.shared.dialogs import generic as dialogs_generic
         if not ask:
             return ch_names
         filename = self.basename
@@ -245,7 +245,7 @@ class select_channel_name:
             you want to use as <b>the channel name</b>.<br><br>
             Filename: <code>{filename}</code>
         """)
-        win = apps.QDialogCombobox(
+        win = dialogs_generic.QDialogCombobox(
             'Select channel name', possibleChannelNames, txt, 
             CbLabel='Select channel name:  ', parent=None, centeredCombobox=True
         )
@@ -268,10 +268,10 @@ class select_channel_name:
 
     def QtPrompt(self, parent, channel_names, informativeText='',
                  CbLabel='Select channel name:  '):
-        from . import apps
+        from cellacdc.shared.dialogs import generic as dialogs_generic
         font = QFont()
         font.setPixelSize(13)
-        win = apps.QDialogCombobox(
+        win = dialogs_generic.QDialogCombobox(
             'Select channel name',
             channel_names,
             informativeText,

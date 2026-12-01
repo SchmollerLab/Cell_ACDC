@@ -22,7 +22,7 @@ import skimage.segmentation
 from math import sqrt
 from scipy.stats import norm
 from tqdm import tqdm
-from cellacdc import myutils
+from cellacdc.myutils import image_utils
 from cellacdc import printl
 
 
@@ -360,7 +360,7 @@ def apply_func_to_imgs(image:np.ndarray,
         target_shape, dtype=target_type
     )
 
-    input_output_mapper = myutils.get_input_output_mapper(
+    input_output_mapper = image_utils.get_input_output_mapper(
         image_shape, iter_axis, target_shape, target_axis_iter
     )
 

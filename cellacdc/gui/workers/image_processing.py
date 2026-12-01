@@ -10,7 +10,7 @@ from typing import Union, List, Dict, Callable, Any, Tuple, Iterable
 import numpy as np
 from qtpy.QtCore import Signal, QObject, QWaitCondition
 from cellacdc import load, printl, io
-from cellacdc import core
+from cellacdc.core import combine_channels as core_combine_channels
 from cellacdc.shared.workers import base as workers_base
 
 
@@ -201,7 +201,7 @@ class CombineChannelsWorkerGUI(workers_base.CustomPreprocessWorkerGUI):
             new_keys_per_pos = list(itertools.product(*new_keys_per_pos))
             new_keys.extend(new_keys_per_pos)
         
-        output_imgs, out_keys = core.combine_channels_multithread_return_imgs(
+        output_imgs, out_keys = core_combine_channels.combine_channels_multithread_return_imgs(
             steps=steps,
             data=data,
             keep_input_data_type=keep_input_data_type,
@@ -218,7 +218,7 @@ class CombineChannelsWorkerGUI(workers_base.CustomPreprocessWorkerGUI):
         if steps is None:
             steps = self._steps
         
-        required_channels = core.get_selected_channels(steps)
+        required_channels = core_combine_channels.get_selected_channels(steps)
         if pos_i is None:
             pos_i = self._key[0]
 

@@ -9,8 +9,9 @@ from typing import Dict
 import numpy as np
 import pandas as pd
 from qtpy.QtCore import Signal, QObject
-from cellacdc import load, myutils, io
-from cellacdc import core
+from cellacdc import load, io
+from cellacdc.myutils import image_utils
+from cellacdc.core import images as core_images
 from cellacdc.shared.workers import base as workers_base
 
 
@@ -90,7 +91,7 @@ class AlignDataWorker(QObject):
 
             # Alignment routine
             if self.posData.SizeZ>1:
-                align_func = core.align_frames_3D
+                align_func = core_images.align_frames_3D
                 df = self.posData.segmInfo_df.loc[self.posData.filename]
                 zz = df['z_slice_used_dataPrep'].to_list()
                 if not self.posData.filename.endswith('aligned') and self.align:
@@ -103,7 +104,7 @@ class AlignDataWorker(QObject):
                     )
                     self.posData.segmInfo_df.to_csv(self.posData.segmInfo_df_csv_path)
             else:
-                align_func = core.align_frames_2D
+                align_func = core_images.align_frames_2D
                 zz = None
             
             if self.align:
@@ -130,7 +131,7 @@ class AlignDataWorker(QObject):
 
                 self.logger.log(f'Storing temporary file: {tif}')
                 temp_tif = self.dataPrepWin.getTempfilePath(tif)
-                myutils.to_tiff(temp_tif, aligned_frames)
+                image_utils.to_tiff(temp_tif, aligned_frames)
                 self.dataPrepWin.storeTempFileMove(temp_tif, tif)
                 self.posData.img_data = load.imread(temp_tif)
 
@@ -157,11 +158,11 @@ class AlignDataWorker(QObject):
 
             # Alignment routine
             if self.posData.SizeZ>1:
-                align_func = core.align_frames_3D
+                align_func = core_images.align_frames_3D
                 df = self.posData.segmInfo_df.loc[self.posData.filename]
                 zz = df['z_slice_used_dataPrep'].to_list()
             else:
-                align_func = core.align_frames_2D
+                align_func = core_images.align_frames_2D
                 zz = None
             if self.align:
                 self.signals.initProgressBar.emit(len(tif_data))
@@ -184,7 +185,7 @@ class AlignDataWorker(QObject):
 
                 self.logger.log(f'Saving: {tif}')
                 temp_tif = self.dataPrepWin.getTempfilePath(tif)
-                myutils.to_tiff(temp_tif, aligned_frames)
+                image_utils.to_tiff(temp_tif, aligned_frames)
                 self.dataPrepWin.storeTempFileMove(temp_tif, tif)
 
         if not aligned:
@@ -204,7 +205,7 @@ class AlignDataWorker(QObject):
         
         self.dataPrepWin.segmAligned = True
         self.logger.log(f'Aligning: {self.posData.segm_npz_path}')
-        self.posData.segm_data, shifts = core.align_frames_2D(
+        self.posData.segm_data, shifts = core_images.align_frames_2D(
             self.posData.segm_data, slices=None,
             user_shifts=self.posData.loaded_shifts
         )

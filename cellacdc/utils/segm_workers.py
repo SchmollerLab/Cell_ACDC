@@ -18,8 +18,14 @@ import skimage.io
 import skimage.measure
 import skimage.exposure
 from qtpy.QtCore import Signal
-from cellacdc import load, myutils, segm_re_pattern, io
-from cellacdc import core
+from cellacdc import load, segm_re_pattern, io
+from cellacdc.myutils import filesystem, table_utils
+from cellacdc.core import (
+    labels as core_labels,
+    lineage as core_lineage,
+    segmentation as core_segmentation,
+    tracking as core_tracking,
+)
 from . import base as utils_base
 from cellacdc.shared.workers import base as workers_base
 
@@ -78,7 +84,7 @@ class CreateConnected3Dsegm(utils_base.BaseWorkerUtil):
 
                 images_path = os.path.join(exp_path, pos, 'Images')
                 endFilenameSegm = self.mainWin.endFilenameSegm
-                ls = myutils.listdir(images_path)
+                ls = filesystem.listdir(images_path)
                 file_path = [
                     os.path.join(images_path, f) for f in ls 
                     if f.endswith(f'{endFilenameSegm}.npz')
@@ -110,7 +116,7 @@ class CreateConnected3Dsegm(utils_base.BaseWorkerUtil):
                     if lab.ndim != 3:
                         self.criticalSegmIsNot3D()
                         
-                    connected_lab = core.connect_3Dlab_zboundaries(lab)
+                    connected_lab = core_labels.connect_3Dlab_zboundaries(lab)
                     connectedSegmData[frame_i] = connected_lab
 
                     self.signals.sigUpdateInnerPbar.emit(1)
@@ -143,7 +149,7 @@ class ApplyTrackInfoWorker(utils_base.BaseWorkerUtil):
         self.signals.initProgressBar.emit(0)
         imagesPath = os.path.join(self.posPath, 'Images')
         segmFilename = [
-            f for f in myutils.listdir(imagesPath) 
+            f for f in filesystem.listdir(imagesPath) 
             if f.endswith(f'{self.endFilenameSegm}.npz')
         ][0]
         segmFilePath = os.path.join(imagesPath, segmFilename)
@@ -159,7 +165,7 @@ class ApplyTrackInfoWorker(utils_base.BaseWorkerUtil):
         self.signals.initProgressBar.emit(pbarMax)
 
         # Apply tracking info
-        result = core.apply_tracking_from_table(
+        result = core_tracking.apply_tracking_from_table(
             segmData, self.trackColsInfo, df, signal=self.signals.progressBar,
             logger=self.logger.log, pbarMax=pbarMax
         )
@@ -197,7 +203,7 @@ class ApplyTrackInfoWorker(utils_base.BaseWorkerUtil):
             # Fix existing acdc_df
             acdcEndname = self.endFilenameSegm.replace('_segm', '_acdc_output')
             acdcFilename = [
-                f for f in myutils.listdir(imagesPath) 
+                f for f in filesystem.listdir(imagesPath) 
                 if f.endswith(f'{acdcEndname}.csv')
             ]
             if acdcFilename:
@@ -207,7 +213,7 @@ class ApplyTrackInfoWorker(utils_base.BaseWorkerUtil):
                 )
 
         if acdc_df is not None:
-            acdc_df = core.apply_trackedIDs_mapper_to_acdc_df(
+            acdc_df = core_tracking.apply_trackedIDs_mapper_to_acdc_df(
                 trackedIDsMapper, deleteIDsMapper, acdc_df
             )
         else:
@@ -215,7 +221,7 @@ class ApplyTrackInfoWorker(utils_base.BaseWorkerUtil):
             keys = []
             for frame_i, lab in enumerate(trackedData):            
                 rp = skimage.measure.regionprops(lab)
-                acdc_df_frame_i = myutils.getBaseAcdcDf(rp)
+                acdc_df_frame_i = table_utils.getBaseAcdcDf(rp)
                 acdc_dfs.append(acdc_df_frame_i)
                 keys.append(frame_i)
             
@@ -229,7 +235,7 @@ class ApplyTrackInfoWorker(utils_base.BaseWorkerUtil):
         trackIDsCol = self.trackColsInfo['trackIDsCol']
         if parentIDcol != 'None':
             self.logger.log(f'Adding lineage info from "{parentIDcol}" column...')
-            acdc_df = core.add_cca_info_from_parentID_col(
+            acdc_df = core_lineage.add_cca_info_from_parentID_col(
                 df, acdc_df, frameIndexCol, trackIDsCol, parentIDcol, 
                 len(segmData), signal=self.signals.progressBar,
                 maskID_colname=self.trackColsInfo['maskIDsCol'], 
@@ -292,7 +298,7 @@ class Stack2DsegmTo3Dsegm(utils_base.BaseWorkerUtil):
 
                 images_path = os.path.join(exp_path, pos, 'Images')
                 endFilenameSegm = self.mainWin.endFilenameSegm
-                ls = myutils.listdir(images_path)
+                ls = filesystem.listdir(images_path)
                 file_path = [
                     os.path.join(images_path, f) for f in ls 
                     if f.endswith(f'{endFilenameSegm}.npz')
@@ -322,7 +328,7 @@ class Stack2DsegmTo3Dsegm(utils_base.BaseWorkerUtil):
                 newShape = (T, self.SizeZ, Y, X)
                 segmData2D = np.zeros(newShape, dtype=np.uint32)
                 for frame_i, lab in enumerate(posData.segm_data):
-                    stacked_lab = core.stack_2Dlab_to_3D(lab, self.SizeZ)
+                    stacked_lab = core_labels.stack_2Dlab_to_3D(lab, self.SizeZ)
                     segmData2D[frame_i] = stacked_lab
 
                     self.signals.sigUpdateInnerPbar.emit(1)
@@ -492,7 +498,7 @@ class FilterObjsFromCoordsTable(utils_base.BaseWorkerUtil):
                 )
 
                 images_path = os.path.join(exp_path, pos, 'Images')
-                ls = myutils.listdir(images_path)
+                ls = filesystem.listdir(images_path)
                 file_path = [
                     os.path.join(images_path, f) for f in ls 
                     if f.endswith(f'{endFilenameSegm}.npz')
@@ -529,7 +535,7 @@ class FilterObjsFromCoordsTable(utils_base.BaseWorkerUtil):
                         filteredSegmData = filteredSegmData[:frame_i]
                         break
                     
-                    filtered_lab = core.filter_segm_objs_from_table_coords(
+                    filtered_lab = core_segmentation.filter_segm_objs_from_table_coords(
                         lab, df_coords_frame_i
                     )
                     filteredSegmData[frame_i] = filtered_lab

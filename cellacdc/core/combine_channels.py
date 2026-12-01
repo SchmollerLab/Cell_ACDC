@@ -17,7 +17,8 @@ import pathlib
 import sympy as sp
 from copy import deepcopy
 from tqdm import tqdm
-from cellacdc import load, myutils
+from cellacdc import load
+from cellacdc.myutils import filesystem, image_utils
 from cellacdc import printl
 from cellacdc import io
 
@@ -312,7 +313,7 @@ def combine_channels_func(
     channel_names = [step['channel'] for step in inputs_info.values()]
     channel_keys = inputs_info.keys()
     segm_channels, fluo_channel_names, current_segm = (
-        myutils.separate_fluo_segment_channels(channel_names)
+        filesystem.separate_fluo_segment_channels(channel_names)
     )
     original_dtype = None
     
@@ -328,7 +329,7 @@ def combine_channels_func(
             if original_dtype is None:
                 original_dtype = ch_image_data.dtype
             
-            ch_image_data = myutils.img_to_float(ch_image_data)
+            ch_image_data = image_utils.img_to_float(ch_image_data)
             target_dims, target_shape = _update_target_shape_target_dims(
                  target_dims, target_shape, ch_image_data
             )
@@ -370,7 +371,7 @@ def combine_channels_func(
                 fluo_data_dict[channel_full_name], key, n_dim)
             if original_dtype is None:
                 original_dtype = channel_img_data.dtype
-            channel_img_data_float = myutils.img_to_float(channel_img_data)
+            channel_img_data_float = image_utils.img_to_float(channel_img_data)
             target_dims, target_shape = _update_target_shape_target_dims(
                 target_dims, target_shape, channel_img_data_float
             )
@@ -486,10 +487,10 @@ def combine_channels_func(
     txt = ''
     if keep_input_data_type and not output_as_segm:
         try:
-            output_img = myutils.convert_to_dtype(
+            output_img = image_utils.convert_to_dtype(
                 output_img, original_dtype
             )
-            method = 'cellacdc.myutils.convert_to_dtype'
+            method = 'cellacdc.myutils.image_utils.convert_to_dtype'
             warning = 'safe'
             prefix = ''
         except Exception as err:

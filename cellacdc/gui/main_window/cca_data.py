@@ -17,10 +17,13 @@ from qtpy.QtWidgets import QPushButton, QCheckBox, QMessageBox
 from cellacdc import exception_handler, disableWindow
 from cellacdc import base_cca_dict
 from cellacdc import cca_df_colnames
-from cellacdc import load, apps, workers, html_utils
-from cellacdc import core
-from cellacdc import widgets
-from cellacdc import _warnings, issues_url
+from cellacdc import load, html_utils
+from ..dialogs import editing as gui_dialogs_editing
+from ..workers import annotation_checks as gui_workers_annotation_checks
+from cellacdc.myutils import table_utils
+from cellacdc.shared.widgets import message_box as widgets_message_box
+from cellacdc import issues_url
+from ..dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc import printl
 from cellacdc.trackers.CellACDC_normal_division.CellACDC_normal_division_tracker import has_lineage_tree_values
 from . import constants as gui_main_constants
@@ -55,7 +58,7 @@ class CcaIntegrityCheckerGuiElements:
             return
         
         self.isWarningCcaIntegrity = True
-        disabled_warning = _warnings.warn_cca_integrity(
+        disabled_warning = gui_dialogs_warning_boxes.warn_cca_integrity(
             txt, category, self, 
             go_to_frame_callback=self.goToFrameNumber
         )
@@ -112,7 +115,7 @@ class CcaIntegrityCheckerGuiElements:
             Please, <b>include the log file when reporting the issue</b>.<br><br>
             Log file location:
         """)
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         msg.warning(
             self, 'Experimental feature error', txt,
             commands=(self.log_path,),
@@ -177,7 +180,7 @@ class CcaIntegrityCheckerGuiElements:
         self.ccaCheckerMutex = QMutex()
         self.ccaCheckerWaitCond = QWaitCondition()
         
-        worker = workers.CcaIntegrityCheckerWorker(
+        worker = gui_workers_annotation_checks.CcaIntegrityCheckerWorker(
             self.ccaCheckerMutex, self.ccaCheckerWaitCond
         )
         self.ccaIntegrityCheckerWorker = worker
@@ -324,7 +327,7 @@ class CcaDataGuiElements:
                 'To annotate future frames again you will have to revisit them.<br><br>'
                 'Do you want to continue?'
             )
-            msg = widgets.myMessageBox()
+            msg = widgets_message_box.myMessageBox()
             msg.warning(
                self, 'Re-initialize annnotations?', txt, 
                buttonsTexts=('Cancel', 'Yes')
@@ -427,7 +430,7 @@ class CcaDataGuiElements:
         self.navigateScrollBar.setDisabled(True)
         self.navSpinBox.setDisabled(True)
 
-        self.editCcaWidget = apps.editCcaTableWidget(
+        self.editCcaWidget = gui_dialogs_editing.editCcaTableWidget(
             posData.cca_df, posData.SizeT, parent=self,
             title='Initialize cell cycle annotations'
         )
@@ -469,7 +472,7 @@ class CcaDataGuiElements:
         return curr_df is not None and 'cell_cycle_stage' in curr_df.columns
 
     def warnScellsGone(self, ScellsIDsGone, frame_i):
-        msg = widgets.myMessageBox()
+        msg = widgets_message_box.myMessageBox()
         text = html_utils.paragraph(f"""
             In the next frame the followning cells' IDs in S/G2/M
             (highlighted with a yellow contour) <b>will disappear</b>:<br><br>
@@ -988,7 +991,7 @@ class CcaDataGuiElements:
     def getBaseCca_df(self, with_tree_cols=False): 
         posData = self.data[self.pos_i]
         IDs = posData.rp.IDs
-        cca_df = core.getBaseCca_df(IDs, with_tree_cols=with_tree_cols)
+        cca_df = table_utils.getBaseCca_df(IDs, with_tree_cols=with_tree_cols)
         return cca_df
 
     def get_last_cca_frame_i(self):
@@ -1018,7 +1021,7 @@ class CcaDataGuiElements:
                 'Otherwise you first have to check (and eventually correct) some frames '
                 'in "Segmentation and Tracking" mode before proceeding '
                 'with cell cycle analysis.')
-            msg = widgets.myMessageBox()
+            msg = widgets_message_box.myMessageBox()
             msg.critical(
                 self, 'Tracking was never checked', txt
             )
@@ -1036,7 +1039,7 @@ class CcaDataGuiElements:
         
         if posData.frame_i > last_cca_frame_i:
             # Prompt user to go to last annotated frame
-            msg = widgets.myMessageBox()
+            msg = widgets_message_box.myMessageBox()
             # Cell cycle analysis cannot start from a frame that was never
             # checked in "Segmentation and Tracking" mode (e.g., after
             # visiting it in "Viewer" mode) --> do not offer to stay
@@ -1100,7 +1103,7 @@ class CcaDataGuiElements:
                 return
         elif posData.frame_i < last_cca_frame_i:
             # Prompt user to go to last annotated frame
-            msg = widgets.myMessageBox()
+            msg = widgets_message_box.myMessageBox()
             txt = html_utils.paragraph(f"""
                 The <b>last annotated frame</b> is frame {last_cca_frame_i+1}.<br><br>
                 Do you want to restart cell cycle analysis from frame
@@ -1494,7 +1497,7 @@ class CcaDataGuiElements:
     def handleNoCellsInG1(self, numCellsG1, numNewCells):
         posData = self.data[self.pos_i]
         self.highlightNewCellNotEnoughG1cells(posData.new_IDs)
-        continueAnyway = _warnings.warnNotEnoughG1Cells(
+        continueAnyway = gui_dialogs_warning_boxes.warnNotEnoughG1Cells(
             numCellsG1, posData.frame_i, numNewCells, qparent=self
         )
         if continueAnyway:
@@ -1562,7 +1565,7 @@ class CcaDataGuiElements:
             return proceed, ignore, doNotShowAgain
         
         proceed = False
-        ignore, doNotShowAgain =_warnings.warnMissingCca(
+        ignore, doNotShowAgain =gui_dialogs_warning_boxes.warnMissingCca(
             missing_cca_items, qparent=self
         )
         
@@ -1633,7 +1636,7 @@ class AnnotationsAfterEditsGuiElements:
             except Exception as err:
                 continue
             
-            ccaStatus = core.getBaseCca_df([relID]).loc[relID]
+            ccaStatus = table_utils.getBaseCca_df([relID]).loc[relID]
             if relationship == 'mother' and ccs == 'S':
                 for past_frame_i in range(posData.frame_i-1, -1, -1):
                     cca_df_i = self.get_cca_df(
@@ -1666,7 +1669,7 @@ class AnnotationsAfterEditsGuiElements:
                     if not delIDexists:
                         continue
                     
-                    cca_df_i.loc[delID] = core.getBaseCca_df([delID]).loc[delID]
+                    cca_df_i.loc[delID] = table_utils.getBaseCca_df([delID]).loc[delID]
             
             areRelIDsPresent = False
             for relID in relIDsOfDelIDs:
@@ -1704,7 +1707,7 @@ class AnnotationsAfterEditsGuiElements:
                     if not delIDexists:
                         continue
                     
-                    cca_df_i.loc[delID] = core.getBaseCca_df([delID]).loc[delID]
+                    cca_df_i.loc[delID] = table_utils.getBaseCca_df([delID]).loc[delID]
             
             areRelIDsPresent = False
             for relID in relIDsOfDelIDs:
@@ -1905,7 +1908,7 @@ class AnnotationsAfterEditsGuiElements:
             annot_names.append('lineage tree')
         warn_type = f'{" and ".join(annot_names)} annotations'
 
-        msg = widgets.myMessageBox()
+        msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(
             f'You modified a frame that <b>has {warn_type}</b>.<br><br>'
             f'The change <b>"{editTxt}"</b> most likely makes the '

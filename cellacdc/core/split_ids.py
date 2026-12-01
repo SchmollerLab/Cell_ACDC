@@ -9,7 +9,7 @@ import skimage.measure
 import skimage.morphology
 import skimage.segmentation
 
-from cellacdc import core
+from . import labels as core_labels
 
 import scipy.ndimage as ndimage
 import skimage.exposure
@@ -1320,7 +1320,7 @@ def split_along_convexity_defects(
     temp_sep_bud_lab = sep_bud_label.copy()
     for r, c in zip(rr, cc):
         if lab_ID_bool[r, c]:
-            nearest_ID = core.nearest_nonzero_2D(sep_bud_label, r, c)
+            nearest_ID = core_labels.nearest_nonzero_2D(sep_bud_label, r, c)
             temp_sep_bud_lab[r,c] = nearest_ID
     sep_bud_label = temp_sep_bud_lab
     sep_bud_label_mask = sep_bud_label != 0
@@ -1383,8 +1383,8 @@ def split_segm_masks_mother_bud_line(
             )
             
             if debug:
-                from cellacdc import _debug
-                _debug.split_segm_masks_mother_bud_line(
+                from cellacdc import debugutils
+                debugutils.split_segm_masks_mother_bud_line(
                     lab, obj, obj_bud, ref_p1, ref_p2
                 )
             

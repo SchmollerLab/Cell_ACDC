@@ -18,7 +18,7 @@ from cellacdc import printl
 from cellacdc.models.DeepSea import _init_model, _resize_img
 from cellacdc.models.DeepSea import image_size as segm_image_size
 from cellacdc.models.DeepSea import _get_segm_transforms
-from cellacdc.core import get_labels_to_IDs_mapper
+from cellacdc.core.tracking import get_labels_to_IDs_mapper
 
 from . import _get_tracker_transforms
 
@@ -108,7 +108,7 @@ class tracker:
     def _annotate_lineage_tree(self, tracked_labels, labels_to_IDs_mapper):
         if self.signals is not None:
             self.signals.progress.emit('Annotating lineage trees...')
-        from cellacdc.core import annotate_lineage_tree_from_labels
+        from cellacdc.core.lineage import annotate_lineage_tree_from_labels
         cca_dfs = annotate_lineage_tree_from_labels(
             tracked_labels, labels_to_IDs_mapper
         )        

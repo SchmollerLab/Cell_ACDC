@@ -20,9 +20,10 @@ from qtpy.QtWidgets import (
 )
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
-from cellacdc import myutils, html_utils
+from cellacdc import html_utils
+from cellacdc.myutils import misc
 from cellacdc import _palettes
-from cellacdc import QtScoped
+from cellacdc import qutils
 from . import style as widgets_style
 
 
@@ -94,14 +95,14 @@ class VerticalResizeHline(QFrame):
         return super().mouseReleaseEvent(event)
     
     def eventFilter(self, object, event):
-        if event.type() == QtScoped.QEventTypeAttribute('Enter'):
+        if event.type() == qutils.QEventTypeAttribute('Enter'):
             self.setLineWidth(0)
             self.setMidLineWidth(self._height)
             pal = self.palette()
             pal.setColor(QPalette.ColorRole.WindowText, QColor(widgets_style.BASE_COLOR))
             self.setPalette(pal)
             # self.setStyleSheet('background-color: #4d4d4d') 
-        elif event.type() == QtScoped.QEventTypeAttribute('Leave'):
+        elif event.type() == qutils.QEventTypeAttribute('Leave'):
             self.setMidLineWidth(0)
             self.setLineWidth(1)
         return False
@@ -172,14 +173,14 @@ class ScrollArea(QScrollArea):
         self.setFixedHeight(height)
 
     def eventFilter(self, object, event: QEvent):
-        if event.type() == QtScoped.QEventTypeAttribute('Leave'):
+        if event.type() == qutils.QEventTypeAttribute('Leave'):
             self.sigLeaveEvent.emit()
 
         if object != self.containerWidget:
             return False
         
-        isResize = event.type() == QtScoped.QEventTypeAttribute('Resize')
-        isShow = event.type() == QtScoped.QEventTypeAttribute('Show')
+        isResize = event.type() == qutils.QEventTypeAttribute('Resize')
+        isShow = event.type() == qutils.QEventTypeAttribute('Show')
         if isResize and self.isOnlyVertical:
             self._resizeHorizontal()
         elif isShow and self.resizeVerticalOnShow:
@@ -306,7 +307,7 @@ class ProgressBarWithETA(ProgressBar):
             )/self.value()
 
         seconds_left = self.mean_value_duration*value_left
-        ETA = myutils.seconds_to_ETA(seconds_left)
+        ETA = misc.seconds_to_ETA(seconds_left)
         self.ETA_label.setText(ETA)
         self.last_time_update = t
         return ETA

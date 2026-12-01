@@ -21,8 +21,8 @@ from qtpy.QtWidgets import QGraphicsSceneMouseEvent
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
 from cellacdc import exception_handler
-from cellacdc import core
-from cellacdc import _warnings
+from cellacdc.core import labels as core_labels
+from ..dialogs import warning_boxes as gui_dialogs_warning_boxes
 from . import constants as gui_main_constants
 
 
@@ -488,13 +488,13 @@ class DrawingToolsGuiElements:
         posData = self.data[self.pos_i]
         ID = self.editIDspinbox.value()
         if ID == 0:
-            _warnings.warnCannotInterpolateZVolume(self, ID)
+            gui_dialogs_warning_boxes.warnCannotInterpolateZVolume(self, ID)
             return
 
         self.logger.info(f'Interpolating object ID = {ID}...')
         obj = posData.rp.get_obj_from_ID(ID, warn=False)
         if obj is None:
-            _warnings.warnCannotInterpolateZVolume(self, ID)
+            gui_dialogs_warning_boxes.warnCannotInterpolateZVolume(self, ID)
             return
 
         # Store undo state before modifying stuff
@@ -507,10 +507,10 @@ class DrawingToolsGuiElements:
         )
 
         if len(labelled_z_slices) < 2:
-            _warnings.warnCannotInterpolateZVolume(self, ID)
+            gui_dialogs_warning_boxes.warnCannotInterpolateZVolume(self, ID)
             return
 
-        local_mask_filled, _ = core.interpolate_unlabelled_z_slices(
+        local_mask_filled, _ = core_labels.interpolate_unlabelled_z_slices(
             local_mask_volume, labelled_z_slices
         )
 
@@ -1109,7 +1109,7 @@ class DrawingToolsGuiElements:
         if self.isContoursChecked(ax):
             brushMask = np.ascontiguousarray((brushImage > 0), dtype=np.uint8)
 
-            objContour = core.get_obj_contours(
+            objContour = core_labels.get_obj_contours(
                 obj_image=brushMask, obj_bbox=None, all_external=True, local=True
             )
             self.brushContourImage[:] = 0
@@ -1154,7 +1154,7 @@ class DrawingToolsGuiElements:
                 erasedMask = np.ascontiguousarray(
                     (self.erasedLab == erasedID), dtype=np.uint8
                 )
-                contours = core.get_obj_contours(
+                contours = core_labels.get_obj_contours(
                     obj_image=erasedMask, obj_bbox=None,
                     all_external=True, local=True
                 )
@@ -1194,7 +1194,7 @@ class DrawingToolsGuiElements:
         expandMask = np.ascontiguousarray(
             (self.currentLab2D == self.expandingID), dtype=np.uint8
         )
-        contours = core.get_obj_contours(
+        contours = core_labels.get_obj_contours(
             obj_image=expandMask, obj_bbox=None, all_external=True, local=True
         )
         imageItem = self.getContoursImageItem(ax, force=True)
@@ -1217,7 +1217,7 @@ class DrawingToolsGuiElements:
             moveMask = np.ascontiguousarray(
                 (self.currentLab2D == self.movingID), dtype=np.uint8
             )
-            contours = core.get_obj_contours(
+            contours = core_labels.get_obj_contours(
                 obj_image=moveMask, obj_bbox=None, all_external=True, local=True
             )
             imageItem = self.getContoursImageItem(ax)

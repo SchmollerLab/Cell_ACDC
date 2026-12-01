@@ -9,7 +9,7 @@ row-major, warning filters, np.seterr, Windows AppUserModelID) are in
 gui/main_window/window.py, not here.
 """
 from qtpy.QtGui import QFont
-from cellacdc import QtScoped
+from cellacdc import qutils
 from cellacdc import _palettes
 
 
@@ -42,11 +42,11 @@ _font.setPixelSize(11)
 font_13px = QFont()
 font_13px.setPixelSize(13)
 
-SliderSingleStepAdd = QtScoped.SliderSingleStepAdd()
-SliderSingleStepSub = QtScoped.SliderSingleStepSub()
-SliderPageStepAdd = QtScoped.SliderPageStepAdd()
-SliderPageStepSub = QtScoped.SliderPageStepSub()
-SliderMove = QtScoped.SliderMove()
+SliderSingleStepAdd = qutils.SliderSingleStepAdd()
+SliderSingleStepSub = qutils.SliderSingleStepSub()
+SliderPageStepAdd = qutils.SliderPageStepAdd()
+SliderPageStepSub = qutils.SliderPageStepSub()
+SliderMove = qutils.SliderMove()
 
 # Cell cycle annotations integrity checker threads that did not stop in time
 # (see `guiWin.stopCcaIntegrityCheckerWorker`). Stored at module level and not

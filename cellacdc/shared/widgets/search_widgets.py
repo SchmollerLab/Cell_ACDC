@@ -20,7 +20,6 @@ from qtpy.QtWidgets import (
     QAbstractItemView, QStyledItemDelegate, QStyleOptionViewItem
 )
 from cellacdc import html_utils
-from cellacdc import rst_utils
 
 
 class ButtonSearchCompleter(QSortFilterProxyModel):
@@ -469,7 +468,7 @@ class ButtonSearchWidget(QWidget):
         self.init_ui(loadingType=loadingType, searchRecords=searchRecords)
 
     def _loadSearchRecordsFromRst(self):
-        buttons = rst_utils.get_tooltips_from_docs(for_search=True)
+        buttons = html_utils.get_tooltips_from_docs(for_search=True)
         records = {}
         for button in buttons:
             name = button['name']

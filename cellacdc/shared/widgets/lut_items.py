@@ -25,8 +25,8 @@ from . import window_stacking as _window_stacking
 from cellacdc import is_mac
 from cellacdc import printl
 from cellacdc import colors, config
-from cellacdc import apps
-from cellacdc import QtScoped
+from ..dialogs import generic as dialogs_generic
+from cellacdc import qutils
 from . import push_buttons as widgets_push_buttons
 from . import style as widgets_style
 from . import combo_boxes as widgets_combo_boxes
@@ -414,7 +414,7 @@ class baseHistogramLUTitem(pg.HistogramLUTItem):
             pass
     
     def _askNameColormap(self):
-        inputWin = apps.QInput(parent=self._parent, title='Colormap name')
+        inputWin = dialogs_generic.QInput(parent=self._parent, title='Colormap name')
         inputWin.askText('Insert a name for the colormap: ', allowEmpty=False)
         if inputWin.cancel:
             return
@@ -665,7 +665,7 @@ class myHistogramLUTitem(baseHistogramLUTitem):
         self.sigAddTimestamp.emit(self.addTimestampAction.isChecked())
     
     def gradientMenuEventFilter(self, object, event):
-        if event.type() == QtScoped.QEventTypeAttribute('MouseMove'):
+        if event.type() == qutils.QEventTypeAttribute('MouseMove'):
             hoveredAction = self.gradient.menu.actionAt(event.pos())
             isActionEntered = (
                 hoveredAction != self.lastHoveredAction
@@ -954,7 +954,7 @@ class BaseLabelsGradientWidget(pg.GradientWidget):
             pass
     
     def _askNameColormap(self):
-        inputWin = apps.QInput(parent=self._parent, title='Colormap name')
+        inputWin = dialogs_generic.QInput(parent=self._parent, title='Colormap name')
         inputWin.askText('Insert a name for the colormap: ', allowEmpty=False)
         if inputWin.cancel:
             return

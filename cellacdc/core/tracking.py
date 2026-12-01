@@ -14,7 +14,7 @@ import skimage.filters
 import skimage.segmentation
 import pandas as pd
 from tqdm import tqdm
-from cellacdc import myutils
+from cellacdc.myutils import table_utils
 from cellacdc import all_non_metrics_cols
 
 
@@ -55,7 +55,7 @@ def track_sub_cell_objects_third_segm_acdc_df(
         rp = skimage.measure.regionprops(lab)
         IDs = [obj.label for obj in rp]
         if frame_i not in parent_objs_acdc_df.index.get_level_values(0):
-            acdc_df_frame_i = myutils.getBaseAcdcDf(rp)
+            acdc_df_frame_i = table_utils.getBaseAcdcDf(rp)
         else:
             acdc_df_frame_i = parent_objs_acdc_df.loc[frame_i]
             cols = acdc_df_frame_i.columns.intersection(all_non_metrics_cols)
@@ -88,9 +88,9 @@ def track_sub_cell_objects_acdc_df(
         sub_ids = [sub_obj.label for sub_obj in rp_sub]
         old_sub_ids = all_old_sub_ids[frame_i]
         if subobj_acdc_df is None:
-            sub_acdc_df_frame_i = myutils.getBaseAcdcDf(rp_sub)
+            sub_acdc_df_frame_i = table_utils.getBaseAcdcDf(rp_sub)
         elif frame_i not in subobj_acdc_df.index.get_level_values(0):
-            sub_acdc_df_frame_i = myutils.getBaseAcdcDf(rp_sub)
+            sub_acdc_df_frame_i = table_utils.getBaseAcdcDf(rp_sub)
         else:
             sub_acdc_df_frame_i = (
                 subobj_acdc_df.loc[frame_i].rename(index=old_sub_ids) 
@@ -112,7 +112,7 @@ def track_sub_cell_objects_acdc_df(
             # --> check with `IDs_with_sub_obj = ... if id in lab`
             IDs_with_sub_obj = [id for id in sub_ids if id in lab]
             if cells_acdc_df is None:
-                acdc_df_frame_i = myutils.getBaseAcdcDf(rp)
+                acdc_df_frame_i = table_utils.getBaseAcdcDf(rp)
             else:
                 acdc_df_frame_i = cells_acdc_df.loc[[frame_i]].copy()
            

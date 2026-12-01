@@ -11,7 +11,7 @@ and push buttons of the GPU install prompt
 (shared/widgets/message_box.py, push_buttons.py) are imported under if
 GUI_INSTALLED.
 """
-from cellacdc import html_utils, myutils
+from cellacdc import html_utils
 import shlex
 from typing import Literal
 import sys
@@ -22,19 +22,21 @@ from importlib import import_module
 import json
 from cellacdc import GUI_INSTALLED
 from cellacdc import is_win, is_mac_arm64
-from cellacdc import _warnings
 from .torch_utils import check_install_torch
 from cellacdc.models._cellpose_base import min_target_versions_cp
 if GUI_INSTALLED:
-    from cellacdc import widgets
+    from cellacdc.shared.widgets import (
+        message_box as widgets_message_box,
+        push_buttons as widgets_push_buttons,
+    )
 from . import installs
 
 
 def warn_installing_different_cellpose_version(
         requested_version, installed_version
     ):
-    from cellacdc import widgets
-    if not myutils.is_gui_running():
+    from cellacdc.shared.widgets import message_box as widgets_message_box
+    if not installs.is_gui_running():
         print(
             f'[WARNING]: You requested to install `Cellpose {requested_version}` '
             f'but you already have `Cellpose {installed_version}`.\n\n'
@@ -59,7 +61,7 @@ def warn_installing_different_cellpose_version(
         Thank you for your patience!<br>
         {html_utils.to_note(note_text)}
     """)
-    msg = widgets.myMessageBox(wrapText=False)
+    msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.warning(
         None, 'Cellpose already installed', txt, 
         buttonsTexts=('Cancel', 'Ok')
@@ -107,7 +109,7 @@ def check_cellpose_version(version: str):
         major_installed = int(installed_version.split('.')[0])
         is_version_correct = major_installed == major_requested
         if not is_version_correct:
-            cancel = _warnings.warn_installing_different_cellpose_version(
+            cancel = warn_installing_different_cellpose_version(
                 version, installed_version
             )
         if not installs.is_second_version_greater(
@@ -373,7 +375,7 @@ def _warn_install_gpu(model_name, ask_installs, qparent=None, python_exec=None):
         '--index-url https://download.pytorch.org/whl/cu128',
     )
 
-    msg = widgets.myMessageBox(showCentered=False, wrapText=False)
+    msg = widgets_message_box.myMessageBox(showCentered=False, wrapText=False)
     txt = html_utils.paragraph(f"""
         In order to use <code>{model_name}</code> with the GPU you need 
         to install a <b>PyTorch version which can use it</b>.<br>
@@ -432,9 +434,9 @@ def _warn_install_gpu(model_name, ask_installs, qparent=None, python_exec=None):
         How do you want to proceed?
     """)
 
-    stopButton = widgets.cancelPushButton('Stop the process')
-    directMLButton = widgets.okPushButton('Install DirectML')
-    proceedButton = widgets.okPushButton('Proceed without GPU')
+    stopButton = widgets_push_buttons.cancelPushButton('Stop the process')
+    directMLButton = widgets_push_buttons.okPushButton('Install DirectML')
+    proceedButton = widgets_push_buttons.okPushButton('Proceed without GPU')
 
     buttons = [stopButton]
 
@@ -479,7 +481,7 @@ def _warn_install_gpu(model_name, ask_installs, qparent=None, python_exec=None):
                 installs.purge_module('torch')
             return success, True
         else:
-            msg = widgets.myMessageBox()
+            msg = widgets_message_box.myMessageBox()
             msg.warning(
                 qparent, 'DirectML not supported', 
                 'DirectML is only supported on Python 3.8-3.12 and Windows 10/11',

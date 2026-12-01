@@ -9,7 +9,7 @@ import traceback
 from qtpy.QtCore import Signal, QObject
 from cellacdc import html_utils
 from cellacdc import printl
-from cellacdc import core
+from cellacdc.core import lineage as core_lineage
 from cellacdc import cca_df_colnames
 from cellacdc.shared.workers import base as workers_base
 
@@ -302,7 +302,7 @@ class CcaIntegrityCheckerWorker(QObject):
                 break
             
             IDs = data_dict['regionprops'].IDs
-            checker = core.CcaIntegrityChecker(cca_df, lab, IDs)
+            checker = core_lineage.CcaIntegrityChecker(cca_df, lab, IDs)
             
             for checkpoint in checkpoints:
                 proceed = getattr(self, checkpoint)(checker, frame_i)

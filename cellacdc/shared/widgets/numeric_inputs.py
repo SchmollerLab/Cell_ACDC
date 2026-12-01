@@ -11,7 +11,7 @@ from qtpy.QtWidgets import (
     QLabel, QHBoxLayout, QCheckBox, QWidget, QSlider, QSpinBox, QGridLayout,
     QScrollBar, QDoubleSpinBox, QAbstractSpinBox, QStyleOptionSpinBox, QStyle
 )
-from cellacdc import QtScoped
+from cellacdc import qutils
 
 
 class ScrollBar(QScrollBar):
@@ -21,12 +21,12 @@ class ScrollBar(QScrollBar):
         self.setContextMenuPolicy(Qt.NoContextMenu)
     
     def eventFilter(self, object, event) -> bool:
-        if event.type() == QtScoped.QEventTypeAttribute('Wheel'):
+        if event.type() == qutils.QEventTypeAttribute('Wheel'):
             return True
-        elif event.type() == QtScoped.QEventTypeAttribute('MouseButtonPress'):
+        elif event.type() == qutils.QEventTypeAttribute('MouseButtonPress'):
             # Filter right-click to prevent context menu
             return event.button() == Qt.MouseButton.RightButton
-        elif event.type() == QtScoped.QEventTypeAttribute('MouseButtonRelease'):
+        elif event.type() == qutils.QEventTypeAttribute('MouseButtonRelease'):
             # Filter right-click to prevent context menu
             return event.button() == Qt.MouseButton.RightButton
         return False
