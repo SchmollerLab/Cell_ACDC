@@ -1,20 +1,22 @@
 """The frames a model's `segment3DT` reports (`create_tqdm`,
 `progress_tqdm`, `signal_close_tqdm`) are drawn as a terminal bar in
 `acdc -p`, and in the GUI in the log window of the segmentation module and
-in the terminal."""
+in the terminal. The segmentation module's bars and step list
+(`segm_progress_widget`) follow the kernel's steps and frames."""
 
 import re
-import time
 import types
 
 import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
+from qtpy.QtCore import QEventLoop
 from qtpy.QtWidgets import QApplication
 from tqdm import tqdm
 
-from cellacdc import _run, cli, segm
+import cellacdc
+from cellacdc import _run, cli, segm, segm_progress_widget
 
 
 @pytest.fixture(scope='module')
@@ -97,14 +99,26 @@ def _run_kernel(tmp_path, tracker, postprocess):
     return events
 
 
-@pytest.mark.parametrize('tracker, postprocess, steps', [
-    ('', False, ['load', 'segm', 'save']),
-    ('CellACDC', True, ['load', 'segm', 'postprocess', 'track', 'save']),
-])
-def test_kernel_tells_its_steps(tmp_path, tracker, postprocess, steps):
-    events = _run_kernel(tmp_path, tracker, postprocess)
+_FRAME = ('progressBar', 1)
 
-    assert [arg for name, arg in events if name == 'sigStep'] == steps
+
+@pytest.mark.parametrize('tracker, postprocess, expected', [
+    ('', False, [
+        ('sigStep', 'load'), ('sigStep', 'segm'), *[_FRAME]*3,
+        ('sigStep', 'save'),
+    ]),
+    # The CellACDC tracker reports frames 2 and 3
+    ('CellACDC', True, [
+        ('sigStep', 'load'), ('sigStep', 'segm'), *[_FRAME]*3,
+        ('sigStep', 'postprocess'), ('sigStep', 'track'), *[_FRAME]*2,
+        ('sigStep', 'save'),
+    ]),
+])
+def test_kernel_tells_its_steps_and_frames(
+        tmp_path, tracker, postprocess, expected
+    ):
+    # The step list counts every bar event as frames of the running step
+    assert _run_kernel(tmp_path, tracker, postprocess) == expected
 
 
 def test_bar_redraws_only_its_own_line_in_the_log_window(app):
@@ -226,13 +240,317 @@ def test_position_bars_of_acdc_p_fit_in_an_80_column_terminal(
     assert _widest_line(err) <= 80
 
 
-def test_main_bar_counts_the_first_frame(app):
+class _Time:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def _window(now, frames=(3,), tracker=''):
+    """A window as `segmWin.main` leaves it before the run."""
     win = segm.segmWin()
     win.addPbar()
+    win.innerPbar_available = len(frames) > 1
+    if win.innerPbar_available:
+        win.addPbar(add_inner=True)
+    win.applyPostProcessing = False
+    win.do_tracking = bool(tracker)
+    win.trackerName = tracker
+    win.save = True
+    win._measurements_kernel = None
+    win.stopFrames = list(frames)
+    win.user_ch_file_paths = [
+        f'/exp/Position_{i+1}/Images/s0{i+1}_GFP.tif'
+        for i in range(len(frames))
+    ]
+    win.stepsWidget.setModelStart('cellpose_v4', 13)
+    win.startRunProgress()
+    win.stepsWidget.clock.now = now
+    return win
+
+
+def _texts(row):
+    return (
+        row.detail.text(), row.time.text(), row.left.text(),
+        row.warning.text()
+    )
+
+
+def test_main_bar_counts_the_first_frame(app):
+    win = _window(_Time())
     win.QPbar.setMaximum(6)
-    win.time_last_pbar_update = time.time()  # set by `main`
+    win.stepsWidget.setStep('load')
+    win.stepsWidget.setStep('segm')
 
     win.segmWorkerProgressBar(1)
 
     assert win.QPbar.value() == 1
+    win.close()
+
+
+def test_rows_show_the_running_frame_and_the_time_left(app):
+    now = _Time()
+    win = _window(now)
+    steps = win.stepsWidget
+    steps.setStep('load')
+    now.t += 2
+    steps.setStep('segm')
+    rows = steps.rows
+    assert _texts(rows['segm']) == (
+        'Frame 1 of 3: 0:00 so far', '0:00', 'time left after frame 1', ''
+    )
+    assert win.ETA_label.text() == 'after frame 1'
+
+    now.t += 90
+    win.segmWorkerProgressBar(1)
+    now.t += 41
+    steps.timer.timeout.emit()
+
+    assert _texts(rows['load']) == ('', '0:02', '', '')
+    assert _texts(rows['segm']) == (
+        'Frame 2 of 3: 0:41 so far, frames take about 1:30', '2:11',
+        'about 2:19 left', ''
+    )
+    assert rows['save'].name.text() == 'Saving'
+    assert not rows['save'].name.isEnabled()
+    assert steps.modelRow.name.text() == 'Started cellpose_v4'
+    assert steps.modelRow.time.text() == '0:13'
+    assert 'Position_1: Segmentation with cellpose_v4' in (
+        win.progressLabel.text()
+    )
+    assert win.ETA_label.text() == '2:19 left'
+
+    # Twice the usual frame time
+    now.t += 140
+    steps.timer.timeout.emit()
+    assert rows['segm'].warning.text() == (
+        'Slower than usual: earlier frames took about 1:30.'
+    )
+
+    now.t += 10
+    win.segmWorkerProgressBar(1)
+    now.t += 90
+    win.segmWorkerProgressBar(1)
+    steps.setStep('save')
+    assert _texts(rows['segm']) == ('3 frames, 2:04 per frame', '6:11', '', '')
+    win.close()
+
+
+def test_the_timer_moves_the_running_clock(app):
+    now = _Time()
+    win = _window(now)
+    steps = win.stepsWidget
+    steps.setStep('load')
+    assert steps.timer.isActive()
+
+    now.t += 5
+    assert steps.rows['load'].time.text() == '0:00'
+    steps.timer.timeout.emit()
+    assert steps.rows['load'].time.text() == '0:05'
+    assert win.ETA_label.text() == '0:05 so far'
+
+    steps.endRun()
+    assert not steps.timer.isActive()
+    assert win.ETA_label.text() == ''
+    win.close()
+
+
+def test_a_tracker_shows_frames_from_its_first_one_on(app):
+    now = _Time()
+    win = _window(now, tracker='CellACDC')
+    steps = win.stepsWidget
+    steps.setStep('load')
+    steps.setStep('segm')
+    for _ in range(3):
+        now.t += 90
+        win.segmWorkerProgressBar(1)
+
+    steps.setStep('track')
+    rows = steps.rows
+    assert _texts(rows['track']) == (
+        'CellACDC has reported no frames yet, so only the time so far',
+        '0:00', '', ''
+    )
+    assert win.ETA_label.text() == '0:00 so far'
+
+    # Like the CellACDC tracker: frames 2 and 3, none for frame 1
+    for _ in range(2):
+        now.t += 1
+        win.segmWorkerProgressBar(1)
+    assert _texts(rows['track']) == (
+        'Frame 3 of 3: 0:00 so far, frames take about 1.0 s', '0:02',
+        'about 0:01 left', ''
+    )
+    now.t += 1
+    steps.timer.timeout.emit()
+    assert rows['track'].left.text() == 'about 0:00 left'
+
+    steps.setStep('save')
+    assert _texts(rows['track']) == (
+        '3 frames, 1.0 s per frame', '0:03', '', ''
+    )
+    win.close()
+
+
+def test_a_tracker_that_reported_no_frames_says_so(app):
+    now = _Time()
+    win = _window(now, frames=(2, 2), tracker='Trackastra')
+    steps = win.stepsWidget
+    texts = []
+    for _ in range(2):
+        steps.setStep('load')
+        steps.setStep('segm')
+        win.reset_innerQPbar(2)
+        for _ in range(2):
+            now.t += 90
+            win.segmWorkerInnerProgressBar(1)
+        win.segmWorkerProgressBar(1)
+        steps.setStep('track')
+        now.t += 12
+        steps.timer.timeout.emit()
+        texts.append(_texts(steps.rows['track']))
+        assert win.innerETA_label.text() == '0:12 so far'
+        steps.setStep('save')
+
+    assert texts == [
+        (
+            'Trackastra has reported no frames yet, so only the time so far',
+            '0:12', '', ''
+        ),
+        (
+            'Trackastra reports no frames, so only the time so far', '0:12',
+            '', ''
+        ),
+    ]
+    assert _texts(steps.rows['track']) == ('', '0:12', '', '')
+    win.close()
+
+
+def test_a_single_image_is_one_frame(app):
+    now = _Time()
+    win = _window(now, frames=(1,))
+    steps = win.stepsWidget
+    steps.setStep('load')
+    steps.setStep('segm')
+    now.t += 3
+    steps.timer.timeout.emit()
+    # Nothing to count before its only frame
+    assert _texts(steps.rows['segm']) == ('', '0:03', '', '')
+    assert win.ETA_label.text() == '0:03 so far'
+
+    now.t += 2
+    win.segmWorkerProgressBar(1)
+    steps.setStep('save')
+    assert steps.rows['segm'].detail.text() == '1 frame, 5.0 s per frame'
+    win.close()
+
+
+def test_times_per_frame_read_as_seconds_or_a_clock():
+    texts = [
+        segm_progress_widget.rate_text(seconds)
+        for seconds in (0.00001, 0.05, 0.123, 8.44, 90.4)
+    ]
+    assert texts == ['< 0.01 s', '0.05 s', '0.12 s', '8.4 s', '1:30']
+
+
+def test_more_than_3_finished_positions_take_3_lines(app):
+    now = _Time()
+    win = _window(now, frames=(1,)*6)
+    steps = win.stepsWidget
+    lines = []
+    for _ in range(5):
+        steps.setStep('load')
+        steps.setStep('segm')
+        now.t += 5
+        win.segmWorkerProgressBar(1)
+        steps.setStep('save')
+        now.t += 1
+        lines.append(steps.positionsLabel.text())
+    steps.setStep('load')
+    lines.append(steps.positionsLabel.text())
+
+    assert lines[3] == (
+        'Position_1 done in 0:06\nPosition_2 done in 0:06\n'
+        'Position_3 done in 0:06'
+    )
+    assert lines[5] == (
+        '3 Positions done\nPosition_4 done in 0:06\nPosition_5 done in 0:06'
+    )
+    win.close()
+
+
+def test_closing_the_window_stops_the_clock(app):
+    win = _window(_Time())
+    win.stepsWidget.setStep('load')
+    assert win.stepsWidget.timer.isActive()
+
+    win.close()
+
+    assert not win.stepsWidget.timer.isActive()
+
+
+def test_an_error_stops_the_clock_before_its_dialog(app, monkeypatch):
+    now = _Time()
+    win = _window(now)
+    steps = win.stepsWidget
+    steps.setStep('load')
+    steps.setStep('segm')
+    now.t += 30
+    seen = []
+
+    def critical_dialog(window, name):
+        seen.append(
+            (name, steps.timer.isActive(), steps.rows['segm'].time.text())
+        )
+
+    monkeypatch.setattr(cellacdc, '_critical_exception_gui', critical_dialog)
+    worker = types.SimpleNamespace(loop=QEventLoop())
+    win.workerCritical((worker, RuntimeError('a frame failed')))
+
+    assert seen == [('workerCritical', False, '0:30')]
+    # The dialog was open 200 s, then the run ends
+    now.t += 200
+    steps.endRun()
+    assert steps.rows['segm'].time.text() == '0:30'
+    win.close()
+
+
+def test_several_positions_show_the_time_left_in_all(app):
+    now = _Time()
+    win = _window(now, frames=(3, 3))
+    steps = win.stepsWidget
+    steps.setStep('load')
+    now.t += 2
+    steps.setStep('segm')
+    win.reset_innerQPbar(3)
+    for _ in range(3):
+        now.t += 90
+        win.segmWorkerInnerProgressBar(1)
+    # Position 1 is done segmenting
+    win.segmWorkerProgressBar(1)
+    steps.setStep('save')
+    now.t += 1
+    steps.timer.timeout.emit()
+    assert win.ETA_label.text() == 'all: after Position_1'
+    assert win.innerETA_label.text() == '0:01 so far'
+
+    steps.setStep('load')
+    now.t += 1
+    steps.timer.timeout.emit()
+
+    assert steps.positionsLabel.text() == 'Position_1 done in 4:33'
+    assert 'Position_2 (2 of 2): Loading data' in win.progressLabel.text()
+    # 1 s of loading, 3 frames and 1 s of saving left
+    assert win.ETA_label.text() == '4:32 left in all'
+    assert win.QPbar.value() == 1
+
+    # Every Position keeps its line at the end of the run
+    now.t += 1
+    steps.endRun()
+    assert steps.positionsLabel.text() == (
+        'Position_1 done in 4:33\nPosition_2 done in 0:02'
+    )
+    assert win.ETA_label.text() == ''
     win.close()

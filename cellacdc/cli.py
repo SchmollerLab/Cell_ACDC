@@ -967,16 +967,6 @@ class SegmKernel(_WorkflowKernel):
             posData.fromTrackerToAcdcDf(self.tracker, tracked_stack, save=True)
         else:
             tracked_stack = lab_stack
-            try:
-                if self.innerPbar_available:
-                    self.signals.innerProgressBar.emit(stop_frame_n)
-                else:
-                    self.signals.progressBar.emit(stop_frame_n)
-            except AttributeError:
-                if self.innerPbar_available:
-                    self.signals.innerProgressBar.emit(1)
-                else:
-                    self.signals.progressBar.emit(1)
 
         if isROIactive:
             self.logger_func(f'Padding with zeros {pad_info}...')
