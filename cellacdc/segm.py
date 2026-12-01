@@ -157,9 +157,15 @@ class SegmWorker(QObject):
         try:
             self._run()
         finally:
+            # Hand the worker back to the main thread, where Python
+            # destroys it once the caller releases it (see
+            # `segmWin.startSegmWorker`). An object left in a finished
+            # thread would never be destroyed (PyQt defers its deletion to
+            # its thread)
+            self.moveToThread(QApplication.instance().thread())
             # Always emit `finished`, also after an error
             # (`worker_exception_handler` emits only `critical`), so that
-            # the thread is quit and the worker is deleted in its own thread
+            # the thread is quit and the wait loop of the caller is exited
             self.signals.finished.emit(self)
     
 class segmWin(QMainWindow):
@@ -1503,10 +1509,18 @@ class segmWin(QMainWindow):
 
         worker.moveToThread(thread)
         worker.signals.finished.connect(thread.quit)
-        worker.signals.finished.connect(worker.deleteLater)
         # NOTE: do not connect `thread.finished` to `thread.deleteLater`. The
         # thread is owned by Python and released by the caller only after
-        # `stopSegmWorkerThread` waited for it to finish
+        # `stopSegmWorkerThread` waited for it to finish.
+        # Do not connect `worker.signals.finished` to `worker.deleteLater`
+        # either: `SegmWorker.run` moves the worker back to the main
+        # thread, where Python destroys it when the caller releases it
+        # (also after `stopSegmWorkerThread`). Destroying it in the worker
+        # thread can deadlock: `~QObject` holds a Qt signal-slot mutex
+        # while calling `disconnectNotify` of `worker.signals` (a Python
+        # subclass, so the call waits for the GIL), and the main thread
+        # can hold the GIL while waiting for the same mutex (e.g., while
+        # building the error dialog of `workerCritical`)
 
         worker.signals.finished.connect(self.segmWorkerFinished)
         worker.signals.progress.connect(self.segmWorkerProgress)
