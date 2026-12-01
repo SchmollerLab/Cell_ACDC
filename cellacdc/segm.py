@@ -90,6 +90,9 @@ class SegmWorkerSignals(QObject):
     progressBar = Signal(int)
     innerProgressBar = Signal(int)
     resetInnerPbar = Signal(int)
+    # The step the kernel starts: 'load', 'segm', 'postprocess', 'track',
+    # 'save' or 'measurements'
+    sigStep = Signal(str)
     progress_tqdm = Signal(int)
     signal_close_tqdm = Signal()
     create_tqdm = Signal(int)
@@ -166,6 +169,7 @@ class SegmWorker(QObject):
                 return
             
             segm_endname = self.kernel.segm_endname.replace('.npz', '')
+            self.signals.sigStep.emit('measurements')
             self.mainWin._measurements_kernel.run(
                 img_path=self.img_path, 
                 stop_frame_n=self.stop_frame_n, 

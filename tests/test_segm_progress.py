@@ -7,7 +7,10 @@ import re
 import time
 import types
 
+import numpy as np
+import pandas as pd
 import pytest
+import skimage.io
 from qtpy.QtWidgets import QApplication
 from tqdm import tqdm
 
@@ -38,6 +41,70 @@ def test_cli_signals_draw_a_terminal_bar(capsys):
     err = capsys.readouterr().err
     assert '3/3' in err
     assert err.endswith('\n')
+
+
+def test_acdc_p_ignores_the_step_signal(capsys):
+    # The kernel emits it for the segmentation module's step list
+    signals = cli.KernelCliSignals(print)
+
+    signals.sigStep.emit('segm')
+
+    assert capsys.readouterr() == ('', '')
+
+
+class _Recorder:
+    def __init__(self, events, name):
+        self.events = events
+        self.name = name
+
+    def emit(self, *args):
+        self.events.append((self.name, *args))
+
+
+class _Model:
+    def segment(self, image, **kwargs):
+        lab = np.zeros(image.shape, dtype=np.uint32)
+        lab[2:5, 2:5] = 1
+        return lab
+
+
+def _run_kernel(tmp_path, tracker, postprocess):
+    """The step and bar events of `SegmKernel.run` on 3 frames."""
+    images_path = tmp_path / 'exp' / 'Position_1' / 'Images'
+    images_path.mkdir(parents=True)
+    img_path = images_path / 's01_phase.tif'
+    skimage.io.imsave(
+        img_path, np.zeros((3, 16, 16), dtype=np.uint16),
+        check_contrast=False
+    )
+    pd.DataFrame({
+        'Description': ['SizeT', 'SizeZ', 'basename'],
+        'values': [3, 1, 's01_'],
+    }).to_csv(images_path / 's01_metadata.csv', index=False)
+    events = []
+    signals = cli.KernelCliSignals(lambda text: None)
+    for name in ('sigStep', 'progressBar', 'innerProgressBar'):
+        setattr(signals, name, _Recorder(events, name))
+    kernel = cli.SegmKernel(None, None, is_cli=False)
+    kernel.init_args(
+        'phase', 'segm.npz', 'fake', bool(tracker), postprocess, True, None,
+        {}, {}, {}, False, False, None, False, {}, {}, 3, 1,
+        tracker_name=tracker, model=_Model(), signals=signals,
+        logger_func=lambda text: None,
+    )
+    kernel.run(str(img_path), 3)
+    assert (images_path / 's01_segm.npz').exists()
+    return events
+
+
+@pytest.mark.parametrize('tracker, postprocess, steps', [
+    ('', False, ['load', 'segm', 'save']),
+    ('CellACDC', True, ['load', 'segm', 'postprocess', 'track', 'save']),
+])
+def test_kernel_tells_its_steps(tmp_path, tracker, postprocess, steps):
+    events = _run_kernel(tmp_path, tracker, postprocess)
+
+    assert [arg for name, arg in events if name == 'sigStep'] == steps
 
 
 def test_bar_redraws_only_its_own_line_in_the_log_window(app):

@@ -75,6 +75,7 @@ class KernelCliSignals:
         self.progressBar = HeadlessSignal(int)
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
+        self.sigStep = HeadlessSignal(str)
         pbar = TerminalProgressBar()
         self.progress_tqdm = CallbackCliSignal(pbar.update)
         self.signal_close_tqdm = CallbackCliSignal(pbar.close)
@@ -626,6 +627,7 @@ class SegmKernel(_WorkflowKernel):
         ):    
         posData = load.loadData(img_path, self.user_ch_name)
 
+        self.signals.sigStep.emit('load')
         self.logger_func(f'Loading {posData.relPath}...')
 
         posData.getBasenameAndChNames()
@@ -834,6 +836,7 @@ class SegmKernel(_WorkflowKernel):
             return
         
         """Segmentation routine"""
+        self.signals.sigStep.emit('segm')
         self.logger_func(f'\nSegmenting with {self.model_name}...')
         t0 = time.perf_counter()
         if posData.SizeT > 1:
@@ -907,6 +910,7 @@ class SegmKernel(_WorkflowKernel):
             )
         
         if self.do_postprocess:
+            self.signals.sigStep.emit('postprocess')
             if posData.SizeT > 1:
                 pbar = tqdm(total=len(lab_stack), ncols=100)
                 for t, lab in enumerate(lab_stack):
@@ -935,6 +939,7 @@ class SegmKernel(_WorkflowKernel):
                     )
 
         if posData.SizeT > 1 and self.do_tracking:     
+            self.signals.sigStep.emit('track')
             self.logger_func(f'\nTracking with {self.tracker_name} tracker...')       
             if self.do_save:
                 # Since tracker could raise errors we save the not-tracked 
@@ -978,6 +983,7 @@ class SegmKernel(_WorkflowKernel):
             tracked_stack = np.pad(tracked_stack, pad_info, mode='constant')
 
         if self.do_save:
+            self.signals.sigStep.emit('save')
             self.logger_func(f'Saving {posData.relPath}...')
             io.savez_compressed(posData.segm_npz_path, tracked_stack)
 
