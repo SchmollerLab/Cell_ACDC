@@ -9,7 +9,14 @@ from qtpy.QtWidgets import (
 )
 from qtpy import QtGui
 
-from .. import exception_handler, myutils, html_utils, workers, widgets
+from .. import exception_handler, html_utils
+from cellacdc.myutils import app_info, filesystem
+from cellacdc.shared.widgets import (
+    combo_boxes as widgets_combo_boxes,
+    message_box as widgets_message_box,
+    numeric_inputs as widgets_numeric_inputs,
+    push_buttons as widgets_push_buttons,
+)
 from .. import _critical_exception_gui
 
 import os
@@ -27,9 +34,21 @@ from qtpy.QtWidgets import (
 )
 
 from .. import (
-    widgets, apps, workers, html_utils, myutils,
-    gui, load, printl, exception_handler
+    html_utils, 
+    load, printl, exception_handler
 )
+from cellacdc.shared.dialogs import (
+    file_selection as dialogs_file_selection,
+    generic as dialogs_generic,
+)
+from qtpy.QtWidgets import (
+    QWidget, QComboBox, QAbstractItemView, QListWidgetItem, QLayout
+)
+from cellacdc.shared.widgets import item_views as widgets_item_views
+from cellacdc.shared.widgets import line_edits as widgets_line_edits
+from cellacdc.shared.dialogs import base as dialogs_base
+from qtpy.QtCore import QObject, QMutex, QWaitCondition
+from cellacdc.shared.workers import base as workers_base
 
 def log_init_util(logger, expPaths: dict, util_title, util_module):
     exp_paths_str = pprint.pformat(expPaths, indent=1)
@@ -51,7 +70,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         self._parent = parent
         self.progressDialogueTitle = progressDialogueTitle 
 
-        logger, logs_path, log_path, log_filename = myutils.setupLogger(
+        logger, logs_path, log_path, log_filename = app_info.setupLogger(
             module=module
         )
         
@@ -84,7 +103,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         infoLayout.addWidget(QLabel(infoTxt))
 
         buttonsLayout = QHBoxLayout()
-        cancelButton = widgets.cancelPushButton('Cancel')
+        cancelButton = widgets_push_buttons.cancelPushButton('Cancel')
 
         buttonsLayout.addStretch(1)
         buttonsLayout.addWidget(cancelButton)
@@ -97,7 +116,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         self.setLayout(mainLayout)
 
     def runWorker(self, worker):
-        self.progressWin = apps.QDialogWorkerProgress(
+        self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title=self.progressDialogueTitle, parent=self,
             pbarDesc=f'{self.progressDialogueTitle}...'
         )
@@ -174,7 +193,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
             f'{path}<br><br>'
             'Close file and then press "Ok".'
         )
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         msg.setDetailedText(traceback_str)
         msg.warning(self, 'Permission error', err_msg)
         self.worker.waitCond.wakeAll()
@@ -184,8 +203,8 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         all_video_files_endnames = set()
         for pos_folder in pos_foldernames:
             images_path = os.path.join(exp_path, pos_folder, 'Images')
-            basename, chNames = myutils.getBasenameAndChNames(images_path)
-            for file in myutils.listdir(images_path):
+            basename, chNames = filesystem.getBasenameAndChNames(images_path)
+            for file in filesystem.listdir(images_path):
                 filename, ext = os.path.splitext(file)
                 if ext not in valid_extensions:
                     continue
@@ -195,7 +214,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         
         all_video_files_endnames = natsorted(all_video_files_endnames)
 
-        win = widgets.QDialogListbox(
+        win = widgets_item_views.QDialogListbox(
             'Select video file',
             'Select video file to load:\n',
             all_video_files_endnames, 
@@ -220,10 +239,10 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         for p, pos in enumerate(pos_foldernames):
             pos_path = os.path.join(exp_path, pos)
             images_path = os.path.join(pos_path, 'Images') 
-            basename, chNames = myutils.getBasenameAndChNames(images_path)
+            basename, chNames = filesystem.getBasenameAndChNames(images_path)
             # Use first found channel, it doesn't matter for basename
             for chName in chNames:
-                filePath = myutils.getChannelFilePath(images_path, chName)
+                filePath = filesystem.getChannelFilePath(images_path, chName)
                 if filePath:
                     break
             else:
@@ -250,7 +269,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
             return
         
         if multiSelection:
-            selectWindow = apps.OrderableListWidgetDialog(
+            selectWindow = OrderableListWidgetDialog(
             self.existingAcdcOutputEndnames, 
             title='Select acdc_output files',
             infoTxt=(
@@ -272,7 +291,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
             )
         )
         else:
-            selectWindow = widgets.QDialogListbox(
+            selectWindow = widgets_item_views.QDialogListbox(
                 'Select acdc_output files',
                 f'Select acdc_output files{infoText}\n',
                 self.existingAcdcOutputEndnames, multiSelection=multiSelection, 
@@ -296,7 +315,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
             self.worker.waitCond.wakeAll()
             return
         
-        selectWindow = widgets.QDialogListbox(
+        selectWindow = widgets_item_views.QDialogListbox(
             'Select spotmax run(s)',
             f'Select one or more spotmax runs{infoText}\n',
             items, multiSelection=multiSelection, 
@@ -335,10 +354,10 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         for p, pos in enumerate(pos_foldernames):
             pos_path = os.path.join(exp_path, pos)
             images_path = os.path.join(pos_path, 'Images')
-            basename, chNames = myutils.getBasenameAndChNames(images_path)
+            basename, chNames = filesystem.getBasenameAndChNames(images_path)
             # Use first found channel, it doesn't matter for metrics
             for chName in chNames:
-                filePath = myutils.getChannelFilePath(images_path, chName)
+                filePath = filesystem.getChannelFilePath(images_path, chName)
                 if filePath:
                     break
             else:
@@ -376,7 +395,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         else:
             fileType = with_text.split('_')
     
-        win = apps.SelectSegmFileDialog(
+        win = dialogs_file_selection.SelectSegmFileDialog(
             existingEndNames, exp_path, parent=self, infoText=infoText, 
             fileType=fileType
         )
@@ -423,7 +442,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
             event.accept()
             return
 
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(
             'The process is <b>still running and cannot be safely stopped</b> at this point.'
         ) + html_utils.paragraph(
@@ -518,7 +537,7 @@ class MainThreadSinglePosUtilBase(QDialog):
 
         self._parent = parent
 
-        logger, logs_path, log_path, log_filename = myutils.setupLogger(
+        logger, logs_path, log_path, log_filename = app_info.setupLogger(
             module=module
         )
         logger.info(f'Utility title: "{title}"')
@@ -549,7 +568,7 @@ class MainThreadSinglePosUtilBase(QDialog):
         infoLayout.addWidget(QLabel(infoTxt))
 
         buttonsLayout = QHBoxLayout()
-        cancelButton = widgets.cancelPushButton('Close')
+        cancelButton = widgets_push_buttons.cancelPushButton('Close')
 
         buttonsLayout.addStretch(1)
         buttonsLayout.addWidget(cancelButton)
@@ -576,7 +595,7 @@ class MainThreadSinglePosUtilBase(QDialog):
             self.logger.removeHandler(handler)
     
     def runWorker(self, worker):
-        self.progressWin = apps.QDialogWorkerProgress(
+        self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title=self.progressDialogueTitle, parent=self,
             pbarDesc=f'{self.progressDialogueTitle}...'
         )
@@ -657,3 +676,528 @@ class MainThreadSinglePosUtilBase(QDialog):
         if aborted and self.worker is not None:
             self.worker.abort = True
             self.close()
+
+
+class OrderableListWidget(QWidget):
+    sigEnterEvent = Signal(object)
+    
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._labels = []
+    
+    def setParentItem(self, item):
+        self._item = item
+    
+    def setLabelsColor(self, selected):
+        if selected:
+            stylesheet = 'color : black'
+        else:
+            stylesheet = ''
+            
+        for label in self._labels:
+            label.setStyleSheet(stylesheet)
+    
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.setLabelsColor(True)
+        self.sigEnterEvent.emit(self._item)
+    
+    # def leaveEvent(self, event):
+    #     super().leaveEvent(event)
+    #     self.setLabelsColor(self._item.isSelected())
+    #     printl('leave', self._item.isSelected())
+    
+    def addLabel(self, label):
+        self._labels.append(label)
+
+class OrderableList(widgets_item_views.listWidget):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.setMouseTracking(True)
+        self.itemEntered.connect(self.onItemEntered)
+    
+    def onItemEntered(self, enteredItem):
+        enteredRow = self.row(enteredItem)
+        for i in range(self.count()):
+            item = self.item(i)
+            item._container.setLabelsColor(i == enteredRow or item.isSelected())
+    
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        for i in range(self.count()):
+            item = self.item(i)
+            item._container.setLabelsColor(item.isSelected())
+    
+    def addItems(self, items):
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        nr_items = len(items)
+        nn = [str(n) for n in range(1, nr_items+1)]
+        for i, item in enumerate(items):
+            itemW = QListWidgetItem()
+            itemContainer = OrderableListWidget()
+            itemContainer.setParentItem(itemW)
+            itemText = QLabel(item)
+            tableNrLabel = QLabel('| Table nr.')
+            itemContainer.addLabel(tableNrLabel)
+            itemContainer.addLabel(itemText)
+            itemLayout = QHBoxLayout()
+            itemNumberWidget = QComboBox()
+            itemNumberWidget.addItems(nn)
+            itemLayout.addWidget(itemText)
+            itemLayout.addWidget(tableNrLabel)
+            itemLayout.addWidget(itemNumberWidget)
+            itemContainer.setLayout(itemLayout)
+            itemLayout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
+            itemW.setSizeHint(itemContainer.sizeHint())
+            self.addItem(itemW)
+            self.setItemWidget(itemW, itemContainer)
+            itemW._text = item
+            itemW._nrWidget = itemNumberWidget
+            itemW._container = itemContainer
+            itemNumberWidget.setDisabled(True)
+            itemNumberWidget.textActivated.connect(self.onTextActivated)
+            itemNumberWidget._currentNr = 1
+            itemNumberWidget.row = i
+            itemContainer.sigEnterEvent.connect(self.onItemEntered)
+        
+        self.itemSelectionChanged.connect(self.onItemSelectionChanged)
+        
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape:
+            self.clearSelection()
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+    
+    def updateNr(self):
+        for i in range(self.count()):
+            item = self.item(i)
+            item._currentNr = int(item._nrWidget.currentText())
+    
+    def onItemSelectionChanged(self):
+        for i in range(self.count()):
+            item = self.item(i)
+            item._container.setLabelsColor(item.isSelected())
+            item._nrWidget.setDisabled(not item.isSelected())
+            if item._nrWidget.currentText() != '1':
+                item._nrWidget.setCurrentText('1')
+                item._currentNr = 1
+        
+        for i, item in enumerate(self.selectedItems()):
+            item._nrWidget.setCurrentText(f'{i+1}')
+            item._currentNr = i+1
+        
+    def onTextActivated(self, text):
+        changedNr = self.sender()._currentNr
+        for item in self.selectedItems():
+            row = self.row(item)
+            if self.sender().row == row:
+                changedNr = item._currentNr
+                continue
+        
+        for item in self.selectedItems():
+            row = self.row(item)
+            if self.sender().row == row:
+                continue
+            nr = int(item._nrWidget.currentText())
+            if nr == int(text):
+                item._nrWidget.setCurrentText(str(changedNr))
+                break
+        
+        self.updateNr()
+
+
+class PrefixFilenameLineEdit(QWidget):
+    def __init__(self, endNameLabel, *args):      
+        super().__init__(*args)
+
+        layout = QHBoxLayout()
+
+        self.le = widgets_line_edits.alphaNumericLineEdit()
+        self.endnameLabel = QLabel()
+        self.setEndname(endNameLabel)
+
+        layout.addWidget(self.le)
+        layout.addWidget(self.endnameLabel)
+
+        layout.setStretch(0, 1)
+        layout.setStretch(1, 0)
+
+        layout.setContentsMargins(5, 0, 5, 0)
+
+        self.setLayout(layout)
+    
+    def setAlignment(self, alignment):
+        self.le.setAlignment(alignment)
+
+    def setEndname(self, text: str):
+        self.endnameLabel.setText(text)
+    
+    def setText(self, text: str):
+        self.le.setText(text)
+    
+    def prefix(self):
+        return self.le.text()
+    
+    def fullFilename(self):
+        filename = f'{self.le.text()}{self.endnameLabel.text()}'
+        return filename
+
+
+class OrderableListWidgetDialog(dialogs_base.QBaseDialog):
+    def __init__(
+            self, items, title='Select items', infoTxt='', helpText='', 
+            parent=None
+        ):
+        super().__init__(parent)
+
+        self.selectedItemsText = []
+
+        self.cancel = True
+        self.setWindowTitle(title)
+
+        mainLayout = QVBoxLayout()
+        self.helpText = helpText
+
+        if infoTxt:
+            mainLayout.addWidget(QLabel(html_utils.paragraph(infoTxt)))
+
+        self.listWidget = OrderableList()
+        self.listWidget.addItems(items)
+
+        buttonsLayout = widgets_push_buttons.CancelOkButtonsLayout()
+        if helpText:
+            helpButton = widgets_push_buttons.helpPushButton('Help...')
+            buttonsLayout.insertWidget(3, helpButton)
+            helpButton.clicked.connect(self.showHelp)
+
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+
+        mainLayout.addWidget(self.listWidget)
+        mainLayout.addSpacing(10)
+        mainLayout.addLayout(buttonsLayout)
+
+        self.setLayout(mainLayout)
+    
+    def showHelp(self):
+        msg = widgets_message_box.myMessageBox(showCentered=False, wrapText=False)
+        txt = html_utils.paragraph(self.helpText)
+        msg.information(self, 'Select tables help', txt)
+    
+    def ok_cb(self):
+        self.cancel = False
+        self.selectedItemsText = [None]*len(self.listWidget.selectedItems())
+        for itemW in self.listWidget.selectedItems():
+            idx = int(itemW._nrWidget.currentText()) - 1
+            if idx >= len(self.selectedItemsText):
+                idx = len(self.selectedItemsText) - 1
+            self.selectedItemsText[idx] = itemW._text
+        self.close()
+
+
+class SetupSplitVideoIntoTiffsDialog(dialogs_base.QBaseDialog):
+    def __init__(self, video_filepath, logger_func=print, parent=None):
+        super().__init__(parent)
+
+        self.setWindowTitle('Split video into single-frame TIFFs setup')
+
+        self.logger_func = logger_func
+        self.cancel = True
+
+        mainLayout = QVBoxLayout()
+        entriesLayout = widgets_line_edits.FormLayout()
+
+        headerText = ("""
+<b>Split video into single-frame TIFFs setup</b><br><br>
+<i>Choose destination folder and conversion settings.</i>                     
+""")
+        headerLabel = QLabel(html_utils.paragraph(headerText))
+        self._headerLabel = headerLabel
+        self._headerText = headerText
+
+        row = 0
+        self.dstFolderPathControl = widgets_line_edits.FolderPathControl()
+        self.dstFolderPathFormWidget = widgets_line_edits.formWidget(
+            self.dstFolderPathControl, 
+            labelTextLeft='Destination folder: ',
+        )
+        entriesLayout.addFormWidget(self.dstFolderPathFormWidget, row=row)
+
+        row += 1
+        self.prefixLineEdit = PrefixFilenameLineEdit('000.tif')
+        self.prefixLineEdit.setAlignment(Qt.AlignCenter)
+        self.prefixFormWidget = widgets_line_edits.formWidget(
+            self.prefixLineEdit, 
+            labelTextLeft='Prefix for output TIFF files: ',
+        )
+        entriesLayout.addFormWidget(self.prefixFormWidget, row=row)
+
+        row += 1
+        dtypes = (
+            'uint8',
+            'uint16',
+            'uint32',
+            'float32',
+            'float64'
+        )
+        _, ext = os.path.splitext(video_filepath)
+        image_data = load.load_image_file(video_filepath)
+        self._SizeT = len(image_data)
+        self.dtypeCombobox = widgets_combo_boxes.ComboBox()
+        self.dtypeCombobox.addItems(dtypes)
+        if ext != '.npz':
+            dtype = str(image_data.dtype)
+            if dtype not in dtypes:
+                self.dtypeCombobox.setCurrentText('float64')
+            else:
+                self.dtypeCombobox.setCurrentText(dtype)
+        else:
+            dtype = 'uint16'
+            self.dtypeCombobox.setCurrentText(dtype)
+        
+        self.dtypeFormWidget = widgets_line_edits.formWidget(
+            self.dtypeCombobox, 
+            stretchWidget=False,
+            labelTextLeft='Data type of output TIFF files: ',
+        )
+        entriesLayout.addFormWidget(self.dtypeFormWidget, row=row)
+        
+        row += 1
+        infoText = html_utils.paragraph(f"""
+Choose whether to stop until the last frame that has been tracked.<br><br>
+The last tracked frame is the maximum `frame_i` present in the selected 
+`acdc_output.csv` file (see parameter below).
+""")
+        self.onlyUntilTrackedFormWidget = widgets_line_edits.formWidget(
+            widgets_push_buttons.Toggle(), 
+            labelTextLeft='Only until tracked: ',
+            stretchWidget=False,
+            valueGetterName='isChecked',
+            addInfoButton=True,
+            infoTxt=infoText
+        )
+        entriesLayout.addFormWidget(self.onlyUntilTrackedFormWidget, row=row)
+        self.onlyUntilTrackedFormWidget.widget.toggled.connect(
+            self.onlyUntilTrackedToggled
+        )
+
+        row += 1
+        infoText = html_utils.paragraph(f"""
+Choose whether to stop until the last frame where the cell cycle/lineage has been annotated.<br><br>
+The last annotated frame is the maximum `frame_i` present in the "cell_cycle_stage" column in the selected 
+`acdc_output.csv` file (see parameter below).
+""")
+        self.onlyUntilAnnotatedFormWidget = widgets_line_edits.formWidget(
+            widgets_push_buttons.Toggle(), 
+            labelTextLeft='Only until lineage annotated: ',
+            stretchWidget=False,
+            valueGetterName='isChecked',
+            addInfoButton=True,
+            infoTxt=infoText
+        )
+        entriesLayout.addFormWidget(self.onlyUntilAnnotatedFormWidget, row=row)
+        self.onlyUntilAnnotatedFormWidget.widget.toggled.connect(
+            self.onlyUntilTrackedToggled
+        )
+
+        row += 1
+        images_path = os.path.dirname(video_filepath)
+        self._images_path = images_path
+        acdcOutputFiles = load.get_acdc_output_files(images_path)
+        basename, chNames = filesystem.getBasenameAndChNames(images_path)
+        acdcOutputEndnames = [f[len(basename):] for f in acdcOutputFiles]
+        self.acdcOutputEndnamesCombobox = widgets_combo_boxes.ComboBox()
+        self.acdcOutputEndnamesCombobox.addItems(acdcOutputEndnames)
+        self.acdcOutputEndnamesFormWidget = widgets_line_edits.formWidget(
+            self.acdcOutputEndnamesCombobox, 
+            stretchWidget=False,
+            labelTextLeft='`acdc_output` file with tracking/lineage info: ',
+        )
+        self.acdcOutputEndnamesFormWidget.setDisabled(True)
+        entriesLayout.addFormWidget(self.acdcOutputEndnamesFormWidget, row=row)
+        self.dtypeCombobox.setFixedWidth(
+            self.acdcOutputEndnamesCombobox.sizeHint().width()
+        )
+        self.acdcOutputEndnamesCombobox.currentTextChanged.connect(
+            self.acdcOutputEndnameChanged
+        )
+
+        row += 1
+        infoText = html_utils.paragraph(f"""
+            Enter number of frames to split.<br><br>
+            This number will overwrite the number of frames calculated with 
+            "Only until tracked" and "Only until annotated" options.
+        """)
+        self.untilFrameNumberFormWidget = widgets_line_edits.formWidget(
+            widgets_numeric_inputs.SpinBox(), 
+            labelTextLeft='Number of frames to save: ',
+            addInfoButton=True,
+            infoTxt=infoText,
+            addActivateCheckbox=True,
+        )
+        self.untilFrameNumberFormWidget.widget.setMinimum(1)
+        self.untilFrameNumberFormWidget.widget.setMaximum(self._SizeT)
+        self.untilFrameNumberFormWidget.widget.setValue(self._SizeT)
+        entriesLayout.addFormWidget(self.untilFrameNumberFormWidget, row=row)
+
+        buttonsLayout = widgets_push_buttons.CancelOkButtonsLayout()
+
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+
+        mainLayout.addWidget(headerLabel)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(entriesLayout)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+        
+        self.setLayout(mainLayout)
+    
+    def onlyUntilTrackedToggled(self, checked):
+        disabled = (
+            not self.onlyUntilTrackedFormWidget.widget.isChecked()
+            and not self.onlyUntilAnnotatedFormWidget.widget.isChecked()
+        )
+        self.acdcOutputEndnamesFormWidget.setDisabled(disabled)
+        if disabled:
+            self.untilFrameNumberFormWidget.widget.setValue(self._SizeT)
+            return
+
+        self.acdcOutputEndnameChanged(
+            self.acdcOutputEndnamesCombobox.currentText()
+        )
+
+    def acdcOutputEndnameChanged(self, acdcOutputEndname):
+        acdcOutputEndname = self.acdcOutputEndnamesCombobox.currentText()
+        acdc_df = load.load_acdc_df_file(
+            self._images_path, 
+            end_name_acdc_df_file=acdcOutputEndname
+        )
+        if self.onlyUntilTrackedFormWidget.widget.isChecked():
+            numFrames = acdc_df['frame_i'].max() + 1
+        else:
+            try:
+                ccs = acdc_df[['cell_cycle_stage']]
+            except KeyError:
+                ccs = acdc_df[['generation_num_tree']]
+            last_index_cca_df = ccs.last_valid_index()
+            numFrames = (
+                acdc_df.loc[:last_index_cca_df, 'frame_i'].max() + 1
+            )
+
+        self.untilFrameNumberFormWidget.widget.setValue(numFrames)
+
+    def sizeHint(self):
+        height = super().sizeHint().height()
+        width = super().sizeHint().width()
+        return QSize(round(width*1.5), height)
+
+    def warnDstFolderPathNotSelected(self):
+        txt = html_utils.paragraph(f"""
+            The destination folder path is empty.<br><br>
+            Please select a destination folder for the output files.<br><br>
+            Thank you for your patience!
+        """)
+
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        msg.warning(self, 'Invalid destination folder', txt)
+
+    def ok_cb(self):
+        if not self.dstFolderPathFormWidget.widget.path():
+            self.warnDstFolderPathNotSelected()
+            return
+        
+        self.dstFolderPath = self.dstFolderPathFormWidget.widget.path()
+        self.prefixText = self.prefixLineEdit.prefix()
+        self.dtypeOut = self.dtypeCombobox.currentText()
+        self.onlyUntilTracked = (
+            self.onlyUntilTrackedFormWidget.widget.isChecked()
+        )
+        self.onlyUntilAnnotated = (
+            self.onlyUntilAnnotatedFormWidget.widget.isChecked()
+        )
+        self.acdcOutputEndname = self.acdcOutputEndnamesCombobox.currentText()
+        numFramesSpinbox = self.untilFrameNumberFormWidget.widget
+        self.numFramesToSplit = (
+            numFramesSpinbox.value()
+            if self.untilFrameNumberFormWidget.activateCheckbox.isChecked()
+            else None
+        )
+        
+        self.cancel = False
+        self.close()
+
+
+class BaseWorkerUtil(QObject):
+    progressBar = Signal(int, int, float)
+
+    def __init__(self, mainWin):
+        QObject.__init__(self)
+        self.signals = workers_base.signals()
+        self.abort = False
+        self.skipExp = False
+        self.logger = workers_base.workerLogger(self.signals.progress)
+        self.mutex = QMutex()
+        self.waitCond = QWaitCondition()
+        self.mainWin = mainWin
+
+    def emitSelectSegmFiles(self, exp_path, pos_foldernames):
+        self.mutex.lock()
+        self.signals.sigSelectSegmFiles.emit(exp_path, pos_foldernames)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+    
+    def emitSelectVideoFile(self, exp_path, pos_foldernames, multiSelection):
+        self.mutex.lock()
+        self.signals.sigSelectVideoFile.emit(
+            exp_path, pos_foldernames, multiSelection
+        )
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    def emitSelectFilesWithText(
+            self, exp_path, pos_foldernames, with_text, ext=None
+        ):
+        self.mutex.lock()
+        self.signals.sigSelectFilesWithText.emit(
+            exp_path, pos_foldernames, with_text, ext
+        )
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+    
+    def emitSelectFile(self, start_dir, caption='', filters='All files (*.)'):
+        self.mutex.lock()
+        self.signals.sigSelectFile.emit(start_dir, caption, filters)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+        
+    def emitSelectAcdcOutputFiles(
+            self, exp_path, pos_foldernames, infoText='', 
+            allowSingleSelection=False, multiSelection=True
+        ):
+        self.mutex.lock()
+        self.signals.sigSelectAcdcOutputFiles.emit(
+            exp_path, pos_foldernames, infoText, allowSingleSelection,
+            multiSelection
+        )
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    def emitSelectSpotmaxRun(
+            self, exp_path, pos_foldernames, all_runs, infoText='', 
+            allowSingleSelection=True, multiSelection=True
+        ):
+        self.mutex.lock()
+        self.signals.sigSelectSpotmaxRun.emit(
+            exp_path, pos_foldernames, all_runs, infoText, allowSingleSelection,
+            multiSelection
+        )
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort

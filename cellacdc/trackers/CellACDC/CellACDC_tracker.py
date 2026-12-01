@@ -9,7 +9,8 @@ import numpy as np
 from skimage.measure import regionprops
 from skimage.segmentation import relabel_sequential
 
-from cellacdc import core, printl, debugutils, GUI_INSTALLED
+from cellacdc import printl, debugutils, GUI_INSTALLED
+from cellacdc.core import labels as core_labels
 
 try:
     from cellacdc.precompiled.precompiled_functions import (
@@ -340,7 +341,7 @@ def indexAssignment(
                 uniqueID+i for i in range(len(new_untracked_IDs))
             ]
         if not dont_return_tracked_lab:
-            core.lab_replace_values(
+            core_labels.lab_replace_values(
                 tracked_lab, rp, new_untracked_IDs, new_tracked_IDs
             )
         assignments.update(dict(zip(new_untracked_IDs, new_tracked_IDs)))
@@ -361,7 +362,7 @@ def indexAssignment(
             uniqueID+i for i in range(len(new_IDs_in_trackedIDs))
         ]
         if not dont_return_tracked_lab:
-            core.lab_replace_values(
+            core_labels.lab_replace_values(
                 tracked_lab, rp, new_IDs_in_trackedIDs, new_tracked_IDs
             )
         assignments.update(dict(zip(new_IDs_in_trackedIDs, new_tracked_IDs)))
@@ -374,7 +375,7 @@ def indexAssignment(
         )
     if tracked_IDs:
         if not dont_return_tracked_lab:
-            core.lab_replace_values(
+            core_labels.lab_replace_values(
                 tracked_lab, rp, old_IDs, tracked_IDs, in_place=True
             )
         assignments.update({

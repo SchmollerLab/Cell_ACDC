@@ -4,7 +4,9 @@ import skimage.measure
 
 from typing import Tuple
 
-from cellacdc import printl, myutils, core
+from cellacdc import printl
+from cellacdc.core import images as core_images
+from cellacdc.myutils import misc, model_installs
 
 import inspect
 
@@ -104,7 +106,7 @@ class Model:
         self.img_ndim = None
         self.z_axis = None
         self.channel_axis = None
-        self.cp_version  = myutils.get_cellpose_major_version()
+        self.cp_version  = model_installs.get_cellpose_major_version()
         self._sizemodelnotfound = True
         self.batch_size = None
         self.printed_model_params = False
@@ -148,7 +150,7 @@ class Model:
                 print(f"Image min: {sample_img.min()}, max: {sample_img.max()}")
             self.printed_model_params = True
         
-        out, removed_kwargs = myutils.try_kwargs(
+        out, removed_kwargs = misc.try_kwargs(
             self.model.eval,
             image,
             **kwargs
@@ -591,8 +593,8 @@ def _initialize_image(image:np.ndarray,
     single_img_isZstack = isZstack if iter_axis_zstack is None else False
     single_img_timelapse = timelapse if iter_axis_time is None else False
     
-    from cellacdc._core import _initialize_single_image
-    image = core.apply_func_to_imgs(
+    from cellacdc.core.images import _initialize_single_image
+    image = core_images.apply_func_to_imgs(
         image,
         _initialize_single_image,
         iter_axis=iter_axis,
@@ -611,7 +613,7 @@ def _initialize_image(image:np.ndarray,
 
 def check_directml_gpu_gpu(model_name, directml_gpu, gpu, ask_install=True):
     if ask_install:
-        proceed, available_frameworks_list = myutils.check_gpu_available(
+        proceed, available_frameworks_list = model_installs.check_gpu_available(
             model_name, 
             use_gpu=(gpu or directml_gpu), 
             cuda=gpu, 
@@ -650,7 +652,7 @@ def setup_gpu_direct_ml(self, directml_gpu, gpu, device):
         from cellacdc.models._cellpose_base._directML import setup_directML
         setup_directML(self)
 
-        from cellacdc.core import fix_sparse_directML
+        from cellacdc.myutils.torch_utils import fix_sparse_directML
         fix_sparse_directML()
     
     if gpu: # sometimes gpu is not properly set up ^^
