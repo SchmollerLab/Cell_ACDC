@@ -4,6 +4,7 @@
 in the terminal."""
 
 import re
+import time
 import types
 
 import pytest
@@ -108,3 +109,15 @@ def test_terminal_bars_fit_in_an_80_column_terminal(app, capsys, monkeypatch):
     err = capsys.readouterr().err
     assert err.count('1/3') == 2
     assert max(len(line) for line in re.split('[\r\n]', err)) <= 80
+
+
+def test_main_bar_counts_the_first_frame(app):
+    win = segm.segmWin()
+    win.addPbar()
+    win.QPbar.setMaximum(6)
+    win.time_last_pbar_update = time.time()  # set by `main`
+
+    win.segmWorkerProgressBar(1)
+
+    assert win.QPbar.value() == 1
+    win.close()

@@ -278,6 +278,8 @@ class segmWin(QMainWindow):
     def addPbar(self, add_inner=False):
         pBarLayout = QHBoxLayout()
         QPbar = widgets.ProgressBar(self)
+        # A new QProgressBar holds -1, and the slots add each step to it
+        QPbar.setValue(0)
         pBarLayout.addWidget(QPbar)
         ETA_label = QLabel()
         ETA_label.setText('ETA: NDh:NDm:NDs')
