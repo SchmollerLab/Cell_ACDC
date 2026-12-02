@@ -24,11 +24,19 @@ from qtpy.QtCore import QPointF, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QAction, QApplication, QComboBox
 
-from cellacdc import apps, gui, myutils, widgets
+from cellacdc.gui.dialogs import segmentation as gui_dialogs_segmentation
+from cellacdc.gui.main_window import window as gui_window
+from cellacdc.myutils import table_utils
+from cellacdc.shared.widgets import (
+    combo_boxes as widgets_combo_boxes,
+    message_box as widgets_message_box,
+)
 from cellacdc import base_cca_dict, cca_df_colnames, lineage_tree_cols
 from cellacdc.regionprops import acdcRegionprops
 
-G = gui.guiWin
+pytestmark = pytest.mark.gui
+
+G = gui_window.guiWin
 VIEWER = 'Viewer'
 SEGM = 'Segmentation and Tracking'
 CCA = 'Cell cycle analysis'
@@ -75,6 +83,7 @@ class FakeMsg:
     goto_answers = []
     changes_answer = 'Propagate'
     edit_answer = 'Remove'
+    on_show = None  # called with the title while the prompt is open
 
     def __init__(self, *args, **kwargs):
         self.cancel = False
@@ -85,6 +94,8 @@ class FakeMsg:
             buttonsTexts = ('Ok',)
         buttons = [SimpleNamespace(text=text) for text in buttonsTexts]
         FakeMsg.titles.append(title)
+        if FakeMsg.on_show is not None:
+            FakeMsg.on_show(title)
         if title == GOTO_TITLE:
             answer = (
                 FakeMsg.goto_answers.pop(0) if FakeMsg.goto_answers
@@ -116,12 +127,19 @@ class FakeMsg:
 class Bar:
     def __init__(self):
         self._max = 1
+        self.disabled = False
 
     def setMaximum(self, value):
         self._max = value
 
     def maximum(self):
         return self._max
+
+    def setDisabled(self, disabled):
+        self.disabled = disabled
+
+    def setToolTip(self, text):
+        pass
 
 
 # Real guiWin methods run by the tested flows
@@ -143,7 +161,7 @@ REAL_METHODS = [
     '_applyEditingWithAnnotAnswer', 'resetLin_tree_future',
     '_blankLinTreeLoadedAcdcDf', '_removeLinTreeFrames',
     'propagateLinTreeAction', 'closePostProcessSegmWin',
-    'postProcessSegmWinClosed',
+    'postProcessSegmWinClosed', 'setFrameNavigationDisabled',
 ]
 # Decorators that show errors in a dialog: unwrapped to raise them
 UNWRAPPED_METHODS = ['get_data', 'initLinTree']
@@ -179,7 +197,7 @@ class Host:
     def __init__(self, mode=SEGM):
         posData = SimpleNamespace()
         posData.allData_li = [
-            myutils.get_empty_stored_data_dict() for _ in range(SIZE_T)
+            table_utils.get_empty_stored_data_dict() for _ in range(SIZE_T)
         ]
         posData.frame_i = 0
         posData.SizeT = SIZE_T
@@ -227,13 +245,16 @@ class Host:
         ]
         self._acdcRegionProps = acdcRegionprops
         self.navigateScrollBar = Bar()
+        self.prevAction = QAction()
+        self.nextAction = QAction()
+        self.whyNavigateDisabled = set()
         self.navSpinBox = Bar()
         self.titleColor = 'w'
         self.logger = logging.getLogger('test_lineage_tree_mode_switch')
         self.last_cca_frame_i = 0
         self.last_lin_tree_frame_i = 0
         self.warnEditingWithAnnotActions = {}
-        combo = widgets.ComboBox()
+        combo = widgets_combo_boxes.ComboBox()
         combo.addItems([VIEWER, SEGM, CCA, LIN])
         combo.blockSignals(True)
         combo.setCurrentText(mode)
@@ -263,7 +284,8 @@ def fake_msg(monkeypatch):
     FakeMsg.goto_answers = []
     FakeMsg.changes_answer = 'Propagate'
     FakeMsg.edit_answer = 'Remove'
-    monkeypatch.setattr(widgets, 'myMessageBox', FakeMsg)
+    FakeMsg.on_show = None
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox', FakeMsg)
     return FakeMsg
 
 
@@ -542,6 +564,40 @@ def test_frame_is_restored_when_checking_other_frame_fails(app):
     assert host.posData.frame_i == 3
 
 
+@pytest.mark.parametrize('answer', ['Propagate', 'Discard', 'Cancel'])
+def test_frame_navigation_is_disabled_while_changes_prompt_is_open(
+        app, answer
+    ):
+    """Issue #1327: the prompts are non-modal and Left/Right (persistent
+    shortcuts of `prevAction`/`nextAction`) changed frame while they were
+    open, which checked the same changes again and opened the prompt once
+    more."""
+    host = annotated_host()
+    right_click_unknown_lineage(host, 3)
+    navigationEnabled = {}
+
+    def on_show(title):
+        navigationEnabled[title] = (
+            host.prevAction.isEnabled(), host.nextAction.isEnabled(),
+            host.navigateScrollBar.disabled, host.navSpinBox.disabled
+        )
+
+    FakeMsg.on_show = on_show
+    FakeMsg.changes_answer = answer
+    assert next_frame(host)
+
+    assert FakeMsg.titles[0] == CHANGES_TITLE
+    if answer == 'Cancel':
+        assert FakeMsg.titles[1] == 'Changes kept but not propagated!'
+    assert navigationEnabled == {
+        title: (False, False, True, True) for title in FakeMsg.titles
+    }
+    assert host.prevAction.isEnabled() and host.nextAction.isEnabled()
+    assert not host.navigateScrollBar.disabled
+    assert not host.navSpinBox.disabled
+    assert host.whyNavigateDisabled == set()
+
+
 @pytest.mark.parametrize('answer', ['Propagate', 'Discard'])
 def test_right_click_on_other_frame_checks_edits_of_backed_up_frame(
         app, answer
@@ -670,7 +726,7 @@ def _open_post_processing_dialog(host):
     action.setChecked(True)
     action.toggled.connect(host.postProcessSegm)
     host.postProcessSegmAction = action
-    win = apps.PostProcessSegmDialog(posData)
+    win = gui_dialogs_segmentation.PostProcessSegmDialog(posData)
     win.mainWin = host
     win.setPosData()
     win.sigClosed.connect(host.postProcessSegmWinClosed)

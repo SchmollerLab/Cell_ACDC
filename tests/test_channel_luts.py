@@ -5,6 +5,7 @@ viewer, which loads real data cheaply; the main GUI's own call sites are
 checked on its source)."""
 import os
 import ast
+import inspect
 import json
 from unittest.mock import MagicMock
 
@@ -15,17 +16,31 @@ import pytest
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QAbstractSlider, QApplication
 
-from cellacdc import colors, gui, gui_navigation, gui_overlay, widgets
-from cellacdc import measurements_viewer
-from cellacdc.measurements_viewer import MeasurementsViewerWin
-from cellacdc.gui_navigation import (
-    LutGuiElements, default_image_lut, image_lut_setting_name,
-    overlay_lut_setting_name, overlay_alpha_setting_name
+from cellacdc import colors
+from cellacdc.gui.main_window import window as gui_window
+from cellacdc.gui.mixins import (
+    navigation as gui_navigation,
+    overlay as gui_overlay,
+)
+from cellacdc.shared.widgets import (
+    lut_items as widgets_lut_items,
+    toolbars as widgets_toolbars,
+)
+from cellacdc.measurements_viewer import viewer_utils
+from cellacdc.measurements_viewer.main_window.window import MeasurementsViewerWin
+from cellacdc.gui.mixins.navigation import (
+    LutGuiElements,
+    default_image_lut,
+    image_lut_setting_name,
+    overlay_alpha_setting_name,
+    overlay_lut_setting_name,
 )
 from tests.test_measurement_viewer import (
     make_overlay_position, make_timelapse_position,
     real_viewer  # noqa: F401 (fixture)
 )
+
+pytestmark = pytest.mark.gui
 
 GREY_TICKS = default_image_lut()['ticks']
 PRESETS = pg.graphicsItems.GradientEditorItem.Gradients
@@ -38,7 +53,7 @@ def app():
 
 
 def load(window, images, channel='phase'):
-    window.setData(measurements_viewer.load_positions([images], channel))
+    window.setData(viewer_utils.load_positions([images], channel))
 
 
 def new_viewer():
@@ -193,6 +208,7 @@ def test_channel_display_settings_are_in_the_isolated_settings_folder(
 
 
 # --- Displayed (base) channel ----------------------------------------------
+@pytest.mark.slow
 def test_base_lut_is_saved_and_restored_per_channel(
         app, real_viewer, tmp_path
     ):
@@ -227,6 +243,7 @@ def test_base_lut_is_saved_and_restored_per_channel(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_base_lut_follows_invert_black_white(app, real_viewer, tmp_path):
     images = make_overlay_position(tmp_path / 'exp')
     load(real_viewer, images, 'phase')
@@ -265,6 +282,7 @@ def test_base_lut_follows_invert_black_white(app, real_viewer, tmp_path):
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_colormaps_with_hidden_ticks_are_saved_with_hidden_ticks(
         app, real_viewer, tmp_path, monkeypatch
     ):
@@ -317,6 +335,7 @@ def test_colormaps_with_hidden_ticks_are_saved_with_hidden_ticks(
 
 
 # --- Overlay channels ------------------------------------------------------
+@pytest.mark.slow
 def test_overlay_lut_is_saved_per_channel_and_follows_the_color(
         app, real_viewer, tmp_path
     ):
@@ -356,6 +375,7 @@ def test_overlay_lut_is_saved_per_channel_and_follows_the_color(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_overlay_color_dialog_preview_and_cancel_keep_the_saved_lut(
         app, real_viewer, tmp_path
     ):
@@ -398,6 +418,7 @@ def test_overlay_color_dialog_preview_and_cancel_keep_the_saved_lut(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_overlay_color_saved_in_settings_csv_by_older_versions_is_read(
         app, real_viewer, tmp_path
     ):
@@ -430,6 +451,7 @@ def test_overlay_color_saved_in_settings_csv_by_older_versions_is_read(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_overlay_color_saved_by_another_open_window_is_restored_and_kept(
         app, real_viewer, tmp_path
     ):
@@ -459,6 +481,7 @@ def test_overlay_color_saved_by_another_open_window_is_restored_and_kept(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_restore_default_settings_resets_the_channel_luts(
         app, real_viewer, tmp_path
     ):
@@ -492,6 +515,7 @@ def test_restore_default_settings_resets_the_channel_luts(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_restore_default_settings_keeps_the_ticks_of_hidden_overlay_luts(
         app, real_viewer, tmp_path, monkeypatch
     ):
@@ -509,6 +533,7 @@ def test_restore_default_settings_keeps_the_ticks_of_hidden_overlay_luts(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_overlay_alpha_is_saved_and_restored_per_channel(
         app, real_viewer, tmp_path
     ):
@@ -565,6 +590,7 @@ def test_overlay_alpha_is_saved_and_restored_per_channel(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_overlay_opacities_follow_the_saved_alphas(
         app, real_viewer, tmp_path, monkeypatch
     ):
@@ -618,6 +644,7 @@ def test_overlay_opacities_follow_the_saved_alphas(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_single_channel_selection_survives_context_menu_changes(
         app, real_viewer, tmp_path, monkeypatch
     ):
@@ -671,6 +698,7 @@ def test_single_channel_selection_survives_context_menu_changes(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_removing_the_last_shown_channel_shows_the_base_layer(
         app, real_viewer, tmp_path, monkeypatch
     ):
@@ -700,6 +728,7 @@ def test_removing_the_last_shown_channel_shows_the_base_layer(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_cancelled_overlay_channel_selection_hides_the_overlay_toolbar(
         app, real_viewer, tmp_path, monkeypatch
     ):
@@ -735,7 +764,7 @@ def test_cancelled_overlay_channel_selection_hides_the_overlay_toolbar(
     paths = [
         make_overlay_position(exp, pos=1), make_timelapse_position(exp, pos=2)
     ]
-    real_viewer.setData(measurements_viewer.load_positions(paths, 'phase'))
+    real_viewer.setData(viewer_utils.load_positions(paths, 'phase'))
     monkeypatch.setattr(real_viewer, 'askSelectOverlayChannel', lambda: ['GFP'])
     critical = []
 
@@ -760,6 +789,7 @@ def test_cancelled_overlay_channel_selection_hides_the_overlay_toolbar(
 
 
 # --- Other open windows (each writes its whole `settings.csv` table) ------
+@pytest.mark.slow
 def test_settings_saved_by_another_open_window_are_restored_and_kept(
         app, real_viewer, tmp_path
     ):
@@ -801,6 +831,7 @@ TRANSPARENCY = gui_overlay.OVERLAY_TRANSPARENCY_SETTING
 ALPHA_ENCODED = gui_overlay.OVERLAY_ALPHA_ENCODED_SETTING
 
 
+@pytest.mark.slow
 def test_overlay_modes_are_saved_and_applied_when_the_overlay_is_on(
         app, real_viewer, tmp_path, monkeypatch
     ):
@@ -864,6 +895,7 @@ def test_overlay_modes_are_saved_and_applied_when_the_overlay_is_on(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_configuration_with_overlays_in_transparent_mode(
         app, real_viewer, tmp_path, monkeypatch
     ):
@@ -909,7 +941,7 @@ def test_configuration_with_overlays_in_transparent_mode(
 
 
 def test_set_modes_checked_emits_nothing(app):
-    toolbar = widgets.OverlayToolbar()
+    toolbar = widgets_toolbars.OverlayToolbar()
     emitted = []
     toolbar.sigSetTranspacency.connect(emitted.append)
     toolbar.sigModesClicked.connect(lambda: emitted.append('clicked'))
@@ -931,7 +963,7 @@ def make_lut_host(tmp_path):
         dtype=object
     )
     host.settings_csv_path = str(tmp_path / 'settings.csv')
-    host.imgGrad = widgets.myHistogramLUTitem()
+    host.imgGrad = widgets_lut_items.myHistogramLUTitem()
     host.logger = MagicMock()
     host.user_ch_name = 'phase'
     return host
@@ -946,14 +978,14 @@ def test_main_gui_callback_saves_the_channel_lut_only_after_restoring(
     # the channel, the older 'img_cmap_*' rows are
     host.resetImageChannelLut()
     host.imgGrad.gradient.loadPreset('viridis')
-    gui.guiWin.imgGradLUTfinished_cb(host)
+    gui_window.guiWin.imgGradLUTfinished_cb(host)
     assert setting not in read_store(host)
     assert 'img_cmap_tick0_pos' in host.df_settings.index
 
     host.restoreImageChannelLut()
     assert ticks(host.imgGrad) == GREY_TICKS
     host.imgGrad.gradient.loadPreset('magma')
-    gui.guiWin.imgGradLUTfinished_cb(host)
+    gui_window.guiWin.imgGradLUTfinished_cb(host)
     state, _ = saved_lut(read_store(host), setting)
     assert state['ticks'] == preset_ticks('magma')
     saved = pd.read_csv(host.settings_csv_path, index_col='setting')
@@ -964,7 +996,7 @@ def test_main_gui_callback_saves_the_channel_lut_only_after_restoring(
     host.saveChannelDisplaySettings({setting: 'corrupted'})
     with host.settingChannelLutsFromCode():
         host.imgGrad.gradient.loadPreset('grey')
-        gui.guiWin.imgGradLUTfinished_cb(host)
+        gui_window.guiWin.imgGradLUTfinished_cb(host)
     assert read_store(host)[setting] == 'corrupted'
     # An invalid saved LUT is ignored (logged): grey
     host.imgGrad.gradient.loadPreset('magma')
@@ -973,20 +1005,25 @@ def test_main_gui_callback_saves_the_channel_lut_only_after_restoring(
     assert ticks(host.imgGrad) == GREY_TICKS
 
 
-def _gui_win_calls():
-    """{method name of `gui.guiWin`: (calls, connected)}: `calls` lists the
-    `(line, name)` of every `<...>.name(...)` call, `connected` the names of
-    the `self.<name>` passed (also through `partial`) to a `connect`."""
-    with open(gui.__file__, encoding='utf-8') as file:
-        tree = ast.parse(file.read())
-    guiWin = next(
-        node for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == 'guiWin'
-    )
+def _method_node(function):
+    """`ast.FunctionDef` of `function`, parsed from its own source
+    (wherever it is defined; decorators are unwrapped)."""
+    source = inspect.getsource(function)
+    if source[:1].isspace():
+        # A method: its source is indented, parse it as a class body
+        return ast.parse('class _Host:\n' + source).body[0].body[0]
+    return ast.parse(source).body[0]
+
+
+def _gui_win_calls(*names):
+    """{name: (calls, connected)} of the methods `names` as resolved on
+    `gui.guiWin` (defined in its class body or in a mixin): `calls` lists
+    the `(line, name)` of every `<...>.name(...)` call (lines relative to
+    the method), `connected` the names of the `self.<name>` passed (also
+    through `partial`) to a `connect`."""
     methods = {}
-    for method in guiWin.body:
-        if not isinstance(method, ast.FunctionDef):
-            continue
+    for name in names:
+        method = _method_node(getattr(gui_window.guiWin, name))
         calls, connected = [], set()
         for node in ast.walk(method):
             if not isinstance(node, ast.Call):
@@ -1005,14 +1042,18 @@ def _gui_win_calls():
                     )
                     if isSelfAttr:
                         connected.add(sub.attr)
-        methods[method.name] = (calls, connected)
+        methods[name] = (calls, connected)
     return methods
 
 
 def test_main_gui_calls_the_channel_lut_and_overlay_mode_hooks():
     """The main GUI's own call sites (no test builds `guiWin`): merges of
     `main` into `gui.py` have dropped or moved lines before."""
-    methods = _gui_win_calls()
+    methods = _gui_win_calls(
+        'loadingDataCompleted', 'reInitGui', 'imgGradLUTfinished_cb',
+        'gui_connectEditActions', 'gui_createControlsToolbar',
+        'exportToCheckAskOverlay'
+    )
 
     def names(method):
         return [name for _, name in methods[method][0]]

@@ -12,11 +12,13 @@ import qtpy
 from qtpy.QtCore import QTimer
 from qtpy.QtWidgets import QApplication, QDialog, QMessageBox
 
-from cellacdc import widgets
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from tests.conftest import (
     MAX_ATTEMPTS, AutoAnsweredDialogWarning, LeftOpenDialogWarning,
     _DialogWatchdog, flushDeferredDeletes
 )
+
+pytestmark = pytest.mark.infra
 
 SAFETY_TIMEOUT_MS = 5000
 
@@ -69,7 +71,7 @@ def test_dialog_buttons_normalizes_method_and_list(app):
     msg.setStandardButtons(_standard('Ok') | _standard('Cancel'))
     assert len(_DialogWatchdog.dialogButtons(msg)) == 2
 
-    myMsg = widgets.myMessageBox()
+    myMsg = widgets_message_box.myMessageBox()
     okButton = myMsg.addButton('Ok')
     assert _DialogWatchdog.dialogButtons(myMsg) == [okButton]
 
@@ -125,7 +127,7 @@ def test_static_qmessagebox_question_is_auto_answered(app, safety_net):
 
 
 def test_my_message_box_is_auto_answered(app, safety_net):
-    msg = widgets.myMessageBox(wrapText=False)
+    msg = widgets_message_box.myMessageBox(wrapText=False)
     with pytest.warns(AutoAnsweredDialogWarning, match='Custom message box'):
         msg.warning(
             None, 'Custom message box', 'Something happened',
@@ -160,7 +162,7 @@ class _ValidatingDialog(QDialog):
 
     def ok_cb(self):
         if self.useMyMessageBox:
-            msg = widgets.myMessageBox(wrapText=False)
+            msg = widgets_message_box.myMessageBox(wrapText=False)
             msg.warning(self, 'Invalid input', 'Name is empty')
         else:
             msg = QMessageBox(self)
@@ -170,6 +172,7 @@ class _ValidatingDialog(QDialog):
         self.warnings.append(msg)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     'useMyMessageBox', [pytest.param(False, marks=shows_qmessagebox), True]
 )
@@ -212,6 +215,9 @@ def _assertNoStateLeft(watchdog):
 # Freed dialogs give their id() to the next one: state keyed by id() skipped
 # the grace period and, from the third dialog on, exceeded MAX_ATTEMPTS so
 # the dialog was closed (cancelled) instead of OK'd
+@pytest.mark.slow
+# Failed now and then on CI (timing): runs 43251748816, 45474855842
+@pytest.mark.flaky
 @shows_qmessagebox
 def test_sequential_message_boxes_get_fresh_state(
         app, safety_net, _auto_answer_blocking_dialogs
@@ -231,12 +237,13 @@ def test_sequential_message_boxes_get_fresh_state(
     _assertNoStateLeft(watchdog)
 
 
+@pytest.mark.slow
 def test_sequential_custom_message_boxes_get_fresh_state(
         app, safety_net, _auto_answer_blocking_dialogs
     ):
     watchdog = _auto_answer_blocking_dialogs
     for i in range(4):
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         with pytest.warns(AutoAnsweredDialogWarning, match=f'Custom seq {i}'):
             msg.warning(
                 None, f'Custom seq {i}', 'Proceed?',
@@ -327,26 +334,9 @@ def test_dialogs_left_open_are_hidden_but_not_older_ones(app):
             dialog.deleteLater()
 
 
-# Set by the test below, checked by the one after it: the conftest hides the
-# dialog after the test (the leaked "Computing" progress window of a
-# background utility test used to reach these watchdog tests in CI)
-_LEFT_OPEN_BY_PREVIOUS_TEST = []
-
-
-@pytest.mark.filterwarnings('ignore::tests.conftest.LeftOpenDialogWarning')
-def test_leave_dialog_open(app):
-    dialog = _ProgressLikeDialog()
-    dialog.setWindowTitle('Left open by a test')
-    dialog.show()
-    _LEFT_OPEN_BY_PREVIOUS_TEST.append(dialog)
-
-
-def test_dialog_left_open_by_previous_test_was_hidden(app):
-    if not _LEFT_OPEN_BY_PREVIOUS_TEST:
-        pytest.skip('test_leave_dialog_open did not run before')
-    dialog = _LEFT_OPEN_BY_PREVIOUS_TEST.pop()
-    assert not dialog.isVisible()
-    dialog.deleteLater()
+# That the conftest hides a dialog left open by a test after it is checked
+# end to end by test_conftest_cleans_up_after_each_test
+# (test_conftest_isolation.py)
 
 
 def test_message_box_without_title_is_named_by_its_text(app):

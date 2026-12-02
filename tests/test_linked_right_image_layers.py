@@ -9,11 +9,15 @@ The `guiWin` methods are tested on fake `self` objects (no main window).
 import ast
 import inspect
 import os
+import pathlib
+import warnings
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
+
+pytestmark = pytest.mark.gui
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -24,7 +28,9 @@ import pyqtgraph as pg
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QAction, QApplication
 
-from cellacdc import gui, widgets
+import cellacdc
+from cellacdc.gui.main_window import window as gui_window
+from cellacdc.shared.widgets import plot_items as widgets_plot_items
 
 
 @pytest.fixture(scope='module')
@@ -68,7 +74,7 @@ def _guiWithPlotItems():
         labelsGrad=labelsGrad,
         rescaleIntensitiesLut=Mock(),
     )
-    MethodType(gui.guiWin.gui_createPlotItems, fake)()
+    MethodType(gui_window.guiWin.gui_createPlotItems, fake)()
     return fake
 
 
@@ -82,10 +88,10 @@ def _keepIDsGui(keptIDs):
         np.isin(lab, list(IDs)), lab, 0
     ).astype(lab.dtype)
     fake.initKeepObjLabelsLayers = MethodType(
-        gui.guiWin.initKeepObjLabelsLayers, fake
+        gui_window.guiWin.initKeepObjLabelsLayers, fake
     )
     fake.updateTempLayerKeepIDs = MethodType(
-        gui.guiWin.updateTempLayerKeepIDs, fake
+        gui_window.guiWin.updateTempLayerKeepIDs, fake
     )
     return fake
 
@@ -97,29 +103,54 @@ def _rgba(item, x, y):
 
 
 def _parentImageItemCalls():
-    tree = ast.parse(inspect.getsource(gui))
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        if isinstance(func, ast.Attribute) and func.attr == 'ParentImageItem':
-            yield node
+    """`(path, call)` of the `ParentImageItem(...)` calls in the modules of
+    cellacdc (`path`: posix path relative to the package folder)."""
+    package = os.path.dirname(cellacdc.__file__)
+    for dirpath, dirnames, filenames in os.walk(package):
+        dirnames[:] = sorted(
+            name for name in dirnames if name != '__pycache__'
+        )
+        for filename in sorted(filenames):
+            if not filename.endswith('.py') or filename.startswith('qrc_'):
+                continue
+            path = os.path.join(dirpath, filename)
+            with open(path, encoding='utf-8') as file:
+                source = file.read()
+            if 'ParentImageItem(' not in source:
+                continue
+            with warnings.catch_warnings():
+                # Invalid escape sequences of old code
+                warnings.simplefilter('ignore', SyntaxWarning)
+                tree = ast.parse(source)
+            relpath = pathlib.Path(os.path.relpath(path, package)).as_posix()
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = getattr(func, 'attr', getattr(func, 'id', None))
+                if name == 'ParentImageItem':
+                    yield relpath, node
 
 
+@pytest.mark.slow
 def test_parent_image_item_keywords_are_not_swallowed():
     # Unknown keywords end up in `**kargs` and are silently ignored by
     # `pg.ImageItem` (e.g., the `activatingAction` typo)
-    params = inspect.signature(widgets.ParentImageItem.__init__).parameters
+    params = inspect.signature(widgets_plot_items.ParentImageItem.__init__).parameters
     named = {
         name for name, param in params.items()
         if param.kind is not inspect.Parameter.VAR_KEYWORD
     }
     calls = list(_parentImageItemCalls())
+    # The main GUI's layers (also the viewer's image)
     assert len(calls) >= 3
-    for call in calls:
+    for path, call in calls:
         for keyword in call.keywords:
+            if keyword.arg is None:
+                # **kwargs passed on
+                continue
             assert keyword.arg in named, (
-                f'gui.py:{call.lineno}: unknown keyword `{keyword.arg}` '
+                f'{path}:{call.lineno}: unknown keyword `{keyword.arg}` '
                 'passed to ParentImageItem'
             )
 
@@ -252,7 +283,7 @@ def _brushGui(rightImage='duplicated', contours=False, shape=(20, 30)):
             'initTempLayerBrush', 'setTempImg1Brush', 'getTempLayerBrushLevels',
             'setTempBrushMaskFromWand', 'clearTempBrushImage'
         ):
-        setattr(fake, name, MethodType(getattr(gui.guiWin, name), fake))
+        setattr(fake, name, MethodType(getattr(gui_window.guiWin, name), fake))
     return fake
 
 

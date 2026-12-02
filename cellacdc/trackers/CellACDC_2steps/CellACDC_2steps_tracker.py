@@ -9,8 +9,8 @@ import scipy.optimize
 
 import skimage.measure
 
-import cellacdc.workers
-import cellacdc.core
+from cellacdc.core import labels as core_labels
+from cellacdc.shared.workers import base as workers_base
 
 from ..CellACDC import CellACDC_tracker
 from ..CellACDC.CellACDC_tracker import _normalize_specific_IDs
@@ -78,7 +78,7 @@ class tracker:
             overlap_threshold=0.4,
             search_range_unit: SearchRangeUnits='pixels',
             lost_IDs_search_range=10,
-            signals: cellacdc.workers.signals=None,
+            signals: workers_base.signals=None,
             export_to_extension='.csv', 
             export_to: os.PathLike=None,
         ):
@@ -106,7 +106,7 @@ class tracker:
             potential candidate to match to a lost object. The unit is 
             either `pixels` or `micrometre` (see `search_range_unit` parameter).
             Default is 10
-        signals : cellacdc.workers.signals, optional
+        signals : cellacdc.shared.workers.base.signals, optional
             Class with `qtpy.Signal` attributes used to display progress on the 
             GUI (text and progressbars). Default is None
         export_to_extension : str, optional
@@ -302,7 +302,7 @@ class tracker:
             )
         
         if not dont_return_tracked_lab:
-            tracked_lab_2nd_step = cellacdc.core.lab_replace_values(
+            tracked_lab_2nd_step = core_labels.lab_replace_values(
                 tracked_lab_1st_step, 
                 tracked_rp_1st_step,
                 IDs_to_track, 

@@ -11,7 +11,10 @@ import pytest
 from qtpy.QtWidgets import QApplication
 from tqdm import tqdm
 
-from cellacdc import _run, cli, segm
+from cellacdc import _run, cli
+from cellacdc.segmentation_module import main_window as segm_window
+
+pytestmark = pytest.mark.models
 
 
 @pytest.fixture(scope='module')
@@ -41,7 +44,7 @@ def test_cli_signals_draw_a_terminal_bar(capsys):
 
 
 def test_bar_redraws_only_its_own_line_in_the_log_window(app):
-    terminal = segm.QTerminal()
+    terminal = segm_window.QTerminal()
     terminal.append('Loading data...')
 
     pbar = tqdm(total=3, unit=' frames', ncols=75, file=terminal)
@@ -58,7 +61,7 @@ def test_bar_redraws_only_its_own_line_in_the_log_window(app):
 
 
 def test_lines_go_above_the_bar_while_it_is_drawn(app):
-    terminal = segm.QTerminal()
+    terminal = segm_window.QTerminal()
     terminal.append('Loading data...')
 
     pbar = tqdm(total=2, file=terminal, mininterval=0)
@@ -81,13 +84,13 @@ def test_lines_go_above_the_bar_while_it_is_drawn(app):
 def test_segm_window_draws_the_bar_in_the_log_window_and_the_terminal(
         app, capsys
     ):
-    host = types.SimpleNamespace(logTerminal=segm.QTerminal())
+    host = types.SimpleNamespace(logTerminal=segm_window.QTerminal())
 
-    segm.segmWin.create_tqdm_pbar(host, 2)
-    segm.segmWin.appendWorkerOutput(host, 'cellpose.core: >>>> using CPU')
-    segm.segmWin.update_tqdm_pbar(host, 1)
-    segm.segmWin.update_tqdm_pbar(host, 1)
-    segm.segmWin.close_tqdm(host)
+    segm_window.segmWin.create_tqdm_pbar(host, 2)
+    segm_window.segmWin.appendWorkerOutput(host, 'cellpose.core: >>>> using CPU')
+    segm_window.segmWin.update_tqdm_pbar(host, 1)
+    segm_window.segmWin.update_tqdm_pbar(host, 1)
+    segm_window.segmWin.close_tqdm(host)
 
     lines = _lines(host.logTerminal)
     assert lines[0] == 'cellpose.core: >>>> using CPU'
@@ -105,10 +108,10 @@ def test_terminal_bars_fit_in_an_80_column_terminal(app, capsys, monkeypatch):
     signals.create_tqdm.emit(3)
     signals.progress_tqdm.emit(1)
     signals.signal_close_tqdm.emit()
-    host = types.SimpleNamespace(logTerminal=segm.QTerminal())
-    segm.segmWin.create_tqdm_pbar(host, 3)
-    segm.segmWin.update_tqdm_pbar(host, 1)
-    segm.segmWin.close_tqdm(host)
+    host = types.SimpleNamespace(logTerminal=segm_window.QTerminal())
+    segm_window.segmWin.create_tqdm_pbar(host, 3)
+    segm_window.segmWin.update_tqdm_pbar(host, 1)
+    segm_window.segmWin.close_tqdm(host)
 
     err = capsys.readouterr().err
     assert err.count('1/3') == 2
@@ -160,7 +163,7 @@ def test_position_bars_of_acdc_p_fit_in_an_80_column_terminal(
 
 
 def test_main_bar_counts_the_first_frame(app):
-    win = segm.segmWin()
+    win = segm_window.segmWin()
     win.addPbar()
     win.QPbar.setMaximum(6)
     win.time_last_pbar_update = time.time()  # set by `main`

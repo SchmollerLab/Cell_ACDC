@@ -9,6 +9,12 @@ import types
 import numpy as np
 import pytest
 
+# Imported before the fixture stubs torch: importing scipy (through seaborn)
+# with the stand-in fails (scipy checks for `torch.Tensor`)
+import cellacdc  # noqa: F401
+
+pytestmark = pytest.mark.models
+
 
 @pytest.fixture
 def cellpose_base(monkeypatch):
