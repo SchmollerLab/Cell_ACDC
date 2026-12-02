@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from cellacdc.myutils import installs, model_installs
+from cellacdc.myutils import installs, model_installs, torch_utils
 
 pytestmark = pytest.mark.models
 
@@ -163,6 +163,51 @@ def test_worker_gpu_check_never_opens_dialog(monkeypatch, caplog):
     assert "GPU unavailable" in caplog.text
 
 
+CUDA_OPTIONS = [
+    ("CUDA 12.6 (NVIDIA GPU)", "cu126-index"),
+    ("CUDA 13.2 (NVIDIA GPU)", "cu132-index"),
+    ("CUDA 13.4 (NVIDIA GPU)", "cu134-index"),
+]
+
+
+@pytest.mark.parametrize("options, expected_index", [
+    (([("CPU", "cpu-index"), *CUDA_OPTIONS], 2), "cu132-index"),  # preferred
+    (([("CPU", "cpu-index"), *CUDA_OPTIONS], 0), "cu134-index"),  # no driver found
+    (([("CPU", "cpu-index")], 0), None),                          # offline
+])
+def test_cuda_install_hint_uses_the_offered_builds(monkeypatch, options, expected_index):
+    # The hint hard-coded the cu128 command and a CUDA 11.8-12.8 table (#1272)
+    proceed = object()
+    message = SimpleNamespace(cancel=False, clickedButton=proceed, warning=Mock())
+    monkeypatch.setattr(model_installs, "widgets_message_box", SimpleNamespace(
+        myMessageBox=lambda **kwargs: message,
+    ), raising=False)
+    monkeypatch.setattr(model_installs, "widgets_push_buttons", SimpleNamespace(
+        cancelPushButton=lambda text: object(),
+        okPushButton=Mock(side_effect=[object(), proceed]),
+    ), raising=False)
+    monkeypatch.setattr(
+        torch_utils, "get_torch_options_safe", Mock(return_value=options)
+    )
+
+    assert model_installs._warn_install_gpu(
+        "cellpose_v4", {"cuda"}, python_exec="model-python"
+    ) == (True, False)
+
+    text = message.warning.call_args.args[2]
+    commands = message.warning.call_args.kwargs["commands"]
+    if expected_index is None:
+        assert commands is None
+        assert "<table" not in text
+        return
+    assert commands[1].endswith(
+        f"install torch torchvision --index-url {expected_index}"
+    )
+    for label, index_url in CUDA_OPTIONS:
+        assert f"<td>{label.split(' (')[0]}</td><td><code>{index_url}</code></td>" in text
+    assert "cu128" not in text
+
+
 @pytest.mark.parametrize("ask_cuda", [False, True])
 @pytest.mark.parametrize("version,supported", [("3.12", True), ("3.13", False)])
 def test_directml_install_uses_target_python_and_version(
@@ -191,6 +236,8 @@ def test_directml_install_uses_target_python_and_version(
     monkeypatch.setattr(installs, "purge_module", Mock(
         side_effect=AssertionError("Do not purge main-environment torch")
     ))
+    options = Mock(return_value=([("CPU", "cpu-index"), *CUDA_OPTIONS], 2))
+    monkeypatch.setattr(torch_utils, "get_torch_options_safe", options)
     python = r"C:\model env\python.exe"
     assert model_installs._warn_install_gpu(
         "cellpose_v3", {"cuda", "directML"} if ask_cuda else {"directML"},
@@ -203,12 +250,13 @@ def test_directml_install_uses_target_python_and_version(
     if ask_cuda:
         assert commands == (
             f'"{python}" -m pip uninstall torch torchvision torchaudio',
-            f'"{python}" -m pip install torch torchvision torchaudio '
-            '--index-url https://download.pytorch.org/whl/cu128',
+            f'"{python}" -m pip install torch torchvision --index-url cu132-index',
         )
         assert all("\n" not in command for command in commands)
+        options.assert_called_once_with(exec_path=python)
     else:
         assert commands is None
+        options.assert_not_called()
     if supported:
         assert install.call_args.kwargs["python_exec"] == python
     else:
