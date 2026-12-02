@@ -111,10 +111,10 @@ cellacdc/                                    the package root; library modules (
   _compat_moves.py                    2.3k   GENERATED tables old module -> new home of every moved name (do not edit)
   _equations.py                         65   input-token detection of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
-  _palettes.py                         250   light/dark color palettes and text/highlight colors of the Qt app
+  _palettes.py                         270   light/dark color palettes and text/highlight colors of the Qt app
   _run.py                              720   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
   _types.py                            110   typed parameter markers of model/function signatures (Vector, FolderPath, NotGUIParam, ...)
-  acdc_regex.py                         95   regexes for floats, function names and alphanumeric names
+  acdc_regex.py                         96   regexes for floats, function names and alphanumeric names
   background_values.py                 410   SPEC (docstring): background intensity of channels and normalization constants
   cca_functions.py                    1.0k   cell cycle analysis of acdc_output tables (downstream data, relatives, per-phase)
   cli.py                              2.9k   headless kernels: SegmKernel, ComputeMeasurementsKernel (Set measurements -> saved columns)
@@ -305,7 +305,7 @@ cellacdc/                                    the package root; library modules (
   precompiled/                               prebuilt Cython extensions (precompiled_functions)
   promptable_models/                         promptable model plugins, one folder per model (<name>/acdcPromptSegment.py)
     micro_sam_base.py                  420   prompt handling shared by micro-sam_v1 and micro-sam_v2
-    saved_models.py                    410   registry of trained promptable models saved from the GUI
+    saved_models.py                    420   registry of trained promptable models saved from the GUI
     utils.py                           440   brush strokes, mask building and insertion of model outputs
   resources/                                 icons (<name>.svg + <name>_dark.svg), logos, fonts
   scripts/                                   standalone user scripts, not imported

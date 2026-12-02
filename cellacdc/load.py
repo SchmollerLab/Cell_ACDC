@@ -993,15 +993,16 @@ def get_files_with(
 
     return found_files
 
-def load_segmInfo_df(pos_path):
-    images_path = os.path.join(pos_path, 'Images')
-    for file in filesystem.listdir(images_path):
-        if file.endswith('segmInfo.csv'):
-            csv_path = os.path.join(images_path, file)
-            df = pd.read_csv(csv_path)
-            df = df.set_index(['filename', 'frame_i']).sort_index()
-            df = df[~df.index.duplicated()]
-            return df
+# Unused (#1350 item 25): commented out, delete later
+# def load_segmInfo_df(pos_path):
+#     images_path = os.path.join(pos_path, 'Images')
+#     for file in filesystem.listdir(images_path):
+#         if file.endswith('segmInfo.csv'):
+#             csv_path = os.path.join(images_path, file)
+#             df = pd.read_csv(csv_path)
+#             df = df.set_index(['filename', 'frame_i']).sort_index()
+#             df = df[~df.index.duplicated()]
+#             return df
 
 def get_filename_from_channel(
         images_path, channel_name, not_allowed_ends=None, logger=None,
@@ -1147,9 +1148,10 @@ def load_image_file(filepath: str | os.PathLike):
     
     return np.squeeze(img_data)
 
-def load_image_data_from_channel(images_path: os.PathLike, channel_name: str):
-    filepath = get_filename_from_channel(images_path, channel_name)
-    return load_image_file(filepath)
+# Unused (#1350 item 25): commented out, delete later
+# def load_image_data_from_channel(images_path: os.PathLike, channel_name: str):
+#     filepath = get_filename_from_channel(images_path, channel_name)
+#     return load_image_file(filepath)
 
 def get_endnames(basename, files):
     endnames = []
@@ -1186,16 +1188,17 @@ def get_exp_path(path):
         exp_path = path
     return exp_path
 
-def get_endname_from_channels(filename, channels):
-    endname = None
-    for ch in channels:
-        ch_aligned = f'{ch}_aligned'
-        m = re.search(fr'{ch}(.\w+)*$', filename)
-        m_aligned = re.search(fr'{ch_aligned}(.\w+)*$', filename)
-        if m_aligned is not None:
-            return endname
-        elif m is not None:
-            return endname
+# Unused (#1350 item 25): commented out, delete later
+# def get_endname_from_channels(filename, channels):
+#     endname = None
+#     for ch in channels:
+#         ch_aligned = f'{ch}_aligned'
+#         m = re.search(fr'{ch}(.\w+)*$', filename)
+#         m_aligned = re.search(fr'{ch_aligned}(.\w+)*$', filename)
+#         if m_aligned is not None:
+#             return endname
+#         elif m is not None:
+#             return endname
 
 def get_endname_from_filepath(filepath, allow_empty=False):
     parent_folderpath = os.path.dirname(filepath)

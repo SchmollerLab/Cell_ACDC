@@ -14,7 +14,7 @@ import pandas as pd
 import numpy as np
 import skimage.io
 
-from . import path, load, printl
+from . import load, printl
 from cellacdc.myutils import filesystem, image_utils
 from . import moth_bud_tot_selected_columns_filepath
 from . import saved_measurements_selections_folderpath
@@ -70,50 +70,51 @@ def save_moth_bud_tot_selected_options(selected_options):
     with open(moth_bud_tot_selected_columns_filepath, mode='w') as file:
         json.dump(selected_options, file, indent=2)
 
-def get_filepath_from_channel_name(images_path, channel_name):
-    h5_aligned_path = ''
-    h5_path = ''
-    npz_aligned_path = ''
-    img_path = ''
-    is_segm_ch = channel_name.find('segm') != -1
-    segm_npy_path = ''
-    segm_npz_path = ''
-    for file in path.listdir(images_path):
-        filepath = os.path.join(images_path, file)
-        if file.endswith(channel_name):
-            return filepath
-        is_segm_npz_file = is_segm_ch and file.endswith(f'{channel_name}.npz')
-        is_segm_npy_file = is_segm_ch and file.endswith(f'{channel_name}.npy')
-        if is_segm_npz_file:
-            segm_npz_path = filepath
-        if is_segm_npy_file:
-            segm_npy_path = filepath
-        if file.endswith(f'{channel_name}_aligned.h5'):
-            h5_aligned_path = filepath
-        elif file.endswith(f'{channel_name}.h5'):
-            h5_path = filepath
-        elif file.endswith(f'{channel_name}_aligned.npz'):
-            npz_aligned_path = filepath
-        elif (
-                file.endswith(f'{channel_name}.tif') 
-                or file.endswith(f'{channel_name}.npz')
-            ):
-            img_path = filepath
-    
-    if segm_npz_path:
-        return segm_npz_path
-    elif segm_npy_path:
-        return segm_npy_path
-    elif h5_aligned_path:
-        return h5_aligned_path
-    elif h5_path:
-        return h5_path
-    elif npz_aligned_path:
-        return npz_aligned_path
-    elif img_path:
-        return img_path
-    else:
-        return ''
+# Unused (#1350 item 25): commented out, delete later
+# def get_filepath_from_channel_name(images_path, channel_name):
+#     h5_aligned_path = ''
+#     h5_path = ''
+#     npz_aligned_path = ''
+#     img_path = ''
+#     is_segm_ch = channel_name.find('segm') != -1
+#     segm_npy_path = ''
+#     segm_npz_path = ''
+#     for file in path.listdir(images_path):
+#         filepath = os.path.join(images_path, file)
+#         if file.endswith(channel_name):
+#             return filepath
+#         is_segm_npz_file = is_segm_ch and file.endswith(f'{channel_name}.npz')
+#         is_segm_npy_file = is_segm_ch and file.endswith(f'{channel_name}.npy')
+#         if is_segm_npz_file:
+#             segm_npz_path = filepath
+#         if is_segm_npy_file:
+#             segm_npy_path = filepath
+#         if file.endswith(f'{channel_name}_aligned.h5'):
+#             h5_aligned_path = filepath
+#         elif file.endswith(f'{channel_name}.h5'):
+#             h5_path = filepath
+#         elif file.endswith(f'{channel_name}_aligned.npz'):
+#             npz_aligned_path = filepath
+#         elif (
+#                 file.endswith(f'{channel_name}.tif')
+#                 or file.endswith(f'{channel_name}.npz')
+#             ):
+#             img_path = filepath
+#
+#     if segm_npz_path:
+#         return segm_npz_path
+#     elif segm_npy_path:
+#         return segm_npy_path
+#     elif h5_aligned_path:
+#         return h5_aligned_path
+#     elif h5_path:
+#         return h5_path
+#     elif npz_aligned_path:
+#         return npz_aligned_path
+#     elif img_path:
+#         return img_path
+#     else:
+#         return ''
 
 def _validate_filename(filename: str, is_path=False):
     if is_path:

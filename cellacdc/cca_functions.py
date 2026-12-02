@@ -359,39 +359,40 @@ def _determine_common_prefix(filenames):
     return basename
 
 
-def _auto_rescale_intensity(img, perc=0.01, clip_min=False):
-    """
-    function to clip outliers to the given percentiles and scale afterwards.
-
-    use skimage.exposure.rescale_intensity for clipping all images in the
-    given percentiles to the percentile border.
-
-    Parameters
-    ----------
-    img: np.array
-        image to eliminate outliers from
-    perc: float
-        percentage of pixels which are considered as outliers.
-        Example: given 0.01, the lowest and highest 1% of pixels are considered
-        as outliers and clipped to the 1- and 99-percentile respectively.
-
-    Returns
-    -------
-    scaled_img: np.array
-        image, where outlier pixels are set to 1- and 99-percentiles and which is
-        scaled to [0,1] afterwards
-    """
-    if perc > 0:
-        vmin, vmax = np.percentile(img, q=(perc, 100-perc))
-        clip_min_indices = img < vmin
-        clip_max_indices = img > vmax
-        if clip_min:
-            img[clip_min_indices] = vmin
-        img[clip_max_indices] = vmax
-    else:
-        vmin, vmax = img.min(), img.max()
-    scaled_img = (img-vmin)/(vmax-vmin)
-    return scaled_img
+# Unused (#1350 item 25): commented out, delete later
+# def _auto_rescale_intensity(img, perc=0.01, clip_min=False):
+#     """
+#     function to clip outliers to the given percentiles and scale afterwards.
+#
+#     use skimage.exposure.rescale_intensity for clipping all images in the
+#     given percentiles to the percentile border.
+#
+#     Parameters
+#     ----------
+#     img: np.array
+#         image to eliminate outliers from
+#     perc: float
+#         percentage of pixels which are considered as outliers.
+#         Example: given 0.01, the lowest and highest 1% of pixels are considered
+#         as outliers and clipped to the 1- and 99-percentile respectively.
+#
+#     Returns
+#     -------
+#     scaled_img: np.array
+#         image, where outlier pixels are set to 1- and 99-percentiles and which is
+#         scaled to [0,1] afterwards
+#     """
+#     if perc > 0:
+#         vmin, vmax = np.percentile(img, q=(perc, 100-perc))
+#         clip_min_indices = img < vmin
+#         clip_max_indices = img > vmax
+#         if clip_min:
+#             img[clip_min_indices] = vmin
+#         img[clip_max_indices] = vmax
+#     else:
+#         vmin, vmax = img.min(), img.max()
+#     scaled_img = (img-vmin)/(vmax-vmin)
+#     return scaled_img
 
 def load_acdc_output_only(
         file_names,
