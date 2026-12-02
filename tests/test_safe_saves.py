@@ -1,6 +1,8 @@
 """Saves must never destroy the previous file before the new one is
 written (issue #1350, items 4, 5 and 12)."""
 import os
+import zipfile
+from datetime import datetime
 from types import SimpleNamespace
 
 import numpy as np
@@ -95,3 +97,36 @@ def test_headless_measurements_save_error_is_raised(tmp_path, monkeypatch):
     )
     with pytest.raises(PermissionError):
         kernel._save_acdc_df(_acdc_df(1), posData, [])
+
+
+def _store_at(zip_path, df, seconds, monkeypatch):
+    # One snapshot per second at most: give each store its own second
+    now = datetime(2026, 1, 1, 12, 0, seconds)
+    monkeypatch.setattr(load, 'datetime', SimpleNamespace(now=lambda: now))
+    load._store_acdc_df_archive(zip_path, df)
+
+
+def test_cut_off_recovery_zip_does_not_stop_later_backups(
+        tmp_path, monkeypatch
+    ):
+    zip_path = str(tmp_path / 'exp_acdc_output.zip')
+    _store_at(zip_path, _acdc_df(1), 0, monkeypatch)
+    _store_at(zip_path, _acdc_df(2), 1, monkeypatch)
+    with zipfile.ZipFile(zip_path) as archive:
+        assert len(archive.namelist()) == 2
+
+    # Copy cut off (app killed, full disk, network drive)
+    with open(zip_path, 'rb') as file:
+        data = file.read()
+    with open(zip_path, 'wb') as file:
+        file.write(data[:len(data)//2])
+
+    _store_at(zip_path, _acdc_df(3), 2, monkeypatch)
+
+    with zipfile.ZipFile(zip_path) as archive:
+        assert archive.namelist() == ['iso20260101120002.csv']
+    # The damaged archive is kept aside, no temporary file is left
+    assert sorted(os.listdir(tmp_path)) == [
+        'exp_acdc_output.zip',
+        'exp_acdc_output_damaged_iso20260101120002.zip',
+    ]

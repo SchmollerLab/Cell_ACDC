@@ -791,28 +791,39 @@ def _copy_acdc_dfs_to_temp_archive(
             dst_zip.writestr(csv_name, csv_data)
 
 def _store_acdc_df_archive(zip_path, acdc_df_to_store):
-    csv_names = []
-    if os.path.exists(zip_path):
-        with zipfile.ZipFile(zip_path, mode='r') as zip:
-            csv_names = natsorted(set(zip.namelist()))
-    
     new_key = datetime.now().strftime(ISO_TIMESTAMP_FORMAT)
     csv_name = f'{new_key}.csv'
-    if csv_name in csv_names:
-        # Do not save duplicates within the same second
-        return
-    
-    if len(csv_names) >= 20:
-        csv_names.pop(0)
+    # Built next to the archive, so that os.replace swaps them in one step
+    # (a move from the system temp folder is a copy on Windows)
+    zip_root = os.path.splitext(zip_path)[0]
+    temp_zip_path = f'{zip_root}_temp.zip'
+    if os.path.exists(temp_zip_path):
+        # Left over by a killed save
+        os.remove(temp_zip_path)
 
-    zip_filename = os.path.basename(zip_path)
-    temp_zip_filename = zip_filename.replace('.csv', '_temp.csv')
-    temp_dirpath = tempfile.mkdtemp()
-    temp_zip_path = os.path.join(temp_dirpath, temp_zip_filename)
-    _copy_acdc_dfs_to_temp_archive(
-        zip_path, temp_zip_path, csv_names
-    )
-    
+    try:
+        csv_names = []
+        if os.path.exists(zip_path):
+            with zipfile.ZipFile(zip_path, mode='r') as zip:
+                csv_names = natsorted(set(zip.namelist()))
+
+        if csv_name in csv_names:
+            # Do not save duplicates within the same second
+            return
+
+        if len(csv_names) >= 20:
+            csv_names.pop(0)
+
+        _copy_acdc_dfs_to_temp_archive(
+            zip_path, temp_zip_path, csv_names
+        )
+    except zipfile.BadZipFile:
+        # A cut-off archive (app killed, full disk) would stop every later
+        # backup: keep it aside and start a new one
+        if os.path.exists(temp_zip_path):
+            os.remove(temp_zip_path)
+        os.replace(zip_path, f'{zip_root}_damaged_{new_key}.zip')
+
     acdc_df = pd_bool_and_float_to_int_to_str(acdc_df_to_store, inplace=False)
     with zipfile.ZipFile(
         temp_zip_path,
@@ -822,8 +833,7 @@ def _store_acdc_df_archive(zip_path, acdc_df_to_store):
         csv_data = acdc_df.to_csv().encode("utf-8")
         zip.writestr(csv_name, csv_data)
 
-    shutil.move(temp_zip_path, zip_path)
-    shutil.rmtree(temp_dirpath)
+    os.replace(temp_zip_path, zip_path)
 
 def store_unsaved_acdc_df(recovery_folderpath, df, log_func=printl):
     new_key = datetime.now().strftime(ISO_TIMESTAMP_FORMAT)
