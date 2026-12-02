@@ -12,6 +12,7 @@ from qtpy.QtWidgets import QApplication
 from tqdm import tqdm
 
 from cellacdc import _run, cli
+from cellacdc.myutils import app_info
 from cellacdc.segmentation_module import main_window as segm_window
 
 pytestmark = pytest.mark.models
@@ -20,6 +21,15 @@ pytestmark = pytest.mark.models
 @pytest.fixture(scope='module')
 def app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _no_system_info_log(monkeypatch):
+    """`segmWin`'s logger logs the system info, whose git subprocesses
+    take about a second per window on Windows."""
+    monkeypatch.setattr(
+        app_info, '_log_system_info', lambda *args, **kwargs: None
+    )
 
 
 def _lines(terminal):
