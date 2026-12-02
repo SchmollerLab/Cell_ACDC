@@ -547,12 +547,12 @@ class MeasurementsViewerWin(
             
             if not self.img1.isUnderMouse():
                 return
-            # Over the image: press --> zoom to objects,
-            # double press --> zoom out
-            if not doubleKeyPress:
-                self.zoomToCells(enforce=True)
-            else:
+            # Over the image: press --> zoom to the selected cell (to all
+            # objects without it in the frame), double press --> zoom out
+            if doubleKeyPress:
                 self.ax1.autoRange()
+            elif not self.zoomToSelectedID(force=True):
+                self.zoomToCells(enforce=True)
                 
         elif key == Qt.Key_Space and isNoModifier:
             # Same as guiWin: double press --> toggle "Do not annotate"

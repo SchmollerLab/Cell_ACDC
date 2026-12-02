@@ -554,7 +554,7 @@ class ViewerSetupGuiElements:
             self.normalizeQActionGroup.addAction(action)
         
         self.zoomToObjsAction = QAction(
-            'Zoom to objects  (Shortcut: H key)', self
+            'Zoom to objects', self
         )
         self.zoomOutAction = QAction(
             'Zoom out  (Shortcut: double press H key)', self

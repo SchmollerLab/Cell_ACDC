@@ -902,7 +902,8 @@ shortcuts of the viewer tools.
     * - :kbd:`Z`
       - Toggle between frame and z-slice navigation (z-stacks)
     * - :kbd:`H` (mouse over the image)
-      - Zoom to the cells; press twice to zoom out
+      - Zoom to the selected cell (to all cells when no cell is selected or
+        it is not in the frame); press twice to zoom out
     * - :kbd:`H` (mouse over the plot)
       - Fit the plot to the data; press twice to show all frames
     * - Time point shortcut (defaults Q, W, E, R, ...)
