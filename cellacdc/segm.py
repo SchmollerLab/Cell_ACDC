@@ -255,24 +255,6 @@ class segmWin(QMainWindow):
         label.setAlignment(Qt.AlignCenter)
         mainLayout.addWidget(label)
 
-        informativeText = QLabel("""
-        <p style="font-size:14px">
-            Follow the instructions in the pop-up windows.<br>
-            Keep an eye on the terminal/console, in case of any error.
-        </p>
-        <p style="font-size:12px">
-            <i>NOTE that pop-ups might be minimized or behind other open windows.</i>
-        </p>
-        """)
-
-        informativeText.setStyleSheet("padding:5px 0px 10px 0px;")
-        # informativeText.setWordWrap(True)
-        informativeText.setAlignment(Qt.AlignLeft)
-        font = QtGui.QFont()
-        font.setPointSize(9)
-        informativeText.setFont(font)
-        mainLayout.addWidget(informativeText)
-
         self.progressLabel = widgets.Label(self, force_html=True)
         self.mainLayout.addWidget(self.progressLabel)
         # Inserted under the bars in `main`
@@ -301,11 +283,11 @@ class segmWin(QMainWindow):
         if add_inner:
             self.innerQPbar = QPbar
             self.innerETA_label = ETA_label
-            self.mainLayout.insertLayout(4, pBarLayout)
+            self.mainLayout.insertLayout(3, pBarLayout)
         else:
             self.QPbar = QPbar
             self.ETA_label = ETA_label
-            self.mainLayout.insertLayout(3, pBarLayout)
+            self.mainLayout.insertLayout(2, pBarLayout)
         if not add_inner:
             screen = self.screen()
             screenHeight = screen.size().height()
@@ -401,7 +383,7 @@ class segmWin(QMainWindow):
 
         self.addPbar()
         self.addlogTerminal()
-        self.mainLayout.insertWidget(4, self.stepsWidget)
+        self.mainLayout.insertWidget(3, self.stepsWidget)
 
         self.log('Loading data...')
         self.progressLabel.setText('Loading data...')
@@ -1521,7 +1503,7 @@ class segmWin(QMainWindow):
         font = QtGui.QFont()
         font.setPointSize(10)
         self.logTerminal.setFont(font)
-        self.mainLayout.insertWidget(4, self.logTerminal)
+        self.mainLayout.insertWidget(3, self.logTerminal)
 
     def reset_innerQPbar(self, num_frames):
         self.innerQPbar.setValue(0)

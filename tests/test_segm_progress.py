@@ -594,3 +594,24 @@ def test_inner_bar_starts_again_at_the_first_tracked_frame(app):
     win.segmWorkerFinished(types.SimpleNamespace(loop=QEventLoop()))
     assert win.innerQPbar.value() == 3
     win.close()
+
+
+def test_the_window_shows_the_bars_then_the_steps_then_the_log(app):
+    """`main` builds it in this order; nothing sits between the title and
+    the progress label."""
+    win = segm.segmWin()
+    win.addPbar()
+    win.addlogTerminal()
+    win.mainLayout.insertWidget(3, win.stepsWidget)
+    win.addPbar(add_inner=True)
+    layout = win.mainLayout
+    order = [
+        layout.itemAt(i).widget() or layout.itemAt(i).layout()
+        for i in range(layout.count())
+    ]
+    assert order[1] is win.progressLabel
+    assert order[2].indexOf(win.QPbar) == 0
+    assert order[3].indexOf(win.innerQPbar) == 0
+    assert order[4] is win.stepsWidget
+    assert order[5] is win.logTerminal
+    win.close()
