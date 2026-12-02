@@ -224,6 +224,11 @@ overlap a recorded step's outputs are refused before running. A replacement
 that reads outputs of later steps moves after all steps, or is refused
 before running when other recorded steps read its outputs. Version 1 files remain
 loadable; their viewed-cell lists are migrated to the table's visited column.
+Equations that `_equations.check_equation` refuses (``@``, attributes,
+indexing, unknown functions: pandas eval could run code with them) are
+listed in a warning with the file when loading (`warnRefusedEquations`) and
+never evaluated: the rest loads, refused step outputs stay NaN, refused
+predictors and formatting rules fail like other evaluation errors.
 
 Partially analyzed videos: when a table is read (`load_position`, Reload
 table), `last_analyzed_frame` finds the last frame analyzed in the main GUI

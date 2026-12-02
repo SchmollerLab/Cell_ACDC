@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from types import SimpleNamespace
+from unittest.mock import Mock
 from qtpy.QtCore import QPoint, Qt
 from qtpy.QtWidgets import QApplication, QWidget
 
@@ -531,7 +532,7 @@ def _per_cell_reference(df, formula, enforce_dtype_output=None):
     ('stage == "G1"', True),
     ('a - MAX(a)', False),
     ('DIFF(`cell area`)', False),
-    ('a / a.sum()', False),
+    ('a / SUM(a)', False),
 ])
 @pytest.mark.parametrize('indexed', [True, False])
 @pytest.mark.parametrize('dtype', [None, bool])
@@ -856,13 +857,65 @@ def test_digit_quoted_names_are_inputs(app, name):
 
 def test_full_table_test_catches_errors_outside_preview(app):
     dialog = utils_computeMultiChannel.CombineMetricsMultiDfsDialog({
-        'first': pd.DataFrame({'value': ['1'] * 10 + ['bad']})
+        'first': pd.DataFrame({'value': [1.] * 10 + ['text']})
     }, [])
-    dialog.formulaEditWidget.setText('value_table1.astype("float")')
+    # Fails only on the last row (outside the 10 rows of the preview)
+    dialog.formulaEditWidget.setText('abs(value_table1)')
     assert dialog.formulaEditWidget.checkValidity()[0]
     dialog.test_cb()
     assert not dialog.okButton.isEnabled()
-    assert 'bad' in dialog.statusLabel.text()
+    assert "'str'" in dialog.statusLabel.text()
+    dialog.deleteLater()
+
+
+def test_combine_utility_does_not_load_equations_that_could_run_code(
+        app, tmp_path, monkeypatch):
+    """#1350 item 1: equations files of the combine utility (shared with
+    experiment folders) are evaluated by its worker."""
+    from cellacdc.shared.widgets import message_box as widgets_message_box
+    ini = tmp_path / 'test_equations_combined.ini'
+    attack = '@df.insert(0, "pwned", 1)'
+    ini.write_text(
+        '[table1:acdc_output]\n'
+        'ratio = value_table1 * 2\n'
+        f'bad = {attack}\n'
+    )
+    dialog = utils_computeMultiChannel.CombineMetricsMultiDfsSummaryDialog(
+        {'acdc_output': pd.DataFrame({'value': [1.]})}, []
+    )
+    monkeypatch.setattr(
+        utils_computeMultiChannel.QFileDialog, 'getOpenFileName',
+        lambda *args, **kwargs: (str(ini), '')
+    )
+
+    class _SelectAll:
+        def __init__(self, lists, **kwargs):
+            self.cancel = False
+            self.selectedItems = lists
+
+        def exec_(self):
+            pass
+
+    monkeypatch.setattr(
+        utils_computeMultiChannel, 'MultiListSelector', _SelectAll
+    )
+    details = []
+    monkeypatch.setattr(
+        widgets_message_box.myMessageBox, 'setDetailedText',
+        lambda self, text, **kwargs: details.append(text)
+    )
+    monkeypatch.setattr(widgets_message_box.myMessageBox, 'exec_', Mock())
+    dialog.loadEquationsButtonClicked()
+    loaded = [
+        dialog.equationsList.topLevelItem(i).text(0)
+        for i in range(dialog.equationsList.topLevelItemCount())
+    ]
+    assert loaded == ['ratio']
+    assert details == [
+        f'bad: The equation "{attack}" is not allowed: "@" (Python '
+        'variables) is not allowed.'
+    ]
+    widgets_message_box.myMessageBox.exec_.assert_called_once()
     dialog.deleteLater()
 
 
@@ -936,6 +989,48 @@ def test_measurement_execution_handles_categorical_literals_with_underscores():
     assert df['selected'].tolist() == [True, False]
     assert df['large'].tolist() == [False, True]
     assert 'missing' not in df
+
+
+def test_combined_measurements_from_files_cannot_run_code():
+    """#1333: the equations of a Position's `custom_combine_metrics.ini`
+    (shared experiment folders) are evaluated by `_df_eval_equation`, where
+    `@` names reach its variables (and the `os` module of cli.py). Refused
+    equations are reported without traceback, the others still computed."""
+    kernel = object.__new__(cli.ComputeMeasurementsKernel)
+    kernel.metricsToSkip = {}
+    kernel.mixedChCombineMetricsToSkip = []
+    logged = []
+    kernel.log = lambda message, level='INFO': logged.append(message)
+    ini_path = 'Position_1/Images/test_custom_combine_metrics.ini'
+    attack = '@df.insert(0, "pwned", 1)'
+    position = SimpleNamespace(
+        loadedChNames=['ch1'], custom_combine_metrics_path=ini_path,
+        combineMetricsConfig={
+            'equations': {
+                'ch1_combined': attack, 'ch1_double': 'cell_area_pxl * 2'
+            },
+            'user_path_equations': {}, 'mixed_channels_equations': {},
+        },
+    )
+    df = pd.DataFrame({'cell_area_pxl': [10., 20.]})
+    kernel._add_combined_metrics(position, df)
+    assert df.columns.tolist() == ['cell_area_pxl', 'ch1_double']
+    assert df['ch1_double'].tolist() == [20., 40.]
+    message, = logged
+    assert attack in message and ini_path in message
+    assert '"@" (Python variables) is not allowed' in message
+
+    # Saving from the GUI: reported like a missing input, without traceback
+    emitted = []
+    worker = SimpleNamespace(
+        sigCombinedMetricsMissingColumn=SimpleNamespace(
+            emit=lambda *args: emitted.append(args)
+        )
+    )
+    kernel._add_combined_metrics(position, df, saveDataWorker=worker)
+    (warning, name), = emitted
+    assert name == 'ch1_combined' and attack in warning
+    assert 'pwned' not in df
 
 
 @pytest.mark.parametrize('formula, expected', [

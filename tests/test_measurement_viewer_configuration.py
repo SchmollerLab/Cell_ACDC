@@ -2134,6 +2134,50 @@ def test_conditional_formatting_is_saved_and_loaded(viewer, tmp_path, monkeypatc
     assert not viewer.hasUnsavedConfiguration()
 
 
+def test_configuration_equations_that_could_run_code_are_not_evaluated(
+        viewer, tmp_path, monkeypatch):
+    """#1333 / #1350 item 1: pandas eval reaches Python through `@` names
+    and attributes, so a shared configuration could run programs (e.g. a
+    formatting rule, evaluated when the first cell is plotted). Refused
+    equations are listed when loading, with the file, and never evaluated;
+    the rest of the configuration loads."""
+    paths = make_experiment(tmp_path, positions=1)
+    configuration = config(paths[0])
+    attack = '@df.insert(0, "pwned", 1)'
+    configuration['combined_measurements'][0]['equations']['bad'] = attack
+    rules = [{'condition': attack, 'color': '#00ff00'}]
+    configuration['conditional_formatting'] = {'final': rules}
+    path = tmp_path / 'workflow.json'
+    path.write_text(json.dumps(configuration))
+    warnings = []
+    monkeypatch.setattr(
+        widgets_message_box.myMessageBox, 'warning',
+        lambda self, *args, **kwargs: warnings.append((args, kwargs))
+    )
+    assert viewer.loadConfiguration(filepath=str(path))
+    viewer.configurationError.assert_not_called()
+    (args, kwargs), = [
+        warning for warning in warnings
+        if warning[0][1] == 'Equations not allowed'
+    ]
+    assert str(path) in args[2]
+    reason = f'The equation "{attack}" is not allowed: "@" (Python variables)'
+    assert kwargs['detailsText'].splitlines() == [
+        f'combined_measurements > 0 > bad: {reason} is not allowed.',
+        f'conditional_formatting > final > 0 > condition: {reason} is not '
+        'allowed.',
+    ]
+    table = viewer.data[0].acdc_df
+    assert table['final'].tolist() == [25., 49.]
+    assert table['bad'].isna().all()
+    assert 'pwned' not in table
+    # The plot reports the refused formatting rule and draws no formatting
+    df_ID, ID = viewer.formattingTestCell()
+    assert (viewer.cellConditionalFormatting(df_ID, 'final', rules) == -1).all()
+    assert reason in viewer._lastFormattingError
+    assert 'pwned' not in df_ID
+
+
 @pytest.mark.slow
 def test_custom_signal_colors_are_saved_and_loaded(
         viewer, tmp_path, monkeypatch):
