@@ -72,7 +72,8 @@ def _make_position(tmp_path):
     return str(tmp_path / 'Position_1'), str(table_path), images_path
 
 
-def _patch_dialogs(monkeypatch, table_path):
+def _patch_dialogs(monkeypatch, table_path, filename=''):
+    """`filename` of the tracked masks, '' to overwrite the existing ones."""
     monkeypatch.setattr(
         widgets_message_box.myMessageBox, 'information',
         lambda self, *args, **kwargs: setattr(self, 'cancel', False)
@@ -92,21 +93,22 @@ def _patch_dialogs(monkeypatch, table_path):
         lambda *args, **kwargs: columns
     )
 
-    class OverwriteFilenameDialog:
-        """Answers with "Overwrite existing segmentation file"."""
+    class FilenameDialog:
         def __init__(self, additionalButtons=(), **kwargs):
             self.cancel = True
             self.additionalButtons = additionalButtons
 
         def exec_(self):
-            self.additionalButtons[0].click()
+            if filename:
+                self.cancel, self.filename = False, filename
+            else:
+                # "Overwrite existing segmentation file"
+                self.additionalButtons[0].click()
 
         def close(self):
             pass
 
-    monkeypatch.setattr(
-        dialogs_file_selection, 'filenameDialog', OverwriteFilenameDialog
-    )
+    monkeypatch.setattr(dialogs_file_selection, 'filenameDialog', FilenameDialog)
 
 
 def _record_error_dialogs(monkeypatch):
@@ -125,14 +127,8 @@ def _wait_for_worker(win, errors):
         QTest.qWait(10)
 
 
-@pytest.mark.slow
-def test_overwrite_renames_ids_in_masks(
-        app, tmp_path, monkeypatch, _auto_answer_blocking_dialogs
-    ):
-    # The real worker thread runs: keep the watchdog off the progress window
-    _auto_answer_blocking_dialogs.stop()
-    pos_path, table_path, images_path = _make_position(tmp_path)
-    _patch_dialogs(monkeypatch, table_path)
+def _run_utility(app, monkeypatch, pos_path, table_path, filename=''):
+    _patch_dialogs(monkeypatch, table_path, filename=filename)
     errors = _record_error_dialogs(monkeypatch)
     win = utils_applyTrackFromTable.ApplyTrackingInfoFromTableUtil(
         app, 'Apply tracking info', 'info'
@@ -141,11 +137,55 @@ def test_overwrite_renames_ids_in_masks(
     run = utils_applyTrackFromTable.ApplyTrackingInfoFromTableUtil.run
     assert run.__wrapped__(win, pos_path)
     _wait_for_worker(win, errors)
+    win.close()
     assert not errors
 
-    segm = np.load(images_path / f'{BASENAME}segm.npz')['arr_0']
+
+def _assert_ids_swapped(segm_path):
+    segm = np.load(segm_path)['arr_0']
     assert (segm[:, 2, 2] == 2).all() and (segm[:, 7, 7] == 1).all()
-    win.close()
+
+
+@pytest.mark.slow
+def test_overwrite_renames_ids_in_masks_and_cca_table(
+        app, tmp_path, monkeypatch, _auto_answer_blocking_dialogs
+    ):
+    # The real worker thread runs: keep the watchdog off the progress window
+    _auto_answer_blocking_dialogs.stop()
+    pos_path, table_path, images_path = _make_position(tmp_path)
+    _run_utility(app, monkeypatch, pos_path, table_path)
+
+    _assert_ids_swapped(images_path / f'{BASENAME}segm.npz')
+    df = pd.read_csv(
+        images_path / f'{BASENAME}acdc_output.csv',
+        index_col=['frame_i', 'Cell_ID']
+    )
+    for frame_i in (0, 1):
+        assert df.at[(frame_i, 2), 'relationship'] == 'mother'
+        assert df.at[(frame_i, 2), 'relative_ID'] == 1
+        assert df.at[(frame_i, 1), 'relationship'] == 'bud'
+        assert df.at[(frame_i, 1), 'relative_ID'] == 2
+    assert not [f for f in os.listdir(images_path) if 'acdc_output.' in f
+                and not f.endswith('.csv')]
+
+
+def test_new_masks_file_gets_its_own_table(
+        app, tmp_path, monkeypatch, _auto_answer_blocking_dialogs
+    ):
+    _auto_answer_blocking_dialogs.stop()
+    pos_path, table_path, images_path = _make_position(tmp_path)
+    _run_utility(
+        app, monkeypatch, pos_path, table_path,
+        filename=f'{BASENAME}segm_tracked.npz'
+    )
+
+    _assert_ids_swapped(images_path / f'{BASENAME}segm_tracked.npz')
+    df = pd.read_csv(
+        images_path / f'{BASENAME}acdc_output_tracked.csv',
+        index_col=['frame_i', 'Cell_ID']
+    )
+    assert df.index.tolist() == [(0, 1), (0, 2), (1, 1), (1, 2)]
+    assert not (images_path / f'{BASENAME}acdc_output_tracked.npz').exists()
 
 
 def test_worker_error_shows_dialog_and_closes_progress_window(
