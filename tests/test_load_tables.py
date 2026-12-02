@@ -90,3 +90,14 @@ def test_segm_info_keeps_rows_with_empty_cells(tmp_path):
     z_slices = posData.segmInfo_df['z_slice_used_dataPrep']
     assert z_slices.to_dict() == {('exp_s01_GFP', 0): 2, ('exp_s01_phase', 0): 0}
     assert len(pd.read_csv(segm_info_path)) == 2
+
+
+def test_cell_ids_of_the_table_are_never_evaluated(tmp_path):
+    marker = tmp_path / 'marker'
+    payload = f"@os.makedirs('{marker.as_posix()}')"
+    rows = [f'0,{payload},S,0,1,bud,0,-1,1']
+    try:
+        _load_cca_table(tmp_path, rows, with_will_divide=True)
+    except Exception:
+        pass  # an error for the text ID is fine
+    assert not marker.exists()

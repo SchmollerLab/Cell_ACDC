@@ -884,10 +884,11 @@ def get_IDs_gen_num_will_divide(cca_df):
         List of (ID, gen_num) of cells that require `will_divide`>0
     """
     
-    cca_df_buds = cca_df.query('relationship == "bud"')
+    # Masks, not `query`: values interpolated in a query are evaluated
+    cca_df_buds = cca_df[cca_df['relationship'] == 'bud']
     IDs_gen_num_will_divide = []
     for budID, bud_cca_df in cca_df_buds.groupby('Cell_ID'):
-        all_gen_nums = cca_df.query(f'Cell_ID == {budID}')['generation_num']
+        all_gen_nums = cca_df.loc[cca_df['Cell_ID'] == budID, 'generation_num']
         if not (all_gen_nums > 0).any():
             # bud division is annotated in the future
             continue        
@@ -895,9 +896,11 @@ def get_IDs_gen_num_will_divide(cca_df):
         IDs_gen_num_will_divide.append((budID, 0))
         mothID = int(bud_cca_df['relative_ID'].iloc[0])
         first_frame_bud = bud_cca_df['frame_i'].iloc[0]
-        moth_gen_nums = cca_df.query(
-            f'(frame_i == {first_frame_bud}) & (Cell_ID == {mothID})'
-        )['generation_num']
+        moth_mask = (
+            (cca_df['frame_i'] == first_frame_bud) 
+            & (cca_df['Cell_ID'] == mothID)
+        )
+        moth_gen_nums = cca_df.loc[moth_mask, 'generation_num']
         if moth_gen_nums.empty:
             warnings.warn(
                 f'The mother ID {mothID} of bud ID {budID} is not annotated '
