@@ -2940,7 +2940,7 @@ class dataPrepWin(QMainWindow):
 
         if not proceed:
             self.openFolderAction.setEnabled(True)
-            return
+            return False
 
         self.initNavigateWidgets()
 
@@ -2976,7 +2976,8 @@ class dataPrepWin(QMainWindow):
         self.setFontSizeROIlabels()
 
         self.stopAutomaticLoadingPos()
-    
+        return True
+
     def initNavigateWidgets(self):
         posData = self.data[self.pos_i]
 
@@ -3550,10 +3551,11 @@ def launchDataPrepSelectROI(
     )
 
     win.initLoading()
-    win.loadFiles(
+    loaded = win.loadFiles(
         exp_path, user_ch_file_paths, user_ch_name
     )
-    if SizeZ == 1:
+    # Not loaded (e.g. metadata dialog cancelled): nothing to prep
+    if loaded and SizeZ == 1:
         win.prepData(None)
 
     loop = QEventLoop(parent)
