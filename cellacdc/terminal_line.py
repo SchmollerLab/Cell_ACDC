@@ -45,18 +45,6 @@ _shown = 0
 _line_start = True
 
 
-def is_terminal(stream):
-    if stream is None:
-        return False
-    try:
-        if not stream.isatty():
-            return False
-    except (AttributeError, ValueError):
-        # No `isatty`, or a closed file
-        return False
-    return os.environ.get('TERM') != 'dumb'
-
-
 def start(stream):
     """Turn the line on, on `stream`, if it is an interactive terminal.
 
@@ -68,7 +56,12 @@ def start(stream):
     global _stream, _text, _line_start
     with _lock:
         stop()
-        if not is_terminal(stream):
+        try:
+            is_terminal = stream.isatty()
+        except (AttributeError, ValueError):
+            # None (no terminal at all), or a closed file
+            is_terminal = False
+        if not is_terminal or os.environ.get('TERM') == 'dumb':
             return False
         _stream = stream
         _text = ''
@@ -128,7 +121,7 @@ def write(stream, text):
         if text:
             _line_start = text[-1] in '\r\n'
         if _line_start and _text:
-            # Before the line, if `stream` is another stream
+            # `stream` may be stdout and the line on stderr: text first
             stream.flush()
             _draw()
         return result

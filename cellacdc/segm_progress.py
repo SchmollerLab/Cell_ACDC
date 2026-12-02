@@ -325,9 +325,8 @@ def line_parts(clock, names):
 def fit(parts, width):
     """The clock line in fewer than `width` characters: a line as wide as
     the terminal can wrap, and a carriage return can't clear a wrapped
-    line. Parts go
-    from the right, down to the Position and the step, then the text is
-    cut."""
+    line. Parts go from the right, down to the Position and the step, then
+    the text is cut."""
     limit = max(0, width - 1)
     parts = list(parts)
     text = SEPARATOR.join(parts)
