@@ -5330,3 +5330,40 @@ def test_find_python_interpreter_checks_all_python_aliases(monkeypatch, tmp_path
 
     assert env.find_python_interpreter("1.10.4") == str(right_py)
     assert env.find_python_interpreter("1.7") is None
+
+
+def test_run_in_background_disables_the_other_windows():
+    # Issue #1350 item 22: a model setup started meanwhile in another window
+    # ran its event loop inside this one, which could return (and unlock its
+    # window) only after that other setup ended
+    import time
+    from qtpy.QtCore import QTimer
+    from qtpy.QtWidgets import QApplication, QDialog, QWidget
+    from cellacdc.service.model_execution import run_in_background
+
+    app = QApplication.instance() or QApplication([])
+    window, other, disabled_other = QWidget(), QWidget(), QWidget()
+    progress = QDialog(window)  # e.g. its progress window
+    for widget in (window, other, disabled_other, progress):
+        widget.show()
+    disabled_other.setEnabled(False)
+    enabled = {}
+
+    def read_enabled():
+        enabled.update({
+            name: widget.isEnabled() for name, widget in (
+                ('window', window), ('other', other), ('progress', progress)
+            )
+        })
+
+    QTimer.singleShot(0, read_enabled)  # runs in the loop of the call
+    try:
+        assert run_in_background(window, lambda: time.sleep(0.2)) is None
+
+        assert enabled == {'window': True, 'other': False, 'progress': True}
+        assert other.isEnabled()
+        assert not disabled_other.isEnabled()
+    finally:
+        for widget in (progress, window, other, disabled_other):
+            widget.close()
+            widget.deleteLater()
