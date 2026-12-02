@@ -169,8 +169,10 @@ class DeleteRoisGuiElements:
             if isinstance(item, pg.ROI) and hasattr(item, 'key'):
                 self.ax2.removeDelRoiItem(item)
 
+        # Loading changes the mode before `gui_createLabelRoiItem` runs
+        labelRoiItem = getattr(self, 'labelRoiItem', None)
         for item in list(self.ax1.items):
-            if item is self.labelRoiItem:
+            if item is labelRoiItem:
                 continue
             if isinstance(item, pg.ROI) and hasattr(item, 'key'):
                 self.ax1.removeDelRoiItem(item)
