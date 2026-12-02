@@ -9,7 +9,7 @@ from collections import defaultdict
 from datetime import timedelta
 from functools import partial
 from qtpy.QtCore import Qt
-from qtpy.QtGui import QFont, QIcon
+from qtpy.QtGui import QFont, QIcon, QKeySequence
 from qtpy.QtWidgets import (
     QWidget, QLabel, QGridLayout, QVBoxLayout, QHBoxLayout, QGroupBox,
     QSplitter, QLineEdit, QCheckBox, QComboBox, QAbstractItemView, QAction,
@@ -379,6 +379,16 @@ class ViewerSetupGuiElements:
         self.widgetsWithShortcut['Evaluate phases on displayed cell'] = (
             self.applyPhasesCellAction
         )
+        # Fixed keys (listed in `getHardcodedShortcuts`): the shortcuts
+        # editor clears its field on Delete/Backspace
+        self.deleteTimepointAction = QAction('Delete hovered time point', self)
+        self.deleteTimepointAction.setShortcuts(
+            [QKeySequence('Delete'), QKeySequence('Backspace')]
+        )
+        self.deleteTimepointAction.setShortcutContext(
+            Qt.ShortcutContext.WindowShortcut
+        )
+        self.addAction(self.deleteTimepointAction)
         self.maskUnanalyzedFramesAction = QAction(
             'Ignore frames after the last analyzed frame', self
         )
@@ -849,6 +859,9 @@ class ViewerSetupGuiElements:
         self.applyPhasesCellAction.triggered.connect(
             self.applyPhasesOnDisplayedCell
         )
+        self.deleteTimepointAction.triggered.connect(
+            self.deleteHoveredTimepoint
+        )
         self.maskUnanalyzedFramesAction.toggled.connect(
             self.maskUnanalyzedFramesToggled
         )
@@ -1065,7 +1078,7 @@ class ViewerSetupGuiElements:
             self.openFolderAction, self.reloadAction, self.saveTablesAction,
             self.saveConfigurationAction, self.saveConfigurationAsAction,
             self.focusOnSearchAction, self.editShortcutsAction, 
-            self.viewCcaTableAction, 
+            self.viewCcaTableAction, self.deleteTimepointAction,
             self.shuffleCmapAction, self.greedyShuffleCmapAction,
             self.slideshowButton, self.countObjsButton
         )
@@ -1600,6 +1613,9 @@ class ViewerSetupGuiElements:
     def gui_createMeasurementsPanel(self):
         # Extra y axes of the time course on the right (`timeCourseYAxes`)
         self.measurementsPlot = pg.PlotWidget(plotItem=viewer_widgets._TimeCoursePlotItem())
+        self.measurementsPlot.getViewBox().rightClickHandler = (
+            self.removeTimepointLineNear
+        )
         self.disableUnsupportedPlotTransforms()
         self.disableUnsupportedPlotDownsampling()
         if self.invertBwAction.isChecked():

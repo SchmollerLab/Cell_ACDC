@@ -437,7 +437,10 @@ dragged like the
 current frame line and are drawn above it (z-value 11 over 10, so a time
 point added at the current frame is visible through the dashes; a drag at
 that frame moves the time point, not the current frame);
-right-click a line to remove it, or right-click an identifier action to edit,
+right-click a line to remove it (also within `TIMEPOINT_LINE_TOLERANCE`
+pixels: `_TimeCourseViewBox.rightClickHandler`, else the plot menu opens),
+or hover it and press the fixed Delete/Backspace keys
+(`deleteTimepointAction`), or right-click an identifier action to edit,
 re-evaluate its predictor, clear or remove it. Automatic predictions require
 the identifier's ``autoApply`` flag and run only when a cell is first viewed.
 Viewed Cell_IDs are tracked in the boolean ``measurements_viewer_visited``

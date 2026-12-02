@@ -457,7 +457,9 @@ Marking time points manually
   the red current-frame line, so at a frame with a time point, dragging the
   lines moves the time point; change frame with the arrow keys or the
   scrollbar instead.
-* **Right-click** a time point line to remove it.
+* **Right-click** a time point line (or within a few pixels of it) to
+  remove it, or hover over it and press :kbd:`Delete` (or
+  :kbd:`Backspace`).
 * **Right-click** an identifier button to edit it, re-evaluate its predictor
   (on all cells or on the displayed cell), clear its time points or remove it.
 
@@ -908,6 +910,9 @@ shortcuts of the viewer tools.
       - Fit the plot to the data; press twice to show all frames
     * - Time point shortcut (defaults Q, W, E, R, ...)
       - With the mouse over the plot: add a time point at the hovered frame
+    * - :kbd:`Delete` / :kbd:`Backspace`
+      - With the mouse over a time point line in the plot: remove that time
+        point
     * - :kbd:`Shift` + time point shortcut
       - Re-evaluate the identifier's predictor on the selected cell
     * - Annotation shortcut (defaults A, D, F, ...)

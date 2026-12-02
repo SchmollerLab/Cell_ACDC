@@ -23,6 +23,9 @@ from cellacdc.timepoint_predictors import (
 from ..annotation_data import VISITED_COLUMN
 from .. import widgets as viewer_widgets
 
+# Pixels around a time point line where a right-click or Delete removes it
+TIMEPOINT_LINE_TOLERANCE = 10
+
 
 class ViewerTimepointsGuiElements:
     """Time point identifiers: adding, editing and removing them, their
@@ -878,6 +881,44 @@ class ViewerTimepointsGuiElements:
         self.refreshPlotForColumns(
             [self.timepointColumn(self.timepointIdentifier(line.uid))]
         )
+
+    def timepointLineNear(self, scenePos):
+        """The time point line closest to `scenePos` (scene coordinates) in
+        the measurements plot area, within `TIMEPOINT_LINE_TOLERANCE`
+        pixels, or None. Thin lines are easy to miss with a right-click."""
+        viewBox = self.measurementsPlot.getViewBox()
+        if not viewBox.sceneBoundingRect().contains(scenePos):
+            return None
+        x = viewBox.mapSceneToView(scenePos).x()
+        pixelWidth = viewBox.viewPixelSize()[0]
+        # The last drawn line is on top
+        lines = list(reversed(self.timepointLines))
+        line = min(lines, key=lambda line: abs(line.value() - x), default=None)
+        if line is None:
+            return None
+        if abs(line.value() - x) / pixelWidth > TIMEPOINT_LINE_TOLERANCE:
+            return None
+        return line
+
+    def removeTimepointLineNear(self, scenePos):
+        """Remove the time point line near `scenePos` (right-click in the
+        plot). Return True if one was removed."""
+        line = self.timepointLineNear(scenePos)
+        if line is None:
+            return False
+        self.timepointLineRemoveRequested(line)
+        return True
+
+    def deleteHoveredTimepoint(self, checked=False):
+        """Remove the time point line under the mouse cursor (Delete key)."""
+        plot = self.measurementsPlot
+        pos = plot.mapFromGlobal(QCursor.pos())
+        if not (self.data and plot.isVisible() and plot.rect().contains(pos)
+                and self.removeTimepointLineNear(plot.mapToScene(pos))):
+            self.statusBar().showMessage(
+                'Hover over a time point line in the plot and press Delete '
+                'to remove it.', 5000
+            )
 
     def timepointLineMoved(self, line):
         new_frame_i = self.clipFrame(int(round(line.value())) - 1)
