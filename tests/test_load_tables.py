@@ -1,7 +1,10 @@
 """Loading the tables of a Position: the acdc_output table
-(`load._load_acdc_df_file`, also used for the recovery snapshots)."""
+(`load._load_acdc_df_file`, also used for the recovery snapshots) and
+segmInfo.csv (`loadData.loadOtherFiles(loadSegmInfo=True)`)."""
+import numpy as np
 import pandas as pd
 import pytest
+import skimage.io
 
 from cellacdc import cca_functions
 from cellacdc import load
@@ -61,3 +64,29 @@ def test_will_divide_skips_only_the_mother_without_row():
     with pytest.warns(UserWarning):
         IDs = cca_functions.get_IDs_gen_num_will_divide(cca_df)
     assert IDs == [(2, 0)]
+
+
+def test_segm_info_keeps_rows_with_empty_cells(tmp_path):
+    images_path = tmp_path / 'Position_1' / 'Images'
+    images_path.mkdir(parents=True)
+    for channel in ('GFP', 'phase'):
+        skimage.io.imsave(
+            images_path / f'exp_s01_{channel}.tif',
+            np.zeros((3, 4, 4), dtype=np.uint16), check_contrast=False
+        )
+    segm_info_path = images_path / 'exp_s01_segmInfo.csv'
+    # `is_from_dataPrep` written for the GFP channel only; the last row is
+    # broken (no frame_i)
+    segm_info_path.write_text(
+        'filename,frame_i,z_slice_used_dataPrep,which_z_proj,is_from_dataPrep\n'
+        'exp_s01_GFP,0,2,single z-slice,1\n'
+        'exp_s01_phase,0,0,single z-slice,\n'
+        'exp_s01_phase,,1,single z-slice,\n'
+    )
+    posData = load.loadData(str(images_path / 'exp_s01_GFP.tif'), 'GFP')
+    posData.getBasenameAndChNames()
+    posData.loadOtherFiles(load_segm_data=False, loadSegmInfo=True)
+
+    z_slices = posData.segmInfo_df['z_slice_used_dataPrep']
+    assert z_slices.to_dict() == {('exp_s01_GFP', 0): 2, ('exp_s01_phase', 0): 0}
+    assert len(pd.read_csv(segm_info_path)) == 2

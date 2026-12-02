@@ -2242,7 +2242,7 @@ class loadData:
                 except Exception as err:
                     printl(filePath)
                     printl(traceback.format_exc())
-                df = pd.read_csv(filePath).dropna()
+                df = pd.read_csv(filePath)
                 # In some old versions, there was a bug that removed the 
                 # 'filename', and the 'frame_i' column names, so 
                 # we check if they are not present and rename the 
@@ -2256,6 +2256,9 @@ class loadData:
                     )
                 if 'filename' not in df.columns:
                     df['filename'] = self.filename
+                # Drop broken rows only: other columns may be empty, e.g.
+                # when they were written for some channels only
+                df = df.dropna(subset=['filename', 'frame_i'])
                 df = df.set_index(['filename', 'frame_i']).sort_index()
                 df = df[~df.index.duplicated()]
                 self.segmInfo_df = df.sort_index()
