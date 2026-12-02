@@ -135,10 +135,8 @@ cellacdc/                                    the package root; library modules (
   preprocess.py                        780   image preprocessing functions (steps of preprocessing recipes)
   prompts.py                           320   Qt prompt of library code: channel selection (select_channel_name)
   qutils.py                            620   Qt helpers: key event routing, QControlBlink, tool tip wrapping, setRetainSizePolicy, scoped Qt enums (PyQt5/PyQt6)
-  record.py                            280   screen recorder window
   regionprops.py                      1.3k   acdcRegionprops: lazy regionprops with 3D/projection extensions
   sam_embeddings.py                    240   persists SAM embeddings without PyTorch in the client
-  syntax.py                            190   Python syntax highlighter of code editors
   timepoint_predictors.py             3.7k   SPEC (docstring): time point identifiers and predictors (CellEquation, filters, ...)
   transformation.py                    400   label/image transformations: resize, crop, retracking, TrackMate XML
   urls.py                               37   URLs (docs pages, GitHub, forum)
