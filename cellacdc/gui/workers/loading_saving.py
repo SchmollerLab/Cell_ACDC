@@ -15,6 +15,7 @@ import queue
 from qtpy.QtCore import Signal, QObject
 from cellacdc import load, io
 from cellacdc import cca_df_colnames, lineage_tree_cols
+from cellacdc.myutils import table_utils
 from cellacdc.shared.workers import base as workers_base
 
 
@@ -304,10 +305,10 @@ class AutoSaveWorker(QObject):
             # (e.g. after a segmentation edit from the first frame)
             df_left = recovery_acdc_df
             existing_cols = df_left.columns.intersection(saved_acdc_df.columns)
+            lineage_cols = table_utils.lineage_tree_columns(saved_acdc_df)
             annot_cols = [
                 col for col in saved_acdc_df.columns
-                if col in cca_df_colnames or col in lineage_tree_cols
-                or str(col).startswith('sister_ID_tree')
+                if col in cca_df_colnames or col in lineage_cols
             ]
             df_right = saved_acdc_df.drop(
                 columns=existing_cols.union(annot_cols)

@@ -599,14 +599,6 @@ def read_acdc_df_csv(acdc_df_filepath, index_col=None):
     )
     return acdc_df
 
-def _lineage_tree_columns(df):
-    # Same as `CellACDC_normal_division_tracker.lineage_tree_columns`
-    # (not imported here to keep `load` free of tracker imports)
-    return [
-        col for col in df.columns
-        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
-    ]
-
 def _load_acdc_df_file(acdc_df_file_path):
     acdc_df = read_acdc_df_csv(acdc_df_file_path)
     acdc_df = _remove_redundant_columns(acdc_df)
@@ -619,7 +611,7 @@ def _load_acdc_df_file(acdc_df_file_path):
         # annotated or reset after a segmentation edit): 0 would make the
         # lineage tree treat them as annotated, so keep them NaN
         acdc_df_drop_cca = acdc_df_drop_cca.drop(
-            columns=_lineage_tree_columns(acdc_df_drop_cca)
+            columns=table_utils.lineage_tree_columns(acdc_df_drop_cca)
         ).fillna(0)
         acdc_df[acdc_df_drop_cca.columns] = acdc_df_drop_cca
     

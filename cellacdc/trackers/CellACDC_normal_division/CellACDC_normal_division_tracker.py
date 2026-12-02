@@ -15,6 +15,7 @@ from cellacdc.core.labels import lab_replace_values
 from cellacdc.myutils.table_utils import (
     checked_reset_index,
     checked_reset_index_Cell_ID,
+    lineage_tree_columns,
 )
 import cellacdc.debugutils as debugutils
 
@@ -209,30 +210,6 @@ def _num_extra_sister_columns(dfs):
             if match is not None:
                 num_cols = max(num_cols, int(match.group(1)) + 1)
     return num_cols
-
-def lineage_tree_columns(df):
-    """Lineage tree columns of a table: `cellacdc.lineage_tree_cols` plus
-    the extra sister columns `sister_ID_tree_<i>` of divisions with more
-    than one sister.
-
-    `LINEAGE_TREE_SHARED_CCA_COLS` are not included (they are also cell
-    cycle columns).
-
-    Parameters
-    ----------
-    df : pd.DataFrame or None
-
-    Returns
-    -------
-    list of str
-        The columns present in `df`, in table order.
-    """
-    if df is None:
-        return []
-    return [
-        col for col in df.columns
-        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
-    ]
 
 def lineage_tree_values_mask(df):
     """Rows of a frame's acdc_df that hold a lineage tree annotation.
