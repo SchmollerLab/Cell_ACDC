@@ -19,6 +19,7 @@ import skimage.io
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
+from cellacdc.core import tracking as core_tracking
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
 from cellacdc.shared.dialogs import generic as dialogs_generic
 from cellacdc.shared.widgets import message_box as widgets_message_box
@@ -164,3 +165,17 @@ def test_worker_error_shows_dialog_and_closes_progress_window(
     assert errors == [(error, 'Apply tracking info utility')]
     assert not win.progressWin.isVisible()
     win.close()
+
+
+def test_relative_ids_follow_both_renaming_passes():
+    acdc_df = pd.DataFrame({
+        'frame_i': [0, 0],
+        'Cell_ID': [1, 2],
+        'relative_ID': [2, 1],
+    }).set_index(['frame_i', 'Cell_ID'])
+    # IDs 1 and 2 swapped: first moved to the free IDs 3 and 4
+    mapper = {'0': {
+        'first_pass': {'2': 3, '1': 4}, 'second_pass': {'4': 2, '3': 1}
+    }}
+    df = core_tracking.apply_trackedIDs_mapper_to_acdc_df(mapper, {}, acdc_df)
+    assert df.loc[0, 'relative_ID'].to_dict() == {1: 2, 2: 1}
