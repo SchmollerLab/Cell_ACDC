@@ -11,8 +11,11 @@ import scipy.optimize
 
 from cellacdc._types import NotGUIParam
 from cellacdc import printl, lineage_tree_cols, base_cca_dict
-from cellacdc.core import lab_replace_values, getBaseCca_df
-from cellacdc.myutils import checked_reset_index, checked_reset_index_Cell_ID
+from cellacdc.core.labels import lab_replace_values
+from cellacdc.myutils.table_utils import (
+    checked_reset_index,
+    checked_reset_index_Cell_ID,
+)
 import cellacdc.debugutils as debugutils
 
 def reorg_sister_cells_for_export(lineage_tree_frame):
@@ -177,7 +180,7 @@ LINEAGE_TREE_SHARED_CCA_COLS = (
 )
 
 # Values of `LINEAGE_TREE_SHARED_CCA_COLS` of a cell whose history is not
-# known (as in `core.getBaseCca_df`), used for continuing cells when the
+# known (as in `table_utils.getBaseCca_df`), used for continuing cells when the
 # previous frame lacks these columns
 UNKNOWN_HISTORY_VALUES = {
     col: base_cca_dict[col] for col in LINEAGE_TREE_SHARED_CCA_COLS

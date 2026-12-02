@@ -9,7 +9,9 @@ import itertools
 import shutil
 import pandas as pd
 
-from ... import load, myutils, io
+from ... import load, io
+import re
+from cellacdc.myutils import filesystem
 
 def process_frame(imgs, images_indx, factor, is_segm):
     T, Z = images_indx
@@ -87,7 +89,7 @@ def resize_imgs(images_path_in, factor, images_path_out=None, text_to_append='')
     if images_path_out is None:
         images_path_out = images_path_in
         
-    list_dir = myutils.listdir(images_path_in)
+    list_dir = filesystem.listdir(images_path_in)
     
     # Get a list of all PNG files in the input folder
     images_files = [
@@ -119,7 +121,7 @@ def edit_subs_bkgrROIs(
     if images_path_out is None:
         images_path_out = images_path_in
         
-    list_dir = myutils.listdir(images_path_in)
+    list_dir = filesystem.listdir(images_path_in)
 
     bkgrROIs_jsons = [file for file in list_dir if file.endswith("bkgrROIs.json")]
     bkgrROIs_npzs = [file for file in list_dir if file.endswith("bkgrROIs.npz")]
@@ -153,7 +155,7 @@ def edit_subs_bkgrROIs(
 
             data_scaled.append(data_part)
         
-        bkgrROIs_json_file_out = myutils.append_text_filename(
+        bkgrROIs_json_file_out = append_text_filename(
             bkgrROIs_json_file, text_to_append
         )
         images_path_out_file = os.path.join(
@@ -208,7 +210,7 @@ def edit_acdc_csvs(
         for column in columns_for_scaling:
             acdc_df[column] = (acdc_df[column] * factor).astype(int)
 
-        acdc_csv_file_out = myutils.append_text_filename(
+        acdc_csv_file_out = append_text_filename(
             acdc_csv_file, text_to_append
         )
         images_path_out_file = os.path.join(images_path_out, acdc_csv_file_out)
@@ -222,7 +224,7 @@ def edit_metadata(
     if images_path_out is None:
         images_path_out = images_path_in
         
-    list_dir = myutils.listdir(images_path_in)
+    list_dir = filesystem.listdir(images_path_in)
     data_to_scale_int = ["SizeX", "SizeY"]
     data_to_scale_float = ["PhysicalSizeY", "PhysicalSizeX"]
     metadata_files = [
@@ -249,7 +251,7 @@ def edit_metadata(
 
             new_metadata += ",".join(entries) + "\n"
 
-        metadata_file_out = myutils.append_text_filename(
+        metadata_file_out = append_text_filename(
             metadata_file, text_to_append
         )
         images_path_out_file = os.path.join(images_path_out, metadata_file_out)
@@ -265,7 +267,7 @@ def edit_lost_centroids(
     if images_path_out is None:
         images_path_out = images_path_in
         
-    list_dir = myutils.listdir(images_path_in)
+    list_dir = filesystem.listdir(images_path_in)
     
     lost_centroids_jsons = [
         file for file in list_dir 
@@ -293,7 +295,7 @@ def edit_lost_centroids(
                 frame_new.append(new_centroid)
             lost_centroids[frame_i] = frame_new
 
-        lost_centroids_json_out = myutils.append_text_filename(
+        lost_centroids_json_out = append_text_filename(
             lost_centroids_json, text_to_append
         )
         images_path_out_file = os.path.join(
@@ -332,7 +334,7 @@ def copy_aux_files(images_path_in, images_path_out=None):
     if images_path_out is None:
         images_path_out = images_path_in
 
-    list_dir = myutils.listdir(images_path_in)
+    list_dir = filesystem.listdir(images_path_in)
     files_endings = [
         "_last_tracked_i.txt", "_combine_metrics.ini", "_segm_hyperparams.ini"
     ]
@@ -378,3 +380,33 @@ def run(
         images_path_in, factor, text_to_append=text_to_append, 
         images_path_out=images_path_out
     )
+
+
+def append_text_filename(filename: str, text_to_append: str):
+    filename_noext, ext = os.path.splitext(filename)
+    filename_out = f'{filename_noext}{text_to_append}{ext}'
+    return filename_out
+
+def validate_images_path(input_path: os.PathLike, create_dirs_tree=False):
+    is_images_path = input_path.endswith('Images')
+    parent_dir = os.path.dirname(input_path)
+    parent_foldername = os.path.basename(parent_dir)
+    is_pos_folder = (
+        re.search(r'^Position_(\d+)$', parent_foldername) is not None
+        and os.path.isdir(parent_dir)
+    )
+    if not is_pos_folder:
+        existing_pos_foldernames = filesystem.get_pos_foldernames(input_path)
+        pos_n = len(existing_pos_foldernames) + 1
+        pos_folderpath = os.path.join(input_path, f'Position_{pos_n}')
+        images_path = os.path.join(pos_folderpath, 'Images')
+    elif is_images_path:
+        pos_folderpath = input_path
+        images_path = os.path.join(pos_folderpath, 'Images')
+    else:
+        images_path = input_path
+    
+    if create_dirs_tree:
+        os.makedirs(images_path, exist_ok=True)
+        
+    return images_path

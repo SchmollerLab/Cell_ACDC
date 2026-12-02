@@ -16,7 +16,11 @@ import skimage.io
 import skimage.measure
 from qtpy.QtWidgets import QApplication
 
-from cellacdc import load, myutils, workers
+from cellacdc import load
+from cellacdc.myutils import table_utils
+from cellacdc.utils import countObjects as utils_countObjects
+
+pytestmark = pytest.mark.core
 
 ALL_CATEGORIES = [
     'In current frame',
@@ -55,7 +59,7 @@ def _gui_cache(segm, visited):
     """`allData_li` as the GUI keeps it: data of visited frames only."""
     cache = []
     for frame_i, lab in enumerate(segm):
-        data = myutils.get_empty_stored_data_dict()
+        data = table_utils.get_empty_stored_data_dict()
         if frame_i in visited:
             data['labels'] = lab
             data['regionprops'] = skimage.measure.regionprops(lab)
@@ -139,7 +143,7 @@ def test_count_objects_utility_on_a_2D_timelapse(tmp_path, monkeypatch, app):
     mainWin = SimpleNamespace(
         expPaths={str(exp_path): ['Position_1']}, endFilenameSegm='segm'
     )
-    worker = workers.CountObjectsInSegm(mainWin)
+    worker = utils_countObjects.CountObjectsInSegm(mainWin)
     monkeypatch.setattr(worker, 'emitSelectSegmFiles', lambda *args: False)
     criticals = []
     worker.signals.critical.connect(criticals.append)

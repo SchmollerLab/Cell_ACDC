@@ -12,9 +12,22 @@ from qtpy.QtWidgets import (
 )
 
 from .. import (
-    widgets, apps, workers, html_utils, myutils,
-    gui, load, printl
+    html_utils, 
+    load, printl
 )
+from cellacdc.myutils import app_info, filesystem
+from cellacdc.shared.dialogs import (
+    file_selection as dialogs_file_selection,
+    generic as dialogs_generic,
+    set_measurements as dialogs_set_measurements,
+)
+from cellacdc.shared.widgets import (
+    message_box as widgets_message_box,
+    push_buttons as widgets_push_buttons,
+)
+from qtpy.QtCore import QObject, QMutex, QWaitCondition
+from cellacdc.core import lineage as core_lineage
+from cellacdc.shared.workers import base as workers_base
 
 class AcdcToSymDivUtil(QDialog):
     def __init__(self, expPaths, app, parent=None):
@@ -23,7 +36,7 @@ class AcdcToSymDivUtil(QDialog):
 
         self.parent = parent
 
-        logger, logs_path, log_path, log_filename = myutils.setupLogger(
+        logger, logs_path, log_path, log_filename = app_info.setupLogger(
             module='utils.AcdcToSymDiv'
         )
         self.logger = logger
@@ -54,7 +67,7 @@ class AcdcToSymDivUtil(QDialog):
         infoLayout.addWidget(QLabel(infoTxt))
 
         buttonsLayout = QHBoxLayout()
-        cancelButton = widgets.cancelPushButton('Cancel')
+        cancelButton = widgets_push_buttons.cancelPushButton('Cancel')
 
         buttonsLayout.addStretch(1)
         buttonsLayout.addWidget(cancelButton)
@@ -71,7 +84,7 @@ class AcdcToSymDivUtil(QDialog):
         self.runWorker()
 
     def runWorker(self):
-        self.progressWin = apps.QDialogWorkerProgress(
+        self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Building lineage tree table', parent=self,
             pbarDesc='Building lineage tree table...'
         )
@@ -79,7 +92,7 @@ class AcdcToSymDivUtil(QDialog):
         self.progressWin.show(self.app)
 
         self.thread = QThread()
-        self.worker = workers.ToSymDivWorker(self)
+        self.worker = ToSymDivWorker(self)
         self.worker.moveToThread(self.thread)
 
         self.worker.signals.finished.connect(self.thread.quit)
@@ -117,7 +130,7 @@ class AcdcToSymDivUtil(QDialog):
             f'{path}<br><br>'
             'Close file and then press "Ok".'
         )
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         msg.setDetailedText(traceback_str)
         msg.warning(self, 'Permission error', err_msg)
         self.worker.waitCond.wakeAll()
@@ -128,10 +141,10 @@ class AcdcToSymDivUtil(QDialog):
         for p, pos in enumerate(pos_foldernames):
             pos_path = os.path.join(exp_path, pos)
             images_path = os.path.join(pos_path, 'Images')
-            basename, chNames = myutils.getBasenameAndChNames(images_path)
+            basename, chNames = filesystem.getBasenameAndChNames(images_path)
             # Use first found channel, it doesn't matter for metrics
             for chName in chNames:
-                filePath = myutils.getChannelFilePath(images_path, chName)
+                filePath = filesystem.getChannelFilePath(images_path, chName)
                 if filePath:
                     break
             else:
@@ -152,7 +165,7 @@ class AcdcToSymDivUtil(QDialog):
             self.worker.waitCond.wakeAll()
             return
 
-        win = apps.SelectSegmFileDialog(
+        win = dialogs_file_selection.SelectSegmFileDialog(
             existingSegmEndNames, exp_path, parent=self
         )
         win.exec_()
@@ -191,14 +204,14 @@ class AcdcToSymDivUtil(QDialog):
             self.close()
     
     def warnMissingAnnot(self, missingAnnotErrors):
-        win = apps.ComputeMetricsErrorsDialog(
+        win = dialogs_set_measurements.ComputeMetricsErrorsDialog(
             missingAnnotErrors, self.logs_path, log_type='missing_annot', 
             parent=self
         )
         win.exec_()
     
     def warnErrors(self, errors):
-        win = apps.ComputeMetricsErrorsDialog(
+        win = dialogs_set_measurements.ComputeMetricsErrorsDialog(
             errors, self.logs_path, log_type='generic', parent=self
         )
         win.exec_()
@@ -220,7 +233,7 @@ class AcdcToSymDivUtil(QDialog):
         if worker.abort:
             txt = 'Adding lineage tree table ABORTED.'
             self.logger.info(txt)
-            msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+            msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
             msg.warning(self, 'Process aborted', html_utils.paragraph(txt))
         elif worker.errors or worker.missingAnnotErrors:
             if worker.errors:
@@ -228,12 +241,12 @@ class AcdcToSymDivUtil(QDialog):
             else:
                 self.warnMissingAnnot(worker.missingAnnotErrors)
             txt = 'Adding lineage tree table completed <b>WITH ERRORS</b>.'
-            msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+            msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
             msg.warning(self, 'Process warning', html_utils.paragraph(txt))
         else:
             txt = 'Adding lineage tree table completed.'
             self.logger.info(txt)
-            msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+            msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
             msg.information(self, 'Process completed', html_utils.paragraph(txt))
 
         self.worker = None
@@ -244,3 +257,168 @@ class AcdcToSymDivUtil(QDialog):
         if self.progressWin is not None:
             self.progressWin.logConsole.append(text)
         self.logger.log(getattr(logging, loggerLevel), text)
+
+
+class ToSymDivWorker(QObject):
+    progressBar = Signal(int, int, float)
+
+    def __init__(self, mainWin):
+        QObject.__init__(self)
+        self.signals = workers_base.signals()
+        self.abort = False
+        self.logger = workers_base.workerLogger(self.signals.progress)
+        self.mutex = QMutex()
+        self.waitCond = QWaitCondition()
+        self.mainWin = mainWin
+
+    def emitSelectSegmFiles(self, exp_path, pos_foldernames):
+        self.mutex.lock()
+        self.signals.sigSelectSegmFiles.emit(exp_path, pos_foldernames)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    @workers_base.worker_exception_handler
+    def run(self):
+        debugging = False
+        expPaths = self.mainWin.expPaths
+        tot_exp = len(expPaths)
+        self.signals.initProgressBar.emit(0)
+        for i, (exp_path, pos_foldernames) in enumerate(expPaths.items()):
+            self.errors = {}
+            self.missingAnnotErrors = {}
+            tot_pos = len(pos_foldernames)
+            self.allPosDataInputs = []
+            posDatas = []
+            self.logger.log('-'*30)
+            expFoldername = os.path.basename(exp_path)
+
+            abort = self.emitSelectSegmFiles(exp_path, pos_foldernames)
+            if abort:
+                self.signals.finished.emit(self)
+                return
+
+            self.signals.initProgressBar.emit(len(pos_foldernames))
+            for p, pos in enumerate(pos_foldernames):
+                if self.abort:
+                    self.signals.finished.emit(self)
+                    return
+
+                self.logger.log(
+                    f'Processing experiment n. {i+1}/{tot_exp}, '
+                    f'{pos} ({p+1}/{tot_pos})'
+                )
+
+                pos_path = os.path.join(exp_path, pos)
+                images_path = os.path.join(pos_path, 'Images')
+                basename, chNames = filesystem.getBasenameAndChNames(
+                    images_path, useExt=('.tif', '.h5')
+                )
+
+                self.signals.sigUpdatePbarDesc.emit(f'Loading {pos_path}...')
+
+                # Use first found channel, it doesn't matter for metrics
+                for chName in chNames:
+                    file_path = filesystem.getChannelFilePath(images_path, chName)
+                    if file_path:
+                        break
+                else:
+                    raise FileNotFoundError(
+                        f'None of the channels "{chNames}" were found in the path '
+                        f'"{images_path}".'
+                    )
+
+                # Load data
+                posData = load.loadData(file_path, chName)
+                posData.getBasenameAndChNames(useExt=('.tif', '.h5'))
+
+                posData.loadOtherFiles(
+                    load_segm_data=False,
+                    load_acdc_df=True,
+                    load_metadata=True,
+                    loadSegmInfo=True
+                )
+
+                posDatas.append(posData)
+
+                self.allPosDataInputs.append({
+                    'file_path': file_path,
+                    'chName': chName
+                })
+            
+            # Iterate pos and calculate metrics
+            numPos = len(self.allPosDataInputs)
+            for p, posDataInputs in enumerate(self.allPosDataInputs):
+                file_path = posDataInputs['file_path']
+                chName = posDataInputs['chName']
+
+                posData = load.loadData(file_path, chName)
+
+                self.signals.sigUpdatePbarDesc.emit(f'Processing {posData.pos_path}')
+
+                posData.getBasenameAndChNames(useExt=('.tif', '.h5'))
+                posData.buildPaths()
+                posData.loadImgData()
+
+                posData.loadOtherFiles(
+                    load_segm_data=False,
+                    load_acdc_df=True,
+                    end_filename_segm=self.mainWin.endFilenameSegm
+                )
+                if not posData.acdc_df_found:
+                    relPath = (
+                        f'...{os.sep}{expFoldername}'
+                        f'{os.sep}{posData.pos_foldername}'
+                    )
+                    self.logger.log(
+                        f'WARNING: Skipping "{relPath}" '
+                        f'because acdc_output.csv file was not found.'
+                    )
+                    self.missingAnnotErrors[relPath] = (
+                        f'<br>FileNotFoundError: the Positon "{relPath}" '
+                        'does not have the <code>acdc_output.csv</code> file.<br>')
+                    
+                    continue
+                
+                acdc_df_filename = os.path.basename(posData.acdc_output_csv_path)
+                self.logger.log(
+                    'Loaded path:\n'
+                    f'ACDC output file name: "{acdc_df_filename}"'
+                )
+
+                self.logger.log('Building tree...')
+                try:
+                    tree = core_lineage.LineageTree(posData.acdc_df)
+                    error = tree.build()
+                    if isinstance(error, KeyError):
+                        self.logger.log(str(error))
+                        
+                        self.logger.log(
+                            'WARNING: Annotations missing in '
+                            f'"{posData.acdc_output_csv_path}"'
+                        )
+                        self.missingAnnotErrors[acdc_df_filename] = str(error)
+                        continue
+                    elif error is not None:
+                        raise error
+                    posData.acdc_df = tree.df
+                except Exception as error:
+                    traceback_format = traceback.format_exc()
+                    self.logger.log(traceback_format)
+                    self.errors[error] = traceback_format
+                
+                try:
+                    posData.acdc_df.to_csv(posData.acdc_output_csv_path)
+                except PermissionError:
+                    traceback_str = traceback.format_exc()
+                    self.mutex.lock()
+                    self.signals.sigPermissionError.emit(
+                        traceback_str, posData.acdc_output_csv_path
+                    )
+                    self.waitCond.wait(self.mutex)
+                    self.mutex.unlock()
+                    posData.acdc_df.to_csv(posData.acdc_output_csv_path)
+                
+                self.signals.progressBar.emit(1)
+                
+        self.signals.finished.emit(self)

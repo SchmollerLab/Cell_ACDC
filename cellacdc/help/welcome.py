@@ -21,11 +21,19 @@ from qtpy.QtWidgets import (
 
 script_path = os.path.dirname(os.path.realpath(__file__))
 
-from .. import gui, dataStruct, myutils, cite_url, html_utils, urls, widgets
+from .. import cite_url, html_utils, urls
+from cellacdc.myutils import filesystem
+from cellacdc.shared.widgets import (
+    basic_widgets as widgets_basic_widgets,
+    message_box as widgets_message_box,
+    push_buttons as widgets_push_buttons,
+)
 from .. import _palettes
 
 # NOTE: Enable icons
 from .. import cellacdc_path, settings_folderpath
+from cellacdc import user_profile_path
+from cellacdc.myutils import downloads
 
 if os.name == 'nt':
     try:
@@ -45,7 +53,7 @@ class downloadWorker(QObject):
         self.which = which
 
     def run(self):
-        self.exp_path = myutils.download_examples(
+        self.exp_path = download_examples(
             self.which, progress=self.progress
         )
         self.finished.emit()
@@ -783,10 +791,10 @@ class welcomeWin(QWidget):
         self.manualFrame = QFrame(self)
         manualLayout = QGridLayout()
 
-        openManualButton = widgets.showInFileManagerButton(
+        openManualButton = widgets_push_buttons.showInFileManagerButton(
             ' Download and open user manual... '
         )
-        openManualButton.clicked.connect(myutils.browse_docs)
+        openManualButton.clicked.connect(filesystem.browse_docs)
 
         buttonLayout = QHBoxLayout()
         buttonLayout.addWidget(openManualButton)
@@ -897,7 +905,7 @@ class welcomeWin(QWidget):
         self.df_settings.to_csv(self.df_settings_path)
 
     def openGUIsingleImage(self):
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(f"""
             After clicking "Ok" on this dialogue, the Cell-ACDC GUI
             (launcher button "Correction: launch GUI...") will open.<br><br>
@@ -913,7 +921,8 @@ class welcomeWin(QWidget):
             guiWin = self.mainWin.guiWins[-1]
             QTimer.singleShot(200, guiWin.openFile)
         else:
-            self.guiWin = gui.guiWin(self.app)
+            from ..gui.main_window import window as gui_window
+            self.guiWin = gui_window.guiWin(self.app)
             self.guiWin.showAndSetSize()
             self.guiWin.openFile()
 
@@ -925,7 +934,8 @@ class welcomeWin(QWidget):
                 200, partial(guiWin.openFolder, exp_path=exp_path)
             )
         else:
-            self.guiWin = gui.guiWin(self.app)
+            from ..gui.main_window import window as gui_window
+            self.guiWin = gui_window.guiWin(self.app)
             self.guiWin.showAndSetSize()
             self.guiWin.openFolder(exp_path=exp_path)
 
@@ -933,12 +943,12 @@ class welcomeWin(QWidget):
         self.mainWin.dataStructButton.click()
 
     def addPbar(self):
-        self.QPbar = widgets.ProgressBar(self)
+        self.QPbar = widgets_basic_widgets.ProgressBar(self)
         self.QPbar.setValue(0)
         self.welcomeLayout.addWidget(self.QPbar, 3, 0, 1, 3)
 
     def testTimeLapseExample(self, checked=True):
-        _, example_path, _, _ = myutils.get_examples_path('time_lapse_2D')
+        _, example_path, _, _ = get_examples_path('time_lapse_2D')
         txt = (
         f"""
         <p style="font-size:11px; font-family:ubuntu">
@@ -975,7 +985,7 @@ class welcomeWin(QWidget):
 
     def downloadExampleWorkerFinished(self):
         self.QPbar.setVisible(False)
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(f"""
             Done!<br><br>
             The example dataset has been downloaded to path below.<br><br>
@@ -1008,7 +1018,7 @@ class welcomeWin(QWidget):
         self.openGUIfolder(self.worker.exp_path)
 
     def test3DzStacksExample(self, checked=True):
-        _, example_path, _, _ = myutils.get_examples_path('snapshots_3D')
+        _, example_path, _, _ = get_examples_path('snapshots_3D')
         txt = (
         f"""
         <p style="font-size:11px; font-family:ubuntu">
@@ -1100,6 +1110,54 @@ class welcomeWin(QWidget):
             event.ignore()
             return True
         return False
+
+
+def get_examples_path(which):
+    if which == 'time_lapse_2D':
+        foldername = 'TimeLapse_2D'
+        url = 'https://hmgubox2.helmholtz-muenchen.de/index.php/s/KgJQtsQKZJnWZjL/download/TimeLapse_2D.zip'
+        file_size = 45143552
+    elif which == 'snapshots_3D':
+        foldername = 'Multi_3D_zStack_Analysed'
+        url = 'https://hmgubox2.helmholtz-muenchen.de/index.php/s/3RNjGiPwKcdnGtj/download/Yeast_Analysed_multi3D_zStacks.zip'
+        file_size = 124822528
+    else:
+        return ''
+    
+    examples_path = os.path.join(user_profile_path, 'acdc-examples')
+    example_path = os.path.join(examples_path, foldername)
+    return examples_path, example_path, url, file_size
+
+def download_examples(which='time_lapse_2D', progress=None):
+    examples_path, example_path, url, file_size = get_examples_path(which)
+    if os.path.exists(example_path):
+        if progress is not None:
+            # display 100% progressbar
+            progress.emit(0, 0)
+        return example_path
+
+    zip_dst = os.path.join(examples_path, 'example_temp.zip')
+
+    if not os.path.exists(examples_path):
+        os.makedirs(examples_path, exist_ok=True)
+
+    print(f'Downloading example to {example_path}')
+
+    downloads.download_url(
+        url, zip_dst, verbose=False, file_size=file_size,
+        progress=progress
+    )
+    exctract_to = examples_path
+    downloads.extract_zip(zip_dst, exctract_to)
+
+    if progress is not None:
+        # display 100% progressbar
+        progress.emit(0, 0)
+
+    # Remove downloaded zip archive
+    os.remove(zip_dst)
+    print('Example downloaded successfully')
+    return example_path
 
 if __name__ == '__main__':
     app = QApplication([])
