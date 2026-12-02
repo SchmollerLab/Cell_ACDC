@@ -423,16 +423,34 @@ class MeasurementsViewerWin(
                 'Load data to add custom annotations.', 5000
             )
             return
-        return super().addCustomAnnotation()
-    
+        return self.runUndoStep(
+            'add custom annotation', super().addCustomAnnotation
+        )
+
     def loadCustomAnnotations(self):
         if not self.data:
             self.statusBar().showMessage(
                 'Load data to load custom annotations.', 5000
             )
             return
-        with self.deferPredictorPredictions():
-            return super().loadCustomAnnotations()
+        with self.recordUndoStep('load custom annotations', configuration=True):
+            with self.deferPredictorPredictions():
+                return super().loadCustomAnnotations()
+
+    def customAnnotModify(self, button):
+        name = self.customAnnotDict[button]['state']['name']
+        return self.runUndoStep(
+            f'edit custom annotation "{name}"', super().customAnnotModify,
+            button
+        )
+
+    def removeCustomAnnotButton(self, button, askHow=True, save=True):
+        name = self.customAnnotDict[button]['state']['name']
+        return self.runUndoStep(
+            # Only user actions (with the question)
+            f'remove custom annotation "{name}"' if askHow else None,
+            super().removeCustomAnnotButton, button, askHow=askHow, save=save
+        )
 
     def reinitCustomAnnot(self):
         with self.bulkSettingCustomAnnotations():

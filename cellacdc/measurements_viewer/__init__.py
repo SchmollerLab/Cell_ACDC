@@ -676,7 +676,24 @@ on the displayed position, the menu names the step, at most
 the redo steps of its position. The history is session-only: kept when
 saving (undo then makes the table unsaved again, compared with the saved
 snapshot), cleared by `setData` (loading data or a configuration) and, for
-its position, by `reloadAcdcDfFile`.
+its position, by `reloadAcdcDfFile`. Configuration changes are global
+steps (`runUndoStep`, recorded from the start of the action, its dialog
+included): adding/editing/removing time point identifiers (toolbar action,
+context menu) and custom annotations (the window's overrides of
+`addCustomAnnotation`, `loadCustomAnnotations`, `customAnnotModify` and, when
+asked, `removeCustomAnnotButton`), the phase translator dialog, measurement
+processing results and combined measurements. They store the tables of all
+positions and the configuration before the change (`undoConfigurationState`:
+identifiers with their uid, custom annotations, phase rules and options,
+measurement steps and their last frames, column colors, conditional
+formatting, y axes); `restoreUndoConfiguration` rebuilds the toolbars as
+loading a configuration does but keeps the tables (the rebuild's changes are
+reverted) and the session's prediction/manual-edit tracking (re-added
+identifiers and annotations are seeded from the visited cells). A global
+step is undone/redone only when no step of another position follows it in
+its list, never while measurement processing runs, and undo/redo are refused
+while a step records (e.g. its dialog is open); clearing the history while a
+step records (loading data) discards that step (`_undoGeneration`).
 
 User actions (loading/saving folders, files, configurations and tables, the
 button chosen in the ``Save changes?`` prompt, plotting/removing columns, plot

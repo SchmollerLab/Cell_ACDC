@@ -3,12 +3,14 @@ from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
+import pyqtgraph as pg
 import pytest
 from qtpy.QtWidgets import QApplication
 
 from cellacdc.measurements_viewer import undo_history
 from cellacdc.measurements_viewer.main_window import undo as viewer_undo
 from cellacdc.measurements_viewer.main_window.window import MeasurementsViewerWin
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.timepoint_predictors import TimepointIdentifier, TIMEPOINT_PREFIX
 
 pytestmark = pytest.mark.viewer
@@ -166,7 +168,6 @@ def test_history_is_per_position_and_bounded():
     assert [s.text for s in history.undoSteps] == ['a3', 'a4']
 
 
-@pytest.mark.slow
 def test_undo_redo_time_point_edits(viewer):
     assert isinstance(viewer, viewer_undo.ViewerUndoGuiElements)
     identifier = add_identifier(viewer)
@@ -247,7 +248,6 @@ def test_undo_redo_custom_annotations_and_reevaluation(viewer):
     assert viewer.acdc_df.xs(2, level='Cell_ID')['Flag'].eq(1).all()
 
 
-@pytest.mark.slow
 def test_automatic_phases_are_part_of_the_edit_step(viewer, app):
     start = add_identifier(viewer, 'Start')
     viewer.phaseTranslatorRules = [{
@@ -308,3 +308,157 @@ def test_recording_copies_only_the_viewer_columns(viewer, monkeypatch):
     assert 'timepoint_Bud' in copied
     # Nothing changed: no step
     assert viewer.undoHistory.undoSteps == []
+
+
+FLAG_ANNOTATION = {
+    'name': 'Flag', 'symbol': "'o' circle", 'symbolColor': [255, 0, 0, 255],
+    'shortcut': '', 'predictor': {'type': 'none'}, 'autoApply': False,
+}
+
+
+class RemoveColumnBox:
+    """`myMessageBox` answering "Remove also column with annotations"."""
+
+    def __init__(self, *args, **kwargs):
+        self.cancel = False
+
+    def question(self, parent, title, text, buttonsTexts=()):
+        buttons = [object() for _ in buttonsTexts]
+        self.clickedButton = buttons[-1]
+        return buttons
+
+
+def test_undo_redo_adding_and_removing_a_time_point_identifier(viewer):
+    viewer.execTimepointIdentifierDialog = Mock(return_value={
+        'name': 'Bud', 'color': (0, 0, 255), 'shortcut': '',
+        'predictor': {'type': 'none'}, 'autoApply': False,
+    })
+    viewer.addTimepointIdentifierAction.trigger()
+    (identifier,) = viewer.timepointIdentifiers
+    uid, col = identifier.uid, f'{TIMEPOINT_PREFIX}Bud'
+    assert viewer.undoAction.text() == 'Undo add time point identifier'
+    viewer.addTimepoint(uid, 2)
+    viewer.measurementsColors[col] = pg.mkColor('#00ff00')
+
+    viewer.runUndoStep(
+        'remove time point identifier "Bud"', viewer.removeTimepointIdentifier,
+        uid, ask=False
+    )
+    assert not viewer.timepointIdentifiers
+    assert all(col not in posData.acdc_df for posData in viewer.data)
+    assert col not in viewer.measurementsColors
+
+    viewer.undoEdit()
+    # Same identifier (uid) with its time points, column and settings
+    assert [i.uid for i in viewer.timepointIdentifiers] == [uid]
+    assert uid in viewer.timepointActions
+    assert viewer.cellTimepoints(uid, 1) == [2]
+    assert col in viewer.data[1].acdc_df
+    assert viewer.measurementsColors[col] == pg.mkColor('#00ff00')
+    viewer.redoEdit()
+    assert not viewer.timepointIdentifiers
+    viewer.undoEdit()
+    viewer.undoEdit()
+    assert viewer.cellTimepoints(uid, 1) == []
+    viewer.undoEdit()
+    assert not viewer.timepointIdentifiers
+    assert all(col not in posData.acdc_df for posData in viewer.data)
+    viewer.redoEdit()
+    assert [i.uid for i in viewer.timepointIdentifiers] == [uid]
+    assert col in viewer.acdc_df
+
+
+def test_undo_redo_renaming_and_removing_a_custom_annotation(
+        viewer, monkeypatch
+    ):
+    viewer.setCustomAnnotations([FLAG_ANNOTATION])
+    button = next(iter(viewer.customAnnotDict))
+    viewer.toggleCustomAnnotation(button, 2)
+    annotated = viewer.acdc_df['Flag'].tolist()
+
+    state = {**viewer.customAnnotDict[button]['state'], 'name': 'Marked'}
+    viewer.execCustomAnnotationDialog = Mock(return_value=SimpleNamespace(
+        cancel=False, state=state, symbol='o'
+    ))
+    viewer.customAnnotModify(button)
+    assert viewer.acdc_df['Marked'].tolist() == annotated
+    assert viewer.undoAction.text() == 'Undo edit custom annotation "Flag"'
+    viewer.undoEdit()
+    assert viewer.customAnnotNames() == ['Flag']
+    assert 'Marked' not in viewer.acdc_df
+    assert viewer.acdc_df['Flag'].tolist() == annotated
+    viewer.redoEdit()
+    assert viewer.customAnnotNames() == ['Marked']
+
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox', RemoveColumnBox)
+    viewer.removeCustomAnnotButton(next(iter(viewer.customAnnotDict)))
+    assert viewer.customAnnotNames() == []
+    assert 'Marked' not in viewer.acdc_df
+    viewer.undoEdit()
+    assert viewer.customAnnotNames() == ['Marked']
+    assert viewer.acdc_df['Marked'].tolist() == annotated
+    # The restored annotation is drawn and editable
+    viewer.toggleCustomAnnotation(next(iter(viewer.customAnnotDict)), 2)
+    assert viewer.acdc_df['Marked'].eq(0).all()
+
+
+def test_undo_redo_phase_rules_and_combined_measurements(viewer):
+    start = add_identifier(viewer, 'Start')
+    viewer.addTimepoint(start.uid, 2)
+    rules = [{
+        'name': 'Cycle', 'predictor': {'type': 'none'},
+        'timepoints': [f'{TIMEPOINT_PREFIX}Start'], 'annotations': [],
+        'phases': ['G1', 'S'],
+    }]
+
+    def editRules():
+        viewer.phaseTranslatorRules = rules
+        viewer.applyPhaseTranslator(rules, True)
+
+    viewer.runUndoStep('edit phase rules', editRules)
+    assert viewer.acdc_df.xs(1, level='Cell_ID')['phase'].tolist() == [
+        'G1', 'G1', 'S', 'S'
+    ]
+    dialog = SimpleNamespace(
+        cancel=False, close=Mock(),
+        getEquationsDict=lambda: ({'double': 'area * 2'}, None),
+        evaluateEquation=lambda df, expression: df.eval(expression),
+    )
+    posData = viewer.posData()
+    viewer.runUndoStep(
+        'combine measurements', viewer.applyCombinedMeasurements, dialog,
+        posData=posData, source=viewer.acdc_df,
+        lastFrame=viewer.analysisLastFrame(posData)
+    )
+    assert viewer.acdc_df['double'].tolist() == (make_table()['area'] * 2).tolist()
+
+    viewer.undoEdit()
+    assert 'double' not in viewer.acdc_df
+    assert viewer.combinedMeasurementSteps == []
+    viewer.undoEdit()
+    assert viewer.phaseTranslatorRules == []
+    assert 'phase' not in viewer.acdc_df
+    viewer.redoEdit()
+    viewer.redoEdit()
+    assert viewer.phaseTranslatorRules == rules
+    assert len(viewer.combinedMeasurementSteps) == 1
+    assert 'double' in viewer.acdc_df
+
+
+def test_global_steps_wait_for_the_edits_of_other_positions(viewer):
+    viewer.runUndoStep('add time point identifier', add_identifier, viewer)
+    uid = viewer.timepointIdentifiers[0].uid
+    show_position(viewer, 1)
+    viewer.addTimepoint(uid, 3)
+    show_position(viewer, 0)
+    # The step of Position_2 was recorded with the identifier
+    assert not viewer.undoEdit()
+    assert viewer.timepointIdentifiers
+    with viewer.recordUndoStep('dialog open', configuration=True):
+        show_position(viewer, 1)
+        assert not viewer.undoEdit()
+    viewer.undoEdit()
+    assert viewer.cellTimepoints(uid, 1, viewer.data[1]) == []
+    show_position(viewer, 0)
+    assert viewer.undoEdit()
+    assert not viewer.timepointIdentifiers

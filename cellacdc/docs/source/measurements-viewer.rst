@@ -428,6 +428,14 @@ evaluating phases. Phases evaluated automatically after an edit (see
 `Automatic evaluation`_) are undone together with the edit. The menu names
 the step that will be undone.
 
+Changes of the configuration are steps too: adding, editing and removing
+time point identifiers and custom annotations (also loading saved ones),
+the time point to phase translator (OK or Apply), **Process measurements**
+and **Combine measurements**. Undoing one restores the toolbars, the phase
+rules or the measurement steps together with the columns and values in the
+tables of every Position (e.g. undoing **Remove** of an identifier brings
+its time points back).
+
 * Each Position has its own history: undo and redo change only the
   displayed Position. The last 50 steps of each Position are kept.
 * The history lasts until you close the viewer or load other data (or a
@@ -436,6 +444,11 @@ the step that will be undone.
 * Automatic predictions made when a cell is viewed for the first time are
   not steps. Undoing a step restores only the cells it changed, so later
   edits of other cells are kept.
+* A configuration change affects every Position: to undo it, first undo the
+  edits made after it on other Positions (the status bar names them).
+  Undoing it also restores the colors, conditional formatting and y axes of
+  the columns as they were before it. Edits made while its dialog was open
+  belong to its step, and undo/redo wait until the dialog is closed.
 
 
 Time point identifiers

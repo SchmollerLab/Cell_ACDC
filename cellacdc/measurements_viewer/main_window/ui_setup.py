@@ -846,9 +846,9 @@ class ViewerSetupGuiElements:
         self.openFileAction.triggered.connect(self.openFile)
         self.showInExplorerAction.triggered.connect(self.showInExplorer_cb)
         self.reloadAction.triggered.connect(self.reloadButtonClicked)
-        self.phaseTranslatorAction.triggered.connect(
-            self.configurePhaseTranslator
-        )
+        self.phaseTranslatorAction.triggered.connect(partial(
+            self.runUndoStep, 'edit phase rules', self.configurePhaseTranslator
+        ))
         self.applyPhasesCellAction.triggered.connect(
             self.applyPhasesOnDisplayedCell
         )
@@ -863,9 +863,10 @@ class ViewerSetupGuiElements:
         self.saveTablesAction.triggered.connect(self.saveTables)
         self.saveConfigurationAction.triggered.connect(self.saveConfiguration)
         self.saveConfigurationAsAction.triggered.connect(self.saveConfigurationAs)
-        self.addTimepointIdentifierAction.triggered.connect(
+        self.addTimepointIdentifierAction.triggered.connect(partial(
+            self.runUndoStep, 'add time point identifier',
             self.addTimepointIdentifier
-        )
+        ))
         self.reevaluateAllTimepointsAction.triggered.connect(
             self.reevaluateAllTimepoints
         )

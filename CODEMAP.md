@@ -254,7 +254,7 @@ cellacdc/                                    the package root; library modules (
   measurement_processing/                    measurement processing plugins, one folder per step (<Name>/acdcProcess.py)
     __init__.py                        250   plugin loading (_load_processors) and apply_recipe
   measurements_viewer/                       PART measurements viewer (MeasurementsViewerWin)
-    __init__.py                        720   the viewer SPEC (docstring) + lazy compat of old names
+    __init__.py                        740   the viewer SPEC (docstring) + lazy compat of old names
     __main__.py                         10   python -m cellacdc.measurements_viewer [folder]
     annotation_data.py                 630   AnnotationDataUtils: widget-free time points, annotations, predictors, phases
     custom_annotation_predictors.py    270   boolean per-cell annotation predictors (All/None/Most)
@@ -280,10 +280,10 @@ cellacdc/                                    the package root; library modules (
       phases.py                        400   phase translator UI and phase evaluation scheduling
       plotting.py                      770   plotMeasurements, comparison scatter, extra y axes, autoscale, phase band
       processing.py                    380   Process measurements and Combine measurements
-      timepoints.py                   1.1k   time point identifiers UI and predictor evaluation
+      timepoints.py                   1.2k   time point identifiers UI and predictor evaluation
       ui_setup.py                     1.9k   builds the window: actions, menus, toolbars, widgets, docks
-      undo.py                          210   undo/redo actions and step recording (ViewerUndoGuiElements, recordUndoStep)
-      window.py                        660   class MeasurementsViewerWin (bases, class attributes, Qt/super() overrides) and run()
+      undo.py                          360   undo/redo actions, step recording, configuration steps (ViewerUndoGuiElements)
+      window.py                        680   class MeasurementsViewerWin (bases, class attributes, Qt/super() overrides) and run()
     premade_configurations/                  premade configuration templates (*.json)
   metrics/                                   example custom metric scripts for users
   models/                                    segmentation model plugins, one folder per model (<Name>/acdcSegment.py)

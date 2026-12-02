@@ -494,7 +494,10 @@ class ViewerTimepointsGuiElements:
             self.timepointActions[uid]
         )
         menu = QMenu(button)
-        menu.addAction('Edit...', partial(self.editTimepointIdentifier, uid))
+        menu.addAction('Edit...', lambda checked=False: self.runUndoStep(
+            f'edit time point identifier "{identifier.name}"',
+            self.editTimepointIdentifier, uid
+        ))
         hasPredictor = (
             identifier.predictor['type'] != timepoint_predictors.PREDICTOR_NONE
         )
@@ -515,7 +518,10 @@ class ViewerTimepointsGuiElements:
             partial(self.clearTimepoints, uid)
         )
         menu.addSeparator()
-        menu.addAction('Remove', partial(self.removeTimepointIdentifier, uid))
+        menu.addAction('Remove', lambda checked=False: self.runUndoStep(
+            f'remove time point identifier "{identifier.name}"',
+            self.removeTimepointIdentifier, uid
+        ))
         menu.exec_(button.mapToGlobal(pos))
 
     def editTimepointIdentifier(self, uid):
