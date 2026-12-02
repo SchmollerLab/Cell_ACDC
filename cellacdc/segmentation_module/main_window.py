@@ -1523,6 +1523,9 @@ class segmWin(QMainWindow):
 
     def startSegmWorker(self, img_path, stop_frame_n):
         thread = QThread()
+        # macOS gives a QThread 512 KiB of stack, too little for OpenBLAS in
+        # numpy < 2 (`np.linalg.inv` in the cell volume): bus error
+        thread.setStackSize(16 * 1024 * 1024)
         
         worker = SegmWorker(img_path, self, stop_frame_n)
         worker.is_error = False
