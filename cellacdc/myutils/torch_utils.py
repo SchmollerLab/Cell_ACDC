@@ -67,7 +67,8 @@ def check_install_torch(is_cli=False, caller_name='Cell-ACDC', qparent=None, pyt
     from . import installs
     from .installs import is_gui_running, is_server_mode
 
-    if is_server_mode() and python_exec in (None, sys.executable):
+    is_main_env = python_exec in (None, sys.executable)
+    if is_server_mode() and is_main_env:
         try:
             import torch
             import torchvision
@@ -79,56 +80,45 @@ def check_install_torch(is_cli=False, caller_name='Cell-ACDC', qparent=None, pyt
                 f'`torch: True` is set in cellacdc/models/_env_config.py.'
             ) from err
 
-    if python_exec is not None and python_exec != sys.executable:
-        # Isolated model env: single installer that detects CPU/CUDA
-        from cellacdc.service.environment import ensure_torch
-        from cellacdc.service import prompts
-        if is_cli or not is_gui_running():
-            handler = prompts.CliHandler()
-        else:
-            handler = prompts.QtHandler(qparent)
-        platform = platform or sys.platform
-        if not ensure_torch(python_exec, prompt_func=handler.ask,
-                            platform=platform,
-                            found_cuda_version=found_cuda_version,
-                            possible_links=possible_links,
-                            ):
-            raise ModuleNotFoundError(
-                f'PyTorch is not installed in {python_exec} (installation '
-                'cancelled or failed). The model cannot run without it.'
-            )
-        return
+    if is_main_env:
+        try:
+            import torch
+            import torchvision
+            return
 
-    try:
-        import torch
-        import torchvision
-        return
-
-    except OSError as err:
-        if 'dll' in str(err):
-            _warn_dll_torch(qparent=qparent)
-            raise err
-        else:
+        except OSError as err:
+            if 'dll' in str(err):
+                _warn_dll_torch(qparent=qparent)
+                raise err
+            else:
+                traceback.print_exc()
+        except Exception as err:
             traceback.print_exc()
-    except Exception as err:
-        traceback.print_exc()
-        print(f'Failed to import PyTorch in venv ({sys.executable}): {err}')
+            print(f'Failed to import PyTorch in venv ({sys.executable}): {err}')
 
-    if is_cli:
-        _install_pytorch_cli(caller_name=caller_name)
+    # Single installer for every env: detects CPU/CUDA and asks the user
+    from cellacdc.service.environment import ensure_torch
+    from cellacdc.service import prompts
+    if is_cli or not is_gui_running():
+        handler = prompts.CliHandler()
+    else:
+        handler = prompts.QtHandler(qparent)
+    installed = ensure_torch(
+        python_exec or sys.executable, prompt_func=handler.ask,
+        platform=platform or sys.platform,
+        found_cuda_version=found_cuda_version,
+        possible_links=possible_links,
+    )
+    if not installed:
+        if is_main_env:
+            log_pytorch_not_installed()
+            return
+        raise ModuleNotFoundError(
+            f'PyTorch is not installed in {python_exec} (installation '
+            'cancelled or failed). The model cannot run without it.'
+        )
+    if not is_main_env:
         return
-
-    from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
-
-    win = dialogs_model_selection.InstallPyTorchDialog(parent=qparent, caller_name=caller_name)
-    win.exec_()
-    if win.cancel:
-        log_pytorch_not_installed()
-        return
-
-    command = win.command
-    print(f'Running command: "{command}"')
-    installs._run_command(command)
 
     try:
         import torch
@@ -290,16 +280,6 @@ def resolve_torch_link(*args, **kwargs):
     return options[preferred][1]
 
 
-def _safe_torch_options(options_kwargs):
-    options_kwargs = dict(options_kwargs)
-    options_kwargs.setdefault('compute_cap', get_min_compute_cap())
-    try:
-        return get_torch_options(**options_kwargs)
-    except requests.RequestException:
-        # Offline / server unreachable: fall back to a plain CPU install
-        return [('CPU', f'{BASE_PYTORCH_LINK}cpu')], 0
-
-
 def get_pytorch_command(**options_kwargs):
     """Get the pip commands to install PyTorch (CPU or CUDA) for this machine.
 
@@ -327,7 +307,7 @@ def get_pytorch_command(**options_kwargs):
     from .installs import get_pip_conda_prefix
 
     _, pip_prefix = get_pip_conda_prefix(exec_path=options_kwargs.get('exec_path'))
-    options, _ = _safe_torch_options(options_kwargs)
+    options, _ = get_torch_options_safe(**options_kwargs)
 
     os_name = {'win32': 'Windows', 'darwin': 'Mac'}.get(sys.platform, 'Linux')
     pip_commands = {}
@@ -359,93 +339,6 @@ def get_min_compute_cap():
         return min(caps) if caps else None
     except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
         return None
-
-
-def _install_pytorch_cli(
-        caller_name='Cell-ACDC', action='install', logger_func=print,
-        python_exec=None
-    ):
-    from .installs import get_cli_multi_choice_question
-
-    separator = '-'*60
-    txt = (
-        f'{separator}\n{caller_name} needs to {action} PyTorch\n\n'
-        'You can choose to install it now or stop the process and install it '
-        'later. To install it correctly, we need to know your preferences.\n'
-    )
-    logger_func(txt)
-    questions = {
-        'Choose your OS:': ('Windows', 'Mac', 'Linux'),
-        'Package manager:': ('Pip'),
-        'Compute platform:': (
-            'CPU', 'CUDA 11.8 (NVIDIA GPU)', 'CUDA 12.1 (NVIDIA GPU)'
-        )
-    }
-    selected_command = get_pytorch_command()
-    selected_preferences = []
-    for question, choices in questions.items():
-        input_txt = get_cli_multi_choice_question(question, choices)
-        while True:
-            answer = input(input_txt)
-            if answer.lower() == 'q':
-                exit('Execution stopped by the user.')
-
-            try:
-                idx = int(answer) - 1
-                if idx >= len(choices):
-                    raise TypeError('Not a valid answer')
-            except Exception as err:
-                print('-'*100)
-                logger_func(
-                    f'"{answer}" is not a valid answer.'
-                    'Choose one of the options or "q" to quit.'
-                )
-                print('^'*100)
-                continue
-
-            preference = choices[idx]
-            selected_command = selected_command[preference]
-            selected_preferences.append(preference)
-            print('')
-            break
-
-    print('-'*100)
-    selected_preferences = ', '.join(selected_preferences)
-    logger_func(f'Selected preferences: {selected_preferences}')
-    print('-'*100)
-    logger_func(f'Command:\n\n{selected_command}\n')
-    while True:
-        answer = input('Do you want to run the command now ([y]/n)?: ')
-        if answer.lower() == 'n':
-            exit('Execution stopped by the user.')
-
-        if answer.lower() == 'y' or not answer:
-            break
-
-        print('-'*100)
-        print(
-            f'"{answer}" is not a valid answer. '
-            'Choose "y" for yes or "n" for no.'
-        )
-        print('^'*100)
-
-    if selected_command.startswith('conda'):
-        try:
-            subprocess.check_call([selected_command], shell=True)
-        except Exception as err:
-            cmd_list = shlex.split(selected_command)
-            cmd_list = [cmd.strip('"') for cmd in cmd_list]
-            cmd_list = [cmd.strip("'") for cmd in cmd_list]
-            cmd_list = [cmd.lstrip(".") for cmd in cmd_list]
-            subprocess.check_call(cmd_list, shell=False)
-    else:
-        cmd_list = shlex.split(selected_command)
-        cmd_list = cmd_list[1:]
-        cmd_list = [cmd.strip('"') for cmd in cmd_list]
-        cmd_list = [cmd.strip("'") for cmd in cmd_list]
-        cmd_list = [cmd.lstrip(".") for cmd in cmd_list]
-        py_exec = python_exec or sys.executable
-        subprocess.check_call([py_exec, *cmd_list], shell=False)
 
 
 def get_torch_device(gpu=False):

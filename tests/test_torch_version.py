@@ -190,6 +190,33 @@ def test_pinned_install_command_and_verification(
         assert "verification failed" in logger.call_args.args[0]
 
 
+@pytest.mark.parametrize("is_cli, gui_running, handler", [
+    (True, True, "CliHandler"),
+    (False, False, "CliHandler"),
+    (False, True, "QtHandler"),
+])
+def test_main_environment_install_uses_shared_installer(
+    monkeypatch, is_cli, gui_running, handler
+):
+    # The terminal installer offered CUDA 11.8/12.1 and crashed on every answer
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(installs, "is_server_mode", lambda: False)
+    monkeypatch.setattr(installs, "is_gui_running", lambda: gui_running)
+    handlers = {name: Mock() for name in ("CliHandler", "QtHandler")}
+    for name, handler_cls in handlers.items():
+        monkeypatch.setattr(prompts, name, handler_cls)
+    ensure = Mock(return_value=False)
+    monkeypatch.setattr(environment, "ensure_torch", ensure)
+    not_installed = Mock()
+    monkeypatch.setattr(torch_utils, "log_pytorch_not_installed", not_installed)
+
+    torch_utils.check_install_torch(is_cli=is_cli)
+
+    assert ensure.call_args.args == (sys.executable,)
+    assert ensure.call_args.kwargs["prompt_func"] is handlers[handler].return_value.ask
+    not_installed.assert_called_once()
+
+
 def test_satisfied_pin_does_not_discover_or_install(monkeypatch):
     monkeypatch.setattr(
         environment.subprocess, "run", Mock(return_value=Mock(returncode=0))
@@ -349,7 +376,7 @@ def test_target_interpreter_failure_is_not_hidden(monkeypatch, error):
 ])
 def test_pytorch_command_pins_torch_only(monkeypatch, constraint, requirement):
     monkeypatch.setattr(
-        torch_utils, "_safe_torch_options",
+        torch_utils, "get_torch_options_safe",
         Mock(return_value=([("CPU", "cpu-index")], 0)),
     )
     monkeypatch.setattr(
