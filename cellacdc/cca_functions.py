@@ -892,14 +892,21 @@ def get_IDs_gen_num_will_divide(cca_df):
             # bud division is annotated in the future
             continue        
         
+        IDs_gen_num_will_divide.append((budID, 0))
         mothID = int(bud_cca_df['relative_ID'].iloc[0])
         first_frame_bud = bud_cca_df['frame_i'].iloc[0]
-        gen_num_moth = cca_df.query(
+        moth_gen_nums = cca_df.query(
             f'(frame_i == {first_frame_bud}) & (Cell_ID == {mothID})'
-        )['generation_num'].iloc[0]
+        )['generation_num']
+        if moth_gen_nums.empty:
+            warnings.warn(
+                f'The mother ID {mothID} of bud ID {budID} is not annotated '
+                f'at frame_i {first_frame_bud}: `will_divide` of the mother '
+                'is not set.'
+            )
+            continue
         
-        IDs_gen_num_will_divide.append((mothID, gen_num_moth))
-        IDs_gen_num_will_divide.append((budID, 0))
+        IDs_gen_num_will_divide.append((mothID, moth_gen_nums.iloc[0]))
         
     return IDs_gen_num_will_divide
     

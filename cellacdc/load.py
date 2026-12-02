@@ -452,38 +452,10 @@ def _add_will_divide_column(acdc_df):
     if 'will_divide' in acdc_df.columns:
         return acdc_df
 
-    acdc_df['will_divide'] = np.nan
+    # The values are set by `_fix_will_divide`, called right after
     last_index_cca_df = acdc_df[['cell_cycle_stage']].last_valid_index()
-
-    cca_df = acdc_df.loc[:last_index_cca_df, cca_df_colnames].reset_index()
-    cca_df['will_divide'] = 0.0
-
-    cca_df_buds = cca_df.query('relationship == "bud"')
-
-    for budID, bud_cca_df in cca_df_buds.groupby('Cell_ID'):
-        all_gen_nums = cca_df.query(f'Cell_ID == {budID}')['generation_num']
-        if not (all_gen_nums > 0).any():
-            # bud division is annotated in the future
-            continue        
-
-        cca_df.loc[bud_cca_df.index, 'will_divide'] = 1
-        
-        mothID = int(bud_cca_df['relative_ID'].iloc[0])
-        first_frame_bud = bud_cca_df['frame_i'].iloc[0]
-        gen_num_moth = cca_df.query(
-            f'(frame_i == {first_frame_bud}) & (Cell_ID == {mothID})'
-        )['generation_num'].iloc[0]
- 
-        mothMask = (
-            (cca_df['Cell_ID'] == mothID) 
-            & (cca_df['generation_num'] == gen_num_moth)
-        )
-
-        cca_df.loc[mothMask, 'will_divide'] = 1
-    
-    cca_df = cca_df.set_index(['frame_i', 'Cell_ID'])
-    acdc_df.loc[cca_df.index, cca_df.columns] = cca_df
-
+    acdc_df['will_divide'] = np.nan
+    acdc_df.loc[:last_index_cca_df, 'will_divide'] = 0.0
     return acdc_df
 
 def _fix_corrected_assignment_i(acdc_df: pd.DataFrame):
