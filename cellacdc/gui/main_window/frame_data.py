@@ -798,7 +798,11 @@ class FrameDataGuiElements:
             acdc_df = acdc_df.drop(columns=['time_seconds'], errors='ignore')
             added_IDs = [ID for ID in IDs if ID not in acdc_df.index]
             is_lin_tree_annotated = is_lineage_tree_annotated(acdc_df)
+            bool_cols = acdc_df.columns[acdc_df.dtypes == bool]
             acdc_df = acdc_df.reindex(IDs, fill_value=0)
+            if added_IDs and len(bool_cols) > 0:
+                # The fill value would make them object (True/False/0)
+                acdc_df[bool_cols] = acdc_df[bool_cols].astype(bool)
             if added_IDs:
                 # Zeros are not valid lineage tree values (no ID 0)
                 frame_i = posData.frame_i

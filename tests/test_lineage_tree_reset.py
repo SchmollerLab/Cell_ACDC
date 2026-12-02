@@ -1063,3 +1063,24 @@ def test_keep_or_nothing_to_remove_leaves_derived_columns(app, prompts):
     assert df['timepoint_Bud'].all()
     assert host.posData.acdc_df['phase'].eq('G1').all()
 
+
+def test_store_data_keeps_bool_columns_bool_when_adding_IDs(app):
+    # `store_data` reindexes with fill_value=0: without the cast, the yes/no
+    # columns of a frame with a new object became object (True/False/0)
+    host = _Host()
+    for data_dict in host.posData.allData_li:
+        data_dict['acdc_df']['timepoint_Bud'] = True
+    _go_to(host, 3)
+    posData = host.posData
+    posData.lab[_BOX_5[0]:_BOX_5[1], _BOX_5[2]:_BOX_5[3]] = 9
+    posData.rp = acdcRegionprops(posData.lab, precache_centroids=False)
+    posData.IDs = posData.rp.IDs
+    host.update_rp_metadata(draw=False)
+
+    host.store_data(autosave=False)
+
+    df = _frame_df(host, 3)
+    for col in ('timepoint_Bud', 'is_history_known', 'is_cell_dead'):
+        assert df[col].dtype == bool, col
+        assert df.loc[9, col] == False, col
+    assert df.loc[2, 'timepoint_Bud'] == True
