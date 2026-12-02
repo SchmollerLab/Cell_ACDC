@@ -18,7 +18,7 @@ from qtpy.QtWidgets import QApplication
 
 import cellacdc
 from cellacdc import _run, cli
-from cellacdc.myutils import segm_progress, terminal_line
+from cellacdc.myutils import app_info, segm_progress, terminal_line
 from cellacdc.segmentation_module import main_window as segm_window
 from cellacdc.segmentation_module import widgets as segm_widgets
 from tests.utils.terminal import FakeTerminal, screen
@@ -35,6 +35,15 @@ def app():
 def _line_off():
     yield
     terminal_line.stop()
+
+
+@pytest.fixture(autouse=True)
+def _no_system_info_log(monkeypatch):
+    """`segmWin`'s logger logs the system info, whose git subprocesses
+    take about a second per window on Windows."""
+    monkeypatch.setattr(
+        app_info, '_log_system_info', lambda *args, **kwargs: None
+    )
 
 
 def _lines(terminal):
