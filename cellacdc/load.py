@@ -731,6 +731,19 @@ def save_acdc_df_file(
         if os.path.exists(temp_csv_path):
             os.remove(temp_csv_path)
 
+def acdc_df_file_stamp(filepath):
+    """(modification time, size) of an acdc_output file, None if missing.
+    Used by the main GUI and the measurements viewer to detect files
+    changed on disk (e.g., by the other window) since they were loaded or
+    saved."""
+    if not filepath:
+        return None
+    try:
+        stat = os.stat(filepath)
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
 def store_copy_acdc_df(posData, acdc_output_csv_path, log_func=printl):
     try:
         if not os.path.exists(acdc_output_csv_path):

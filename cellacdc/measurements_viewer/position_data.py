@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 from cellacdc.myutils import table_utils
-from cellacdc import settings_csv_path
+from cellacdc import load, settings_csv_path
 from cellacdc.timepoint_predictors import parse_flags
 from . import annotation_data as viewer_annotation_data
 
@@ -50,17 +50,8 @@ def mask_frames(df, last_frame):
     return df[frames <= last_frame]
 
 
-def acdc_df_file_stamp(filepath):
-    """(modification time, size) of an acdc_output file, None if missing.
-    Used to detect files changed on disk (e.g., by the main GUI) since they
-    were loaded or saved by the viewer."""
-    if not filepath:
-        return None
-    try:
-        stat = os.stat(filepath)
-    except OSError:
-        return None
-    return (stat.st_mtime_ns, stat.st_size)
+# Shared with the main GUI, which asks before overwriting a changed file
+acdc_df_file_stamp = load.acdc_df_file_stamp
 
 
 class PositionDataUtils:
