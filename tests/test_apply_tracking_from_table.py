@@ -19,6 +19,7 @@ import skimage.io
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
+from cellacdc.core import lineage as core_lineage
 from cellacdc.core import tracking as core_tracking
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
 from cellacdc.shared.dialogs import generic as dialogs_generic
@@ -219,3 +220,24 @@ def test_relative_ids_follow_both_renaming_passes():
     }}
     df = core_tracking.apply_trackedIDs_mapper_to_acdc_df(mapper, {}, acdc_df)
     assert df.loc[0, 'relative_ID'].to_dict() == {1: 2, 2: 1}
+
+
+def test_daughters_of_cell_1_get_their_parent():
+    src_df = pd.DataFrame({
+        'frame': [0, 1, 1],
+        'track_id': [1, 2, 3],
+        'parent_id': [-1, 1, 1],
+    })
+    acdc_df = pd.DataFrame({
+        'frame_i': [0, 1, 1],
+        'Cell_ID': [1, 2, 3],
+    }).set_index(['frame_i', 'Cell_ID'])
+    df = core_lineage.add_cca_info_from_parentID_col(
+        src_df, acdc_df, 'frame', 'track_id', 'parent_id', 2,
+        signal=SimpleNamespace(emit=lambda *args: None)
+    )
+    daughters = df.loc[1]
+    assert daughters['parent_ID_tree'].tolist() == [1, 1]
+    assert daughters['sister_ID_tree'].tolist() == [3, 2]
+    assert daughters['is_history_known'].tolist() == [True, True]
+    assert daughters['generation_num_tree'].tolist() == [2, 2]
