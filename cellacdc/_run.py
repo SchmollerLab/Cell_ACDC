@@ -1,10 +1,11 @@
 import os
 import shutil
 import sys
+import threading
 from importlib import import_module
 import traceback
 from tqdm import tqdm
-from . import config, myutils
+from . import config, myutils, segm_progress, terminal_line
 
 def _install_tables(parent_software='Cell-ACDC'):
     from . import try_input_install_package, is_conda_env
@@ -563,23 +564,115 @@ def _setup_app(splashscreen=False, icon_path=None, logo_path=None, scheme=None):
     
     return app, splashScreen
 
+class SegmClockLine:
+    """The step clock of `run_segm_workflow`.
+
+    The kernel's `sigStep` and `progressBar` signals feed it. On an
+    interactive terminal it is the terminal's last line (`terminal_line`),
+    redrawn at each step and frame and every second by a thread. The
+    record of a finished Position (`position_line`) is there in a pipe too.
+
+    Parameters
+    ----------
+    kernel : cli.SegmKernel
+        The kernel, after `init_args_from_params`.
+    image_paths : list of str
+        The image file of each Position (`<Position>/Images/<file>`).
+    stop_frames : list of int
+        The frames of each Position.
+    """
+    def __init__(self, kernel, image_paths, stop_frames):
+        from cellacdc import cli
+        keys = segm_progress.step_keys(
+            postprocess=kernel.do_postprocess,
+            # As `SegmKernel.run`
+            track=kernel.do_tracking and kernel.SizeT > 1,
+            save=kernel.do_save,
+            # A workflow of its own, after all Positions
+            measurements=False,
+        )
+        self.clock = segm_progress.SegmRunClock(keys, stop_frames)
+        self.names = [segm_progress.position_name(p) for p in image_paths]
+        # The kernel and a model worker's reader thread feed the clock, the
+        # redraw thread reads it
+        self.lock = threading.Lock()
+        self.stopped = threading.Event()
+        self.thread = None
+        kernel.signals.sigStep = cli.CallbackCliSignal(self.set_step)
+        kernel.signals.progressBar = cli.CallbackCliSignal(self.add_frames)
+
+    def start(self, stream):
+        if not terminal_line.start(stream):
+            return
+        self.thread = threading.Thread(
+            target=self.tick, name='acdc-segm-clock-line', daemon=True
+        )
+        self.thread.start()
+
+    def tick(self):
+        while not self.stopped.wait(1):
+            self.draw()
+
+    def set_step(self, key):
+        with self.lock:
+            self.clock.start_step(key)
+        self.draw()
+
+    def add_frames(self, n):
+        with self.lock:
+            if self.clock.running is None:
+                # A model worker's frame relayed after the run's end
+                return
+            self.clock.add_frames(n)
+        self.draw()
+
+    def draw(self):
+        if not terminal_line.is_on():
+            return
+        with self.lock:
+            if self.clock.running is None:
+                return
+            parts = segm_progress.line_parts(self.clock, self.names)
+        terminal_line.draw(segm_progress.fit(parts, terminal_line.width()))
+
+    def position_line(self, i):
+        with self.lock:
+            return segm_progress.position_line(self.clock, i, self.names[i])
+
+    def stop(self):
+        self.stopped.set()
+        if self.thread is not None:
+            self.thread.join()
+        with self.lock:
+            self.clock.end_run()
+        terminal_line.stop()
+
 def run_segm_workflow(workflow_params, logger, log_path):
     logger.info('Initializing segmentation and tracking kernel...')
     from cellacdc import cli
     kernel = cli.SegmKernel(logger, log_path, is_cli=True)
+    clock_line = None
     try:
         kernel.init_args_from_params(workflow_params, logger.info)
         ch_filepaths = kernel.parse_paths(workflow_params)
         stop_frame_nums = kernel.parse_stop_frame_numbers(workflow_params)
-        # No fixed width: a line wider than the terminal wraps, and every
-        # line printed under the bar then leaves a copy of it
-        pbar = tqdm(total=len(ch_filepaths))
-        for ch_filepath, stop_frame_n in zip(ch_filepaths, stop_frame_nums):
+        clock_line = SegmClockLine(kernel, ch_filepaths, stop_frame_nums)
+        clock_line.start(sys.__stderr__)
+        # Off with the clock line, which names the Position. No fixed
+        # width: a line wider than the terminal wraps, and every line
+        # printed under the bar then leaves a copy of it
+        pbar = tqdm(total=len(ch_filepaths), disable=terminal_line.is_on())
+        for i, (ch_filepath, stop_frame_n) in enumerate(
+                zip(ch_filepaths, stop_frame_nums)
+            ):
             logger.info(f'\nProcessing "{ch_filepath}"...')
             kernel.run(ch_filepath, stop_frame_n)
+            logger.info(clock_line.position_line(i))
             pbar.update()
         pbar.close()
     finally:
+        if clock_line is not None:
+            clock_line.stop()
         kernel.close()
 
 def run_measurements_workflow(workflow_params, logger, log_path):

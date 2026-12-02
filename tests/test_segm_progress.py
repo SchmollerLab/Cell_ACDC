@@ -206,7 +206,9 @@ def test_terminal_bar_fits_in_an_80_column_terminal(capsys, monkeypatch):
 class _FakeKernel:
     """Two Positions of one frame, nothing loaded or segmented."""
     def __init__(self, *args, **kwargs):
-        pass
+        self.do_postprocess = self.do_tracking = self.do_save = False
+        self.SizeT = 1
+        self.signals = cli.KernelCliSignals(print)
 
     def init_args_from_params(self, *args):
         pass
@@ -221,7 +223,7 @@ class _FakeKernel:
         return [1, 1]
 
     def run(self, *args, **kwargs):
-        pass
+        self.signals.sigStep.emit('load')
 
     def close(self):
         pass
@@ -236,6 +238,8 @@ def test_position_bars_of_acdc_p_fit_in_an_80_column_terminal(
     ):
     # The frame bar is drawn under this one, so both must fit
     monkeypatch.delenv('COLUMNS', raising=False)
+    # No clock line in place of the bar
+    monkeypatch.setattr(sys, '__stderr__', FakeTerminal(tty=False))
     monkeypatch.setattr(cli, kernel_name, _FakeKernel)
     logger = types.SimpleNamespace(info=print)
     workflow_params = {'measurements': {'end_filename_segm': 'segm.npz'}}
