@@ -2038,6 +2038,10 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             all_frames_acdc_df
         )
         all_frames_acdc_df = load._fix_will_divide(all_frames_acdc_df)
+        if saveDataWorker is None and posData.acdc_df is not None:
+            all_frames_acdc_df = self._add_rows_after_stop_frame(
+                all_frames_acdc_df, posData, stop_frame_n, save_metrics
+            )
         custom_annot_columns = posData.getCustomAnnotColumnNames()
         self.log(
             f'Saving acdc_output to: "{posData.acdc_output_csv_path}"'
@@ -2066,6 +2070,27 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             f'"{df_count_endname}"'
         )
     
+    def _add_rows_after_stop_frame(
+            self, all_frames_acdc_df, posData, stop_frame_n, save_metrics
+        ):
+        """The Compute measurements utility and headless runs compute only
+        the frames before the stop frame: keep the later rows of the
+        loaded table, without the measurements the user chose to delete."""
+        frames = posData.acdc_df.index.get_level_values('frame_i')
+        later_rows = posData.acdc_df[frames >= stop_frame_n]
+        if later_rows.empty:
+            # concat would add back the deleted columns
+            return all_frames_acdc_df
+
+        if save_metrics:
+            later_rows = self._drop_unselected_existing_measurements(
+                later_rows, posData
+            )
+        later_rows = load.pd_bool_and_float_to_int_to_str(
+            later_rows, inplace=False, colsToCastInt=[]
+        )
+        return pd.concat([all_frames_acdc_df, later_rows])
+
     def _remove_deprecated_rows(self, df):
         v1_2_4_rc25_deprecated_cols = [
             'editIDclicked_x', 'editIDclicked_y',
@@ -2091,11 +2116,13 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             last_cca_frame_i=None
         ):
         try:
-            if saveDataWorker is not None:
-                load.store_copy_acdc_df(
-                    posData, posData.acdc_output_csv_path, 
-                    log_func=saveDataWorker.progress.emit
-                )
+            log_func = (
+                self.log if saveDataWorker is None
+                else saveDataWorker.progress.emit
+            )
+            load.store_copy_acdc_df(
+                posData, posData.acdc_output_csv_path, log_func=log_func
+            )
             load.save_acdc_df_file(
                 all_frames_acdc_df, posData.acdc_output_csv_path, 
                 custom_annot_columns=custom_annot_columns,

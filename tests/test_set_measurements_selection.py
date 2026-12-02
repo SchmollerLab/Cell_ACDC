@@ -1034,3 +1034,33 @@ def test_selected_combined_named_like_a_vs_column_is_saved(app, experiment):
     assert 'GFP_sum_meanProj' in kernel._helper_metrics
     assert 'GFP_sum_meanProj' not in df.columns
     assert df['GFP_sum_meanProj_vs_mCherry'].notna().all()
+
+
+def test_stop_frame_keeps_the_later_frames(tmp_path):
+    """The Compute measurements utility and headless runs compute the
+    frames before the stop frame: the later rows (with their annotations)
+    must be saved unchanged, and the old table goes to the recovery zip
+    (#1350, item 6)."""
+    images_path = make_experiment(str(tmp_path), SizeT=4)
+    acdc_csv = os.path.join(images_path, f'{BASENAME}acdc_output.csv')
+    pd.DataFrame({
+        'frame_i': [0, 0, 1, 1, 2, 2, 3, 3], 'Cell_ID': [1, 2] * 4,
+        'my_annot': [0, 0, 0, 0, 0, 1, 1, 1],
+    }).to_csv(acdc_csv, index=False)
+    kernel = cli.ComputeMeasurementsKernel(None, '', False)
+    posData = kernel._load_posData(img_path_of(images_path), 'segm')
+    kernel.init_args(list(posData.chNames), 'segm')
+    kernel._init_metrics(posData, posData.getIsSegm3D())
+
+    kernel.run(
+        img_path=img_path_of(images_path), stop_frame_n=2,
+        end_filename_segm='segm', posData=posData, save_metrics=False
+    )
+
+    saved = pd.read_csv(acdc_csv)
+    assert saved['frame_i'].tolist() == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert saved['my_annot'].tolist() == [0, 0, 0, 0, 0, 1, 1, 1]
+    recovery_zip = os.path.join(
+        images_path, 'recovery', f'{BASENAME}acdc_output.zip'
+    )
+    assert os.path.exists(recovery_zip)
