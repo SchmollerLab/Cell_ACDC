@@ -172,8 +172,6 @@ def test_segm_worker_threads_are_finished_before_release(mode, delay):
 
         segm.SegmWorker.init_kernel = init_kernel
         segm.SegmWorker.run_kernels = run_kernels
-        # No steps without a kernel, so no times to log
-        segm.segmWin.logPositionDone = lambda win, pos_idx: None
 
         win = segm.segmWin()
         win.user_ch_file_paths = [f'pos{i}' for i in range(4)]

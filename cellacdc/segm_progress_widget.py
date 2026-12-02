@@ -222,6 +222,14 @@ class SegmStepsWidget(QWidget):
             if label is not None:
                 label.setText('')
 
+    def positionLine(self, i):
+        """The record of the finished Position `i` (one line with the time
+        of each step), or None if the run's clock didn't see it start."""
+        clock = self.clock
+        if clock is None or i >= len(clock.positions):
+            return None
+        return segm_progress.position_line(clock, i, self.names[i])
+
     def stepName(self, key):
         return STEP_NAMES[key].format(
             model=self.modelName, tracker=self.trackerName

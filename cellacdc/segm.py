@@ -1006,7 +1006,9 @@ class segmWin(QMainWindow):
             if is_error:
                 return 'error'
 
-            self.logPositionDone(pos_idx)
+            record = self.stepsWidget.positionLine(pos_idx)
+            if record is not None:
+                self.log(record)
             skipped_paths = self.user_ch_file_paths[pos_idx+1:]
             if not stopped and skipped_paths:
                 # If this was the last position, all positions were
@@ -1021,13 +1023,6 @@ class segmWin(QMainWindow):
                 return 'thread_timeout'
 
         return 'finished'
-
-    def logPositionDone(self, pos_idx):
-        """One line with the time of each step of a finished Position."""
-        steps = self.stepsWidget
-        self.log(segm_progress.position_line(
-            steps.clock, pos_idx, steps.names[pos_idx]
-        ))
 
     def warnSegmWorkerThreadTimeout(self):
         txt = html_utils.paragraph(f"""
