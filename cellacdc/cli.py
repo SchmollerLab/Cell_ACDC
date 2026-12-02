@@ -26,6 +26,7 @@ from . import measurements
 from . import io
 from . import favourite_func_metrics_csv_path
 from . import cca_functions
+from . import terminal_line
 
 class HeadlessSignal:
     def __init__(self, *args):
@@ -50,18 +51,22 @@ class CallbackCliSignal:
 
 class TerminalProgressBar:
     """Draws the frames that a model's `segment3DT` reports with the
-    `create_tqdm`, `progress_tqdm` and `signal_close_tqdm` signals."""
+    `create_tqdm`, `progress_tqdm` and `signal_close_tqdm` signals, unless
+    the step clock's line is on (`terminal_line`)."""
     def __init__(self):
         self.pbar = None
 
     def create(self, total):
         self.close()
+        if terminal_line.is_on():
+            return
         # No fixed width: a line wider than the terminal wraps, and every
         # redraw then leaves a line behind
         self.pbar = tqdm(total=total, unit='frame')
 
     def update(self, step):
-        self.pbar.update(step)
+        if self.pbar is not None:
+            self.pbar.update(step)
 
     def close(self):
         if self.pbar is not None:
@@ -862,7 +867,11 @@ class SegmKernel(_WorkflowKernel):
                     self.signals.progressBar.emit(1)
             else:
                 lab_stack = []
-                pbar = tqdm(total=len(img_data), ncols=100)
+                # The step clock's line shows the frames when it is on
+                pbar = tqdm(
+                    total=len(img_data), ncols=100,
+                    disable=terminal_line.is_on()
+                )
                 for t, img in enumerate(img_data):
                     if self.second_channel_name is not None:
                         img = self.model.second_ch_img_to_stack(
@@ -912,7 +921,10 @@ class SegmKernel(_WorkflowKernel):
         if self.do_postprocess:
             self.signals.sigStep.emit('postprocess')
             if posData.SizeT > 1:
-                pbar = tqdm(total=len(lab_stack), ncols=100)
+                pbar = tqdm(
+                    total=len(lab_stack), ncols=100,
+                    disable=terminal_line.is_on()
+                )
                 for t, lab in enumerate(lab_stack):
                     lab_cleaned = core.post_process_segm(
                         lab, **self.standard_postrocess_kwargs

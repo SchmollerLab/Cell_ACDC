@@ -1,41 +1,13 @@
 """The line at the bottom of the terminal (`terminal_line`) and the hooks
 in `myutils.Logger.write` and `myutils.StdErr.write` that keep it there."""
 
-import io
 import logging
 import sys
 
 import pytest
 
 from cellacdc import myutils, terminal_line
-
-
-class FakeTerminal(io.StringIO):
-    def __init__(self, tty=True):
-        super().__init__()
-        self.tty = tty
-
-    def isatty(self):
-        return self.tty
-
-
-def screen(stream):
-    """The rows a terminal shows for what was written to `stream`, without
-    trailing spaces."""
-    rows = [[]]
-    column = 0
-    for char in stream.getvalue():
-        if char == '\r':
-            column = 0
-        elif char == '\n':
-            rows.append([])
-            column = 0
-        else:
-            row = rows[-1]
-            row.extend(' '*(column + 1 - len(row)))
-            row[column] = char
-            column += 1
-    return [''.join(row).rstrip() for row in rows]
+from tests.utils.terminal import FakeTerminal, screen
 
 
 @pytest.fixture(autouse=True)

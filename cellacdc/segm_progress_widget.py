@@ -25,7 +25,15 @@ reported none, that it reports no frames.
 A finished step with frames shows the Position's frames and the time per
 frame of those it reported: some trackers don't report the first frame,
 which needs no tracking.
+
+While a step runs, the clock line (`segm_progress.line_parts`) is the
+last line of the log window and, when the window was started from a
+terminal, the terminal's last line (`terminal_line`). Both are redrawn
+with the rows and go at the end of the run, on an error and when the
+window closes.
 """
+import sys
+
 from qtpy.QtCore import QTimer, Qt
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtWidgets import (
@@ -33,7 +41,7 @@ from qtpy.QtWidgets import (
     QVBoxLayout, QWidget
 )
 
-from . import segm_progress
+from . import segm_progress, terminal_line
 from .segm_progress import clock_text, rate_text
 
 # Rows of the kernel's steps (`segm.SegmWorkerSignals.sigStep`)
@@ -124,6 +132,8 @@ class SegmStepsWidget(QWidget):
         self.timer.timeout.connect(self.redraw)
         # Until `startRun`
         self.clock = None
+        self.logTerminal = None
+        self.clockLineOn = False
         self.modelSeconds = None
         self.modelRow = StepRow()
         self.modelRow.hide()
@@ -156,7 +166,7 @@ class SegmStepsWidget(QWidget):
 
     def startRun(
             self, clock, imagePaths, trackerName, progressLabel, etaLabel,
-            innerEtaLabel=None
+            logTerminal, innerEtaLabel=None
         ):
         """Show the steps of `clock`'s run and start the clocks.
 
@@ -171,6 +181,8 @@ class SegmStepsWidget(QWidget):
         progressLabel, etaLabel : QLabel
             The window's progress label and the label next to the main
             bar.
+        logTerminal : segm.QTerminal
+            The log window, whose last line is the clock line.
         innerEtaLabel : QLabel or None
             The label next to the inner bar (several Positions over time).
         """
@@ -182,9 +194,12 @@ class SegmStepsWidget(QWidget):
         self.progressLabel = progressLabel
         self.etaLabel = etaLabel
         self.innerEtaLabel = innerEtaLabel
+        self.logTerminal = logTerminal
         for key in clock.keys:
             self.rows[key] = StepRow()
             self._layout.addWidget(self.rows[key])
+        self.clockLineOn = True
+        terminal_line.start(sys.__stderr__)
         self.redraw()
         self.timer.start()
 
@@ -198,6 +213,7 @@ class SegmStepsWidget(QWidget):
 
     def endRun(self):
         self.timer.stop()
+        self.clearClockLine()
         if self.clock is None:
             return
         self.clock.end_run()
@@ -222,6 +238,23 @@ class SegmStepsWidget(QWidget):
         self.foldFinishedSteps()
         if clock.running is not None:
             self.drawLabels()
+            self.drawClockLine()
+
+    def drawClockLine(self):
+        if not self.clockLineOn:
+            return
+        parts = segm_progress.line_parts(self.clock, self.names)
+        self.logTerminal.setLiveLine(segm_progress.SEPARATOR.join(parts))
+        terminal_line.draw(segm_progress.fit(parts, terminal_line.width()))
+
+    def clearClockLine(self):
+        """Take the clock line off the log window and the terminal, for the
+        rest of the run: the worker may still send steps after a close."""
+        if not self.clockLineOn:
+            return
+        self.clockLineOn = False
+        self.logTerminal.clearLiveLine()
+        terminal_line.stop()
 
     def drawPositions(self):
         clock = self.clock
