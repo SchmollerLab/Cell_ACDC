@@ -123,7 +123,7 @@ def test_module_buttons_are_grouped_in_stacked_group_boxes(buildLauncher):
     assert buttons == [win.segmButton, win.guiButton]
     assert texts == [
         'Automatic: launch segmentation and tracking module...',
-        'Correction: launch GUI...',
+        'Correct segmentation/tracking and annotate: launch GUI...',
     ]
 
     texts, buttons = _buttonTexts(win.measurementsGroupBox)
