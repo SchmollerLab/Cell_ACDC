@@ -3,9 +3,16 @@
 Under the bars, one row per step of the running Position: a status dot,
 the step's name with a detail line, and its time on the right. A finished
 step keeps its time, a step with frames also its frames and time per
-frame. Above the rows, the model's start and one line per finished
-Position. The widget also writes the window's progress label and the time
-left next to the bars.
+frame; a waiting step shows only its name. The model's start is a
+finished row above them. The widget also writes the window's progress
+label and the time left next to the bars.
+
+The window has little height, so finished things fold. From two finished
+rows on (the model's start counts), they sit behind one line, `3 steps
+done, 0:16`, that opens them on a click. With several Positions, one
+finished Position gets a line, `Position_1 done in 6:09`; from two on,
+one line, `12 Positions done, the last in 6:10`, opens a list of all of
+them, at most `POSITIONS_LIST_ROWS` high, scrolled to the latest.
 
 A 1 s timer moves the running step's clock, and a step or frame event
 redraws at once. The times come from `segm_progress.SegmRunClock`.
@@ -18,17 +25,15 @@ reported none, that it reports no frames.
 A finished step with frames shows the Position's frames and the time per
 frame of those it reported: some trackers don't report the first frame,
 which needs no tracking.
-
-With more than 3 finished Positions, the first line counts the earlier
-ones and only the last two get a line of their own.
 """
 import os
 
 from qtpy.QtCore import QTimer, Qt
 from qtpy.QtGui import QFontDatabase
-from qtpy.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
-
-from .segm_progress import FRAME_STEPS
+from qtpy.QtWidgets import (
+    QAbstractItemView, QGridLayout, QLabel, QListWidget, QToolButton,
+    QVBoxLayout, QWidget
+)
 
 # Rows of the kernel's steps (`segm.SegmWorkerSignals.sigStep`)
 STEP_NAMES = {
@@ -41,6 +46,8 @@ STEP_NAMES = {
 }
 DOT_COLORS = {'done': '#2b7649', 'running': '#2d6bb3', 'slow': '#e08a00'}
 WAITING_COLOR = '#8a94a1'
+# Rows of the opened list of finished Positions before it scrolls
+POSITIONS_LIST_ROWS = 6
 
 
 def clock_text(seconds):
@@ -115,6 +122,26 @@ class StepRow(QWidget):
             label.setVisible(bool(text))
 
 
+class FoldLine(QToolButton):
+    """A line that opens and closes, on a click, what it sums up."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setAutoRaise(True)
+        self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.setArrowType(Qt.RightArrow)
+        # A line like the rows, also when open (no pressed button look)
+        self.setStyleSheet(
+            'QToolButton { border: none; background: transparent; '
+            'padding: 0px; }'
+        )
+        self.toggled.connect(self.setArrow)
+        self.hide()
+
+    def setArrow(self, isOpen):
+        self.setArrowType(Qt.DownArrow if isOpen else Qt.RightArrow)
+
+
 class SegmStepsWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -123,18 +150,31 @@ class SegmStepsWidget(QWidget):
         self.timer.timeout.connect(self.redraw)
         # Until `startRun`
         self.clock = None
+        self.modelSeconds = None
         self.modelRow = StepRow()
         self.modelRow.hide()
         self.positionsLabel = QLabel()
         self.positionsLabel.hide()
+        self.positionsFold = FoldLine()
+        self.positionsList = QListWidget()
+        self.positionsList.setSelectionMode(QAbstractItemView.NoSelection)
+        self.positionsList.setFocusPolicy(Qt.NoFocus)
+        self.positionsList.hide()
+        self.stepsFold = FoldLine()
         self.rows = {}
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.addWidget(self.modelRow)
-        self._layout.addWidget(self.positionsLabel)
+        for widget in (
+                self.positionsLabel, self.positionsFold, self.positionsList,
+                self.stepsFold, self.modelRow
+            ):
+            self._layout.addWidget(widget)
+        for fold in (self.positionsFold, self.stepsFold):
+            fold.toggled.connect(self.redraw)
 
     def setModelStart(self, modelName, seconds):
         self.modelName = modelName
+        self.modelSeconds = seconds
         self.modelRow.setTexts(
             'done', f'Started {modelName}', time=clock_text(seconds)
         )
@@ -200,33 +240,79 @@ class SegmStepsWidget(QWidget):
 
     def redraw(self):
         clock = self.clock
+        if clock is None:
+            # A fold line clicked before the run
+            return
+        self.drawPositions()
+        for key, row in self.rows.items():
+            self.drawRow(row, key)
+        self.foldFinishedSteps()
+        if clock.running is not None:
+            self.drawLabels()
+
+    def drawPositions(self):
+        clock = self.clock
         done = len(clock.positions)
         if clock.running is not None:
             done -= 1
-        lines = []
-        if len(clock.frames) > 1:
-            lines = [
-                f'{self.names[i]} done in '
-                f'{clock_text(clock.position_time(i))}'
-                for i in range(done)
-            ]
-        if len(lines) > 3:
-            lines = [f'{done - 2} Positions done', *lines[-2:]]
-        self.positionsLabel.setText('\n'.join(lines))
-        self.positionsLabel.setVisible(bool(lines))
+        if len(clock.frames) == 1:
+            done = 0
+        lines = [
+            f'{self.names[i]} done in {clock_text(clock.position_time(i))}'
+            for i in range(done)
+        ]
+        self.positionsLabel.setText(lines[0] if done == 1 else '')
+        self.positionsLabel.setVisible(done == 1)
+        self.positionsFold.setVisible(done > 1)
+        if done > 1:
+            last = clock_text(clock.position_time(done - 1))
+            self.positionsFold.setText(
+                f'{done} Positions done, the last in {last}'
+            )
+        isOpen = done > 1 and self.positionsFold.isChecked()
+        listWidget = self.positionsList
+        # Finished Positions keep their times: rebuilt only for a new one,
+        # so the timer doesn't undo the user's scrolling
+        if isOpen and listWidget.count() != done:
+            listWidget.clear()
+            listWidget.addItems(lines)
+            rows = min(done, POSITIONS_LIST_ROWS)
+            listWidget.setFixedHeight(
+                rows*listWidget.sizeHintForRow(0)
+                + 2*listWidget.frameWidth()
+            )
+            listWidget.scrollToBottom()
+        listWidget.setVisible(isOpen)
+
+    def foldFinishedSteps(self):
+        """From two finished rows on, show them only when the line that
+        sums them up is open."""
+        clock = self.clock
+        finished = {}
+        if self.modelSeconds is not None:
+            finished[self.modelRow] = self.modelSeconds
         for key, row in self.rows.items():
-            self.drawRow(row, key)
-        if clock.running is not None:
-            self.drawLabels()
+            step = clock.step(key)
+            if step is not None and step is not clock.running:
+                finished[row] = clock.elapsed(step)
+        fold = len(finished) > 1
+        self.stepsFold.setVisible(fold)
+        if fold:
+            total = clock_text(sum(finished.values()))
+            self.stepsFold.setText(f'{len(finished)} steps done, {total}')
+        showFinished = not fold or self.stepsFold.isChecked()
+        for row in (self.modelRow, *self.rows.values()):
+            if row in finished:
+                row.setVisible(showFinished)
+            elif row is not self.modelRow:
+                row.setVisible(True)
 
     def drawRow(self, row, key):
         clock = self.clock
         name = self.stepName(key)
         step = clock.step(key)
         if step is None:
-            frames = clock.frames[max(0, len(clock.positions) - 1)]
-            detail = frames_text(frames) if key in FRAME_STEPS else ''
-            row.setTexts('waiting', name, detail)
+            row.setTexts('waiting', name)
             return
 
         time = clock_text(clock.elapsed(step))

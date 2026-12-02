@@ -454,29 +454,111 @@ def test_times_per_frame_read_as_seconds_or_a_clock():
     assert texts == ['< 0.01 s', '0.05 s', '0.12 s', '8.4 s', '1:30']
 
 
-def test_more_than_3_finished_positions_take_3_lines(app):
-    now = _Time()
-    win = _window(now, frames=(1,)*6)
+def _finish_positions(win, now, n):
+    """Finish `n` Positions of one frame, each followed by the next one's
+    loading (the first is loaded here when none has started)."""
     steps = win.stepsWidget
-    lines = []
-    for _ in range(5):
+    if not steps.clock.positions:
         steps.setStep('load')
+    for _ in range(n):
         steps.setStep('segm')
         now.t += 5
         win.segmWorkerProgressBar(1)
         steps.setStep('save')
         now.t += 1
-        lines.append(steps.positionsLabel.text())
-    steps.setStep('load')
-    lines.append(steps.positionsLabel.text())
+        steps.setStep('load')
 
-    assert lines[3] == (
-        'Position_1 done in 0:06\nPosition_2 done in 0:06\n'
-        'Position_3 done in 0:06'
-    )
-    assert lines[5] == (
-        '3 Positions done\nPosition_4 done in 0:06\nPosition_5 done in 0:06'
-    )
+
+def test_finished_positions_fold_into_a_line_that_opens(app):
+    now = _Time()
+    win = _window(now, frames=(1,)*10)
+    steps = win.stepsWidget
+    _finish_positions(win, now, 1)
+    assert steps.positionsLabel.text() == 'Position_1 done in 0:06'
+    assert steps.positionsFold.isHidden()
+
+    _finish_positions(win, now, 1)
+    assert steps.positionsLabel.isHidden()
+    assert not steps.positionsFold.isHidden()
+    assert steps.positionsFold.text() == '2 Positions done, the last in 0:06'
+    assert steps.positionsList.isHidden()
+
+    steps.positionsFold.click()
+    items = [
+        steps.positionsList.item(i).text()
+        for i in range(steps.positionsList.count())
+    ]
+    assert items == ['Position_1 done in 0:06', 'Position_2 done in 0:06']
+    assert not steps.positionsList.isHidden()
+    steps.positionsFold.click()
+    assert steps.positionsList.isHidden()
+    win.close()
+
+
+def test_the_list_of_positions_scrolls_from_7_on(app):
+    now = _Time()
+    win = _window(now, frames=(1,)*10)
+    steps = win.stepsWidget
+    listWidget = steps.positionsList
+    _finish_positions(win, now, 6)
+    steps.positionsFold.click()
+    rowHeight = listWidget.sizeHintForRow(0)
+    frame = 2*listWidget.frameWidth()
+    assert listWidget.height() == 6*rowHeight + frame
+
+    _finish_positions(win, now, 2)
+    assert listWidget.count() == 8
+    # As high as 6 Positions, scrolled to the latest
+    assert listWidget.height() == 6*rowHeight + frame
+    scrollBar = listWidget.verticalScrollBar()
+    assert scrollBar.value() == scrollBar.maximum() > 0
+    # The clock's ticks keep where the user scrolled to
+    scrollBar.setValue(0)
+    now.t += 1
+    steps.timer.timeout.emit()
+    assert scrollBar.value() == 0
+    win.close()
+
+
+def test_finished_steps_fold_into_a_line_that_opens(app):
+    now = _Time()
+    win = _window(now, tracker='CellACDC')
+    steps = win.stepsWidget
+    rows = steps.rows
+    steps.setStep('load')
+    # Only the model's start is finished
+    assert steps.stepsFold.isHidden()
+    assert not steps.modelRow.isHidden()
+
+    now.t += 2
+    steps.setStep('segm')
+    assert steps.stepsFold.text() == '2 steps done, 0:15'
+    assert steps.modelRow.isHidden() and rows['load'].isHidden()
+    assert not rows['segm'].isHidden() and not rows['track'].isHidden()
+
+    steps.stepsFold.click()
+    assert not steps.modelRow.isHidden() and not rows['load'].isHidden()
+    steps.stepsFold.click()
+    assert steps.modelRow.isHidden()
+
+    for _ in range(3):
+        now.t += 90
+        win.segmWorkerProgressBar(1)
+    steps.setStep('track')
+    assert steps.stepsFold.text() == '3 steps done, 4:45'
+    assert rows['segm'].isHidden()
+    win.close()
+
+
+def test_waiting_steps_show_only_their_name(app):
+    win = _window(_Time(), tracker='CellACDC')
+    steps = win.stepsWidget
+    steps.setStep('load')
+    steps.setStep('segm')
+
+    row = steps.rows['track']
+    assert row.name.text() == 'Tracking with CellACDC'
+    assert row.detail.text() == ''
     win.close()
 
 
@@ -545,12 +627,14 @@ def test_several_positions_show_the_time_left_in_all(app):
     assert win.ETA_label.text() == '4:32 left in all'
     assert win.QPbar.value() == 1
 
-    # Every Position keeps its line at the end of the run
+    # Every Position is in the list at the end of the run
     now.t += 1
     steps.endRun()
-    assert steps.positionsLabel.text() == (
-        'Position_1 done in 4:33\nPosition_2 done in 0:02'
-    )
+    assert steps.positionsFold.text() == '2 Positions done, the last in 0:02'
+    steps.positionsFold.click()
+    assert [
+        steps.positionsList.item(i).text() for i in range(2)
+    ] == ['Position_1 done in 4:33', 'Position_2 done in 0:02']
     assert win.ETA_label.text() == ''
     win.close()
 
