@@ -16,7 +16,7 @@ The texts are here too, for the window, the log window and the terminal
 line says where the run is, the same text in the log window and on the
 terminal's last line (`terminal_line`):
 
-    Position_2 (2 of 3) | Segmentation 7:41 | frame 2 of 3: 0:16 | 14:30 left
+    Position_2 (2 of 3) | Segmentation 7:41 | 33% [###-------] 1/3 | frame 2: 0:16
 
 `line_parts` gives its parts, each only when it has a value; `fit` drops
 them from the right to fit a terminal. When a Position is done, one record
@@ -46,6 +46,8 @@ STEP_WORDS = {
 }
 # Between the parts of the clock line
 SEPARATOR = ' | '
+# Characters of the frame bar in the clock line
+BAR_WIDTH = 10
 
 # Weight of the newest frame in the average time per frame (as tqdm's)
 SMOOTHING = 0.3
@@ -78,6 +80,15 @@ def rate_text(seconds):
     if seconds < 60:
         return f'{seconds:.1f} s'
     return clock_text(seconds)
+
+
+def bar_text(done, total):
+    """`33% [###-------] 1/3`: a bar of `done` out of `total`, at most
+    full. No spaces in it: the log window wraps a long line at spaces."""
+    done = min(done, total)
+    filled = BAR_WIDTH*done // total
+    bar = '#'*filled + '-'*(BAR_WIDTH - filled)
+    return f'{100*done // total}% [{bar}] {done}/{total}'
 
 
 def position_name(image_path):
@@ -295,8 +306,9 @@ def line_parts(clock, names):
     -------
     list of str
         The Position, the step and its time, then each only when it has a
-        value: the running frame and its time, the time left in the step,
-        the time left in all Positions and `slower than usual`.
+        value: the bar of the step's frames (for a step that counts them),
+        the running frame and its time, the time left in the step, the time
+        left in all Positions and `slower than usual`.
     """
     step = clock.running
     i = len(clock.positions) - 1
@@ -305,12 +317,13 @@ def line_parts(clock, names):
         position = f'{position} ({i + 1} of {len(clock.frames)})'
     word = STEP_WORDS[step.key].capitalize()
     parts = [position, f'{word} {clock_text(clock.elapsed(step))}']
-    frame_elapsed = clock.frame_elapsed()
-    if clock.shows_frames(step) and frame_elapsed is not None:
-        parts.append(
-            f'frame {step.frames_done + 1} of {step.frames}: '
-            f'{clock_text(frame_elapsed)}'
-        )
+    if clock.shows_frames(step):
+        parts.append(bar_text(step.frames_done, step.frames))
+        frame_elapsed = clock.frame_elapsed()
+        if frame_elapsed is not None:
+            parts.append(
+                f'frame {step.frames_done + 1}: {clock_text(frame_elapsed)}'
+            )
     left = clock.time_left()
     if left is not None:
         parts.append(f'{clock_text(left)} left')

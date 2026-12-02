@@ -54,9 +54,9 @@ SEGM_ORPHAN_THREADS = []
 
 class QTerminal(QTextEdit):
     """The log window. Its last line can be a live line (the run's step
-    clock), redrawn in place, with the lines appended above it. While the
-    view is at the bottom, it stays there when the text grows or the
-    window shrinks."""
+    clock), redrawn in place in a fixed-width font (its frame bar keeps its
+    width), with the lines appended above it. While the view is at the
+    bottom, it stays there when the text grows or the window shrinks."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.liveCursor = None
@@ -74,14 +74,17 @@ class QTerminal(QTextEdit):
 
     def setLiveLine(self, text):
         if self.liveCursor is None:
-            self.append(text)
+            self.append('')
             self.liveCursor = QtGui.QTextCursor(self.document().lastBlock())
-            return
+        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+        font.setPointSize(self.font().pointSize())
+        liveFormat = QtGui.QTextCharFormat()
+        liveFormat.setFont(font)
         self.liveCursor.movePosition(QtGui.QTextCursor.StartOfBlock)
         self.liveCursor.movePosition(
             QtGui.QTextCursor.EndOfBlock, QtGui.QTextCursor.KeepAnchor
         )
-        self.liveCursor.insertText(text)
+        self.liveCursor.insertText(text, liveFormat)
 
     def clearLiveLine(self):
         if self.liveCursor is None:
@@ -98,7 +101,8 @@ class QTerminal(QTextEdit):
             self.append(text)
             return
         cursor = QtGui.QTextCursor(self.liveCursor.block())
-        cursor.insertText(text)
+        # Not in the live line's font
+        cursor.insertText(text, QtGui.QTextCharFormat())
         cursor.insertBlock()
 
 class SegmWorkerSignals(QObject):

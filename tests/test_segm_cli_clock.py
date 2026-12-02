@@ -130,8 +130,8 @@ def test_the_clock_line_on_a_terminal(run, capsys):
 
     drawn = terminal.getvalue()
     assert (
-        'Position_1 (1 of 2) | Segmentation 1:30 | frame 2 of 3: 0:00 | '
-        '3:00 left'
+        'Position_1 (1 of 2) | Segmentation 1:30 | 33% [###-------] 1/3 | '
+        'frame 2: 0:00 | 3:00 left'
     ) in drawn
     # From the second Position on, the time left in all
     assert (

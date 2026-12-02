@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
+from qtpy import QtGui
 from qtpy.QtCore import QEventLoop
 from qtpy.QtWidgets import QApplication
 
@@ -33,6 +34,13 @@ def _line_off():
 
 def _lines(terminal):
     return terminal.toPlainText().splitlines()
+
+
+def _family(terminal, i):
+    """Font family of the text of line `i` of `terminal`."""
+    cursor = QtGui.QTextCursor(terminal.document().findBlockByNumber(i))
+    cursor.movePosition(QtGui.QTextCursor.NextCharacter)
+    return cursor.charFormat().font().family()
 
 
 def _widest_line(err):
@@ -166,6 +174,12 @@ def test_lines_go_above_the_live_line_and_stay_after_it(app):
         'Position_1 | Segmentation 0:02',
     ]
 
+    # The live line in a fixed-width font, so its bar keeps its width; the
+    # lines above it in the log's own
+    fixed = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+    assert _family(terminal, 3) == fixed.family()
+    assert _family(terminal, 2) == terminal.font().family()
+
     terminal.clearLiveLine()
     terminal.appendLine('Done')
     assert _lines(terminal) == [
@@ -186,8 +200,8 @@ def test_the_log_window_follows_its_last_line(app):
 
     # A longer line wraps; a shorter window has more to scroll
     terminal.setLiveLine(
-        'Position_13 (13 of 40) | Segmentation 2:11 | frame 2 of 3: 0:41 | '
-        '2:21 left | 2:08:58 left in all'
+        'Position_13 (13 of 40) | Segmentation 2:11 | 33% [###-------] 1/3 | '
+        'frame 2: 0:41 | 2:21 left | 2:08:58 left in all'
     )
     terminal.resize(300, 80)
     QApplication.processEvents()
@@ -760,7 +774,8 @@ def test_the_log_windows_last_line_is_the_clock_line(app):
     _segment_frame_1(win, now)
     lines = _lines(win.logTerminal)
     assert lines[-1] == (
-        'Position_1 | Segmentation 1:46 | frame 2 of 3: 0:16 | 2:44 left'
+        'Position_1 | Segmentation 1:46 | 33% [###-------] 1/3 | '
+        'frame 2: 0:16 | 2:44 left'
     )
 
     now.t += 1
@@ -771,7 +786,8 @@ def test_the_log_windows_last_line_is_the_clock_line(app):
     assert _lines(win.logTerminal)[len(lines)-1:] == [
         'Saving NON-tracked masks...', '-'*30,
         '[cellpose_v4 worker] >>>> using CPU',
-        'Position_1 | Segmentation 1:47 | frame 2 of 3: 0:17 | 2:43 left',
+        'Position_1 | Segmentation 1:47 | 33% [###-------] 1/3 | '
+        'frame 2: 0:17 | 2:43 left',
     ]
     win.close()
 
