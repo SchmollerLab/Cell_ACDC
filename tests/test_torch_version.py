@@ -264,16 +264,20 @@ def test_cuda_options_filter_pinned_release(monkeypatch, torch_version, expected
     assert preferred == (0 if sys.platform == "darwin" else 1)
 
 
-@pytest.mark.parametrize("driver, compute_cap, expected_tag", [
-    ((12, 8), None, "cu126"),      # cu128 stopped at torch 2.11
-    ((13, 1), None, "cu130"),      # cu126 has the same torch: highest CUDA
-    ((13, 2), None, "cu132"),      # 13.2 is a stable build (#1272)
+@pytest.mark.parametrize("driver, caps, expected_tag", [
+    ((12, 8), None, "cu126"),              # cu128 stopped at torch 2.11
+    ((12, 8), [(8, 6)], "cu126"),
+    ((13, 1), None, "cu130"),              # cu126 has the same torch: highest CUDA
+    ((13, 2), None, "cu132"),              # 13.2 is a stable build (#1272)
     ((13, 4), None, "cu134"),
-    ((13, 4), (6, 1), "cu126"),    # Pascal: capped at cu126
+    ((13, 4), [(6, 1)], "cu126"),          # Pascal: capped at cu126
+    ((12, 8), [(12, 0)], "cu128"),         # Blackwell: no sm_120 kernels in cu126
+    ((13, 2), [(8, 6), (12, 0)], "cu132"),
+    ((13, 4), [(6, 1), (12, 0)], "cpu"),   # no build serves both GPUs
     (False, None, "cpu"),
 ])
 def test_cuda_options_prefer_newest_torch_the_driver_supports(
-    monkeypatch, driver, compute_cap, expected_tag
+    monkeypatch, driver, caps, expected_tag
 ):
     # Newest torch per CUDA build on download.pytorch.org in December 2026
     newest = {"cu126": "2.14.1", "cu128": "2.11.0", "cu130": "2.14.1",
@@ -290,12 +294,30 @@ def test_cuda_options_prefer_newest_torch_the_driver_supports(
     monkeypatch.setattr(torch_utils, "_get", pages.__getitem__)
 
     options, preferred = torch_utils.get_torch_options(
-        driver_cuda_version=driver, compute_cap=compute_cap
+        driver_cuda_version=driver,
+        compute_cap=min(caps) if caps else None,
+        max_compute_cap=max(caps) if caps else None,
     )
 
     assert [url.rsplit("/", 1)[-1] for _, url in options] == ["cpu", *newest]
     assert options[4][0] == "CUDA 13.2 (NVIDIA GPU)"
     assert options[preferred][1].endswith(expected_tag)
+
+
+def test_safe_options_read_weakest_and_strongest_gpu_in_one_query(monkeypatch):
+    run = Mock(return_value=Mock(stdout="8.6\n12.0\n6.1\n"))
+    monkeypatch.setattr(subprocess, "run", run)
+    options = Mock(return_value=([("CPU", "cpu-index")], 0))
+    monkeypatch.setattr(torch_utils, "get_torch_options", options)
+
+    torch_utils.get_torch_options_safe(driver_cuda_version=(12, 8))
+
+    run.assert_called_once()
+    assert options.call_args.kwargs == {
+        "driver_cuda_version": (12, 8),
+        "compute_cap": (6, 1),
+        "max_compute_cap": (12, 0),
+    }
 
 
 @pytest.mark.parametrize("target_version, target_platform, machine, wheel_platform", [
@@ -361,7 +383,7 @@ def test_target_interpreter_probe_script(monkeypatch):
     json.JSONDecodeError("invalid probe output", "", 0),
 ])
 def test_target_interpreter_failure_is_not_hidden(monkeypatch, error):
-    monkeypatch.setattr(torch_utils, "get_min_compute_cap", lambda: None)
+    monkeypatch.setattr(torch_utils, "_get_compute_caps", lambda: [])
     monkeypatch.setattr(subprocess, "run", Mock(side_effect=error))
     with pytest.raises(type(error)):
         torch_utils.get_torch_options_safe(

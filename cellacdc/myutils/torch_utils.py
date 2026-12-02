@@ -184,7 +184,7 @@ BASE_PYTORCH_LINK = "https://download.pytorch.org/whl/"
 
 def get_torch_options(driver_cuda_version=None, torch_max="", torch_min="",
                       compute_cap=None, min_cuda=None,
-                      torch_version=None, exec_path=None):
+                      torch_version=None, exec_path=None, max_compute_cap=None):
     """
     Returns (options, preferred_index).
 
@@ -195,11 +195,13 @@ def get_torch_options(driver_cuda_version=None, torch_max="", torch_min="",
     preferred_index: the option that fits this machine: among the CUDA builds the
         driver and GPU support, the one whose newest torch release is the newest
         (pip installs the newest release of the index; ties -> highest CUDA),
-        else CPU.
+        else CPU (also when no build serves both the weakest and the strongest GPU).
 
     torch_min / torch_max : inclusive bounds like '2.9' or '2.12'; builds without a release
                             in that range are not listed.
     compute_cap           : (major, minor) of the weakest GPU; < (7, 5) caps the preference at cu126.
+    max_compute_cap       : (major, minor) of the strongest GPU; >= (10, 0) (Blackwell) needs
+                            a build >= cu128 (cu126 wheels have no sm_100/sm_120 kernels).
     torch_version         : release or PEP 440 constraint (e.g. '<2'); only matching
                             CUDA indexes are listed.
     min_cuda              : oldest CUDA build to list; defaults to (12, 6), or (0, 0)
@@ -251,6 +253,7 @@ def get_torch_options(driver_cuda_version=None, torch_max="", torch_min="",
     lo = tuple(map(int, torch_min.split("."))) if torch_min else ()
     hi = tuple(map(int, torch_max.split("."))) if torch_max else None
     limit = (12, 6) if compute_cap and compute_cap < (7, 5) else driver  # Pascal/Volta
+    floor = (12, 8) if max_compute_cap and max_compute_cap >= (10, 0) else ()  # Blackwell
 
     def newest_release(tag):
         return max((v for v in _torch_versions(tag)
@@ -267,7 +270,7 @@ def get_torch_options(driver_cuda_version=None, torch_max="", torch_min="",
             continue
         options.append((f"CUDA {cuda[0]}.{cuda[1]} (NVIDIA GPU)", f"{BASE_PYTORCH_LINK}{tag}"))
         # E.g. cu128 stopped at torch 2.11 while cu126 got 2.14: prefer the newer torch
-        if (driver and cuda <= driver and cuda <= limit
+        if (driver and floor <= cuda <= driver and cuda <= limit
                 and (preferred_release is None or release >= preferred_release)):
             preferred, preferred_release = len(options) - 1, release
 
@@ -323,22 +326,29 @@ def get_pytorch_command(**options_kwargs):
 
 
 def get_torch_options_safe(**kwargs):
-    kwargs.setdefault('compute_cap', get_min_compute_cap())
+    if 'compute_cap' not in kwargs:   # weakest and strongest GPU from one query
+        caps = _get_compute_caps()
+        kwargs['compute_cap'] = min(caps, default=None)
+        kwargs.setdefault('max_compute_cap', max(caps, default=None))
     try:
         return get_torch_options(**kwargs)
     except requests.RequestException:
         return [('CPU', f'{BASE_PYTORCH_LINK}cpu')], 0   # offline: plain CPU install
 
 
-def get_min_compute_cap():
+def _get_compute_caps():
+    """(major, minor) compute capability of every NVIDIA GPU ([] if none)."""
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
             capture_output=True, text=True, check=True, timeout=15).stdout
-        caps = [tuple(int(x) for x in line.strip().split(".")) for line in out.splitlines() if line.strip()]
-        return min(caps) if caps else None
+        return [tuple(int(x) for x in line.strip().split(".")) for line in out.splitlines() if line.strip()]
     except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
-        return None
+        return []
+
+
+def get_min_compute_cap():
+    return min(_get_compute_caps(), default=None)
 
 
 def get_torch_device(gpu=False):
