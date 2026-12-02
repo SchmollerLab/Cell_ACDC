@@ -174,6 +174,33 @@ def test_lines_go_above_the_live_line_and_stay_after_it(app):
     ]
 
 
+def test_the_log_window_follows_its_last_line(app):
+    terminal = segm.QTerminal()
+    terminal.resize(300, 120)
+    terminal.show()
+    bar = terminal.verticalScrollBar()
+    for i in range(20):
+        terminal.appendLine(f'line {i}')
+    terminal.setLiveLine('Position_1 | Segmentation 0:01')
+    assert bar.value() == bar.maximum() > 0
+
+    # A longer line wraps; a shorter window has more to scroll
+    terminal.setLiveLine(
+        'Position_13 (13 of 40) | Segmentation 2:11 | frame 2 of 3: 0:41 | '
+        '2:21 left | 2:08:58 left in all'
+    )
+    terminal.resize(300, 80)
+    QApplication.processEvents()
+    assert bar.value() == bar.maximum()
+
+    # Where the user scrolled to stays
+    bar.setValue(0)
+    terminal.appendLine('line 20')
+    terminal.setLiveLine('Position_1 | Segmentation 0:02')
+    assert bar.value() == 0
+    terminal.close()
+
+
 def test_no_terminal_bar_while_the_clock_line_is_on(capsys):
     # The clock line shows the frames
     signals = cli.KernelCliSignals(print)

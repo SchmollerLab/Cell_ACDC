@@ -54,10 +54,23 @@ SEGM_ORPHAN_THREADS = []
 
 class QTerminal(QTextEdit):
     """The log window. Its last line can be a live line (the run's step
-    clock), redrawn in place, with the lines appended above it."""
+    clock), redrawn in place, with the lines appended above it. While the
+    view is at the bottom, it stays there when the text grows or the
+    window shrinks."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.liveCursor = None
+        self.atBottom = True
+        scrollBar = self.verticalScrollBar()
+        scrollBar.valueChanged.connect(self.rememberBottom)
+        scrollBar.rangeChanged.connect(self.followBottom)
+
+    def rememberBottom(self, value):
+        self.atBottom = value >= self.verticalScrollBar().maximum()
+
+    def followBottom(self, minimum, maximum):
+        if self.atBottom:
+            self.verticalScrollBar().setValue(maximum)
 
     def setLiveLine(self, text):
         if self.liveCursor is None:
