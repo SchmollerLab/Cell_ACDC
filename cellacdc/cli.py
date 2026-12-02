@@ -1884,7 +1884,11 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             if saveDataWorker is not None:
                 stop = saveDataWorker.checkAbort()
                 if stop:
-                    break
+                    # Saving the frames computed so far would delete the
+                    # rows of the other frames
+                    self._bkgr_archive_cache = None
+                    self._unselected_existing_cache = None
+                    return
                 
             lab = posData.segm_data[frame_i]            
             if not np.any(lab):

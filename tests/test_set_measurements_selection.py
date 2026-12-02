@@ -1064,3 +1064,57 @@ def test_stop_frame_keeps_the_later_frames(tmp_path):
         images_path, 'recovery', f'{BASENAME}acdc_output.zip'
     )
     assert os.path.exists(recovery_zip)
+
+
+class _AbortingSaveWorkerStub:
+    """What `kernel.run` uses of the main GUI's `saveDataWorker`; the user
+    aborts the save after `abort_after` frames."""
+    def __init__(self, abort_after):
+        self.abort_after = abort_after
+        self.checks = 0
+        self.customMetricsCritical = cli.HeadlessSignal()
+        self.regionPropsCritical = cli.HeadlessSignal()
+        self.progress = cli.HeadlessSignal()
+
+    def checkAbort(self):
+        self.checks += 1
+        return self.checks > self.abort_after
+
+    def addSingleMotherBudPairCcaInfo(self, acdc_df, posData, frame_i):
+        return acdc_df
+
+    def emitUpdateProgressBar(self):
+        pass
+
+
+def test_aborted_gui_save_keeps_the_saved_table(tmp_path):
+    """Aborting a main GUI save while the measurements are computed must
+    not save the frames computed so far over the whole table (#1350,
+    found while fixing item 6)."""
+    images_path = make_experiment(str(tmp_path), SizeT=4)
+    acdc_csv = os.path.join(images_path, f'{BASENAME}acdc_output.csv')
+    pd.DataFrame({
+        'frame_i': [0, 0, 1, 1, 2, 2, 3, 3], 'Cell_ID': [1, 2] * 4,
+        'my_annot': [0, 0, 0, 0, 0, 1, 1, 1],
+    }).to_csv(acdc_csv, index=False)
+    kernel = cli.ComputeMeasurementsKernel(None, '', False)
+    posData = kernel._load_posData(img_path_of(images_path), 'segm')
+    kernel.init_args(list(posData.chNames), 'segm')
+    kernel._init_metrics(posData, posData.getIsSegm3D())
+    # As the main GUI keeps it
+    posData.allData_li = [
+        {
+            'regionprops': skimage.measure.regionprops(lab),
+            'acdc_df': posData.acdc_df.loc[frame_i].copy()
+        }
+        for frame_i, lab in enumerate(posData.segm_data)
+    ]
+    saved_before = pd.read_csv(acdc_csv)
+
+    kernel.run(
+        img_path=img_path_of(images_path), stop_frame_n=4,
+        end_filename_segm='segm', posData=posData, save_metrics=False,
+        saveDataWorker=_AbortingSaveWorkerStub(abort_after=2)
+    )
+
+    pd.testing.assert_frame_equal(pd.read_csv(acdc_csv), saved_before)
