@@ -111,7 +111,7 @@ cellacdc/                                    the package root; library modules (
   _compat_moves.py                    2.3k   GENERATED tables old module -> new home of every moved name (do not edit)
   _equations.py                         65   input-token detection of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
-  _palettes.py                         270   light/dark color palettes and text/highlight colors of the Qt app
+  _palettes.py                         250   light/dark color palettes and text/highlight colors of the Qt app
   _run.py                              720   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
   _types.py                            110   typed parameter markers of model/function signatures (Vector, FolderPath, NotGUIParam, ...)
   acdc_regex.py                         96   regexes for floats, function names and alphanumeric names
