@@ -14,7 +14,7 @@ from qtpy.QtWidgets import (
     QWidget, QLabel, QGridLayout, QVBoxLayout, QHBoxLayout, QGroupBox,
     QSplitter, QLineEdit, QCheckBox, QComboBox, QAbstractItemView, QAction,
     QApplication, QToolButton, QPushButton, QActionGroup, QWidgetAction,
-    QTreeView, QSizePolicy
+    QTreeView, QSizePolicy, QDoubleSpinBox
 )
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
@@ -1677,12 +1677,26 @@ class ViewerSetupGuiElements:
         self.columnsSearchLineEdit = QLineEdit()
         self.columnsSearchLineEdit.setPlaceholderText('Search column...')
         self.columnsSearchLineEdit.setClearButtonEnabled(True)
+        self.columnsFuzzySpinBox = QDoubleSpinBox()
+        self.columnsFuzzySpinBox.setRange(0.0, 1.0)
+        self.columnsFuzzySpinBox.setSingleStep(0.05)
+        self.columnsFuzzySpinBox.setPrefix('Fuzzy: ')
+        self.columnsFuzzySpinBox.setValue(self._get_setting_value(
+            'columnsFuzzyThreshold', 0.5, cast=float
+        ))
+        self.columnsFuzzySpinBox.setToolTip(
+            'Fuzzy search threshold\n\n'
+            'Fuzzy matches (misspelled search text) are shown only when no column\n'
+            'contains the typed text. This is the minimum similarity (0-1) of the\n'
+            'fuzzy matches: 1 shows only columns that contain the text.'
+        )
         
         self.columnsModel = viewer_widgets.MeasurementTreeModel(self)
         self.columnsSearchProxy = widgets_search_widgets.MeasurementTreeSearchProxy(self)
         self.columnsSearchProxy.setSourceModel(self.columnsModel)
         self.columnsSearchProxy.setDynamicSortFilter(True)
         self.columnsSearchProxy.sort(0, Qt.AscendingOrder)
+        self.columnsSearchProxy.FUZZY_THRESHOLD = self.columnsFuzzySpinBox.value()
 
         self.columnsListWidget = QTreeView()
         self.columnsListWidget.setHeaderHidden(True)
@@ -1772,7 +1786,10 @@ class ViewerSetupGuiElements:
         timeCourseLayout = QVBoxLayout()
         timeCourseLayout.setContentsMargins(0, 0, 0, 0)
         timeCourseLayout.addWidget(QLabel('Columns to plot:'))
-        timeCourseLayout.addWidget(self.columnsSearchLineEdit)
+        searchLayout = QHBoxLayout()
+        searchLayout.addWidget(self.columnsSearchLineEdit, 1)
+        searchLayout.addWidget(self.columnsFuzzySpinBox)
+        timeCourseLayout.addLayout(searchLayout)
         timeCourseLayout.addWidget(self.columnsListWidget)
         self.timeCourseColumnsWidget = QWidget()
         self.timeCourseColumnsWidget.setLayout(timeCourseLayout)
@@ -1929,6 +1946,9 @@ class ViewerSetupGuiElements:
             self.currentFrameLineMoved
         )
         self.columnsSearchLineEdit.textChanged.connect(self.filterColumns)
+        self.columnsFuzzySpinBox.valueChanged.connect(
+            self.columnsFuzzyThresholdChanged
+        )
         self.columnsModel.itemChanged.connect(self.measurementColumnChanged)
         self.columnsListWidget.customContextMenuRequested.connect(
             self.showColumnsContextMenu

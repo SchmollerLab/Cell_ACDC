@@ -262,7 +262,10 @@ Time course
 
 With **Time course** selected at the top of the column list, click a column
 in **Columns to plot** to plot it for the selected cell; click it again to
-remove it. Type in **Search column...** to find a column quickly. The columns
+remove it. Type in **Search column...** to find a column quickly. Columns
+with a similar name (e.g., for a typo) are shown only when no column contains
+the typed text; **Fuzzy** next to the search field sets how similar they must
+be (0-1, default 0.5; 1 shows only columns that contain the text). The columns
 are organized in groups (e.g., intensity measurements of each channel, size
 measurements, region properties); only numerical and yes/no columns can be
 plotted.

@@ -78,7 +78,10 @@ and categorical inputs, channel-specific cell/background/custom measurements,
 size measurements, region properties, and other numerical inputs. Plotting
 lists only numerical and boolean columns. Search keeps matching leaves and
 their ancestors visible; group headings cannot be selected for plotting or
-processing.
+processing. Fuzzy (misspelled) matches are shown only when no leaf contains
+the search text (`MeasurementTreeSearchProxy`); the "Columns to plot"
+search has a spin box for their minimum similarity (user setting
+`columnsFuzzyThreshold`, default 0.5, 1 = literal matches only).
 
 The window loads data on its own (menu `File --> Load Folder...`, 
 `Open Image File...` or `Open Recent`) and it shares only GUI elements with 
