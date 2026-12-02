@@ -18,6 +18,7 @@ from qtpy.QtWidgets import (
 
 from cellacdc.gui.main_window import (
     constants as gui_main_constants,
+    hover_cursors as gui_hover_cursors,
     window as gui_window,
 )
 from cellacdc.gui.mixins import (
@@ -66,6 +67,41 @@ def _sliders_host():
     host.setOpacityOverlayLayersItems = lambda *args, **kwargs: None
     host._resizeSlidersArea = lambda: None
     return host
+
+
+def test_cursors_are_always_mirrored_on_both_images():
+    # Issue #1325: the option to hide the mirrored cursors is gone (its
+    # Ctrl+M shortcut hid them by accident), so the host has no toggle
+    host = SimpleNamespace(
+        data=[MagicMock()], pos_i=0, currentLab2D=np.zeros((10, 10), int),
+        brushSizeSpinbox=MagicMock(value=MagicMock(return_value=2)),
+        isMouseDragImg1=False, isMouseDragImg2=False,
+        **{name: MagicMock() for name in (
+            'ax1_BrushCircle', 'ax2_BrushCircle', 'ax1_EraserCircle',
+            'ax2_EraserCircle', 'ax1_EraserX', 'ax2_EraserX', 'ax1_cursor',
+            'setHoverToolSymbolData', 'setHoverToolSymbolColor',
+            'gui_hoverEventImg1', 'ax2_BrushCirclePen', 'ax2_BrushCircleBrush',
+            'eraserCirclePen', 'brushButton', 'eraserButton',
+        )}
+    )
+    cursors = gui_hover_cursors.CursorsGuiElements
+    cursors.updateBrushCursor(host, 3, 4)
+    cursors.updateEraserCursor(host, 3, 4)
+    drawnItems = [
+        call.args[2] for call in host.setHoverToolSymbolData.call_args_list
+    ]
+    assert drawnItems == [
+        (host.ax1_BrushCircle, host.ax2_BrushCircle),
+        (host.ax1_EraserCircle, host.ax2_EraserCircle),
+        (host.ax1_EraserX, host.ax2_EraserX),
+    ]
+
+    event = MagicMock(isExit=MagicMock(return_value=False))
+    event.pos.return_value = (3, 4)
+    gui_hover_cursors.HoverEventsGuiElements.gui_hoverEventRightImage(
+        host, event
+    )
+    host.ax1_cursor.setData.assert_called_once_with([3], [4])
 
 
 def test_alpha_scrollbar_label_follows_bottom_layout_zoom(app, monkeypatch):

@@ -257,7 +257,6 @@ class MenusActionsGuiElements:
         self.settingsMenu.addAction(self.highLowResAction)
         self.settingsMenu.addAction(self.scalingLabelsAction)
         self.settingsMenu.addAction(self.editShortcutsAction)
-        self.settingsMenu.addAction(self.showMirroredCursorAction)
         self.settingsMenu.addSeparator()
         self.settingsMenu.addAction(self.editAutoSaveIntervalAction)
         self.settingsMenu.addSeparator()
@@ -597,17 +596,6 @@ class MenusActionsGuiElements:
             'Customize keyboard shortcuts...', self
         )
         self.editShortcutsAction.setShortcut('Ctrl+K')
-        
-        self.showMirroredCursorAction = QAction(
-            'Show mirrored cursor on images', self
-        )
-        self.showMirroredCursorAction.setCheckable(True)
-        if 'showMirroredCursor' in self.df_settings.index:
-            checked = self.df_settings.at['showMirroredCursor', 'value'] == 'Yes'
-            self.showMirroredCursorAction.setChecked(checked)
-        else:
-            self.showMirroredCursorAction.setChecked(True)
-        self.showMirroredCursorAction.setShortcut('Ctrl+M')
 
         self.editTextIDsColorAction = QAction('Text annotation color...', self)
         self.editTextIDsColorAction.setDisabled(True)
@@ -796,9 +784,6 @@ class MenusActionsGuiElements:
         self.editShortcutsAction.triggered.connect(self.editShortcuts_cb)
         self.editAutoSaveIntervalAction.triggered.connect(
             self.autoSaveIntervalEditButton.click
-        )
-        self.showMirroredCursorAction.toggled.connect(
-            self.showMirroredCursorToggled
         )
 
         # Connect Help actions
