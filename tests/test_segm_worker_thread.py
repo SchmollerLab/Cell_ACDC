@@ -280,6 +280,65 @@ def test_segm_run_ended_reports_only_completed_runs_as_finished(
     assert calls == expected_calls
 
 
+def test_segm_worker_thread_stack_fits_the_cell_volume():
+    """The measurements step of the segmentation module computes the cell
+    volume of every object in the worker's thread, whatever measurements
+    are selected (`cca_functions._calc_rot_vol`, which calls
+    `np.linalg.inv` through `skimage.transform.rotate`). macOS gives
+    a `QThread` 512 KiB of stack, and OpenBLAS in numpy < 2 needs more:
+    the process died with a bus error. Run in a subprocess, because a bus
+    error cannot be caught. Only macOS with numpy < 2 crashes without the
+    larger stack; the stack size check fails without it everywhere.
+    """
+    script = textwrap.dedent("""
+        import traceback
+
+        import numpy as np
+        import skimage.measure
+        from qtpy.QtCore import QThread
+        from qtpy.QtWidgets import QApplication
+
+        import cellacdc
+        from cellacdc import cca_functions, segm
+
+        app = QApplication([])
+
+        # Print a worker error instead of showing a blocking dialog
+        cellacdc._critical_exception_gui = (
+            lambda *args: traceback.print_exc()
+        )
+
+        def init_kernel(worker, mainWin):
+            pass
+
+        def run_kernels(worker):
+            stack_size = QThread.currentThread().stackSize()
+            print(f'Stack size: {stack_size}', flush=True)
+            lab = np.zeros((40, 40), dtype=np.uint32)
+            lab[10:16, 5:35] = 1
+            obj = skimage.measure.regionprops(lab)[0]
+            vol_vox, vol_fl = cca_functions._calc_rot_vol(obj, 0.1, 0.1)
+            # NaN if `_calc_rot_vol` failed
+            assert vol_vox > 0, vol_vox
+
+        segm.SegmWorker.init_kernel = init_kernel
+        segm.SegmWorker.run_kernels = run_kernels
+
+        win = segm.segmWin()
+        win.user_ch_file_paths = ['pos0']
+        win.stopFrames = [1]
+        assert win.runSegmWorkers() == 'finished'
+    """)
+    result = subprocess.run(
+        [sys.executable, "-X", "faulthandler", "-u", "-c", script],
+        capture_output=True, text=True, timeout=60,
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert f"Stack size: {16*1024*1024}" in result.stdout, output
+
+
 ArgSpec = namedtuple('ArgSpec', ['name', 'type'])
 
 def test_parse_model_params_keeps_explicit_none():
