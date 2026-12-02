@@ -79,7 +79,7 @@ from cellacdc.utils import computeBackgroundValues as utilsComputeBackgroundValu
 from .utils_info import utilsInfo
 from cellacdc import is_win, is_linux, settings_folderpath, issues_url, is_mac
 from cellacdc import settings_csv_path
-from cellacdc import path
+from cellacdc import path, _palettes
 from cellacdc import printl
 from cellacdc.shared.dialogs import warning_boxes as dialogs_warning_boxes
 from cellacdc import exception_handler
@@ -313,11 +313,9 @@ class mainWin(QMainWindow):
             label_text='Dark mode',
             label_spacing=10,
             )
-        self.darkModeToggle.ignoreEvent = False
         self.darkModeToggle.warnMessageBox  = True
-        if scheme == 'dark':
-            self.darkModeToggle.ignoreEvent = True
-            self.darkModeToggle.setChecked(True)
+        # Initial state before connecting: it is not a user choice
+        self.darkModeToggle.setChecked(scheme == 'dark')
         self.darkModeToggle.toggled.connect(self.onDarkModeToggled)
         layout.addWidget(self.darkModeToggle)
         layout.addStretch()
@@ -329,19 +327,9 @@ class mainWin(QMainWindow):
         return get_color_scheme()
     
     def onDarkModeToggled(self, checked):
-        if self.darkModeToggle.ignoreEvent:
-            self.darkModeToggle.ignoreEvent = False
-            return
-        from cellacdc._palettes import getPaletteColorScheme
         scheme = 'dark' if checked else 'light'
         load.rename_qrc_resources_file(scheme)
-        if not os.path.exists(settings_csv_path):
-            df_settings = pd.DataFrame(
-                {'setting': [], 'value': []}).set_index('setting')
-        else:
-            df_settings = pd.read_csv(settings_csv_path, index_col='setting')
-        df_settings.at['colorScheme', 'value'] = scheme
-        df_settings.to_csv(settings_csv_path)
+        _palettes.save_color_scheme(scheme)
         if self.darkModeToggle.warnMessageBox:
             dialogs_warning_boxes.warnRestartCellACDCcolorModeToggled(
                 scheme, app_name='Cell-ACDC', parent=self

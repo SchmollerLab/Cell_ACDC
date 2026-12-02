@@ -8,6 +8,7 @@ import logging
 import os
 import re
 
+import pandas as pd
 import pytest
 from qtpy.QtCore import QObject, QSize, Signal
 from qtpy.QtGui import QIcon
@@ -18,7 +19,7 @@ from cellacdc.launcher import main_window as launcher_window
 from cellacdc.measurements_viewer.main_window import window as viewer_window
 from cellacdc.myutils import app_info
 from cellacdc.shared.widgets import message_box as widgets_message_box
-from cellacdc import cellacdc_path
+from cellacdc import _palettes, cellacdc_path
 
 pytestmark = pytest.mark.gui
 
@@ -293,3 +294,38 @@ def test_getting_started_lists_the_module_buttons_in_launcher_order(
     buttonTexts = [button.text().strip() for button in win.moduleButtons]
     assert buttonTexts[-1] == 'Launch SpotMAX...'
     assert [itemText.strip() for itemText in items] == buttonTexts
+
+
+def test_dark_mode_toggle_switches_back_to_light(buildLauncher, monkeypatch):
+    # Issue #1313: started in dark mode, the first switch off was ignored.
+    # The choice is also written into the settings table of open windows:
+    # they write their whole table to settings.csv (the main GUI on every
+    # frame change), which reverted the scheme and cost extra restarts
+    pd.DataFrame(
+        {'setting': ['colorScheme'], 'value': ['dark']}
+    ).set_index('setting').to_csv(_palettes.settings_csv_path)
+    renamed = []
+    monkeypatch.setattr(
+        launcher_window.load, 'rename_qrc_resources_file', renamed.append
+    )
+    warned = []
+    monkeypatch.setattr(
+        launcher_window.dialogs_warning_boxes,
+        'warnRestartCellACDCcolorModeToggled',
+        lambda scheme, **kwargs: warned.append(scheme)
+    )
+    otherWindow = QWidget()
+    otherWindow.df_settings = pd.DataFrame(
+        {'setting': ['colorScheme'], 'value': ['dark']}
+    ).set_index('setting')
+    win = buildLauncher()
+    toggle = win.darkModeToggle
+    assert toggle.isChecked()
+
+    toggle.click()
+
+    assert not toggle.isChecked()
+    assert renamed == ['light'] and warned == ['light']
+    assert _palettes.get_color_scheme() == 'light'
+    assert otherWindow.df_settings.at['colorScheme', 'value'] == 'light'
+    otherWindow.deleteLater()
