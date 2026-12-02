@@ -2,6 +2,7 @@
 in `myutils.Logger.write` and `myutils.StdErr.write` that keep it there."""
 
 import logging
+import os
 import sys
 
 import pytest
@@ -35,6 +36,21 @@ def test_the_line_is_drawn_only_on_a_terminal(monkeypatch):
     monkeypatch.setenv('TERM', 'xterm-256color')
     assert terminal_line.start(FakeTerminal())
     assert terminal_line.is_on()
+
+
+@pytest.mark.skipif(not hasattr(os, 'openpty'), reason='no pty')
+def test_a_terminal_without_a_size_falls_back_to_columns(monkeypatch):
+    monkeypatch.setenv('COLUMNS', '100')
+    master, pty = os.openpty()
+    stream = os.fdopen(pty, 'w')
+    try:
+        assert os.get_terminal_size(pty).columns == 0
+        terminal_line.start(stream)
+        assert terminal_line.width() == 100
+    finally:
+        terminal_line.stop()
+        stream.close()
+        os.close(master)
 
 
 def test_off_writes_go_through_as_they_are():

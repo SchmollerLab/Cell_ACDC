@@ -83,9 +83,11 @@ def is_on():
 def width():
     """Columns of the line's terminal, to keep the line narrower."""
     try:
-        return os.get_terminal_size(_stream.fileno()).columns
+        columns = os.get_terminal_size(_stream.fileno()).columns
     except (AttributeError, OSError, ValueError):
-        return shutil.get_terminal_size().columns
+        columns = 0
+    # A terminal nobody gave a size (a bare pty) has 0 columns
+    return columns or shutil.get_terminal_size().columns
 
 
 def draw(text):
