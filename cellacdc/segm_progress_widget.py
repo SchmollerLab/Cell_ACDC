@@ -26,14 +26,15 @@ A finished step with frames shows the Position's frames and the time per
 frame of those it reported: some trackers don't report the first frame,
 which needs no tracking.
 """
-import os
-
 from qtpy.QtCore import QTimer, Qt
 from qtpy.QtGui import QFontDatabase
 from qtpy.QtWidgets import (
     QAbstractItemView, QGridLayout, QLabel, QListWidget, QToolButton,
     QVBoxLayout, QWidget
 )
+
+from . import segm_progress
+from .segm_progress import clock_text, rate_text
 
 # Rows of the kernel's steps (`segm.SegmWorkerSignals.sigStep`)
 STEP_NAMES = {
@@ -48,33 +49,6 @@ DOT_COLORS = {'done': '#2b7649', 'running': '#2d6bb3', 'slow': '#e08a00'}
 WAITING_COLOR = '#8a94a1'
 # Rows of the opened list of finished Positions before it scrolls
 POSITIONS_LIST_ROWS = 6
-
-
-def clock_text(seconds):
-    """`m:ss`, or `h:mm:ss` from one hour on."""
-    seconds = max(0, round(seconds))
-    hours, seconds = divmod(seconds, 3600)
-    minutes, seconds = divmod(seconds, 60)
-    if hours:
-        return f'{hours}:{minutes:02}:{seconds:02}'
-    return f'{minutes}:{seconds:02}'
-
-
-def frames_text(n):
-    return f'{n} frame' if n == 1 else f'{n} frames'
-
-
-def rate_text(seconds):
-    """A time per frame: `0.05 s` under a second (two significant digits,
-    `< 0.01 s` below), `8.4 s` under a minute, else as `clock_text`."""
-    if seconds < 0.01:
-        # Two frame events can reach the window in the same pass
-        return '< 0.01 s'
-    if seconds < 1:
-        return f'{seconds:.2g} s'
-    if seconds < 60:
-        return f'{seconds:.1f} s'
-    return clock_text(seconds)
 
 
 class StepRow(QWidget):
@@ -202,8 +176,7 @@ class SegmStepsWidget(QWidget):
         """
         self.clock = clock
         self.names = [
-            os.path.basename(os.path.dirname(os.path.dirname(path)))
-            for path in imagePaths
+            segm_progress.position_name(path) for path in imagePaths
         ]
         self.trackerName = trackerName
         self.progressLabel = progressLabel
@@ -317,7 +290,8 @@ class SegmStepsWidget(QWidget):
 
         time = clock_text(clock.elapsed(step))
         if step is not clock.running:
-            row.setTexts('done', name, self.framesDoneText(step), time)
+            detail = segm_progress.frames_done_text(clock, step)
+            row.setTexts('done', name, detail, time)
             return
 
         if not clock.shows_frames(step):
@@ -339,7 +313,7 @@ class SegmStepsWidget(QWidget):
         rate = clock.rate(key)
         frameElapsed = clock.frame_elapsed()
         if frameElapsed is None:
-            detail = self.framesDoneText(step)
+            detail = segm_progress.frames_done_text(clock, step)
         else:
             detail = (
                 f'Frame {step.frames_done + 1} of {step.frames}: '
@@ -359,13 +333,6 @@ class SegmStepsWidget(QWidget):
             )
         status = 'slow' if warning else 'running'
         row.setTexts(status, name, detail, time, left, warning)
-
-    def framesDoneText(self, step):
-        perFrame = self.clock.time_per_frame(step)
-        if perFrame is None:
-            return ''
-        frames = frames_text(step.frames)
-        return f'{frames}, {rate_text(perFrame)} per frame'
 
     def stepLeftText(self):
         clock = self.clock
