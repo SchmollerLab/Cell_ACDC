@@ -39,6 +39,68 @@ def test_local_backend_forwards_worker_output(capsys):
     assert backend._output[-1].endswith('skipping image encoder.')
 
 
+
+def test_local_backend_worker_exits_with_the_client(monkeypatch):
+    # Issue #1350 item 16: after a hard exit of Cell-ACDC its workers kept
+    # running (RAM, GPU memory). The client gives them a stdin pipe that the
+    # operating system closes when the client exits
+    import collections
+    import subprocess
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from cellacdc.service import client
+    from cellacdc.service.protocol import EXIT_WITH_PARENT_ENV
+
+    popen = Mock(return_value=SimpleNamespace(stdout=io.BytesIO(b'')))
+    monkeypatch.setattr(client.subprocess, 'Popen', popen)
+    backend = LocalBackend.__new__(LocalBackend)
+    backend.env_python, backend.model_name = 'python', 'thresholding'
+    backend.host, backend.port, backend.model_kind = '127.0.0.1', 1, 'x'
+    backend._wait_for_health = Mock()
+    backend._output = collections.deque()
+
+    backend._launch(timeout=1)
+
+    kwargs = popen.call_args.kwargs
+    assert kwargs['stdin'] == subprocess.PIPE
+    assert kwargs['env'][EXIT_WITH_PARENT_ENV] == '1'
+    # An environment variable: older workers must still start (no new flag)
+    assert not any('parent' in arg for arg in popen.call_args.args[0])
+
+
+def test_worker_exits_when_its_stdin_closes(monkeypatch):
+    import subprocess
+    import threading
+    from cellacdc.service import worker
+
+    read_fd, write_fd = os.pipe()
+    saved_stdin = os.dup(0)
+    os.dup2(read_fd, 0)  # the stdin pipe given by `LocalBackend`
+    os.close(read_fd)
+    exited = threading.Event()
+    monkeypatch.setattr(worker.os, '_exit', lambda code: exited.set())
+    try:
+        worker._exit_when_stdin_closes()
+        # Starting a subprocess (it inherits stdin) hung on Windows while
+        # another thread read the stdin pipe
+        child = threading.Thread(
+            target=subprocess.run, args=([sys.executable, '-c', 'pass'],),
+            daemon=True,
+        )
+        child.start()
+        child.join(timeout=20)
+        assert not child.is_alive()
+        assert not exited.is_set()
+        os.close(write_fd)  # what the OS does when the client exits
+        write_fd = None
+        assert exited.wait(5)
+    finally:
+        if write_fd is not None:
+            os.close(write_fd)
+        os.dup2(saved_stdin, 0)
+        os.close(saved_stdin)
+
+
 def test_schema_models():
     caps = Capabilities(segment=True, segment3DT=False, second_ch_img_to_stack=True)
     info = InfoResponse(

@@ -90,6 +90,7 @@ from cellacdc.service.schema import (
     VersionResponse,
 )
 from cellacdc.service.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
+from cellacdc.service.protocol import EXIT_WITH_PARENT_ENV
 from cellacdc._model_startup import startup_timer
 
 # Endpoints that clients of any protocol version may call: the version check
@@ -984,6 +985,32 @@ def create_app(
 
     return app
 
+def _exit_when_stdin_closes():
+    """Exit the process when its standard input reaches end of file.
+
+    `LocalBackend` starts the worker with `EXIT_WITH_PARENT_ENV` and keeps
+    its stdin pipe open without writing to it. The operating system closes
+    the pipe when the client exits, also when it crashes or is killed: the
+    worker then frees its RAM and GPU memory instead of running on.
+    """
+    # Read a private copy of the pipe and give the process an empty stdin:
+    # on Windows, starting a subprocess (it inherits the standard handles)
+    # waits for a read pending on the same pipe in another thread (a hang)
+    pipe = os.dup(0)
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(devnull, 0)
+    os.close(devnull)
+
+    def wait_for_end_of_file():
+        while os.read(pipe, 1024):  # the client never writes
+            pass
+        # shortcut: skips the cleanup of uploaded model files (`/shutdown`
+        # runs it), leaving them in the temp folder; call it here if needed
+        os._exit(0)
+
+    threading.Thread(target=wait_for_end_of_file, daemon=True).start()
+
+
 def main():
     """Command-line entry point: parse arguments, build the app, serve it.
 
@@ -1027,6 +1054,8 @@ def main():
     )
 
     args = parser.parse_args()
+    if os.environ.get(EXIT_WITH_PARENT_ENV) == "1":
+        _exit_when_stdin_closes()
     import cellacdc
     if args.debug is not None:
         from cellacdc.config import parser_args
