@@ -43,7 +43,7 @@ import skimage.measure
 
 from . import GUI_INSTALLED, RUNNING_AS_SERVER, KNOWN_EXTENSIONS, is_conda_env
     
-from . import core, load
+from . import core, load, terminal_line
 from . import html_utils, is_linux, is_win, is_mac, issues_url, is_mac_arm64
 from . import cellacdc_path, printl, acdc_fiji_path, logs_path, acdc_ffmpeg_path
 from . import user_profile_path, recentPaths_path
@@ -386,9 +386,9 @@ class Logger(logging.Logger):
         """     
         if write_to_stdout:
             try:
-                self._stdout.write(text)
+                terminal_line.write(self._stdout, text)
             except UnicodeEncodeError:
-                self._stdout.write(text.encode(
+                terminal_line.write(self._stdout, text.encode(
                     self._stdout.encoding, errors='replace'
                 ).decode(self._stdout.encoding))
         
@@ -509,7 +509,7 @@ class StdErr:
         if text.startswith('Traceback'):
             print('-'*100)
             
-        self._sys_stderr.write(text)
+        terminal_line.write(self._sys_stderr, text)
         
         if not text:
             return
