@@ -2,7 +2,7 @@
 `progress_tqdm`, `signal_close_tqdm`) are drawn as a terminal bar in
 `acdc -p`, and in the GUI in the log window of the segmentation module and
 in the terminal. The segmentation module's bars and step list
-(`segm_progress_widget`) follow the kernel's steps and frames."""
+(`segmentation_module/widgets.py`) follow the kernel's steps and frames."""
 
 import re
 import types
@@ -16,7 +16,11 @@ from qtpy.QtWidgets import QApplication
 from tqdm import tqdm
 
 import cellacdc
-from cellacdc import _run, cli, segm, segm_progress_widget
+from cellacdc import _run, cli
+from cellacdc.segmentation_module import main_window as segm_window
+from cellacdc.segmentation_module import widgets as segm_widgets
+
+pytestmark = pytest.mark.models
 
 
 @pytest.fixture(scope='module')
@@ -122,7 +126,7 @@ def test_kernel_tells_its_steps_and_frames(
 
 
 def test_bar_redraws_only_its_own_line_in_the_log_window(app):
-    terminal = segm.QTerminal()
+    terminal = segm_window.QTerminal()
     terminal.append('Loading data...')
 
     pbar = tqdm(total=3, unit=' frames', ncols=75, file=terminal)
@@ -139,7 +143,7 @@ def test_bar_redraws_only_its_own_line_in_the_log_window(app):
 
 
 def test_lines_go_above_the_bar_while_it_is_drawn(app):
-    terminal = segm.QTerminal()
+    terminal = segm_window.QTerminal()
     terminal.append('Loading data...')
 
     pbar = tqdm(total=2, file=terminal, mininterval=0)
@@ -162,13 +166,13 @@ def test_lines_go_above_the_bar_while_it_is_drawn(app):
 def test_segm_window_draws_the_bar_in_the_log_window_and_the_terminal(
         app, capsys
     ):
-    host = types.SimpleNamespace(logTerminal=segm.QTerminal())
+    host = types.SimpleNamespace(logTerminal=segm_window.QTerminal())
 
-    segm.segmWin.create_tqdm_pbar(host, 2)
-    segm.segmWin.appendWorkerOutput(host, 'cellpose.core: >>>> using CPU')
-    segm.segmWin.update_tqdm_pbar(host, 1)
-    segm.segmWin.update_tqdm_pbar(host, 1)
-    segm.segmWin.close_tqdm(host)
+    segm_window.segmWin.create_tqdm_pbar(host, 2)
+    segm_window.segmWin.appendWorkerOutput(host, 'cellpose.core: >>>> using CPU')
+    segm_window.segmWin.update_tqdm_pbar(host, 1)
+    segm_window.segmWin.update_tqdm_pbar(host, 1)
+    segm_window.segmWin.close_tqdm(host)
 
     lines = _lines(host.logTerminal)
     assert lines[0] == 'cellpose.core: >>>> using CPU'
@@ -186,10 +190,10 @@ def test_terminal_bars_fit_in_an_80_column_terminal(app, capsys, monkeypatch):
     signals.create_tqdm.emit(3)
     signals.progress_tqdm.emit(1)
     signals.signal_close_tqdm.emit()
-    host = types.SimpleNamespace(logTerminal=segm.QTerminal())
-    segm.segmWin.create_tqdm_pbar(host, 3)
-    segm.segmWin.update_tqdm_pbar(host, 1)
-    segm.segmWin.close_tqdm(host)
+    host = types.SimpleNamespace(logTerminal=segm_window.QTerminal())
+    segm_window.segmWin.create_tqdm_pbar(host, 3)
+    segm_window.segmWin.update_tqdm_pbar(host, 1)
+    segm_window.segmWin.close_tqdm(host)
 
     err = capsys.readouterr().err
     assert err.count('1/3') == 2
@@ -250,7 +254,7 @@ class _Time:
 
 def _window(now, frames=(3,), tracker=''):
     """A window as `segmWin.main` leaves it before the run."""
-    win = segm.segmWin()
+    win = segm_window.segmWin()
     win.addPbar()
     win.innerPbar_available = len(frames) > 1
     if win.innerPbar_available:
@@ -448,7 +452,7 @@ def test_a_single_image_is_one_frame(app):
 
 def test_times_per_frame_read_as_seconds_or_a_clock():
     texts = [
-        segm_progress_widget.rate_text(seconds)
+        segm_widgets.rate_text(seconds)
         for seconds in (0.00001, 0.05, 0.123, 8.44, 90.4)
     ]
     assert texts == ['< 0.01 s', '0.05 s', '0.12 s', '8.4 s', '1:30']
@@ -683,7 +687,7 @@ def test_inner_bar_starts_again_at_the_first_tracked_frame(app):
 def test_the_window_shows_the_bars_then_the_steps_then_the_log(app):
     """`main` builds it in this order; nothing sits between the title and
     the progress label."""
-    win = segm.segmWin()
+    win = segm_window.segmWin()
     win.addPbar()
     win.addlogTerminal()
     win.mainLayout.insertWidget(3, win.stepsWidget)

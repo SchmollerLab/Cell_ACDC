@@ -19,9 +19,35 @@ from qtpy.QtWidgets import (
     QLineEdit, QWidget,
 )
 
-from cellacdc.measurements_viewer import MeasurementsViewerWin
-from cellacdc import annotate, measurements_viewer, qutils, widgets
-from cellacdc import measurements_viewer_utils
+from cellacdc.measurements_viewer.main_window.window import MeasurementsViewerWin
+from cellacdc import qutils
+from cellacdc.gui.mixins import (
+    annotation_items as gui_mixin_annotation_items,
+    viewer_tools as gui_viewer_tools_mod,
+)
+from cellacdc.measurements_viewer import (
+    annotation_data as viewer_annotation_data,
+    viewer_utils,
+    widgets as viewer_widgets,
+)
+from cellacdc.measurements_viewer.dialogs import conditional_formatting as viewer_dialogs_conditional_formatting
+from cellacdc.measurements_viewer.main_window import (
+    columns as viewer_columns,
+    configuration as viewer_configuration,
+    data_io as viewer_data_io,
+    image_panel as viewer_image_panel,
+    window as viewer_window,
+)
+from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.shared.widgets import (
+    line_edits as widgets_line_edits,
+    message_box as widgets_message_box,
+)
+from qtpy.QtGui import QCursor
+from qtpy.QtWidgets import QFileDialog
+from cellacdc import cellacdc_path
+
+pytestmark = pytest.mark.viewer
 
 
 @pytest.fixture(scope='module')
@@ -157,6 +183,7 @@ def test_points_keep_metadata_and_hover_details(viewer, mode):
         np.testing.assert_allclose(item.yData, [0, 0.75, 0.25, 1])
 
 
+@pytest.mark.slow
 def test_comparison_click_selects_frame_and_forces_zoom(viewer, app):
     item = comparison(viewer)
     event = SimpleNamespace(button=lambda: Qt.LeftButton)
@@ -269,6 +296,7 @@ def test_time_course_replots_keep_x_zoom(viewer):
     assert 1.5 < xMin <= 2 and xMax >= 3
 
 
+@pytest.mark.slow
 def test_time_course_click_navigates_to_measurement(viewer, app):
     item, = viewer.measurementsPlot.listDataItems()
     item.scatter.sigClicked.emit(
@@ -283,6 +311,7 @@ def test_time_course_click_navigates_to_measurement(viewer, app):
     )
 
 
+@pytest.mark.slow
 def test_right_click_does_not_navigate(viewer, app):
     item = comparison(viewer)
     item.scatter.sigClicked.emit(
@@ -296,13 +325,13 @@ def test_right_click_does_not_navigate(viewer, app):
 
 
 def test_hardcoded_shortcuts_are_listed_and_conflict_in_editor(viewer):
-    from cellacdc import apps
+    from cellacdc.gui.mixins import dialogs as gui_mixin_dialogs
     hardShortcuts = viewer.getHardcodedShortcuts()
     # Same format as guiWin: {key sequence: (name, widget)}
     name, widget = hardShortcuts['Ctrl+O']
     assert widget is viewer.openFolderAction
     assert name == 'Load Folder'
-    dialog = apps.ShortcutEditorDialog(
+    dialog = gui_mixin_dialogs.ShortcutEditorDialog(
         viewer.widgetsWithShortcut, zoomOutKeyValue=viewer.zoomOutKeyValue,
         mouseBindings=viewer.mouseBindings, hard_shortcuts=hardShortcuts,
         show_delete_object_shortcut=False, parent=viewer
@@ -312,7 +341,7 @@ def test_hardcoded_shortcuts_are_listed_and_conflict_in_editor(viewer):
         for shortcut in shortcuts.values()
     ]
     # The editor shows macOS key names on macOS ('Command+O')
-    assert widgets.windowsShortcutToMac('Ctrl+O') in hardTexts
+    assert widgets_line_edits.windowsShortcutToMac('Ctrl+O') in hardTexts
     lineEdit = dialog.shortcutLineEdits['Next']
     lineEdit.setText('Ctrl+O')
     assert 'Conflict with' in lineEdit.warnConflictLabel.text()
@@ -331,7 +360,7 @@ def test_change_and_reset_signal_color(viewer, monkeypatch):
         return returned[0]
 
     monkeypatch.setattr(
-        measurements_viewer, 'QColorDialog', SimpleNamespace(getColor=getColor)
+        viewer_columns, 'QColorDialog', SimpleNamespace(getColor=getColor)
     )
     col, = viewer.checkedColumns()
 
@@ -424,6 +453,7 @@ def test_mode_switching_without_data(app):
     app.processEvents()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('mode', [0, 1])
 def test_mouse_hover_shows_popup_and_click_navigates(
         viewer, app, mode, monkeypatch):
@@ -507,6 +537,7 @@ def test_axes_refresh_preserves_choices_and_clears_missing_columns(viewer):
     assert not viewer.measurementsPlot.listDataItems()
 
 
+@pytest.mark.slow
 def test_filtered_checkbox_toggles_axis_and_preserves_time_course(viewer, app):
     comparison(viewer)
     viewer.show()
@@ -534,6 +565,7 @@ def test_filtered_checkbox_toggles_axis_and_preserves_time_course(viewer, app):
     np.testing.assert_array_equal(item.yData, [10, 20])
 
 
+@pytest.mark.slow
 def test_comparison_context_menu_toggles_check(viewer, app):
     comparison(viewer)
     viewer.show()
@@ -601,6 +633,7 @@ def test_comparison_requires_unchecking_before_replacing_axis(viewer):
     assert column(viewer, 'third').data(Qt.AccessibleDescriptionRole) == 'X'
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('mode', [0, 1])
 @pytest.mark.parametrize('filtered', [False, True])
 def test_indicator_replaces_tick_without_shifting_text(viewer, app, mode, filtered):
@@ -638,6 +671,7 @@ def test_indicator_replaces_tick_without_shifting_text(viewer, app, mode, filter
     assert text_rect() == before
 
 
+@pytest.mark.slow
 def test_clicking_column_name_toggles_selection(viewer, app):
     viewer.show()
     app.processEvents()
@@ -724,7 +758,7 @@ def mock_filename_dialog(monkeypatch, folder, *filenames):
     """Answer the save dialogs with `filenames` (None cancels) in `folder`,
     which replaces the configurations folder of the settings."""
     monkeypatch.setattr(
-        measurements_viewer, 'MEASUREMENTS_CONFIGURATIONS_PATH', str(folder)
+        viewer_configuration, 'MEASUREMENTS_CONFIGURATIONS_PATH', str(folder)
     )
     answers = iter(filenames)
 
@@ -736,10 +770,11 @@ def mock_filename_dialog(monkeypatch, folder, *filenames):
         )
 
     dialog = Mock(side_effect=create_dialog)
-    monkeypatch.setattr(measurements_viewer.apps, 'filenameDialog', dialog)
+    monkeypatch.setattr(dialogs_file_selection, 'filenameDialog', dialog)
     return dialog
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('mode', [0, 1])
 def test_configuration_roundtrip(viewer, tmp_path, monkeypatch, mode):
     images = configuration_data(viewer, tmp_path)
@@ -764,10 +799,19 @@ def test_configuration_roundtrip(viewer, tmp_path, monkeypatch, mode):
     viewer.measurementsAxes = {'X': '', 'Y': ''}
     viewer.normalizeCheckbox.setChecked(False)
     load_position = Mock(return_value=viewer.data[0])
-    monkeypatch.setattr(measurements_viewer_utils, 'load_position', load_position)
+    monkeypatch.setattr(viewer_utils, 'load_position', load_position)
+    # moved: get_channels_and_segm_endnames is read in each of these modules
     monkeypatch.setattr(
-        measurements_viewer, 'get_channels_and_segm_endnames',
+        viewer_configuration, 'get_channels_and_segm_endnames',
         Mock(return_value=(['phase'], ['segm_custom']))
+    )
+    monkeypatch.setattr(
+        viewer_data_io, 'get_channels_and_segm_endnames',
+        viewer_configuration.get_channels_and_segm_endnames
+    )
+    monkeypatch.setattr(
+        viewer_image_panel, 'get_channels_and_segm_endnames',
+        viewer_configuration.get_channels_and_segm_endnames
     )
     monkeypatch.setattr(
         viewer, 'selectConfigurationInput',
@@ -819,12 +863,21 @@ def test_loading_failure_preserves_current_data(
         configuration['images_paths'] = [str(tmp_path / 'missing')]
     channels = [] if failure == 'missing_channel' else ['phase']
     segmentations = [] if failure == 'missing_segmentation' else ['segm_custom']
+    # moved: get_channels_and_segm_endnames is read in each of these modules
     monkeypatch.setattr(
-        measurements_viewer, 'get_channels_and_segm_endnames',
+        viewer_configuration, 'get_channels_and_segm_endnames',
         Mock(return_value=(channels, segmentations))
     )
     monkeypatch.setattr(
-        measurements_viewer_utils, 'load_position', Mock(side_effect=OSError('Cannot read'))
+        viewer_data_io, 'get_channels_and_segm_endnames',
+        viewer_configuration.get_channels_and_segm_endnames
+    )
+    monkeypatch.setattr(
+        viewer_image_panel, 'get_channels_and_segm_endnames',
+        viewer_configuration.get_channels_and_segm_endnames
+    )
+    monkeypatch.setattr(
+        viewer_utils, 'load_position', Mock(side_effect=OSError('Cannot read'))
     )
     error = Mock()
     set_data = Mock()
@@ -856,6 +909,7 @@ def test_save_cancel_and_write_failure(viewer, tmp_path, monkeypatch):
     error.assert_called_once()
 
 
+@pytest.mark.slow
 def test_startup_prompt_only_once(app, monkeypatch):
     prompt = Mock()
     monkeypatch.setattr(MeasurementsViewerWin, 'loadConfiguration', prompt)
@@ -883,6 +937,7 @@ def test_startup_opens_configuration_picker_directly(app, monkeypatch):
     app.processEvents()
 
 
+@pytest.mark.slow
 def test_geometry_is_restored_only_on_first_show(app, monkeypatch):
     window = MeasurementsViewerWin()
     window._startupConfigurationPrompted = True
@@ -899,6 +954,7 @@ def test_geometry_is_restored_only_on_first_show(app, monkeypatch):
     app.processEvents()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('folder', [True, False])
 def test_run_with_folder_skips_startup_prompt(app, tmp_path, monkeypatch, folder):
     from cellacdc import _run
@@ -916,7 +972,7 @@ def test_run_with_folder_skips_startup_prompt(app, tmp_path, monkeypatch, folder
         created.append(self)
 
     monkeypatch.setattr(MeasurementsViewerWin, '__init__', recordInit)
-    measurements_viewer.run(str(tmp_path) if folder else None)
+    viewer_window.run(str(tmp_path) if folder else None)
     QTest.qWait(20)
     if folder:
         openFolder.assert_called_once_with(folderpath=str(tmp_path))
@@ -934,26 +990,26 @@ def test_run_with_folder_skips_startup_prompt(app, tmp_path, monkeypatch, folder
 @pytest.mark.parametrize('choice', ['skip', 'select', 'browse'])
 def test_configuration_picker_buttons(
         viewer, tmp_path, monkeypatch, has_configuration, choice):
-    from cellacdc import apps
+    from cellacdc.shared.dialogs import generic as dialogs_generic
     from qtpy.QtWidgets import QPushButton
 
     premade = tmp_path / 'premade'
     premade.mkdir()
     monkeypatch.setattr(
-        measurements_viewer, 'MEASUREMENTS_CONFIGURATIONS_PATH', str(tmp_path)
+        viewer_configuration, 'MEASUREMENTS_CONFIGURATIONS_PATH', str(tmp_path)
     )
     monkeypatch.setattr(
-        measurements_viewer, 'PREMADE_CONFIGURATIONS_PATH', str(premade)
+        viewer_configuration, 'PREMADE_CONFIGURATIONS_PATH', str(premade)
     )
     path = tmp_path / 'saved.json'
     if has_configuration:
         path.write_text('{}')
     external = str(tmp_path / 'external.json')
     monkeypatch.setattr(
-        measurements_viewer.QFileDialog, 'getOpenFileName',
+        QFileDialog, 'getOpenFileName',
         Mock(return_value=(external, ''))
     )
-    original_dialog = apps.QTreeDialog
+    original_dialog = dialogs_generic.QTreeDialog
     # OK-button state seen while the dialog is open. Asserted after it
     # returns: an AssertionError raised inside the Qt slot would abort the
     # whole pytest process instead of failing this test
@@ -983,10 +1039,10 @@ def test_configuration_picker_buttons(
             else:
                 skip.click()
 
-        measurements_viewer.QTimer.singleShot(0, interact)
+        QTimer.singleShot(0, interact)
         return dialog
 
-    monkeypatch.setattr(apps, 'QTreeDialog', create_dialog)
+    monkeypatch.setattr(dialogs_generic, 'QTreeDialog', create_dialog)
     expected = (
         external if choice == 'browse'
         else str(path) if choice == 'select' and has_configuration else None
@@ -1011,7 +1067,7 @@ def test_close_prompts_and_respects_cancel(
         'cancel': buttons[0], 'dismiss': None,
         'discard': buttons[1], 'save': buttons[2]
     }[choice]
-    monkeypatch.setattr(measurements_viewer.widgets, 'myMessageBox', lambda **kw: msg)
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox', lambda **kw: msg)
     save = Mock(return_value=saved)
     monkeypatch.setattr(viewer, 'saveConfiguration', save)
     cleanup = Mock()
@@ -1026,6 +1082,8 @@ def test_close_prompts_and_respects_cancel(
     assert save.called == (choice == 'save')
 
 
+@pytest.mark.slow
+@pytest.mark.smoke
 def test_configuration_restores_real_images_and_overlay(app, tmp_path, monkeypatch):
     import tifffile
 
@@ -1153,7 +1211,7 @@ def real_viewer(app, monkeypatch):
 
 def load_real(window, paths, **kwargs):
     window.setData(
-        measurements_viewer.load_positions(paths, 'phase'), **kwargs
+        viewer_utils.load_positions(paths, 'phase'), **kwargs
     )
 
 
@@ -1166,6 +1224,7 @@ def focus_in_active_window(app, window, widget):
     assert QApplication.focusWidget() is widget
 
 
+@pytest.mark.slow
 def test_arrow_keys_navigate_whatever_widget_has_the_focus(
         real_viewer, app, tmp_path
     ):
@@ -1193,6 +1252,7 @@ def test_arrow_keys_navigate_whatever_widget_has_the_focus(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_arrow_keys_stay_with_text_inputs(real_viewer, app, tmp_path):
     images = make_timelapse_position(tmp_path, SizeT=4)
     load_real(real_viewer, [images])
@@ -1207,6 +1267,7 @@ def test_arrow_keys_stay_with_text_inputs(real_viewer, app, tmp_path):
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_arrow_keys_do_nothing_while_the_window_is_disabled(
         real_viewer, app, tmp_path
     ):
@@ -1247,6 +1308,7 @@ def close_popups(app):
         app.processEvents()
 
 
+@pytest.mark.slow
 def test_arrow_keys_switch_the_menus_of_an_open_menu(
         real_viewer, app, tmp_path
     ):
@@ -1279,6 +1341,7 @@ def test_arrow_keys_switch_the_menus_of_an_open_menu(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_arrow_keys_navigate_the_menu_bar_after_alt(
         real_viewer, app, tmp_path
     ):
@@ -1315,7 +1378,7 @@ def test_user_guide_limits_alt_menu_navigation_to_windows_and_linux():
     # macOS: the menu bar is native (outside the window) and its style has
     # no Alt navigation, so the arrow keys keep navigating frames/cells
     rst_path = os.path.join(
-        os.path.dirname(measurements_viewer.__file__),
+        cellacdc_path,
         'docs', 'source', 'measurements-viewer.rst'
     )
     with open(rst_path, encoding='utf-8') as file:
@@ -1352,6 +1415,7 @@ def test_key_events_of_other_windows_are_not_for_the_window(app):
         app.processEvents()
 
 
+@pytest.mark.slow
 def test_loading_shorter_timelapse_resets_navigation(real_viewer, tmp_path):
     longer = make_timelapse_position(tmp_path / 'A', SizeT=10)
     shorter = make_timelapse_position(tmp_path / 'B', SizeT=3)
@@ -1365,6 +1429,7 @@ def test_loading_shorter_timelapse_resets_navigation(real_viewer, tmp_path):
     assert real_viewer.navigateScrollBar.maximum() == 3
 
 
+@pytest.mark.slow
 def test_loading_channel_shorter_than_segmentation(real_viewer, tmp_path):
     # Image and segmentation are cut to the shorter of both (per-frame
     # structures such as allData_li have SizeT items)
@@ -1376,7 +1441,7 @@ def test_loading_channel_shorter_than_segmentation(real_viewer, tmp_path):
         np.zeros((3, 30, 30), dtype=np.uint16)
     )
     real_viewer.setData(
-        measurements_viewer.load_display_positions([images], 'short')
+        viewer_utils.load_display_positions([images], 'short')
     )
     posData = real_viewer.posData()
     assert posData.SizeT == 3
@@ -1386,6 +1451,7 @@ def test_loading_channel_shorter_than_segmentation(real_viewer, tmp_path):
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_loading_smaller_zstack_resets_z_navigation(real_viewer, tmp_path):
     larger = make_timelapse_position(tmp_path / 'A', SizeT=2, SizeZ=10)
     smaller = make_timelapse_position(tmp_path / 'B', SizeT=2, SizeZ=4)
@@ -1398,6 +1464,7 @@ def test_loading_smaller_zstack_resets_z_navigation(real_viewer, tmp_path):
     assert real_viewer.zSliceScrollBar.value() == 2
 
 
+@pytest.mark.slow
 def test_loading_2d_data_resets_viewed_plane(real_viewer, tmp_path):
     # A zy/zx plane left from a z-stack must not stay active (hidden) for
     # 2D data, where it would silently disable custom annotations.
@@ -1432,6 +1499,7 @@ def make_zstack_overlay_position(root, SizeT=2, SizeZ=5):
     return images
 
 
+@pytest.mark.slow
 def test_overlay_is_turned_off_on_zy_zx_planes(
         real_viewer, tmp_path, monkeypatch
     ):
@@ -1469,6 +1537,7 @@ def test_overlay_is_turned_off_on_zy_zx_planes(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_loading_fewer_positions_resets_position(real_viewer, tmp_path):
     paths = [
         make_timelapse_position(tmp_path / 'A', pos=pos) for pos in (1, 2)
@@ -1528,7 +1597,7 @@ def test_loaded_data_status_lists_what_is_displayed():
         user_ch_name='phase',
         segm_npz_path=os.path.join(images, 'test_segm_custom.npz')
     )
-    status = measurements_viewer_utils.loaded_data_status
+    status = viewer_utils.loaded_data_status
     text, tooltip = status(posData)
     assert text == (
         'Experiment: exp || Position_2 || Basename: test_ || '
@@ -1571,7 +1640,7 @@ def test_loaded_data_status_breaks_long_paths_after_separators():
         images_path=images, pos_foldername='Position_2', basename='test_',
         user_ch_name='phase'
     )
-    _, tooltip = measurements_viewer_utils.loaded_data_status(
+    _, tooltip = viewer_utils.loaded_data_status(
         posData, configuration_filepath=config
     )
     assert_tooltip_lines_fit(tooltip)
@@ -1592,12 +1661,13 @@ def test_loaded_data_status_breaks_long_paths_after_separators():
     assert f'Images folder: {images}' in unwrap_tooltip(tooltip)
     assert f'Configuration file: {config}' in unwrap_tooltip(tooltip)
     # Items that fit stay on one line
-    path_lines = measurements_viewer_utils.path_tooltip_lines
+    path_lines = viewer_utils.path_tooltip_lines
     assert path_lines('Images folder', os.path.join('exp', 'Images')) == [
         f'Images folder: {os.path.join("exp", "Images")}'
     ]
 
 
+@pytest.mark.slow
 def test_status_bar_shows_the_loaded_data(real_viewer, tmp_path, capsys):
     # Reviewer request: as in the main GUI, the status bar tells what is
     # loaded, also after switching position; logged once per load/switch
@@ -1632,6 +1702,7 @@ def test_status_bar_shows_the_loaded_data(real_viewer, tmp_path, capsys):
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_status_bar_lists_overlay_channels_and_keeps_the_loaded_data(
         real_viewer, tmp_path, monkeypatch
     ):
@@ -1664,7 +1735,7 @@ def test_status_bar_lists_overlay_channels_and_keeps_the_loaded_data(
     # Exporting reports the file in a temporary message
     export = tmp_path / 'export.csv'
     monkeypatch.setattr(
-        measurements_viewer.QFileDialog, 'getSaveFileName',
+        QFileDialog, 'getSaveFileName',
         Mock(return_value=(str(export), 'CSV (*.csv)'))
     )
     real_viewer.exportMeasurements()
@@ -1672,9 +1743,9 @@ def test_status_bar_lists_overlay_channels_and_keeps_the_loaded_data(
     assert label.text() == loaded
     assert str(export) in real_viewer.statusBar().currentMessage()
     # The mixin writes the color scheme restart notice into the label
-    gui_viewer_tools = measurements_viewer.gui_viewer_tools
+    gui_viewer_tools = gui_viewer_tools_mod
     monkeypatch.setattr(
-        gui_viewer_tools._warnings, 'warnRestartCellACDCcolorModeToggled',
+        gui_viewer_tools.dialogs_warning_boxes, 'warnRestartCellACDCcolorModeToggled',
         Mock()
     )
     monkeypatch.setattr(
@@ -1686,6 +1757,7 @@ def test_status_bar_lists_overlay_channels_and_keeps_the_loaded_data(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_status_bar_shows_the_configuration_file(
         real_viewer, tmp_path, monkeypatch, capsys
     ):
@@ -1731,10 +1803,11 @@ def test_status_bar_shows_the_configuration_file(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_cca_table_on_frames_without_annotations(
         real_viewer, tmp_path, monkeypatch
     ):
-    from cellacdc import widgets
+    from cellacdc.shared.widgets import message_box as widgets_message_box
 
     path = make_timelapse_position(tmp_path, cca_frames=[0])
     load_real(real_viewer, [path])
@@ -1750,7 +1823,7 @@ def test_cca_table_on_frames_without_annotations(
     
     warnings = []
     monkeypatch.setattr(
-        widgets.myMessageBox, 'warning', 
+        widgets_message_box.myMessageBox, 'warning', 
         lambda self, *args, **kwargs: warnings.append(args)
     )
     real_viewer.viewCcaTable()
@@ -1759,6 +1832,7 @@ def test_cca_table_on_frames_without_annotations(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_cca_table_zoomed_on_cell_without_annotations(real_viewer, tmp_path):
     # The viewer's cca tables keep only cells with complete annotations,
     # while the zoomed IDs come from the label image
@@ -1779,6 +1853,7 @@ def test_cca_table_zoomed_on_cell_without_annotations(real_viewer, tmp_path):
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_search_id_in_later_frame_with_unvisited_positions(
         real_viewer, tmp_path, monkeypatch
     ):
@@ -1803,6 +1878,7 @@ def test_search_id_in_later_frame_with_unvisited_positions(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_count_objects_snapshots_with_unvisited_positions(
         real_viewer, tmp_path
     ):
@@ -1821,6 +1897,7 @@ def test_count_objects_snapshots_with_unvisited_positions(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_live_object_counts_compute_undisplayed_positions_once(
         real_viewer, tmp_path, monkeypatch
     ):
@@ -1854,6 +1931,7 @@ def test_live_object_counts_compute_undisplayed_positions_once(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_slideshow_shows_the_viewer_z_slice(real_viewer, tmp_path):
     # Without segmInfo.csv (`segmInfo_df` None). The slideshow's own z-slider
     # wrote `segmInfo_df` (AttributeError) and did not change the image
@@ -1881,6 +1959,7 @@ def test_slideshow_shows_the_viewer_z_slice(real_viewer, tmp_path):
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_slideshow_of_snapshots_survives_image_updates(real_viewer, tmp_path):
     # Single frames: the slideshow has no "Link" checkbox, while the viewer
     # calls `updateViewerWindow` on every `updateImages`
@@ -1896,6 +1975,7 @@ def test_slideshow_of_snapshots_survives_image_updates(real_viewer, tmp_path):
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_restore_default_settings_un_inverts_black_white(
         real_viewer, tmp_path
     ):
@@ -1905,7 +1985,7 @@ def test_restore_default_settings_un_inverts_black_white(
     path = make_timelapse_position(tmp_path, SizeT=2)
     load_real(real_viewer, [path])
     real_viewer._defaultSignalColorIndices['area'] = (
-        measurements_viewer_utils.SIGNAL_COLORS.index('#F0E442')
+        viewer_utils.SIGNAL_COLORS.index('#F0E442')
     )
     column(real_viewer, 'area').setCheckState(Qt.Checked)
     real_viewer.invertBwAction.setChecked(True)
@@ -1922,6 +2002,7 @@ def test_restore_default_settings_un_inverts_black_white(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_line_weight_actions_after_restore_default_settings(
         real_viewer, tmp_path
     ):
@@ -1947,6 +2028,7 @@ def test_line_weight_actions_after_restore_default_settings(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_inverted_text_colors_survive_position_switch(real_viewer, tmp_path):
     # The viewer recreates the text items on every position switch
     # (`gui_setTextAnnotColors`): the S-phase/G1 cell cycle texts must keep
@@ -1961,7 +2043,7 @@ def test_inverted_text_colors_survive_position_switch(real_viewer, tmp_path):
         colors = real_viewer.textAnnot[0].colors()
         return {
             name: tuple(colors[name][:3])
-            for name in annotate.INVERTIBLE_COLOR_NAMES
+            for name in gui_mixin_annotation_items.INVERTIBLE_COLOR_NAMES
         }
 
     dark = textColors()
@@ -2009,6 +2091,7 @@ def annotation_state(name, predictor=None):
     return state
 
 
+@pytest.mark.slow
 def test_opening_folder_keeps_saved_annotations_of_visited_cells(
         real_viewer, tmp_path, monkeypatch
     ):
@@ -2022,7 +2105,7 @@ def test_opening_folder_keeps_saved_annotations_of_visited_cells(
     tablepath = os.path.join(second, 'test_acdc_output.csv')
     table = pd.read_csv(tablepath)
     table['Flag'] = 0
-    table[measurements_viewer.VISITED_COLUMN] = table['Cell_ID'] == 1
+    table[viewer_annotation_data.VISITED_COLUMN] = table['Cell_ID'] == 1
     table.to_csv(tablepath, index=False)
     real_viewer.loadImagesPaths([first], channel='phase')
     real_viewer.setCustomAnnotations([annotation_state(
@@ -2042,6 +2125,7 @@ def test_opening_folder_keeps_saved_annotations_of_visited_cells(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_unbound_mouse_side_button_over_image(real_viewer, tmp_path, app):
     load_real(real_viewer, [make_timelapse_position(tmp_path, SizeT=3)])
     assert real_viewer.isDataLoaded
@@ -2076,14 +2160,15 @@ def test_unbound_mouse_side_button_over_image(real_viewer, tmp_path, app):
     real_viewer.hide()
 
 
+@pytest.mark.slow
 def test_on_demand_ax1_items_stay_above_overlays_after_reload(
         real_viewer, tmp_path, monkeypatch
     ):
     import tifffile
-    from cellacdc import apps
+    from cellacdc.gui.mixins import dialogs as gui_mixin_dialogs
 
-    monkeypatch.setattr(apps.ScaleBarPropertiesDialog, 'exec_', Mock())
-    monkeypatch.setattr(apps.TimestampPropertiesDialog, 'exec_', Mock())
+    monkeypatch.setattr(gui_mixin_dialogs.ScaleBarPropertiesDialog, 'exec_', Mock())
+    monkeypatch.setattr(gui_mixin_dialogs.TimestampPropertiesDialog, 'exec_', Mock())
     paths = []
     for folder in ('A', 'B'):
         path = make_timelapse_position(tmp_path / folder, SizeT=3)
@@ -2119,15 +2204,16 @@ def test_on_demand_ax1_items_stay_above_overlays_after_reload(
 
 
 def accept_scale_bar_and_timestamp_dialogs(monkeypatch):
-    from cellacdc import apps
+    from cellacdc.gui.mixins import dialogs as gui_mixin_dialogs
 
-    dialogs = (apps.ScaleBarPropertiesDialog, apps.TimestampPropertiesDialog)
+    dialogs = (gui_mixin_dialogs.ScaleBarPropertiesDialog, gui_mixin_dialogs.TimestampPropertiesDialog)
     for dialog in dialogs:
         monkeypatch.setattr(
             dialog, 'exec_', lambda self, *args, **kwargs: self.ok_cb()
         )
 
 
+@pytest.mark.slow
 def test_loading_data_removes_scale_bar_and_timestamp(
         real_viewer, tmp_path, monkeypatch
     ):
@@ -2159,11 +2245,12 @@ def test_loading_data_removes_scale_bar_and_timestamp(
     assert not real_viewer.slotErrors
 
 
+@pytest.mark.slow
 def test_loading_data_while_scale_bar_and_timestamp_dialogs_are_open(
         real_viewer, tmp_path, monkeypatch
     ):
     # Their dialogs are not modal: data can be loaded while one is open
-    from cellacdc import apps
+    from cellacdc.gui.mixins import dialogs as gui_mixin_dialogs
 
     paths = [
         make_timelapse_position(tmp_path / folder, SizeT=3)
@@ -2177,7 +2264,7 @@ def test_loading_data_while_scale_bar_and_timestamp_dialogs_are_open(
         closedByLoad.append(not dialog.isVisible())
         dialog.ok_cb()
 
-    dialogs = (apps.ScaleBarPropertiesDialog, apps.TimestampPropertiesDialog)
+    dialogs = (gui_mixin_dialogs.ScaleBarPropertiesDialog, gui_mixin_dialogs.TimestampPropertiesDialog)
     for dialog in dialogs:
         monkeypatch.setattr(dialog, 'exec_', loadWhileOpen)
     real_viewer.addScaleBarAction.setChecked(True)
@@ -2196,6 +2283,7 @@ def test_loading_data_while_scale_bar_and_timestamp_dialogs_are_open(
     assert real_viewer.timestampDialog is None
 
 
+@pytest.mark.slow
 def test_scale_bar_keeps_the_zoom(real_viewer, tmp_path, monkeypatch):
     # The bar is placed in the zoomed view: rescaling would move it to the
     # middle of the image and lose the user's zoom
@@ -2222,6 +2310,7 @@ def formatted_brushes(window, column):
     return [brush.color().name() for brush in item.scatter.data['brush']]
 
 
+@pytest.mark.slow
 def test_time_point_and_annotation_edits_refresh_formatting(
         real_viewer, tmp_path
     ):
@@ -2275,7 +2364,7 @@ def test_time_point_shortcut_over_plot_without_data(app, monkeypatch):
         plot = window.measurementsPlot
         assert plot.isVisible()
         center = plot.mapToGlobal(plot.rect().center())
-        monkeypatch.setattr(measurements_viewer.QCursor, 'pos', lambda: center)
+        monkeypatch.setattr(QCursor, 'pos', lambda: center)
         window.timepointActionTriggered(identifier.uid)
         assert window.statusBar().currentMessage() == (
             'Load data to add time points.'
@@ -2291,14 +2380,14 @@ def test_formatting_dialog_warning_escapes_condition_and_error(
     ):
     # Threshold conditions contain '<': the rich-text warning must escape the
     # condition and the error so that neither is cut off as a fake tag.
-    from cellacdc import widgets
+    from cellacdc.shared.widgets import message_box as widgets_message_box
 
     def validateCondition(condition):
         raise TypeError("'<' not supported between 'str' and 'int'")
 
     warning = Mock()
-    monkeypatch.setattr(widgets.myMessageBox, 'warning', warning)
-    dialog = measurements_viewer.ConditionalFormattingDialog(
+    monkeypatch.setattr(widgets_message_box.myMessageBox, 'warning', warning)
+    dialog = viewer_dialogs_conditional_formatting.ConditionalFormattingDialog(
         'area', [{'condition': 'area < 500', 'color': '#ff0000'}],
         validateCondition=validateCondition
     )
@@ -2316,7 +2405,7 @@ def test_formatting_dialog_is_disabled_while_condition_editor_runs(app):
     # The condition editor is not modal: removing or moving rules meanwhile
     # made editRule raise IndexError (aborting the app) or edit another rule
     states = []
-    dialog = measurements_viewer.ConditionalFormattingDialog(
+    dialog = viewer_dialogs_conditional_formatting.ConditionalFormattingDialog(
         'x', [{'condition': 'a > 1', 'color': 'lighter'},
               {'condition': 'b > 1', 'color': 'darker'}],
         editCondition=lambda text: states.append(dialog.isEnabled()) or 'b > 5'
@@ -2365,6 +2454,7 @@ def axes_columns(viewer):
     ]
 
 
+@pytest.mark.slow
 def test_y_axis_menu_creates_and_joins_axes(viewer, app):
     column(viewer, 'intensity').setCheckState(Qt.Checked)
     plotItem = viewer.measurementsPlot.getPlotItem()
@@ -2411,6 +2501,7 @@ def test_y_axis_menu_creates_and_joins_axes(viewer, app):
     menu.hide()
 
 
+@pytest.mark.slow
 def test_new_y_axis_plots_unplotted_column_and_is_kept(viewer, app):
     plotItem = viewer.measurementsPlot.getPlotItem()
     assert viewer.checkedColumns() == ['area']
@@ -2540,6 +2631,7 @@ def relative_change(before, after):
     return [(after[0] - before[0]) / span, (after[1] - before[0]) / span]
 
 
+@pytest.mark.slow
 def test_y_axes_autoscale_separately_and_zoom_together(viewer, app):
     viewer.plotOnNewYAxis('intensity')
     viewer.show()
@@ -2625,6 +2717,7 @@ def hover_point(viewer, vb, point):
     return viewportPos
 
 
+@pytest.mark.slow
 def test_points_of_extra_y_axis_show_tip_and_navigate(viewer, app, monkeypatch):
     errors = []
     monkeypatch.setattr(
@@ -2656,6 +2749,7 @@ def test_points_of_extra_y_axis_show_tip_and_navigate(viewer, app, monkeypatch):
     assert viewer.frame_i == 1
 
 
+@pytest.mark.slow
 def test_coinciding_points_of_all_axes_share_the_tip(viewer, app):
     # Cell 1 over frames 1-3, middle values in the middle of both axes
     # (each axis fits its data), so the frame-2 points coincide
@@ -2676,6 +2770,7 @@ def test_coinciding_points_of_all_axes_share_the_tip(viewer, app):
     assert not mainVb.toolTip()
 
 
+@pytest.mark.slow
 def test_horizontal_drag_freezes_every_y_axis(viewer, app):
     viewer.rescalePlotCheckbox.setChecked(False)
     plotItem, mainVb, extraVb = show_two_axes(viewer, app)
@@ -2698,6 +2793,7 @@ def test_horizontal_drag_freezes_every_y_axis(viewer, app):
     assert extraVb.viewRange()[1] == pytest.approx(extraRange)
 
 
+@pytest.mark.slow
 def test_view_all_and_right_click_on_extra_axis(viewer, app):
     plotItem, mainVb, extraVb = show_two_axes(viewer, app)
     extraAxis, = plotItem.shownExtraAxes()
@@ -2721,6 +2817,7 @@ def test_view_all_and_right_click_on_extra_axis(viewer, app):
     menu.hide()
 
 
+@pytest.mark.slow
 def test_extra_y_axes_follow_moves_of_main_view_box(viewer, app):
     # Opposite magnitudes: switching cell swaps the tick label widths of
     # the left and right axis, which moves the main view box without
@@ -2764,6 +2861,7 @@ def test_moving_last_left_column_merges_into_axis_1(viewer, app):
     assert viewer.timeCourseYAxes == {'volume': 2, 'area': 2}
 
 
+@pytest.mark.slow
 def test_extra_y_axes_curves_are_exported_and_shaded_under(
         viewer, app, tmp_path):
     plotItem, mainVb, extraVb = show_two_axes(viewer, app)
@@ -2801,7 +2899,7 @@ def test_log_mode_applies_to_extra_y_axes(viewer):
 def test_other_transforms_autoscale_extra_y_axes(app):
     # Plot item alone, with plain curves: the viewer disables the transforms
     # that change the number of points (`disableUnsupportedPlotTransforms`)
-    widget = pg.PlotWidget(plotItem=measurements_viewer._TimeCoursePlotItem())
+    widget = pg.PlotWidget(plotItem=viewer_widgets._TimeCoursePlotItem())
     try:
         plotItem = widget.getPlotItem()
         frames = [1, 2, 3, 4]
@@ -2880,6 +2978,7 @@ def test_available_plot_transforms_work_on_viewer_curves(
     assert not errors, errors
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('mode', [0, 1])
 def test_plot_downsampling_options_are_disabled(viewer, monkeypatch, mode):
     # "Downsample" (factor 2: one point every 2 frames, or the mean of 2
@@ -2956,6 +3055,7 @@ def test_extra_y_axes_work_without_subtract_mean_option(viewer, monkeypatch):
     assert failing not in plotItem.extraYAxesDataItems()[0]
 
 
+@pytest.mark.slow
 def test_formatting_and_normalization_on_extra_y_axis(viewer):
     # Both points of cell 1 (intensity 100, 250) match: the segment between
     # them is drawn by the rule, the main curve draws only the points
@@ -2984,6 +3084,7 @@ def test_formatting_and_normalization_on_extra_y_axis(viewer):
         assert extraAxis.labelText == 'intensity' + suffix
 
 
+@pytest.mark.slow
 def test_phase_band_matches_extra_y_axes_width(viewer, app):
     viewer.show()
     app.processEvents()

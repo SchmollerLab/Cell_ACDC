@@ -157,7 +157,24 @@ def get_color_scheme():
         return 'light'
     else:
         return df_settings.at['colorScheme', 'value']
-    
+
+def save_color_scheme(scheme):
+    """Save the color scheme of the next start, also in the settings table of
+    every open window: windows write their whole table to settings.csv (the
+    main GUI on every frame change), which would restore the old scheme."""
+    if os.path.exists(settings_csv_path):
+        df_settings = pd.read_csv(settings_csv_path, index_col='setting')
+    else:
+        df_settings = pd.DataFrame(
+            {'setting': [], 'value': []}).set_index('setting')
+    df_settings.at['colorScheme', 'value'] = scheme
+    df_settings.to_csv(settings_csv_path)
+    from qtpy.QtWidgets import QApplication
+    for window in QApplication.topLevelWidgets():
+        windowSettings = getattr(window, 'df_settings', None)
+        if isinstance(windowSettings, pd.DataFrame):
+            windowSettings.at['colorScheme', 'value'] = scheme
+
 def lineedit_background_hex():
     scheme = get_color_scheme()
     if scheme == 'light':

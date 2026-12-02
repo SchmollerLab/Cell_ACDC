@@ -18,9 +18,12 @@ from . import printl
 from . import load
 from . import error_up_str
 from . import issues_url
-from . import myutils
+from cellacdc.myutils import filesystem, misc, segm_models, table_utils
 from . import config
-from . import core
+from cellacdc.core import (
+    segmentation as core_segmentation,
+    tracking as core_tracking,
+)
 from . import features
 from . import measurements
 from . import io
@@ -297,7 +300,7 @@ class _WorkflowKernel:
     def _get_any_ch_filepaths(self, images_paths):
         ch_filepaths = []
         for images_path in images_paths:
-            _, chNames = myutils.getBasenameAndChNames(
+            _, chNames = filesystem.getBasenameAndChNames(
                 images_path, useExt=('.tif', '.h5')
             )
             if not chNames:
@@ -306,7 +309,7 @@ class _WorkflowKernel:
                     f'"{images_path}".'
                 )
             ch_filepaths.append(
-                myutils.getChannelFilePath(images_path, chNames[0])
+                filesystem.getChannelFilePath(images_path, chNames[0])
             )
         return ch_filepaths
 
@@ -340,7 +343,7 @@ class _WorkflowKernel:
         else:
             self.logger.info(
                 'Cell-ACDC command-line interface closed. '
-                f'{myutils.get_salute_string()}'
+                f'{misc.get_salute_string()}'
             )
         self.logger.info('='*50)
         exit()
@@ -522,18 +525,18 @@ class SegmKernel(_WorkflowKernel):
                 )
             else:
                 init_argspecs, segment_argspecs, _ = (
-                    myutils.getModelArgSpecFromEnv(
+                    segm_models.getModelArgSpecFromEnv(
                         self.model_name, self.env_python or sys.executable
                     )
                 )
         else:
-            acdcSegment = myutils.import_segment_module(self.model_name)
-            init_argspecs, segment_argspecs = myutils.getModelArgSpec(
+            acdcSegment = segm_models.import_segment_module(self.model_name)
+            init_argspecs, segment_argspecs = segm_models.getModelArgSpec(
                 acdcSegment
             )
 
         raw_init_kwargs = self.init_model_kwargs or {}
-        self.init_model_kwargs = myutils.parse_model_params(
+        self.init_model_kwargs = segm_models.parse_model_params(
             init_argspecs, raw_init_kwargs
         )
         for key in (
@@ -541,7 +544,7 @@ class SegmKernel(_WorkflowKernel):
         ):
             if key in raw_init_kwargs:
                 self.init_model_kwargs[key] = raw_init_kwargs[key]
-        self.model_kwargs = myutils.parse_model_params(
+        self.model_kwargs = segm_models.parse_model_params(
             segment_argspecs, self.model_kwargs or {}
         )
 
@@ -550,7 +553,7 @@ class SegmKernel(_WorkflowKernel):
         # loaded segmentation/points instead of their file names.
         if self.uses_worker_backend() and posData is not None and backend_kwargs:
             backend_kwargs = dict(backend_kwargs)
-            segm_data = myutils.resolve_segm_model_init_data(
+            segm_data = segm_models.resolve_segm_model_init_data(
                 posData, backend_kwargs
             )
             if segm_data is not None:
@@ -572,7 +575,7 @@ class SegmKernel(_WorkflowKernel):
         self.signals.progress.emit(
             f'\nInitializing {self.model_name} segmentation model...'
         )
-        self.model = myutils.init_segm_model(
+        self.model = segm_models.init_segm_model(
             acdcSegment, posData, self.init_model_kwargs
         )
         if self.model is None:
@@ -593,17 +596,17 @@ class SegmKernel(_WorkflowKernel):
         
         if tracker is None:
             self.signals.progress.emit(f'Initializing {tracker_name} tracker...')
-            tracker_module = myutils.import_tracker_module(tracker_name)
-            init_argspecs, track_argspecs = myutils.getTrackerArgSpec(
+            tracker_module = segm_models.import_tracker_module(tracker_name)
+            init_argspecs, track_argspecs = segm_models.getTrackerArgSpec(
                 tracker_module, realTime=False
             )
-            self.init_tracker_kwargs = myutils.parse_model_params(
+            self.init_tracker_kwargs = segm_models.parse_model_params(
                 init_argspecs, self.init_tracker_kwargs
             )
-            self.init_tracker_kwargs = myutils.parse_model_params(
+            self.init_tracker_kwargs = segm_models.parse_model_params(
                 init_argspecs, self.init_tracker_kwargs
             )
-            track_params = myutils.parse_model_params(
+            track_params = segm_models.parse_model_params(
                 track_argspecs, track_params
             )
             tracker = tracker_module.tracker(**self.init_tracker_kwargs)
@@ -612,7 +615,7 @@ class SegmKernel(_WorkflowKernel):
         self.tracker = tracker
     
     def _tracker_track(self, lab, tracker_input_img=None):
-        tracked_lab = core.tracker_track(
+        tracked_lab = core_segmentation.tracker_track(
             lab, self.tracker, self.track_params, 
             intensity_img=tracker_input_img, 
             logger_func=self.logger_func
@@ -851,7 +854,7 @@ class SegmKernel(_WorkflowKernel):
                     img_data = self.model.second_ch_img_to_stack(
                         img_data, second_ch_data
                     )
-                lab_stack = core.segm_model_segment(
+                lab_stack = core_segmentation.segm_model_segment(
                     self.model, img_data, self.model_kwargs, 
                     is_timelapse_model_and_data=True, 
                     preproc_recipe=self.preproc_recipe, 
@@ -869,7 +872,7 @@ class SegmKernel(_WorkflowKernel):
                             img, second_ch_data[t]
                         )
                         
-                    lab = core.segm_model_segment(
+                    lab = core_segmentation.segm_model_segment(
                         self.model, img, self.model_kwargs, frame_i=t, 
                         preproc_recipe=self.preproc_recipe, 
                         posData=posData
@@ -891,7 +894,7 @@ class SegmKernel(_WorkflowKernel):
                     img_data, second_ch_data
                 )
 
-            lab_stack = core.segm_model_segment(
+            lab_stack = core_segmentation.segm_model_segment(
                 self.model, img_data, self.model_kwargs, frame_i=0, 
                 preproc_recipe=self.preproc_recipe, 
                 posData=posData
@@ -914,7 +917,7 @@ class SegmKernel(_WorkflowKernel):
             if posData.SizeT > 1:
                 pbar = tqdm(total=len(lab_stack), ncols=100)
                 for t, lab in enumerate(lab_stack):
-                    lab_cleaned = core.post_process_segm(
+                    lab_cleaned = core_segmentation.post_process_segm(
                         lab, **self.standard_postrocess_kwargs
                     )
                     lab_stack[t] = lab_cleaned
@@ -928,7 +931,7 @@ class SegmKernel(_WorkflowKernel):
                     pbar.update()
                 pbar.close()
             else:
-                lab_stack = core.post_process_segm(
+                lab_stack = core_segmentation.post_process_segm(
                     lab_stack, **self.standard_postrocess_kwargs
                 )
                 if self.custom_postproc_features:
@@ -1162,7 +1165,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
     
     def set_metrics_from_set_measurements_dialog(self, setMeasurementsDialog):
         """Set the measurements to compute from the selection of
-        `apps.SetMeasurementsDialog` (its `selectedMetrics` helpers:
+        `dialogs_set_measurements.SetMeasurementsDialog` (its `selectedMetrics` helpers:
         checkboxes left checked in an unchecked group are not selected).
         """
         self.chNamesToSkip = []
@@ -1625,7 +1628,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
     def _drop_unselected_existing_measurements(self, acdc_df, posData):
         """Drop the measurement columns of an existing table that are not
         selected and that the user chose to delete (Delete/Keep question of
-        `apps.SetMeasurementsDialog.ok_cb`, only the listed columns, see
+        `dialogs_set_measurements.SetMeasurementsDialog.ok_cb`, only the listed columns, see
         `record_existing_measurements_answer`)."""
         to_delete = getattr(self, 'existing_measurements_to_delete', None)
         if to_delete is None:
@@ -1736,7 +1739,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         exp_foldername = os.path.basename(
             os.path.dirname(os.path.dirname(images_path))
         )
-        basename, channel_names = myutils.getBasenameAndChNames(
+        basename, channel_names = filesystem.getBasenameAndChNames(
             images_path, useExt=('.tif', '.h5')
         )
         posData = load.loadData(img_path, channel_names[0])
@@ -1934,12 +1937,12 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             
             if acdc_df is None:
                 if posData.acdc_df is None:
-                    acdc_df = myutils.getBaseAcdcDf(rp)
+                    acdc_df = table_utils.getBaseAcdcDf(rp)
                 else:
                     try:
                         acdc_df = posData.acdc_df.loc[frame_i].copy()
                     except:
-                        acdc_df = myutils.getBaseAcdcDf(rp)
+                        acdc_df = table_utils.getBaseAcdcDf(rp)
             
             key = (frame_i, posData.TimeIncrement*frame_i)
             acdc_df = load.pd_bool_and_float_to_int_to_str(
@@ -2479,10 +2482,10 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         )
         
         exp_path = posData.exp_path
-        posFoldernames = myutils.get_pos_foldernames(exp_path)
+        posFoldernames = filesystem.get_pos_foldernames(exp_path)
         for pos in posFoldernames:
             images_path = os.path.join(exp_path, pos, 'Images')
-            for file in myutils.listdir(images_path):
+            for file in filesystem.listdir(images_path):
                 if not file.endswith('custom_combine_metrics.ini'):
                     continue
                 filePath = os.path.join(images_path, file)
@@ -2755,7 +2758,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 posData.PhysicalSizeY, 
                 posData.PhysicalSizeX
             ])
-        velocities_pxl, velocities_um = core.compute_twoframes_velocity(
+        velocities_pxl, velocities_um = core_tracking.compute_twoframes_velocity(
             prev_lab, lab, spacing=spacing
         )
         acdc_df['velocity_pixel'] = velocities_pxl

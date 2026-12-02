@@ -3,7 +3,9 @@
 
 import pytest
 
-from cellacdc import segm_progress
+from cellacdc.myutils import segm_progress
+
+pytestmark = pytest.mark.models
 
 
 class _Time:

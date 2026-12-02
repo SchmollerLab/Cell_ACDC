@@ -17,11 +17,37 @@ from qtpy.QtWidgets import (
 from .base import NewThreadMultipleExpBaseUtil
 
 from .. import (
-    widgets, apps, workers, html_utils, myutils,
-    gui, cca_functions, load, printl
+    html_utils, 
+    cca_functions, load, printl
 )
+from cellacdc.gui.main_window import window as gui_window
+from cellacdc.myutils import filesystem
+from cellacdc.shared.dialogs import (
+    combine_measurements as dialogs_combine_measurements,
+    file_selection as dialogs_file_selection,
+    generic as dialogs_generic,
+    set_measurements as dialogs_set_measurements,
+)
+from cellacdc.shared.widgets import (
+    message_box as widgets_message_box,
+    push_buttons as widgets_push_buttons,
+)
+from cellacdc.shared.workers import saving as workers_saving
 
 from .. import cellacdc_path, settings_folderpath
+from qtpy.QtCore import Qt, QTimer
+from qtpy.QtWidgets import QSpinBox
+from cellacdc import prompts
+from cellacdc import fonts
+from cellacdc.shared.dialogs import base as dialogs_base
+from cellacdc.shared.dialogs import image_tools as dialogs_image_tools
+import numpy as np
+import skimage.io
+import skimage.measure
+import skimage.exposure
+from qtpy.QtCore import QObject, QMutex, QWaitCondition
+from cellacdc import cli
+from cellacdc.shared.workers import base as workers_base
 
 favourite_func_metrics_csv_path = os.path.join(
     settings_folderpath, 'favourite_func_metrics.csv'
@@ -35,7 +61,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         title = 'Compute measurements utility'
         infoText = 'Computing measurements routine running...'
         progressDialogueTitle = 'Computing measurements'
-        module = myutils.get_module_name(__file__)
+        module = filesystem.get_module_name(__file__)
         super().__init__(
             expPaths, app, title, module, infoText, progressDialogueTitle, 
             parent=parent
@@ -54,10 +80,10 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         self.runWorker()
 
     def runWorker(self, showProgress=True, stopFrameNumber=None):
-        self.gui = gui.guiWin(self.app, parent=self.parent)
+        self.gui = gui_window.guiWin(self.app, parent=self.parent)
         self.gui.logger = self.logger
 
-        self.progressWin = apps.QDialogWorkerProgress(
+        self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Computing measurements', parent=self,
             pbarDesc='Computing measurements...'
         )
@@ -68,7 +94,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
             self.progressWin.hide()
         
         self.thread = QThread()
-        self.worker = workers.ComputeMetricsWorker(self)
+        self.worker = ComputeMetricsWorker(self)
         self.worker.moveToThread(self.thread)
 
         self.worker.signals.finished.connect(self.thread.quit)
@@ -118,9 +144,9 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
             computing cluster that does not support GUI elements 
             (i.e., headless).<br>
         """)
-        msg = widgets.myMessageBox(wrapText=False)
-        saveButton = widgets.savePushButton('Save and run later')
-        runNowButton = widgets.playPushButton('Run now')
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        saveButton = widgets_push_buttons.savePushButton('Save and run later')
+        runNowButton = widgets_push_buttons.playPushButton('Run now')
         _, saveButton, runNowButton = msg.question(
             self, 'Run workflow now?', txt, 
             buttonsTexts=(
@@ -137,7 +163,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         timestamp = datetime.datetime.now().strftime(
             r'%Y-%m-%d_%H-%M'
         )
-        win = apps.filenameDialog(
+        win = dialogs_file_selection.filenameDialog(
             parent=self, 
             ext='.ini', 
             title='Insert filename for configuration file',
@@ -152,8 +178,8 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
             return
         
         config_filename = win.filename
-        mostRecentPath = myutils.getMostRecentPath()
-        folder_path = apps.get_existing_directory(
+        mostRecentPath = filesystem.getMostRecentPath()
+        folder_path = dialogs_file_selection.get_existing_directory(
             allow_images_path=False,
             parent=self.progressWin, 
             caption='Select folder where to save configuration file',
@@ -197,7 +223,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
             'You can run the workflow with the following command:'
         )
         command = f'acdc -p "{config_filepath}"'
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         msg.information(
             self, 'Workflow save', txt, 
             commands=(command,),
@@ -221,19 +247,19 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
             self, standardMetricsErrors, customMetricsErrors, regionPropsErrors
         ):
         if standardMetricsErrors:
-            win = apps.ComputeMetricsErrorsDialog(
+            win = dialogs_set_measurements.ComputeMetricsErrorsDialog(
                 standardMetricsErrors, self.logs_path, 
                 log_type='standard_metrics', parent=self
             )
             win.exec_()
         if regionPropsErrors:
-            win = apps.ComputeMetricsErrorsDialog(
+            win = dialogs_set_measurements.ComputeMetricsErrorsDialog(
                 regionPropsErrors, self.logs_path, 
                 log_type='region_props', parent=self
             )
             win.exec_()
         if customMetricsErrors:
-            win = apps.ComputeMetricsErrorsDialog(
+            win = dialogs_set_measurements.ComputeMetricsErrorsDialog(
                 customMetricsErrors, self.logs_path, 
                 log_type='custom_metrics', parent=self
             )
@@ -241,7 +267,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         self.worker.waitCond.wakeAll()
 
     def workerAskStopFrame(self, posDatas):
-        win = apps.stopFrameDialog(posDatas, parent=self)
+        win = stopFrameDialog(posDatas, parent=self)
         win.exec_()
         self.worker.abort = win.cancel
         self.worker.waitCond.wakeAll()
@@ -265,7 +291,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
             f'{path}<br><br>'
             'Close file and then press "Ok".'
         )
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         msg.setDetailedText(traceback_str)
         msg.warning(self, 'Permission error', err_msg)
         self.worker.waitCond.wakeAll()
@@ -276,10 +302,10 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         for p, pos in enumerate(pos_foldernames):
             pos_path = os.path.join(exp_path, pos)
             images_path = os.path.join(pos_path, 'Images')
-            basename, chNames = myutils.getBasenameAndChNames(images_path)
+            basename, chNames = filesystem.getBasenameAndChNames(images_path)
             # Use first found channel, it doesn't matter for metrics
             for chName in chNames:
-                filePath = myutils.getChannelFilePath(images_path, chName)
+                filePath = filesystem.getChannelFilePath(images_path, chName)
                 if filePath:
                     break
             else:
@@ -300,7 +326,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
             self.worker.waitCond.wakeAll()
             return
 
-        win = apps.SelectSegmFileDialog(
+        win = dialogs_file_selection.SelectSegmFileDialog(
             existingSegmEndNames, exp_path, parent=self
         )
         win.exec_()
@@ -310,7 +336,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
     
     def addCombineMetric(self):
         isZstack = self.posData.SizeZ > 1
-        self.combineMetricWindow = apps.CombineMetricsEquationDialog(
+        self.combineMetricWindow = dialogs_combine_measurements.CombineMetricsEquationDialog(
             self.allChNames, isZstack, self.posData.isSegm3D,
             parent=self.measurementsWin, closeOnOk=False,
             acdc_df=self.posData.acdc_df
@@ -408,7 +434,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
             return
 
         exp_path = getattr(posData, 'exp_path', None)
-        cancel, delete = apps.askDeleteUncheckedExistingMeasurements(
+        cancel, delete = dialogs_set_measurements.askDeleteUncheckedExistingMeasurements(
             self, new_unselected, acdc_df_path=posData.images_path,
             locations=locations, num_positions=len(allPosDataInputs),
             exp_foldername=os.path.basename(exp_path) if exp_path else None
@@ -476,7 +502,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
                 )
                 self.allPosData.append(_posData)
 
-        self.measurementsWin = apps.SetMeasurementsDialog(
+        self.measurementsWin = dialogs_set_measurements.SetMeasurementsDialog(
             allChNames, [], posData.SizeZ > 1, posData.isSegm3D,
             favourite_funcs=favourite_funcs, posData=posData,
             addCombineMetricCallback=self.addCombineMetric,
@@ -501,7 +527,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         self.cancel = True
 
     def askSaveObjectsCount(self):
-        msg = widgets.myMessageBox(wrapText=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph("""
             Do you also want to save an additional table with the 
             number of objects in each frame?<br><br>
@@ -539,7 +565,7 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         self.gui.waitCond = self.worker.waitCond
         self.gui.saveWin = self.progressWin
         
-        self.gui.saveDataWorker = workers.saveDataWorker(self.gui)
+        self.gui.saveDataWorker = workers_saving.saveDataWorker(self.gui)
 
         self.gui.saveDataWorker.criticalPermissionError.connect(self.skipEvent)
         self.gui.saveDataWorker.askZsliceAbsent.connect(self.gui.zSliceAbsent)
@@ -620,13 +646,13 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         elif worker.abort:
             txt = 'Computing measurements cancelled.'
             self.logger.info(txt)
-            msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+            msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
             msg.warning(self, 'Process cancelled', html_utils.paragraph(txt))
         
         else:
             txt = 'Computing measurements completed.'
             self.logger.info(txt)
-            msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+            msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
             msg.information(self, 'Process completed', html_utils.paragraph(txt))
 
         self.isWorkerFinished = True
@@ -639,3 +665,465 @@ class computeMeasurmentsUtilWin(NewThreadMultipleExpBaseUtil):
         if loggerLevel.upper() == 'EXCEPTION':
             loggerLevel = 'ERROR'
         self.logger.log(getattr(logging, loggerLevel.upper()), text)
+
+
+# class CellConstantEquationDialog(_CombineMetricsDialog):
+#     """Shared formula editor with candidate and enquiring-cell input trees."""
+#     def __init__(
+#             self, constant, acdc_df=None, SizeT=None, condition=False,
+#             parent=None
+#         ):
+#         from . import timepoint_predictors
+#         self._predictors = timepoint_predictors
+#         self.constant = dict(constant)
+#         self.SizeT = SizeT
+#         self.isCondition = condition
+#         self.sourceDf = acdc_df
+#         df = (
+#             timepoint_predictors._flat_df(acdc_df)
+#             if acdc_df is not None else pd.DataFrame(columns=['frame_i', 'Cell_ID'])
+#         )
+#         super().__init__(
+#             [], False, False, parent=parent,
+#             acdcDfs={'Candidate cell': df, 'Enquiring cell': df}
+#         )
+#         self.setWindowTitle('Cell filter formula' if condition else 'Constant formula')
+#         self.newColNameLineEdit.setText(constant['name'])
+#         self.newColNameLineEdit.setReadOnly(True)
+#         self.equation = ''
+#         functions = QHBoxLayout()
+#         for name, (_, description) in timepoint_predictors.CELL_FUNCTIONS.items():
+#             button = QPushButton(name)
+#             button.setToolTip(description)
+#             button.clicked.connect(partial(self.insertEquationText, f'{name}('))
+#             functions.addWidget(button)
+#         self.layout().insertLayout(self.layout().count()-3, functions)
+#         infoLabel = QLabel(html_utils.paragraph(
+#             'Left: candidate measurements. '
+#             'Right: enquiring-cell measurements at the same frame, prefixed '
+#             '<code>this_</code>. Double-click inputs to insert them.<br>'
+#             + ('Return bool or 0/1, either a scalar or one value per overlapping '
+#                'frame. Any/All selects cells; Only where true selects frames.'
+#                if condition else
+#                'Reduce the selected source rows to one value using MAX, MEAN, '
+#                'FIRST, etc. Time scope determines whether this is per frame '
+#                'over the entire video, or within a custom window around t.')
+#         ))
+#         infoLabel.setWordWrap(True)
+#         self.layout().insertWidget(0, infoLabel)
+#         self.formulaEditWidget.setText(
+#             constant['condition' if condition else 'equation']
+#         )
+
+#     def addTreeItems(self, parentItem, itemsText, **kwargs):
+#         start = parentItem.childCount()
+#         super().addTreeItems(parentItem, itemsText, **kwargs)
+#         for i in range(start, parentItem.childCount()):
+#             item = parentItem.child(i)
+#             if not getattr(item, 'isCol', False):
+#                 continue
+#             old = item.variableName
+#             name = item.text(0)
+#             item.variableName = f'this_{name}' if kwargs.get('index') == 1 else name
+#             self.variableNames[self.variableNames.index(old)] = item.variableName
+
+#     def getTestData(self, preview=False):
+#         df = self.acdcDfs['Candidate cell'].head(10).reset_index(drop=True).copy()
+#         for col in list(df.columns):
+#             df[f'this_{col}'] = df[col]
+#         return df
+
+#     def validateEquation(self, formula):
+#         try:
+#             if not formula.strip():
+#                 raise ValueError('Formula cannot be empty.')
+#             result = self._predictors.eval_cell_equation(
+#                 self.getTestData(), formula,
+#                 {'SizeT': self.SizeT} if self.SizeT is not None else None
+#             )
+#             if self.isCondition:
+#                 self._predictors.boolean_filter_values(result, len(self.getTestData()))
+#         except Exception as err:
+#             return False, str(err)
+#         return True, formula
+
+#     def test_cb(self):
+#         formula = self.formulaEditWidget.text()
+#         success, message = self.validateEquation(formula)
+#         if success:
+#             constant = dict(self.constant)
+#             constant['condition' if self.isCondition else 'equation'] = formula
+#             if self.isCondition:
+#                 constant['condition_type'] = 'equation'
+#                 # Show selected source-cell counts independently of the value formula.
+#                 constant['equation'] = 'NUNIQUE(Cell_ID)'
+#             try:
+#                 values = self._predictors.compute_cell_constants(
+#                     self.sourceDf, [constant], SizeT=self.SizeT
+#                 )
+#             except Exception as err:
+#                 success, message = False, str(err)
+#             else:
+#                 if values and self.sourceDf is not None:
+#                     preview = self._predictors.add_constants_columns(
+#                         self.sourceDf, values
+#                     ).reset_index()
+#                     preview = preview[['frame_i', 'Cell_ID', constant['name']]]
+#                     self.testOutputDisplay.setHtml(preview.head(20).to_html(index=False))
+#                 else:
+#                     self.testOutputDisplay.setPlainText('Formula is valid; no data to preview.')
+#         self.statusLabel.setText('Formula is valid.' if success else message)
+#         if not success:
+#             self.testOutputDisplay.setPlainText(message)
+#         self.testOutputDisplay.setStyleSheet(
+#             f'border: 2px solid {"green" if success else "red"}'
+#         )
+#         self.okButton.setEnabled(success)
+
+#     def ok_cb(self):
+#         self.test_cb()
+#         if not self.okButton.isEnabled():
+#             return
+#         self.equation = self.formulaEditWidget.text()
+#         self.cancel = False
+#         self.close()
+
+#     def showHelp(self):
+#         msg = widgets_message_box.myMessageBox(wrapText=False)
+#         msg.information(self, 'Constant formulas', html_utils.paragraph(
+#             'Candidate inputs have their measurement names. Enquiring-cell '
+#             'inputs have the prefix <code>this_</code>, for example '
+#             '<code>area &gt; this_area</code>. Functions such as MAX and MEAN '
+#             'operate on the candidate/enquirer overlapping frames when filtering. '
+#             'Custom ranges use inclusive integer bounds relative to t, '
+#             'the frame receiving the result (e.g. t - 5 to t + 2). '
+#             'SizeT is the total number of video frames.'
+#         ))
+
+
+class stopFrameDialog(dialogs_base.QBaseDialog):
+    def __init__(self, posDatas, parent=None):
+        super().__init__(parent=parent)
+
+        self.cancel = True
+
+        self.setWindowTitle('Stop frame')
+
+        mainLayout = QVBoxLayout()
+
+        infoTxt = html_utils.paragraph(
+            'Enter a <b>stop frame number</b> for each of the loaded Positions',
+            center=True
+        )
+        exp_path = posDatas[0].exp_path
+        exp_path = os.path.normpath(exp_path).split(os.sep)
+        exp_path = f'...{f"{os.sep}".join(exp_path[-4:])}'
+        subInfoTxt = html_utils.paragraph(
+            f'Experiment folder: <code>{exp_path}<code>', font_size='12px',
+            center=True
+        )
+        infoLabel = QLabel(f'{infoTxt}{subInfoTxt}')
+        infoLabel.setToolTip(posDatas[0].exp_path)
+        mainLayout.addWidget(infoLabel)
+        mainLayout.addSpacing(20)
+
+        self.posDatas = posDatas
+        for posData in posDatas:
+            _layout = QHBoxLayout()
+            _layout.addStretch(1)
+            _label = QLabel(html_utils.paragraph(f'{posData.pos_foldername}'))
+            _layout.addWidget(_label)
+
+            _spinBox = QSpinBox()
+            _spinBox.setMaximum(214748364)
+            _spinBox.setAlignment(Qt.AlignCenter)
+            _spinBox.setFont(fonts.font)
+            if posData.acdc_df is not None:
+                _val = posData.acdc_df.index.get_level_values(0).max()+1
+            else:
+                _val = posData.readLastUsedStopFrameNumber()
+            if _val is None:
+                _val = posData.SizeT
+            _spinBox.setValue(_val)
+
+            posData.stopFrameSpinbox = _spinBox
+
+            _layout.addWidget(_spinBox)
+
+            viewButton = widgets_push_buttons.viewPushButton('Visualize...')
+            viewButton.clicked.connect(
+                partial(self.viewChannelData, posData, _spinBox)
+            )
+            _layout.addWidget(viewButton, alignment=Qt.AlignRight)
+
+            _layout.addStretch(1)
+
+            mainLayout.addLayout(_layout)
+
+        buttonsLayout = QHBoxLayout()
+
+        okButton = widgets_push_buttons.okPushButton(' Ok ')
+        cancelButton = widgets_push_buttons.cancelPushButton(' Cancel ')
+
+        buttonsLayout.addStretch(1)
+        buttonsLayout.addWidget(cancelButton)
+        buttonsLayout.addSpacing(20)
+        buttonsLayout.addWidget(okButton)
+
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+
+        okButton.clicked.connect(self.ok_cb)
+        cancelButton.clicked.connect(self.close)
+
+        self.setLayout(mainLayout)
+    
+    def viewChannelData(self, posData, spinBox):
+        self.sender().setText('Loading...')
+        QTimer.singleShot(
+            200, partial(self._viewChannelData, posData, spinBox, self.sender())
+        )
+
+    def _viewChannelData(self, posData, spinBox, senderButton):      
+        chNames = posData.chNames
+        if len(chNames) > 1:
+            ch_name_selector = prompts.select_channel_name(
+                which_channel='segm', allow_abort=False
+            )
+            ch_name_selector.QtPrompt(
+                self, chNames,'Select channel name to visualize: '
+            )
+            if ch_name_selector.was_aborted:
+                return
+            chName = ch_name_selector.channel_name
+        else:
+            chName = chNames[0]
+        
+        channel_file_path = load.get_filename_from_channel(
+            posData.images_path, chName
+        )
+        posData.frame_i = 0
+        posData.loadImgData(imgPath=channel_file_path)
+        self.slideshowWin = dialogs_image_tools.imageViewer(
+            posData=posData, spinBox=spinBox
+        )
+        self.slideshowWin.update_img()
+        self.slideshowWin.show()
+        senderButton.setText('Visualize...')
+
+    def ok_cb(self):
+        self.cancel = False
+        for posData in self.posDatas:
+            stopFrameNum = posData.stopFrameSpinbox.value()
+            posData.stopFrameNum = stopFrameNum
+        self.close()
+
+
+class ComputeMetricsWorker(QObject):
+    progressBar = Signal(int, int, float)
+
+    def __init__(self, mainWin):
+        QObject.__init__(self)
+        self.signals = workers_base.signals()
+        self.abort = False
+        self.setup_done = False
+        self.logger = workers_base.workerLogger(self.signals.progress)
+        self.mutex = QMutex()
+        self.waitCond = QWaitCondition()
+        self.mainWin = mainWin
+        self.runNowAlreadyAsked = False
+        self.doInitKernel = True
+
+    def emitSelectSegmFiles(self, exp_path, pos_foldernames):
+        self.mutex.lock()
+        self.signals.sigSelectSegmFiles.emit(exp_path, pos_foldernames)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        if self.abort:
+            return True
+        else:
+            return False
+
+    @workers_base.worker_exception_handler
+    def run(self):
+        np.seterr(invalid='ignore')
+        debugging = False
+        expPaths = self.mainWin.expPaths
+        tot_exp = len(expPaths)
+        self.signals.initProgressBar.emit(0)
+        for i, (exp_path, pos_foldernames) in enumerate(expPaths.items()):
+            self.standardMetricsErrors = {}
+            self.customMetricsErrors = {}
+            self.regionPropsErrors = {}
+            tot_pos = len(pos_foldernames)
+            self.allPosDataInputs = []
+            posDatas = []
+            self.logger.log('-'*30)
+            expFoldername = os.path.basename(exp_path)
+
+            if i == 0:
+                abort = self.emitSelectSegmFiles(exp_path, pos_foldernames)
+                if abort:
+                    self.signals.finished.emit(self)
+                    return
+
+            for p, pos in enumerate(pos_foldernames):
+                if self.abort:
+                    self.signals.finished.emit(self)
+                    return
+
+                self.logger.log(
+                    f'Processing experiment n. {i+1}/{tot_exp}, '
+                    f'{pos} ({p+1}/{tot_pos})'
+                )
+
+                pos_path = os.path.join(exp_path, pos)
+                images_path = os.path.join(pos_path, 'Images')
+                basename, chNames = filesystem.getBasenameAndChNames(
+                    images_path, useExt=('.tif', '.h5')
+                )
+
+                self.signals.sigUpdatePbarDesc.emit(f'Loading {pos_path}...')
+
+                # Use first found channel, it doesn't matter for metrics
+                chName = chNames[0]
+                file_path = filesystem.getChannelFilePath(images_path, chName)
+
+                # Load data
+                posData = load.loadData(file_path, chName)
+                posData.getBasenameAndChNames(useExt=('.tif', '.h5'))
+                posData.buildPaths()
+
+                posData.loadOtherFiles(
+                    load_segm_data=False,
+                    load_acdc_df=True,
+                    load_metadata=True,
+                    loadSegmInfo=True,
+                    load_customCombineMetrics=True
+                )
+
+                posDatas.append(posData)
+
+                self.allPosDataInputs.append({
+                    'file_path': file_path,
+                    'chName': chName,
+                    'chNames': list(posData.chNames),
+                    'combineMetricsConfig': posData.combineMetricsConfig,
+                    'combineMetricsPath': posData.custom_combine_metrics_path,
+                    # Table the kernel will update (the one linked to the
+                    # selected segmentation file)
+                    'acdcDfColumns': load.get_linked_acdc_df_columns(
+                        posData.images_path, posData.basename,
+                        self.mainWin.endFilenameSegm
+                    ),
+                })
+
+            if any([posData.SizeT > 1 for posData in posDatas]):
+                self.mutex.lock()
+                self.signals.sigAskStopFrame.emit(posDatas)
+                self.waitCond.wait(self.mutex)
+                self.mutex.unlock()
+                if self.abort:
+                    self.signals.finished.emit(self)
+                    return
+                for p, posData in enumerate(posDatas):
+                    self.allPosDataInputs[p]['stopFrameNum'] = (
+                        posData.stopFrameNum
+                    )
+            else:
+                for p, posData in enumerate(posDatas):
+                    self.allPosDataInputs[p]['stopFrameNum'] = 1
+
+            if self.doInitKernel:
+                self.kernel = cli.ComputeMeasurementsKernel(
+                    self.logger, 
+                    self.mainWin.log_path, 
+                    False,
+                )
+            
+            # Iterate pos and calculate metrics
+            numPos = len(self.allPosDataInputs)
+            for p, posDataInputs in enumerate(self.allPosDataInputs):
+                self.logger.log('='*40)
+                file_path = posDataInputs['file_path']
+                chName = posDataInputs['chName']
+                stopFrameNum = posDataInputs['stopFrameNum']
+                
+                self.kernel.run(
+                    img_path=file_path, 
+                    stop_frame_n=stopFrameNum, 
+                    end_filename_segm=self.mainWin.endFilenameSegm,
+                    computeMetricsWorker=self,
+                    do_init_metrics=p == 0,
+                )
+
+                if self.kernel.setup_done:
+                    return
+                
+                if self.abort:
+                    self.signals.finished.emit(self)
+                    return
+
+            self.logger.log('*'*30)
+
+            self.mutex.lock()
+            self.signals.sigErrorsReport.emit(
+                self.standardMetricsErrors, 
+                self.customMetricsErrors,
+                self.regionPropsErrors
+            )
+            self.waitCond.wait(self.mutex)
+            self.mutex.unlock()
+
+        self.signals.finished.emit(self)
+    
+    def emitSigComputeVolume(self, posData, stop_frame_n):
+        # Recreate allData_li attribute of the gui
+        posData.allData_li = []
+        for frame_i, lab in enumerate(posData.segm_data[:stop_frame_n]):
+            data_dict = {
+                'labels': lab,
+                'regionprops': skimage.measure.regionprops(lab)
+            }
+            posData.allData_li.append(data_dict)
+        self.mutex.lock()
+        self.signals.sigComputeVolume.emit(
+            stop_frame_n, posData
+        )
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+
+    def emitSigPermissionErrorAndSave(
+            self, posData, traceback_str, all_frames_acdc_df, 
+            custom_annot_columns
+        ):
+        self.mutex.lock()
+        self.signals.sigPermissionError.emit(
+            traceback_str, posData.acdc_output_csv_path
+        )
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        load.save_acdc_df_file(
+            all_frames_acdc_df, posData.acdc_output_csv_path, 
+            custom_annot_columns=custom_annot_columns
+        )
+    
+    def emitSigInitMetricsDialog(self, posData):
+        self.mainWin.gui.data = [posData]
+        self.mainWin.gui.pos_i = 0
+        self.mainWin.gui.isSegm3D = posData.getIsSegm3D()
+        self.mutex.lock()
+        self.signals.sigInitAddMetrics.emit(
+            posData, self.allPosDataInputs
+        )
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+    
+    def emitSigAskRunNow(self):
+        if self.runNowAlreadyAsked:
+            return
+
+        self.mutex.lock()
+        self.signals.sigAskRunNow.emit(self)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()

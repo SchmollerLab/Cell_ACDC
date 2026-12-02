@@ -4,7 +4,9 @@ import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QApplication, QWidget
 
-from cellacdc import _window_stacking
+from cellacdc.shared.widgets import window_stacking as widgets_window_stacking
+
+pytestmark = pytest.mark.gui
 
 
 @pytest.fixture
@@ -32,7 +34,7 @@ def _window_deleted_by_gc():
 def test_deleted_top_level_widgets_are_skipped(app, monkeypatch):
     # The deleted windows only reach the code that hooks the window states
     # (the code path of macOS and Linux)
-    monkeypatch.setattr(_window_stacking, '_NATIVE_OWNERSHIP', False)
+    monkeypatch.setattr(widgets_window_stacking, '_NATIVE_OWNERSHIP', False)
     deleted = _window_deleted_by_gc()
     alive = QWidget()
     # Create the native window (and its window handle) without showing it
@@ -46,12 +48,12 @@ def test_deleted_top_level_widgets_are_skipped(app, monkeypatch):
         staticmethod(lambda: [deleted, alive])
     )
 
-    manager = _window_stacking._get_manager()
+    manager = widgets_window_stacking._get_manager()
     manager.hookWindowStates()
-    assert window_handle.property(_window_stacking._STATE_HOOKED_PROPERTY)
-    assert _window_stacking._widget_for_window_handle(window_handle) is alive
-    assert _window_stacking._descendant_windows(alive) == []
+    assert window_handle.property(widgets_window_stacking._STATE_HOOKED_PROPERTY)
+    assert widgets_window_stacking._widget_for_window_handle(window_handle) is alive
+    assert widgets_window_stacking._descendant_windows(alive) == []
     manager.onFocusWindowChanged(window_handle)
-    _window_stacking._raise_windows([deleted, alive])
+    widgets_window_stacking._raise_windows([deleted, alive])
 
     alive.deleteLater()

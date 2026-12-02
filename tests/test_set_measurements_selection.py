@@ -14,8 +14,11 @@ import skimage.io
 import skimage.measure
 from qtpy.QtWidgets import QApplication
 
-from cellacdc import apps, cli, cca_functions, measurements
+from cellacdc import cli, cca_functions, measurements
+from cellacdc.shared.dialogs import set_measurements as dialogs_set_measurements
 from cellacdc.utils import compute as utils_compute
+
+pytestmark = pytest.mark.core
 
 BASENAME = 'exp_s01_'
 CHANNELS = ['phase', 'GFP', 'mCherry']
@@ -106,7 +109,7 @@ def load_posData(images_path):
 
 def build_dialog(posData, existing_cols=None, **kwargs):
     # As `utils.compute.computeMeasurmentsUtilWin.initAddMetricsWorker`
-    return apps.SetMeasurementsDialog(
+    return dialogs_set_measurements.SetMeasurementsDialog(
         list(posData.chNames), [], posData.SizeZ > 1, posData.isSegm3D,
         posData=posData, allPosData=kwargs.pop('allPosData', [posData]),
         addDoNotAskAgainCheckbox=True,
@@ -283,6 +286,7 @@ def test_required_background_medians_are_released(app, experiment):
 
 
 # ------------------------- saved acdc_output -------------------------------
+@pytest.mark.smoke
 def test_fresh_table_has_only_the_selection(app, experiment):
     images_path, posData = experiment
     win = build_dialog(posData, existing_cols=[])
@@ -298,6 +302,7 @@ def test_fresh_table_has_only_the_selection(app, experiment):
     win.deleteLater()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('delete', [True, False])
 def test_existing_unselected_measurements(
         app, experiment, monkeypatch, delete
@@ -313,7 +318,7 @@ def test_existing_unselected_measurements(
     def answer(parent, colnames, **kwargs):
         asked.append(list(colnames))
         return False, delete
-    monkeypatch.setattr(apps, 'askDeleteUncheckedExistingMeasurements', answer)
+    monkeypatch.setattr(dialogs_set_measurements, 'askDeleteUncheckedExistingMeasurements', answer)
 
     posData = load_posData(images_path)
     existing = list(posData.acdc_df.columns)
@@ -343,12 +348,12 @@ def test_existing_unselected_measurements(
 def test_utility_passes_existing_columns(app, experiment, monkeypatch):
     _, posData = experiment
     created = {}
-    original = apps.SetMeasurementsDialog
+    original = dialogs_set_measurements.SetMeasurementsDialog
 
     def capture(*args, **kwargs):
         created.update(kwargs)
         return original(*args, **kwargs)
-    monkeypatch.setattr(apps, 'SetMeasurementsDialog', capture)
+    monkeypatch.setattr(dialogs_set_measurements, 'SetMeasurementsDialog', capture)
     UtilWin = utils_compute.computeMeasurmentsUtilWin
     host = SimpleNamespace(
         doNotAskAgain=False,
@@ -370,6 +375,7 @@ def test_utility_passes_existing_columns(app, experiment, monkeypatch):
 
 
 # ------------------------- dialog state helpers ----------------------------
+@pytest.mark.slow
 def test_restore_state_keeps_unchecked_groups_unchecked(app, experiment):
     _, posData = experiment
     win = build_dialog(posData)
@@ -385,6 +391,7 @@ def test_restore_state_keeps_unchecked_groups_unchecked(app, experiment):
     win2.deleteLater()
 
 
+@pytest.mark.slow
 def test_set_state_with_new_measurement(app, experiment):
     _, posData = experiment
     win = build_dialog(posData)
@@ -399,6 +406,7 @@ def test_set_state_with_new_measurement(app, experiment):
     win2.deleteLater()
 
 
+@pytest.mark.slow
 def test_selection_mapper_round_trip(app, experiment):
     _, posData = experiment
     win = build_dialog(posData)
@@ -461,6 +469,7 @@ def test_linked_acdc_df_columns(tmp_path):
     assert load.get_linked_acdc_df_columns(str(tmp_path), 'b_', 'segm') == []
 
 
+@pytest.mark.slow
 def test_inputs_of_selected_concentration_are_computed(
         app, experiment, monkeypatch
     ):
@@ -470,7 +479,7 @@ def test_inputs_of_selected_concentration_are_computed(
     win0.deleteLater()
 
     monkeypatch.setattr(
-        apps, 'askDeleteUncheckedExistingMeasurements', 
+        dialogs_set_measurements, 'askDeleteUncheckedExistingMeasurements', 
         lambda *args, **kwargs: (False, True)
     )
     posData = load_posData(images_path)
@@ -487,6 +496,7 @@ def test_inputs_of_selected_concentration_are_computed(
     assert df[conc].notna().all()
 
 
+@pytest.mark.slow
 def test_restore_keeps_combined_inputs_and_new_measurements(app, experiment):
     _, posData = experiment
     posData.addEquationCombineMetrics(
@@ -514,6 +524,7 @@ def test_restore_keeps_combined_inputs_and_new_measurements(app, experiment):
     win3.deleteLater()
 
 
+@pytest.mark.slow
 def test_combined_input_not_computed_keeps_existing_values(
         app, experiment, monkeypatch
     ):
@@ -537,7 +548,7 @@ def test_combined_input_not_computed_keeps_existing_values(
     posData.saveCombineMetrics()
 
     monkeypatch.setattr(
-        apps, 'askDeleteUncheckedExistingMeasurements', 
+        dialogs_set_measurements, 'askDeleteUncheckedExistingMeasurements', 
         lambda *args, **kwargs: (False, True)
     )
     win = build_dialog(posData, existing_cols=list(posData.acdc_df.columns))
@@ -630,7 +641,7 @@ def save_everything_then_answer(images_path, monkeypatch, delete):
     def answer(parent, colnames, **kwargs):
         asked.append(list(colnames))
         return False, delete
-    monkeypatch.setattr(apps, 'askDeleteUncheckedExistingMeasurements', answer)
+    monkeypatch.setattr(dialogs_set_measurements, 'askDeleteUncheckedExistingMeasurements', answer)
     return asked
 
 
@@ -639,6 +650,7 @@ def objects_of_first_frame(images_path):
     return {obj.label: obj for obj in skimage.measure.regionprops(lab)}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('inp, existing', [
     ('area', 'delete'),
     ('centroid-0', 'fresh'),
@@ -682,6 +694,7 @@ def test_non_channel_inputs_of_selected_combined_are_computed(
         )
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('existing', ['fresh', 'delete'])
 def test_combined_input_of_combined_is_computed(
         app, experiment, monkeypatch, existing
@@ -751,6 +764,7 @@ def test_failed_combined_measurement_is_not_saved_as_values():
     assert df['GFP_x'].isna().all()
 
 
+@pytest.mark.slow
 def test_volume_input_of_selected_combined_is_computed(app, experiment):
     images_path, _ = experiment
     posData = add_equations(
@@ -911,7 +925,7 @@ def test_reused_selection_asks_again_for_columns_not_listed(
     def answer(parent, colnames, **kwargs):
         asked.append((list(colnames), kwargs))
         return False, False
-    monkeypatch.setattr(apps, 'askDeleteUncheckedExistingMeasurements', answer)
+    monkeypatch.setattr(dialogs_set_measurements, 'askDeleteUncheckedExistingMeasurements', answer)
     exp2 = tmp_path / 'exp2'
     inputs = [
         {
@@ -963,7 +977,7 @@ def test_dialog_checks_each_position_with_its_combined_measurements(
     def answer(parent, colnames, **kwargs):
         asked.append((list(colnames), kwargs))
         return False, True
-    monkeypatch.setattr(apps, 'askDeleteUncheckedExistingMeasurements', answer)
+    monkeypatch.setattr(dialogs_set_measurements, 'askDeleteUncheckedExistingMeasurements', answer)
     columns = [
         ['GFP_sum_meanProj', 'is_cell_dead'],
         ['GFP_sum_meanProj', 'GFP_p2only', 'phase_p2only'],

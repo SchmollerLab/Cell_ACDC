@@ -22,11 +22,18 @@ from qtpy import QtGui
 
 script_path = os.path.dirname(os.path.realpath(__file__))
 cellacdc_path = os.path.join(os.path.dirname(script_path))
-sys.path.append(cellacdc_path)
 
 # Custom modules
-from .. import prompts, load, myutils, apps, html_utils, widgets
+from .. import prompts, load, html_utils
+from cellacdc.myutils import filesystem
+from cellacdc.shared.widgets import (
+    item_views as widgets_item_views,
+    message_box as widgets_message_box,
+    push_buttons as widgets_push_buttons,
+)
 from .. import cellacdc_path, settings_folderpath
+from qtpy.QtWidgets import QLineEdit, QHBoxLayout, QDialog, QFormLayout
+from cellacdc.shared.widgets import window_stacking as _window_stacking
 
 if os.name == 'nt':
     try:
@@ -78,11 +85,11 @@ class renameFilesWin(QMainWindow):
         mainContainer.setLayout(mainLayout)
 
     def main(self):
-        most_recent_path = myutils.getMostRecentPath()
+        most_recent_path = filesystem.getMostRecentPath()
         exp_path = QFileDialog.getExistingDirectory(
             self, 'Select experiment folder containing Position_n folders '
                   'or specific Position_n folder', most_recent_path)
-        myutils.addToRecentPaths(exp_path)
+        filesystem.addToRecentPaths(exp_path)
 
         if exp_path == '':
             abort = self.doAbort()
@@ -94,7 +101,7 @@ class renameFilesWin(QMainWindow):
             f'Cell-ACDC - Renaming files - "{exp_path}"'
         )
 
-        folder_type = myutils.determine_folder_type(exp_path)
+        folder_type = filesystem.determine_folder_type(exp_path)
         is_pos_folder, is_images_folder, exp_path = folder_type
 
         print('Loading data...')
@@ -155,7 +162,7 @@ class renameFilesWin(QMainWindow):
         print(f'Renaming files by appending "_{appendedTxt}"...')
         if len(selectedFilenames) > 1 or len(images_paths) > 1:
             ch_name_selector = prompts.select_channel_name()
-            ls = myutils.listdir(images_paths[0])
+            ls = filesystem.listdir(images_paths[0])
             all_channelNames, abort = ch_name_selector.get_available_channels(
                     ls, images_paths[0], useExt=None
             )
@@ -169,7 +176,7 @@ class renameFilesWin(QMainWindow):
                 f[len(ch_name_selector.basename):] for f in selectedFilenames
             ]
             for images_path in tqdm(images_paths, ncols=100):
-                ls = myutils.listdir(images_path)
+                ls = filesystem.listdir(images_path)
                 _, skip = ch_name_selector.get_available_channels(
                     ls, images_path, useExt=None
                 )
@@ -190,7 +197,7 @@ class renameFilesWin(QMainWindow):
         else:
             self._rename(selectedFilenames[0], images_paths[0], appendedTxt)
 
-        msg = widgets.myMessageBox()
+        msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(
             'Renaming process <b>completed</b>.<br><br>'
         )
@@ -215,18 +222,18 @@ class renameFilesWin(QMainWindow):
     def askTxtAppend(self, filename):
         font = QtGui.QFont()
         font.setPixelSize(13)
-        self.win = apps.QDialogAppendTextFilename(
+        self.win = QDialogAppendTextFilename(
             filename, '', parent=self, font=font
         )
         self.win.exec_()
         return self.win.cancel, self.win.LE.text()
 
     def criticalNoCommonBasename(self, filenames, parent_path):
-        myutils.checkDataIntegrity(filenames, parent_path, parentQWidget=self)
+        filesystem.checkDataIntegrity(filenames, parent_path, parentQWidget=self)
 
 
     def selectFiles(self, images_path, filterExt=None):
-        files = myutils.listdir(images_path)
+        files = filesystem.listdir(images_path)
         if filterExt is not None:
             items = []
             for file in files:
@@ -237,7 +244,7 @@ class renameFilesWin(QMainWindow):
         else:
             items = files
 
-        selectFilesWidget = widgets.QDialogListbox(
+        selectFilesWidget = widgets_item_views.QDialogListbox(
             'Select files',
             'Select the files you want to rename',
             items, multiSelection=True, parent=self
@@ -266,3 +273,91 @@ class renameFilesWin(QMainWindow):
             self.mainWin.setWindowState(Qt.WindowNoState)
             self.mainWin.setWindowState(Qt.WindowActive)
             self.mainWin.raise_()
+
+
+class QDialogAppendTextFilename(QDialog):
+    def __init__(self, filename, ext, parent=None, font=None):
+        super().__init__(parent)
+        self.cancel = True
+        filenameNOext, _ = os.path.splitext(filename)
+        self.filenameNOext = filenameNOext
+        if ext.find('.') == -1:
+            ext = f'.{ext}'
+        self.ext = ext
+
+        self.setWindowTitle('Append text to file name')
+
+        mainLayout = QVBoxLayout()
+        formLayout = QFormLayout()
+        buttonsLayout = QHBoxLayout()
+
+        if font is not None:
+            self.setFont(font)
+
+        self.LE = QLineEdit()
+        self.LE.setAlignment(Qt.AlignCenter)
+        formLayout.addRow('Appended text', self.LE)
+        self.LE.textChanged.connect(self.updateFinalFilename)
+
+        self.finalName_label = QLabel(
+            f'Final file name: "{filenameNOext}_{ext}"'
+        )
+        # padding: top, left, bottom, right
+        self.finalName_label.setStyleSheet(
+            'font-size:13px; padding:5px 0px 0px 0px;'
+        )
+
+        okButton = widgets_push_buttons.okPushButton('Ok')
+        okButton.setShortcut(Qt.Key_Enter)
+
+        cancelButton = widgets_push_buttons.cancelPushButton('Cancel')
+
+        buttonsLayout.addStretch(1)
+        buttonsLayout.addWidget(cancelButton)
+        buttonsLayout.addSpacing(20)
+        buttonsLayout.addWidget(okButton)
+
+        buttonsLayout.setContentsMargins(0, 10, 0, 0)
+
+        mainLayout.addLayout(formLayout)
+        mainLayout.addWidget(self.finalName_label, alignment=Qt.AlignCenter)
+        mainLayout.addLayout(buttonsLayout)
+
+        okButton.clicked.connect(self.ok_cb)
+        cancelButton.clicked.connect(self.close)
+
+        self.formLayout = formLayout
+
+        self.setLayout(mainLayout)
+        # self.setModal(True)
+
+    def updateFinalFilename(self, text):
+        finalFilename = f'{self.filenameNOext}_{text}{self.ext}'
+        self.finalName_label.setText(f'Final file name: "{finalFilename}"')
+
+    def ok_cb(self, event):
+        if not self.LE.text():
+            err_msg = (
+                'Appended name cannot be empty!'
+            )
+            msg = QMessageBox()
+            msg.critical(
+               self, 'Empty name', err_msg, msg.Ok
+            )
+            return
+        self.cancel = False
+        self.close()
+
+    def exec_(self):
+        self.show(block=True)
+
+    def show(self, block=False):
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        super().show()
+        if block:
+            self.loop = QEventLoop()
+            self.loop.exec_()
+
+    def closeEvent(self, event):
+        if hasattr(self, 'loop'):
+            self.loop.exit()

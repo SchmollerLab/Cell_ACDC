@@ -34,7 +34,20 @@
   (posted ``DeferredDelete`` events are flushed, then ``gc.collect()``):
   tests never run the main loop and ``processEvents()`` does not deliver
   ``DeferredDelete``, so leaked windows used to pile up and crash the
-  interpreter at exit.
+  interpreter at exit. After the test's fixture teardowns, a single
+  event-loop pass (``QTest.qWait(0)``, still with the isolated settings and
+  the watchdog below) runs the test's timers already due and queued slots and
+  releases PyQt's slot proxies of deleted widgets. Timers with a delay still
+  pending fire later, in the event loop of another test (with its settings):
+  a test that starts one waits for it or stops it.
+  Once pytest released the test's fixture values, its garbage is collected
+  again and the objects still alive are frozen (``gc.freeze()``,
+  ``pytest_runtest_protocol``; not after the last test), so the next test's
+  collections scan only the objects created since: a collection of the whole
+  heap takes up to 0.5 s late in the session and used to be half of the
+  suite's run time. After the last test of each module the whole heap is
+  collected (``gc.unfreeze()``). Set ``ACDC_TESTS_FULL_GC=1`` to collect the
+  whole heap after every test.
 - The user's settings used by the GUI, the measurements viewer and data
   loading are never read or written: for every test, the module-level
   ``settings_folderpath`` and the paths ``settings_csv_path``,
@@ -42,19 +55,23 @@
   ``MEASUREMENTS_CONFIGURATIONS_PATH``, ``last_entries_metadata_path``,
   ``additional_metadata_path``, ``last_selected_measurements_ini_path``,
   ``recentPaths_path``, the saved and custom promptable models
-  ``saved_promptable_models_path`` and ``promptable_models_list_file_path``
-  and the log folder ``logs_path`` (written
-  and pruned by ``myutils.setupLogger``, e.g. when a utility window is
-  created) (``USER_SETTINGS_PATHS``) of ``cellacdc`` and its
-  already imported submodules point into a fresh temporary settings folder
+  ``saved_promptable_models_path`` and ``promptable_models_list_file_path``,
+  the colormaps saved by users ``custom_cmaps_filepath`` and the log folder
+  ``logs_path`` (written and pruned by ``app_info.setupLogger``, e.g. when a
+  utility window is created) (``USER_SETTINGS_PATHS``) of ``cellacdc`` and
+  its submodules point into a fresh temporary settings folder
   (``settings.csv`` holds only the current ``colorScheme``), and
   ``QSettings(organization, application)`` in those modules writes an INI
-  file there instead of the registry/user config. Other module-level paths
-  built from the settings folder at import time (e.g.
-  ``widgets.custom_cmaps_filepath``) are not redirected; add their names to
-  ``USER_SETTINGS_PATHS`` when tests use them. Modules first imported inside
-  a test body are not redirected, so import GUI modules at the top of the
-  test file.
+  file there instead of the registry/user config. Every module is
+  redirected where it binds a name (``vars(module)``: a module-level
+  ``__getattr__``, e.g. of a module that forwards moved names, never runs),
+  which is where its code reads the global at call time. Modules imported
+  when the test starts are redirected before it; modules first imported
+  during the test (e.g. inside its body, also ``cellacdc`` itself) right
+  after they are executed, by a ``sys.meta_path`` entry installed while
+  the test runs (``_RedirectFreshImports``). Other module-level paths built
+  from the settings folder at import time are not redirected; add their
+  names to ``USER_SETTINGS_PATHS`` when tests use them.
 - Icons (``QIcon(':<name>.svg')``) come from the committed
   ``cellacdc/qrc_resources_<scheme>.py``: ``cellacdc`` registers its runtime
   copy (``cellacdc/qrc_resources.py`` or ``~/acdc-appdata/qrc_resources.py``),
@@ -427,6 +444,55 @@ def _auto_answer_blocking_dialogs():
         watchdog.hideDialogsLeftOpen()
 
 
+# Set ACDC_TESTS_FULL_GC=1 to collect the whole heap after every test
+FREEZE_SURVIVING_OBJECTS = os.environ.get('ACDC_TESTS_FULL_GC') != '1'
+
+
+def freezeSurvivingObjects():
+    """Exclude the objects alive now from the following collections.
+
+    ``gc.freeze()`` moves them to the permanent generation, so the
+    ``gc.collect()`` of the next ``flushDeferredDeletes`` scans only the
+    objects created since: a collection of the whole heap takes up to 0.5 s
+    once the session has imported and created millions of objects (it used
+    to be half of the suite's run time).
+    """
+    if FREEZE_SURVIVING_OBJECTS:
+        gc.freeze()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    """After each test, collect its garbage and freeze what survives.
+
+    This runs after pytest released the test's fixture values
+    (``item.funcargs``): the fixture teardowns are too early, the windows of
+    the test would be frozen while still referenced, then never collected.
+    PyQt released the slot proxies of the deleted widgets before, in the
+    event-loop pass of ``_process_pending_events_of_test``. After the last
+    test of a module (its module fixtures are torn down then), everything
+    frozen during the module is unfrozen and the whole heap collected. A
+    widget of a module fixture with a Python slot connected is freed only
+    one module later (its slot proxy is released in the next test's pass,
+    run with that test's isolated settings); no module fixture creates
+    widgets so far.
+    """
+    yield
+    if nextitem is None:
+        # End of the session: nothing to speed up any more, and objects left
+        # in the permanent generation are skipped by the final collection
+        gc.unfreeze()
+        flushDeferredDeletes()
+        return
+    if getattr(nextitem, 'module', None) is not getattr(item, 'module', None):
+        gc.unfreeze()
+    # No event-loop pass here: the settings isolation, the monkeypatches and
+    # the dialog watchdog are already undone, so pending timers and queued
+    # slots of the test must run before (_process_pending_events_of_test)
+    flushDeferredDeletes()
+    freezeSurvivingObjects()
+
+
 # Module-level names that bind paths inside the user's settings folder,
 # mapped to the file/folder name used in the isolated settings folder
 USER_SETTINGS_PATHS = {
@@ -438,13 +504,17 @@ USER_SETTINGS_PATHS = {
     'additional_metadata_path': 'additional_metadata.json',
     'last_selected_measurements_ini_path': 'last_selected_measurements.ini',
     'recentPaths_path': 'recentPaths.csv',
-    # myutils.setupLogger writes there and deletes logs older than 7 days
+    # app_info.setupLogger writes there and deletes logs older than 7 days
     'logs_path': 'logs',
     # Trained promptable models saved from the GUI (`cellacdc.
     # promptable_models.saved_models` imports the name)
     'saved_promptable_models_path': 'saved_promptable_models',
-    # Custom promptable models (read by myutils.get_list_of_promptable_models)
+    # Custom promptable models (read by
+    # segm_models.get_list_of_promptable_models)
     'promptable_models_list_file_path': 'custom_promptable_models_paths.ini',
+    # Colormaps saved by users from the LUT menus (read when the widgets
+    # create their gradients, written when a colormap is saved or removed)
+    'custom_cmaps_filepath': 'custom_colormaps.ini',
 }
 # Module-level name of the settings folder itself, redirected to the
 # isolated folder (e.g. load.loadLastEntriesMetadata joins file names to it)
@@ -483,46 +553,186 @@ def _isolatedQSettingsClass(folderpath):
     return QSettings, IsolatedQSettings
 
 
+class _SettingsRedirection:
+    """Points the user settings of ``cellacdc`` modules into the isolated
+    settings folder of one test (see the module docstring), with the test's
+    ``monkeypatch`` (undone after the test).
+
+    The folder is created on the first use (``folder``), so that a test
+    that imports ``cellacdc`` only inside its body is isolated too.
+    """
+
+    def __init__(self, monkeypatch, makeFolder):
+        self.monkeypatch = monkeypatch
+        self._makeFolder = makeFolder
+        self._folderpath = None
+        self._qsettingsClasses = None
+        # Cleared when the test ends: an import that started during the test
+        # (e.g. in a worker thread) and ends later is not patched any more,
+        # the monkeypatch would never undo it
+        self.active = True
+
+    def folder(self):
+        if self._folderpath is None:
+            self._folderpath = self._makeFolder()
+        return self._folderpath
+
+    def redirect(self, module):
+        if not self.active or module is None:
+            return
+        # The module's own bindings (where its code reads them): getattr
+        # would run the module-level `__getattr__` of modules that forward
+        # moved names to their new modules (with a warning)
+        namespace = vars(module)
+        folderpath = self.folder()
+        for name, filename in USER_SETTINGS_PATHS.items():
+            if isinstance(namespace.get(name), str):
+                self.monkeypatch.setattr(
+                    module, name, os.path.join(folderpath, filename),
+                    raising=False
+                )
+        if isinstance(namespace.get(SETTINGS_FOLDERPATH_NAME), str):
+            self.monkeypatch.setattr(
+                module, SETTINGS_FOLDERPATH_NAME, folderpath, raising=False
+            )
+        if 'qtpy' not in sys.modules:
+            return
+        if self._qsettingsClasses is None:
+            self._qsettingsClasses = _isolatedQSettingsClass(folderpath)
+        QSettings, IsolatedQSettings = self._qsettingsClasses
+        if namespace.get('QSettings') is QSettings:
+            self.monkeypatch.setattr(
+                module, 'QSettings', IsolatedQSettings, raising=False
+            )
+
+
+class _RedirectingLoader:
+    """Loader of a ``cellacdc`` module first imported while a test runs:
+    executes the module with its own loader, then redirects its settings.
+
+    Everything else is delegated to the module's loader, which replaces
+    this one on the module and its spec once the module is executed.
+    """
+
+    def __init__(self, loader, redirection):
+        self._loader = loader
+        self._redirection = redirection
+
+    def __getattr__(self, name):
+        return getattr(self._loader, name)
+
+    def exec_module(self, module):
+        spec = module.__spec__
+        try:
+            self._loader.exec_module(module)
+        finally:
+            if getattr(spec, 'loader', None) is self:
+                spec.loader = self._loader
+            if module.__dict__.get('__loader__') is self:
+                module.__loader__ = self._loader
+        # A module may replace itself in sys.modules (e.g. an old import
+        # path by the module at its new path)
+        name = spec.name if spec is not None else module.__name__
+        self._redirection.redirect(sys.modules.get(name, module))
+
+
+class _RedirectFreshImports:
+    """``sys.meta_path`` entry installed while a test runs: a ``cellacdc``
+    module first imported during the test gets the settings redirection
+    right after it is executed (``_RedirectingLoader``).
+
+    The spec comes from the other finders, as without this entry.
+    """
+
+    def __init__(self, redirection):
+        self.redirection = redirection
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != 'cellacdc' and not fullname.startswith('cellacdc.'):
+            return None
+        for finder in sys.meta_path:
+            if isinstance(finder, _RedirectFreshImports):
+                continue
+            findSpec = getattr(finder, 'find_spec', None)
+            if findSpec is None:
+                continue
+            spec = findSpec(fullname, path, target)
+            if spec is not None:
+                break
+        else:
+            return None
+        if hasattr(spec.loader, 'exec_module'):
+            spec.loader = _RedirectingLoader(spec.loader, self.redirection)
+        return spec
+
+
 @pytest.fixture(autouse=True)
 def _isolate_user_settings(tmp_path_factory, monkeypatch):
     """Point the user's settings files to a temporary folder.
 
     See the module docstring. Yields the temporary settings folder (``None``
-    when ``cellacdc`` is not imported, i.e. nothing can touch the settings).
+    when ``cellacdc`` is not imported yet: the folder is created when the
+    test imports it).
     """
-    if 'cellacdc' not in sys.modules:
-        yield None
+    def makeFolder():
+        folderpath = str(tmp_path_factory.mktemp('acdc_settings'))
+        settingsCsvPath = os.path.join(folderpath, USER_SETTINGS_PATHS[
+            'settings_csv_path'
+        ])
+        # Same content as a fresh install (cellacdc/__init__.py), keeping the
+        # color scheme of the already loaded Qt resources
+        scheme = getattr(sys.modules.get('cellacdc'), 'scheme', 'light')
+        with open(settingsCsvPath, 'w') as file:
+            file.write(f'setting,value\ncolorScheme,{scheme}\n')
+        return folderpath
+
+    redirection = _SettingsRedirection(monkeypatch, makeFolder)
+    folderpath = None
+    if 'cellacdc' in sys.modules:
+        folderpath = redirection.folder()
+        for module in _importedCellacdcModules():
+            redirection.redirect(module)
+    finder = _RedirectFreshImports(redirection)
+    sys.meta_path.insert(0, finder)
+    try:
+        yield folderpath
+    finally:
+        redirection.active = False
+        if finder in sys.meta_path:
+            sys.meta_path.remove(finder)
+
+
+@pytest.fixture(autouse=True)
+def _process_pending_events_of_test():
+    """Destroy the test's released widgets and run its pending events.
+
+    A single event-loop pass after the test's own fixtures are torn down:
+    PyQt releases the slot proxies of deleted widgets only in an event loop,
+    and a proxy still alive keeps its widget's Python wrapper alive through
+    the collection of ``pytest_runtest_protocol`` (which then freezes it).
+    The pass also runs the test's timers already due (e.g.
+    ``QTimer.singleShot(0, ...)``) and queued slots; timers with a delay
+    still pending fire later, in another test's event loop. Autouse
+    fixtures of this file are set up in name order, so this teardown runs
+    before the ones of ``_isolate_user_settings`` and
+    ``_auto_answer_blocking_dialogs``: those slots still see the isolated
+    settings and the dialog watchdog.
+
+    ``QTest.qWait(0)`` processes the events and the deferred deletes once;
+    ``qWait(1)`` would then sleep until the timer tick, about 15 ms per test
+    on Windows.
+    """
+    yield
+    if 'qtpy' not in sys.modules:
         return
-    import cellacdc
-    folderpath = str(tmp_path_factory.mktemp('acdc_settings'))
-    settingsCsvPath = os.path.join(folderpath, USER_SETTINGS_PATHS[
-        'settings_csv_path'
-    ])
-    # Same content as a fresh install (cellacdc/__init__.py), keeping the
-    # color scheme of the already loaded Qt resources
-    scheme = getattr(cellacdc, 'scheme', 'light')
-    with open(settingsCsvPath, 'w') as file:
-        file.write(f'setting,value\ncolorScheme,{scheme}\n')
-    modules = _importedCellacdcModules()
-    for module in modules:
-        for name, filename in USER_SETTINGS_PATHS.items():
-            if isinstance(getattr(module, name, None), str):
-                monkeypatch.setattr(
-                    module, name, os.path.join(folderpath, filename),
-                    raising=False
-                )
-        if isinstance(getattr(module, SETTINGS_FOLDERPATH_NAME, None), str):
-            monkeypatch.setattr(
-                module, SETTINGS_FOLDERPATH_NAME, folderpath, raising=False
-            )
-    if 'qtpy' in sys.modules:
-        QSettings, IsolatedQSettings = _isolatedQSettingsClass(folderpath)
-        for module in modules:
-            if getattr(module, 'QSettings', None) is QSettings:
-                monkeypatch.setattr(
-                    module, 'QSettings', IsolatedQSettings, raising=False
-                )
-    yield folderpath
+    from qtpy.QtCore import QCoreApplication
+    if QCoreApplication.instance() is None:
+        return
+    from qtpy.QtTest import QTest
+    flushDeferredDeletes()
+    QTest.qWait(0)
+    # Destroy what the pass released while the settings are still isolated
+    flushDeferredDeletes()
 
 
 @pytest.fixture(scope='session', autouse=True)
