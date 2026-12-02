@@ -1,12 +1,16 @@
 import types
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from qtpy.QtWidgets import QApplication, QToolButton, QWidget
 from skimage.measure import regionprops
 from types import SimpleNamespace
 
 from cellacdc.regionprops import acdcRegionprops
 from cellacdc.gui.workers.segmentation_tracking import SegForLostIDsWorker
+from cellacdc.gui.main_window.segmentation import SegForLostIDsGuiElements
+from cellacdc.shared.dialogs import generic as dialogs_generic
 
 from cellacdc.models.thresholding.acdcSegment import Model as ThresholdingModel
 from cellacdc.core.segmentation import get_best_overlapping_label
@@ -300,3 +304,116 @@ def test_seg_for_lost_ids_worker_does_not_replay_inherited_labels_from_later_mod
     assert posData.lab[4:6, 4:6].max() == 10
     assert posData.lab[7:9, 7:9].min() == 11
     assert posData.lab[7:9, 7:9].max() == 11
+
+@pytest.fixture(scope='module')
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+class _LostIDsHost(QWidget):
+    segForLostIDsButtonClicked = (
+        SegForLostIDsGuiElements.segForLostIDsButtonClicked
+    )
+    SegForLostIDsWorkerFinished = (
+        SegForLostIDsGuiElements.SegForLostIDsWorkerFinished
+    )
+
+
+def test_seg_for_lost_ids_cannot_be_started_again_while_running(
+        app, monkeypatch
+    ):
+    # Issue #1335: a second start replaced the running QThread (hard crash)
+    monkeypatch.setattr(dialogs_generic, 'QDialogWorkerProgress', Mock())
+    prev_lab = np.zeros((10, 10), dtype=np.uint16)
+    prev_lab[3:7, 3:7] = 5
+    posData = SimpleNamespace(
+        frame_i=1,
+        rp=acdcRegionprops(np.zeros_like(prev_lab)),
+        allData_li=[{'regionprops': acdcRegionprops(prev_lab)}],
+    )
+    host = _LostIDsHost()
+    host.data, host.pos_i, host.app, host.progressWin = [posData], 0, app, None
+    for name in (
+            'setFrameNavigationDisabled', 'storeUndoRedoStates',
+            'startSegForLostIDsWorker', 'updateAllImages', 'update_rp',
+            'store_data'
+        ):
+        setattr(host, name, Mock())
+    host.getTrackedLostIDs = Mock(return_value=[])
+    button = QToolButton(host)
+    button.clicked.connect(host.segForLostIDsButtonClicked)
+
+    button.click()
+    button.click()
+
+    assert host.startSegForLostIDsWorker.call_count == 1
+    assert not host.isEnabled()
+
+    host.SegForLostIDsWorkerFinished()
+
+    assert host.isEnabled()
+
+
+def test_seg_for_lost_ids_does_not_cut_cells_where_cutouts_overlap(monkeypatch):
+    # Issue #1335: the box of lost ID 3 overlaps those of IDs 1 and 2, which do
+    # not overlap each other. One merging pass left two overlapping cutouts:
+    # the cell was segmented cut at the edge of the first one and accepted
+    # (cut) by the second one, which contains that edge.
+    prev_lab = np.zeros((22, 15), dtype=np.uint16)
+    prev_lab[12:20, 0:10] = 1
+    prev_lab[19, 12] = 1
+    prev_lab[0:10, 0:10] = 2
+    prev_lab[0, 12] = 2
+    prev_lab[5:15, 11] = 3
+
+    curr_lab = np.zeros_like(prev_lab)
+    curr_img = np.zeros(prev_lab.shape, dtype=np.float32)
+    curr_img[2:8, 2:8] = 10.0
+
+    posData = SimpleNamespace(
+        frame_i=1,
+        lab=curr_lab.copy(),
+        rp=acdcRegionprops(curr_lab),
+        allData_li=[
+            {'labels': prev_lab, 'regionprops': acdcRegionprops(prev_lab)},
+            {'labels': curr_lab, 'regionprops': acdcRegionprops(curr_lab)},
+        ],
+    )
+    model_settings = {
+        'base_model_name': 'thresholding',
+        'init_kwargs_new': {},
+        'args_new': {
+            'distance_filler_growth': 1.0,
+            'overlap_threshold': 0.3,
+            'padding': 0,
+            'size_perc_diff': 10.0,
+            'allow_only_tracked_cells': False,
+            'fill_other_cells_with_background': False,
+        },
+        'model_kwargs': {'gauss_sigma': 0, 'threshold_method': 'threshold_otsu'},
+    }
+    guiWin = SimpleNamespace(
+        data=[posData],
+        pos_i=0,
+        SegForLostIDsSettings={'models_settings': [model_settings]},
+        get_2Dlab=lambda lab: lab,
+        getTrackedLostIDs=lambda: [],
+        setBrushID=lambda useCurrentLab=True, return_val=True: 10,
+    )
+    worker = SegForLostIDsWorker(guiWin, mutex=None, waitCond=None)
+    worker.signals = _DummySignals()
+    worker.logger = _DummyLogger()
+    worker.gpu_go = True
+    worker.dont_force_cpu = True
+    monkeypatch.setattr(worker, 'emitSigAskInstallGPU', lambda *args: None)
+    monkeypatch.setattr(worker, 'emitSigUpdateRP', lambda **kwargs: None)
+    monkeypatch.setattr(worker, 'emitSigStoreData', lambda **kwargs: None)
+    monkeypatch.setattr(worker, 'emitTrackManuallyAddedObject', lambda *args: None)
+    monkeypatch.setattr(worker, 'emitSigInitModel', lambda *args: (ThresholdingModel(), None))
+    monkeypatch.setattr(worker, 'emitGetSegForLostIDsInputImg', lambda ch: curr_img)
+
+    worker.run()
+
+    expected = np.zeros_like(prev_lab)
+    expected[2:8, 2:8] = 10
+    assert (posData.lab == expected).all()
