@@ -2104,23 +2104,28 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             posData.acdc_df = all_frames_acdc_df
         except PermissionError as error:
             traceback_str = traceback.format_exc()
+            if computeMetricsWorker is None and saveDataWorker is None:
+                # Headless run: nobody can close the file
+                raise
+
             if computeMetricsWorker is not None:
                 computeMetricsWorker.emitSigPermissionErrorAndSave(
-                    posData, traceback_str, all_frames_acdc_df, 
+                    posData, traceback_str, all_frames_acdc_df,
                     custom_annot_columns
                 )
-            
+
             if saveDataWorker is not None:
                 saveDataWorker.emitSigPermissionErrorAndSave(
                     all_frames_acdc_df, posData.acdc_output_csv_path,
                     custom_annot_columns
                 )
         except Exception as error:
-            if saveDataWorker is not None:
-                saveDataWorker.mutex.lock()
-                saveDataWorker.critical.emit(error)
-                saveDataWorker.waitCond.wait(saveDataWorker.mutex)
-                saveDataWorker.mutex.unlock()
+            if saveDataWorker is None:
+                raise
+            saveDataWorker.mutex.lock()
+            saveDataWorker.critical.emit(error)
+            saveDataWorker.waitCond.wait(saveDataWorker.mutex)
+            saveDataWorker.mutex.unlock()
         
     def _load_channel_data(self, channel_path):
         self.log(f'Loading fluorescence image data from "{channel_path}"...')

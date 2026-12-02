@@ -720,11 +720,16 @@ def save_acdc_df_file(
     except Exception as err:
         printl(f'[WARNING]: Failed to set basename column for "{csv_path}": {err}')
     
+    # Errors must reach the caller (e.g. the "close the file" retry for a
+    # PermissionError). The old table stays intact until os.replace swaps
+    # the files, which fails while the file is open in another app.
+    temp_csv_path = f'{csv_path}.new'
     try:
-        acdc_df.to_csv(csv_path)
-    except Exception as err:
-        printl(f'[WARNING]: {err}')
-        return
+        acdc_df.to_csv(temp_csv_path)
+        os.replace(temp_csv_path, csv_path)
+    finally:
+        if os.path.exists(temp_csv_path):
+            os.remove(temp_csv_path)
 
 def store_copy_acdc_df(posData, acdc_output_csv_path, log_func=printl):
     try:
