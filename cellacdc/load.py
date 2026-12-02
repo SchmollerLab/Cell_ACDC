@@ -2034,9 +2034,9 @@ class loadData:
         if not saveToAcdcDf:
             return
 
+        # Raw: the loading normalization would write 0 into empty cells
         acdc_df = (
-            _load_acdc_df_file(self.acdc_output_csv_path)
-            .reset_index().set_index('frame_i')
+            read_acdc_df_csv(self.acdc_output_csv_path).set_index('frame_i')
         )
 
         df_num_objs_per_frame = pd.DataFrame.from_dict(
