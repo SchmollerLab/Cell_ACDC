@@ -214,7 +214,15 @@ prompts for a saved input or a new experiment (which reuses the configured
 channel, segmentation and overlays when every position has them, asks for
 replacements otherwise, and offers unused channels as extra overlays; the base
 channel is shown when no configured visible channel remains), then asks whether to calculate
-the measurement steps. Calculating replays them in their original order on all
+the measurement steps. The folder picked for a new experiment (also for a
+premade template) is added to the recent paths
+(`selectExperimentImagesPaths`). An experiment (Images folders, channel,
+segmentation) loaded with a configuration, or opened as a folder while a
+configuration file is loaded, that the file does not list yet is appended
+to the file's `input_options` right after loading
+(`addLoadedInputToConfigurationFile`; nothing else of the file changes),
+because the loaded input is part of the saved snapshot and would never be
+offered for saving. Calculating replays them in their original order on all
 positions (overwriting their previous outputs) before lazy per-cell
 prediction; using existing values requires every output column to be present
 in every position. Each output column is produced by exactly one recorded

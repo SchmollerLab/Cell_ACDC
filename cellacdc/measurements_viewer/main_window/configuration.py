@@ -384,15 +384,9 @@ class ViewerConfigurationGuiElements:
         channelHints = self.validateChannelHints(
             configuration.get('channel_hints'), placeholders
         )
-        folder = QFileDialog.getExistingDirectory(
-            self, 'Select experiment, Position or Images folder',
-            self.getMostRecentPath()
-        )
-        if not folder:
+        paths = self.selectExperimentImagesPaths()
+        if paths is None:
             return None
-        paths = get_images_paths(folder)
-        if not paths:
-            raise ValueError(f'No Images folders found in "{folder}".')
         available = [get_channels_and_segm_endnames(path) for path in paths]
         channels = set(available[0][0]).intersection(
             *(set(item[0]) for item in available)
@@ -522,6 +516,15 @@ class ViewerConfigurationGuiElements:
             return None
         if selected != new:
             return options[labels.index(selected)]
+        paths = self.selectExperimentImagesPaths()
+        if paths is None:
+            return None
+        return self.newExperimentInput(configuration, paths)
+
+    def selectExperimentImagesPaths(self):
+        """Images folders of the experiment, Position or Images folder
+        that the user selects (added to the recent paths), None if
+        cancelled."""
         folder = QFileDialog.getExistingDirectory(
             self, 'Select experiment, Position or Images folder',
             self.getMostRecentPath()
@@ -531,7 +534,48 @@ class ViewerConfigurationGuiElements:
         paths = get_images_paths(folder)
         if not paths:
             raise ValueError(f'No Images folders found in "{folder}".')
-        return self.newExperimentInput(configuration, paths)
+        self.addToRecentPaths(folder)
+        self.addPathToOpenRecentMenu(folder)
+        return paths
+
+    def addLoadedInputToConfigurationFile(self):
+        """Add the loaded experiment (Images folders, channel and
+        segmentation) to the experiments (`input_options`) of the
+        configuration file if it is not listed there, so that the next load
+        offers it also without saving the configuration. Nothing else of
+        the file changes."""
+        filepath = self.configurationFilepath
+        if filepath is None or not self.isDataLoaded:
+            return
+        try:
+            current = self.configuration()
+            currentInput = {
+                key: current[key] for key in (
+                    'images_paths', 'channel', 'segm_endname',
+                    'overlay_channels', 'visible_channels'
+                )
+            }
+            identity = self.inputIdentityKey(currentInput)
+            with open(filepath, encoding='utf-8') as file:
+                stored = json.load(file)
+            options = self.configurationInputOptions(stored)
+            if any(self.inputIdentityKey(option) == identity
+                   for option in options):
+                return
+            stored['input_options'] = [*options, currentInput]
+            self.writeConfigurationFile(filepath, stored)
+        except Exception as err:
+            self.logger.warning(
+                f'Could not add the loaded experiment to the configuration '
+                f'"{filepath}": {err}'
+            )
+            return
+        if all(self.inputIdentityKey(option) != identity
+               for option in self.configurationInputs):
+            self.configurationInputs.append(copy.deepcopy(currentInput))
+        self.logger.info(
+            f'Loaded experiment added to the configuration "{filepath}"'
+        )
 
     def newExperimentInput(self, configuration, paths):
         """Map the configuration's input onto new Images folders.
@@ -970,6 +1014,7 @@ class ViewerConfigurationGuiElements:
         self.normalizeCheckbox.setChecked(configuration['normalize_measurements'])
         self.configurationFilepath = filepath
         self.markConfigurationSaved()
+        self.addLoadedInputToConfigurationFile()
         if maskAsked and isinstance(self.savedConfiguration, dict):
             # The answer is not in the file yet: offer to save it on closing
             self.savedConfiguration.pop('mask_unanalyzed_frames', None)

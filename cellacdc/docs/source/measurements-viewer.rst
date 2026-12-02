@@ -814,7 +814,11 @@ configuration, but in the tables.
   ``measurements_viewer_configurations`` folder of the Cell-ACDC settings
   folder (launcher: **Settings > Open settings folder...**).
 * When loading a configuration, select one of its saved inputs or a new
-  experiment. For a new experiment, the configured channels and segmentation
+  experiment (the selected folder is added to **File > Open Recent**). A new
+  experiment, or a single Position, is added to the configuration's inputs
+  right after loading, also when you open a folder while a configuration is
+  loaded, so the next load lists it without saving the configuration. For a
+  new experiment, the configured channels and segmentation
   are reused when every Position has them; otherwise you are asked for
   replacements. You are then asked whether to **calculate the measurement
   steps** (processing recipes and combine equations) again on the loaded
