@@ -694,7 +694,30 @@ def _repair_lock(
     python_exec: str, logger_func: Callable = print,
     timeout: float = _REPAIR_LOCK_TIMEOUT_SECONDS, poll: float = 1.0,
 ):
-    """Hold the repair lock of the environment of `python_exec`.
+    """Hold the repair lock of the environment of `python_exec` (see
+    `_lock_file`).
+
+    Yields whether another process held it first (then the environment may
+    already be repaired).
+    """
+    env_dir = managed_model_env_dir(python_exec) or os.path.dirname(
+        os.path.abspath(python_exec)
+    )
+    with _lock_file(
+        os.path.join(env_dir, _REPAIR_LOCK_NAME),
+        f"repairing Cell-ACDC in {env_dir}", logger_func, timeout, poll,
+    ) as waited:
+        yield waited
+
+
+@contextlib.contextmanager
+def _lock_file(
+    path: str, action: str, logger_func: Callable = print,
+    timeout: float = _REPAIR_LOCK_TIMEOUT_SECONDS, poll: float = 1.0,
+):
+    """Hold the lock of the operating system on the file `path` (created
+    if missing) while doing `action` (e.g. "repairing Cell-ACDC in
+    <folder>", for the messages).
 
     The lock is a lock of the operating system on the lock file (see
     `_try_lock_file`): only one process holds it, and the operating system
@@ -706,24 +729,19 @@ def _repair_lock(
     NFS mounted with `nolock` or `local_lock`, Lustre with `localflock`),
     processes on different computers do not exclude each other.
 
-    Yields whether another process held it first (then the environment may
-    already be repaired). Raises TimeoutError after `timeout` seconds. If the
-    lock file cannot be opened or locked (e.g. a read-only folder or a file
-    system without locks), logs a warning and yields without holding a lock.
+    Yields whether another process held it first. Raises TimeoutError after
+    `timeout` seconds. If the lock file cannot be opened or locked (e.g. a
+    read-only folder or a file system without locks), logs a warning and
+    yields without holding a lock.
     """
     import time
 
-    env_dir = managed_model_env_dir(python_exec) or os.path.dirname(
-        os.path.abspath(python_exec)
-    )
-    path = os.path.join(env_dir, _REPAIR_LOCK_NAME)
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
     except OSError as err:
         fd = None
         logger_func(
-            f"Warning: cannot open {path} ({err}); repairing Cell-ACDC in "
-            f"{env_dir} without a lock."
+            f"Warning: cannot open {path} ({err}); {action} without a lock."
         )
     if fd is None:
         yield False
@@ -737,22 +755,19 @@ def _repair_lock(
             except OSError as err:
                 locked = False
                 logger_func(
-                    f"Warning: cannot lock {path} ({err}); repairing "
-                    f"Cell-ACDC in {env_dir} without a lock."
+                    f"Warning: cannot lock {path} ({err}); {action} without "
+                    "a lock."
                 )
                 break
             if locked:
                 break
             if time.monotonic() - t0 > timeout:
                 raise TimeoutError(
-                    f"Another process has been repairing Cell-ACDC in "
-                    f"{env_dir} for too long (lock file {path})."
+                    f"Another process has been {action} for too long (lock "
+                    f"file {path})."
                 )
             if not waited:
-                logger_func(
-                    f"Waiting for another process that repairs Cell-ACDC in "
-                    f"{env_dir}..."
-                )
+                logger_func(f"Waiting for another process {action}...")
             waited = True
             time.sleep(poll)
         try:
@@ -1307,6 +1322,11 @@ def create_model_env(
     return py_exec
 
 
+# Creating an environment can take long (e.g. downloading PyTorch)
+_SETUP_LOCK_TIMEOUT_SECONDS = 2 * 60 * 60
+_SETUP_LOCK_POLL_SECONDS = 1.0
+
+
 def get_or_create_model_env(
     model_name: str,
     install_method: Optional[Literal["conda", "venv"]] = None,
@@ -1318,49 +1338,61 @@ def get_or_create_model_env(
     parent: Any = None,
     prompt_func: Optional[Callable] = None,
 ) -> str:
-    """Get existing environment's python or create a new dedicated one."""
-    method = install_method or get_install_method()
-    with startup_timer(f"{model_name}: environment discovery", logger_func):
-        py_exec = get_model_python_exec(
-            model_name, install_method=method, env_root=env_root
-        )
-    if py_exec and os.path.isfile(py_exec):
-        with startup_timer(f"{model_name}: source linking", logger_func):
-            link_cellacdc_to_env(py_exec, logger_func=logger_func)
-        if ensure_deps:
-            if _check_environment_dependencies(model_name, py_exec, logger_func):
-                _ensure_model_setup_steps(
-                    model_name, py_exec, load_model_env_config(model_name),
-                    logger_func, auto_install, prompt_func,
-                )
-                return py_exec
-            ensure_worker_dependencies(
-                py_exec,
-                install_method=method,
-                logger_func=logger_func,
-                parent=parent,
-                auto_install=auto_install,
-            )
-            ensure_model_dependencies(
-                model_name,
-                py_exec,
-                install_method=method,
-                logger_func=logger_func,
-                parent=parent,
-                auto_install=auto_install,
-                prompt_func=prompt_func,
-                platform=sys.platform,
-            )
-        return py_exec
+    """Get existing environment's python or create a new dedicated one.
 
-    return create_model_env(
-        model_name,
-        install_method=method,
-        python_version=python_version,
-        env_root=env_root,
-        ensure_deps=ensure_deps,
-        auto_install=auto_install,
-        logger_func=logger_func,
-        parent=parent,
-        prompt_func=prompt_func,
-    )
+    Callers set up the environment one at a time (also from other windows
+    and processes), holding the lock of the file `<venv folder>.lock`
+    (`_lock_file`; conda environments too, although they live elsewhere):
+    the next caller then checks the environment again.
+    """
+    lock_path = get_venv_dir(model_name, env_root=env_root) + ".lock"
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    with _lock_file(
+        lock_path, f"setting up the {model_name} environment", logger_func,
+        _SETUP_LOCK_TIMEOUT_SECONDS, _SETUP_LOCK_POLL_SECONDS,
+    ):
+        method = install_method or get_install_method()
+        with startup_timer(f"{model_name}: environment discovery", logger_func):
+            py_exec = get_model_python_exec(
+                model_name, install_method=method, env_root=env_root
+            )
+        if py_exec and os.path.isfile(py_exec):
+            with startup_timer(f"{model_name}: source linking", logger_func):
+                link_cellacdc_to_env(py_exec, logger_func=logger_func)
+            if ensure_deps:
+                if _check_environment_dependencies(model_name, py_exec, logger_func):
+                    _ensure_model_setup_steps(
+                        model_name, py_exec, load_model_env_config(model_name),
+                        logger_func, auto_install, prompt_func,
+                    )
+                    return py_exec
+                ensure_worker_dependencies(
+                    py_exec,
+                    install_method=method,
+                    logger_func=logger_func,
+                    parent=parent,
+                    auto_install=auto_install,
+                )
+                ensure_model_dependencies(
+                    model_name,
+                    py_exec,
+                    install_method=method,
+                    logger_func=logger_func,
+                    parent=parent,
+                    auto_install=auto_install,
+                    prompt_func=prompt_func,
+                    platform=sys.platform,
+                )
+            return py_exec
+
+        return create_model_env(
+            model_name,
+            install_method=method,
+            python_version=python_version,
+            env_root=env_root,
+            ensure_deps=ensure_deps,
+            auto_install=auto_install,
+            logger_func=logger_func,
+            parent=parent,
+            prompt_func=prompt_func,
+        )
