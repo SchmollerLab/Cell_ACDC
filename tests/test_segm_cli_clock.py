@@ -9,8 +9,11 @@ import types
 
 import pytest
 
-from cellacdc import _run, cli, segm_progress, terminal_line
+from cellacdc import _run, cli
+from cellacdc.myutils import segm_progress, terminal_line
 from tests.utils.terminal import FakeTerminal, screen
+
+pytestmark = pytest.mark.models
 
 
 class _Time:

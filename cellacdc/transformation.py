@@ -9,7 +9,8 @@ import skimage.measure
 
 from tqdm import tqdm
 
-from . import printl, core
+from . import printl
+from cellacdc.myutils import misc
 
 from typing import List
 
@@ -313,7 +314,7 @@ def crop_outer_padding(arr, value=0, copy=False):
 def snap_xy_to_closest_angle(x0, y0, x1, y1, angle_factor=15):
     # Snap to closest angle divisible by angle_factor degrees
     angle = math.degrees(math.atan2(y1-y0, x1-x0))
-    snap_angle = math.radians(core.closest_n_divisible_by_m(angle, angle_factor))
+    snap_angle = math.radians(misc.closest_n_divisible_by_m(angle, angle_factor))
     dist = math.dist((x0, y0), (x1, y1))
     dx = dist * math.cos(snap_angle)
     dy = dist * math.sin(snap_angle)

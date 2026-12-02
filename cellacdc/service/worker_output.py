@@ -1,13 +1,14 @@
 """Signals of a model running in a worker, sent back on the worker's stdout.
 
 A model's `segment3DT` reports progress through the caller's signals
-(`segm.SegmWorkerSignals` in the GUI, `cli.KernelCliSignals` in `acdc -p`),
-which can't be sent to another process. So `ModelClient.segment3DT` sends
-`RELAY_KWARG` instead, and the worker gives the model `WorkerSignals`, whose
-`emit` prints one marker line per call. `LocalBackend._read_output` passes
-those lines to `SignalRelay.handle`, which emits the same signal on the
-caller's signals object. After the model returns, the worker prints
-`END_MARKER`, so the client knows that every signal of the call is emitted.
+(`SegmWorkerSignals` of `segmentation_module/main_window.py` in the GUI,
+`cli.KernelCliSignals` in `acdc -p`), which can't be sent to another
+process. So `ModelClient.segment3DT` sends `RELAY_KWARG` instead, and the
+worker gives the model `WorkerSignals`, whose `emit` prints one marker line
+per call. `LocalBackend._read_output` passes those lines to
+`SignalRelay.handle`, which emits the same signal on the caller's signals
+object. After the model returns, the worker prints `END_MARKER`, so the
+client knows that every signal of the call is emitted.
 
 A new signal name needs nothing here. A `RemoteBackend` reads no worker
 output, so it relays nothing.

@@ -1,8 +1,8 @@
 """The frames a model's `segment3DT` reports (`create_tqdm`,
 `progress_tqdm`, `signal_close_tqdm`) are drawn as a terminal bar while
 the step clock's line is off. The segmentation module's bars, step list
-(`segm_progress_widget`) and clock line follow the kernel's steps and
-frames."""
+(`segmentation_module/widgets.py`) and clock line follow the kernel's
+steps and frames."""
 
 import re
 import sys
@@ -17,8 +17,13 @@ from qtpy.QtCore import QEventLoop
 from qtpy.QtWidgets import QApplication
 
 import cellacdc
-from cellacdc import _run, cli, segm, segm_progress_widget, terminal_line
+from cellacdc import _run, cli
+from cellacdc.myutils import segm_progress, terminal_line
+from cellacdc.segmentation_module import main_window as segm_window
+from cellacdc.segmentation_module import widgets as segm_widgets
 from tests.utils.terminal import FakeTerminal, screen
+
+pytestmark = pytest.mark.models
 
 
 @pytest.fixture(scope='module')
@@ -149,7 +154,7 @@ def test_kernel_draws_its_frame_bars_only_while_the_clock_line_is_off(
 
 
 def test_the_live_line_is_redrawn_in_place(app):
-    terminal = segm.QTerminal()
+    terminal = segm_window.QTerminal()
     terminal.append('Loading data...')
 
     terminal.setLiveLine('Position_1 | Segmentation 0:01')
@@ -161,7 +166,7 @@ def test_the_live_line_is_redrawn_in_place(app):
 
 
 def test_lines_go_above_the_live_line_and_stay_after_it(app):
-    terminal = segm.QTerminal()
+    terminal = segm_window.QTerminal()
     terminal.append('Loading data...')
 
     terminal.setLiveLine('Position_1 | Segmentation 0:01')
@@ -189,7 +194,7 @@ def test_lines_go_above_the_live_line_and_stay_after_it(app):
 
 
 def test_the_log_window_follows_its_last_line(app):
-    terminal = segm.QTerminal()
+    terminal = segm_window.QTerminal()
     terminal.resize(300, 120)
     terminal.show()
     bar = terminal.verticalScrollBar()
@@ -302,7 +307,7 @@ class _Time:
 
 def _window(now, frames=(3,), tracker=''):
     """A window as `segmWin.main` leaves it before the run."""
-    win = segm.segmWin()
+    win = segm_window.segmWin()
     win.addPbar()
     win.addlogTerminal()
     win.innerPbar_available = len(frames) > 1
@@ -501,7 +506,7 @@ def test_a_single_image_is_one_frame(app):
 
 def test_times_per_frame_read_as_seconds_or_a_clock():
     texts = [
-        segm_progress_widget.rate_text(seconds)
+        segm_progress.rate_text(seconds)
         for seconds in (0.00001, 0.05, 0.123, 8.44, 90.4)
     ]
     assert texts == ['< 0.01 s', '0.05 s', '0.12 s', '8.4 s', '1:30']
@@ -736,7 +741,7 @@ def test_inner_bar_starts_again_at_the_first_tracked_frame(app):
 def test_the_window_shows_the_bars_then_the_steps_then_the_log(app):
     """`main` builds it in this order; nothing sits between the title and
     the progress label."""
-    win = segm.segmWin()
+    win = segm_window.segmWin()
     win.addPbar()
     win.addlogTerminal()
     win.mainLayout.insertWidget(3, win.stepsWidget)

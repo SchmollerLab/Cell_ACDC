@@ -1,13 +1,15 @@
-"""The workers of the utilities (`workers.BaseWorkerUtil`) ask the GUI with
-`mutex.lock()`, `<question signal>.emit(...)`, `waitCond.wait(mutex)` and
-the GUI's slot answers with `waitCond.wakeAll()`, possibly before the worker
-waits (`workers.AnswerWaitCondition`)."""
+"""The workers of the utilities (`BaseWorkerUtil`, `utils/base.py`) ask
+the GUI with `mutex.lock()`, `<question signal>.emit(...)`,
+`waitCond.wait(mutex)` and the GUI's slot answers with `waitCond.wakeAll()`,
+possibly before the worker waits (`AnswerWaitCondition`)."""
 import threading
 
 import pytest
 from qtpy.QtWidgets import QApplication
 
-from cellacdc import workers
+from cellacdc.utils import base as utils_base
+
+pytestmark = pytest.mark.core
 
 
 @pytest.fixture(scope='module')
@@ -44,7 +46,7 @@ def _release(worker, thread):
 
 
 def test_answer_before_the_wait_is_not_lost(app):
-    worker = workers.BaseWorkerUtil(None)
+    worker = utils_base.BaseWorkerUtil(None)
     thread, asked, done = _ask(worker, answerBeforeWait=True)
     try:
         assert done.wait(5)
@@ -53,7 +55,7 @@ def test_answer_before_the_wait_is_not_lost(app):
 
 
 def test_answer_before_the_question_is_ignored(app):
-    worker = workers.BaseWorkerUtil(None)
+    worker = utils_base.BaseWorkerUtil(None)
     # Answer nobody asked for (e.g. sent twice by a slot)
     worker.waitCond.wakeAll()
     thread, asked, done = _ask(worker)

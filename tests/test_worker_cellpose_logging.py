@@ -4,6 +4,8 @@ import pytest
 
 from cellacdc.service import worker
 
+pytestmark = pytest.mark.models
+
 
 @pytest.fixture
 def cellpose_logger():

@@ -8,12 +8,20 @@ import logging
 import os
 import re
 
+import pandas as pd
 import pytest
 from qtpy.QtCore import QObject, QSize, Signal
 from qtpy.QtGui import QIcon
 from qtpy.QtWidgets import QApplication, QGroupBox, QPushButton, QWidget
 
-from cellacdc import _main, dataStruct, measurements_viewer, myutils
+from cellacdc.data_structure import data_struct
+from cellacdc.launcher import main_window as launcher_window
+from cellacdc.measurements_viewer.main_window import window as viewer_window
+from cellacdc.myutils import app_info
+from cellacdc.shared.widgets import message_box as widgets_message_box
+from cellacdc import _palettes, cellacdc_path
+
+pytestmark = pytest.mark.gui
 
 
 @pytest.fixture(scope='module')
@@ -50,17 +58,17 @@ def buildLauncher(app, monkeypatch, tmp_path):
             log_filename
         )
 
-    monkeypatch.setattr(myutils, 'setupLogger', setupLogger)
-    monkeypatch.setattr(_main.mainWin, 'checkConfigFiles', lambda self: None)
+    monkeypatch.setattr(app_info, 'setupLogger', setupLogger)
+    monkeypatch.setattr(launcher_window.mainWin, 'checkConfigFiles', lambda self: None)
     windows = []
 
     def build(spotmaxInstalled=False):
         if spotmaxInstalled:
-            monkeypatch.setattr(_main, 'SPOTMAX_INSTALLED', True)
+            monkeypatch.setattr(launcher_window, 'SPOTMAX_INSTALLED', True)
             monkeypatch.setattr(
-                _main, 'spotmax_logo_path', ':logo.svg', raising=False
+                launcher_window, 'spotmax_logo_path', ':logo.svg', raising=False
             )
-        win = _main.mainWin(app)
+        win = launcher_window.mainWin(app)
         windows.append(win)
         return win
 
@@ -137,6 +145,7 @@ def test_module_buttons_are_grouped_in_stacked_group_boxes(buildLauncher):
     )
 
 
+@pytest.mark.smoke
 def test_module_buttons_get_the_same_height_when_shown(
         app, buildLauncher, monkeypatch
     ):
@@ -173,7 +182,7 @@ def test_measurements_viewer_button_launches_viewer(
     ):
     calls = []
     monkeypatch.setattr(
-        _main.mainWin, 'launchMeasurementsViewer',
+        launcher_window.mainWin, 'launchMeasurementsViewer',
         lambda self, checked=False: calls.append(self)
     )
     win = buildLauncher()
@@ -188,7 +197,7 @@ def test_measurements_viewer_button_opens_and_tracks_window(
     ):
     _FakeViewerWin.instances = []
     monkeypatch.setattr(
-        measurements_viewer, 'MeasurementsViewerWin', _FakeViewerWin
+        viewer_window, 'MeasurementsViewerWin', _FakeViewerWin
     )
     win = buildLauncher()
     win.setColorsAndText()
@@ -211,7 +220,7 @@ def test_data_structure_button_texts_have_no_module_number(
     ):
     # The other module buttons show no numbers either
     monkeypatch.setattr(
-        _main.mainWin, '_showDataStructWin', lambda self: None
+        launcher_window.mainWin, '_showDataStructWin', lambda self: None
     )
     win = buildLauncher()
     win.setColorsAndText()
@@ -245,8 +254,8 @@ def test_python_bioformats_data_structure_button_has_no_module_number(
         def main(self):
             pass
 
-    monkeypatch.setattr(_main.widgets.myMessageBox, 'question', question)
-    monkeypatch.setattr(dataStruct, 'createDataStructWin', FakeDataStructWin)
+    monkeypatch.setattr(widgets_message_box.myMessageBox, 'question', question)
+    monkeypatch.setattr(data_struct, 'createDataStructWin', FakeDataStructWin)
     win = buildLauncher()
     win.setColorsAndText()
 
@@ -273,7 +282,7 @@ def test_getting_started_lists_the_module_buttons_in_launcher_order(
     # numbers: docs and messages name the modules)
     win = buildLauncher(spotmaxInstalled=True)
     rst_path = os.path.join(
-        os.path.dirname(_main.__file__),
+        cellacdc_path,
         'docs', 'source', 'getting-started.rst'
     )
     with open(rst_path, encoding='utf-8') as file:
@@ -285,3 +294,38 @@ def test_getting_started_lists_the_module_buttons_in_launcher_order(
     buttonTexts = [button.text().strip() for button in win.moduleButtons]
     assert buttonTexts[-1] == 'Launch SpotMAX...'
     assert [itemText.strip() for itemText in items] == buttonTexts
+
+
+def test_dark_mode_toggle_switches_back_to_light(buildLauncher, monkeypatch):
+    # Issue #1313: started in dark mode, the first switch off was ignored.
+    # The choice is also written into the settings table of open windows:
+    # they write their whole table to settings.csv (the main GUI on every
+    # frame change), which reverted the scheme and cost extra restarts
+    pd.DataFrame(
+        {'setting': ['colorScheme'], 'value': ['dark']}
+    ).set_index('setting').to_csv(_palettes.settings_csv_path)
+    renamed = []
+    monkeypatch.setattr(
+        launcher_window.load, 'rename_qrc_resources_file', renamed.append
+    )
+    warned = []
+    monkeypatch.setattr(
+        launcher_window.dialogs_warning_boxes,
+        'warnRestartCellACDCcolorModeToggled',
+        lambda scheme, **kwargs: warned.append(scheme)
+    )
+    otherWindow = QWidget()
+    otherWindow.df_settings = pd.DataFrame(
+        {'setting': ['colorScheme'], 'value': ['dark']}
+    ).set_index('setting')
+    win = buildLauncher()
+    toggle = win.darkModeToggle
+    assert toggle.isChecked()
+
+    toggle.click()
+
+    assert not toggle.isChecked()
+    assert renamed == ['light'] and warned == ['light']
+    assert _palettes.get_color_scheme() == 'light'
+    assert otherWindow.df_settings.at['colorScheme', 'value'] == 'light'
+    otherWindow.deleteLater()

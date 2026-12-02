@@ -16,6 +16,8 @@ from cellacdc.service import payload, worker_output
 from cellacdc.service.client import LocalBackend, ModelClient
 from cellacdc.service.schema import Capabilities, InfoResponse
 
+pytestmark = pytest.mark.models
+
 
 class _Signal:
     def __init__(self, name, calls):
@@ -182,7 +184,7 @@ def test_remote_client_sends_no_signals():
 
 
 def _segment3DT_endpoint(monkeypatch, segment3DT):
-    from cellacdc import myutils_models
+    from cellacdc.myutils import model_modules
     from cellacdc.service import worker
 
     class Model:
@@ -191,7 +193,7 @@ def _segment3DT_endpoint(monkeypatch, segment3DT):
 
     Model.segment3DT = segment3DT
     monkeypatch.setattr(
-        myutils_models, 'import_segment_module',
+        model_modules, 'import_segment_module',
         lambda name: types.SimpleNamespace(Model=Model),
     )
     app = worker.create_app('fake')

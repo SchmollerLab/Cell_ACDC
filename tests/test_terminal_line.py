@@ -1,5 +1,6 @@
-"""The line at the bottom of the terminal (`terminal_line`) and the hooks
-in `myutils.Logger.write` and `myutils.StdErr.write` that keep it there."""
+"""The line at the bottom of the terminal (`myutils/terminal_line.py`) and
+the hooks in `Logger.write` and `StdErr.write` (`myutils/app_info.py`)
+that keep it there."""
 
 import logging
 import os
@@ -7,8 +8,10 @@ import sys
 
 import pytest
 
-from cellacdc import myutils, terminal_line
+from cellacdc.myutils import app_info, terminal_line
 from tests.utils.terminal import FakeTerminal, screen
+
+pytestmark = pytest.mark.models
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +110,7 @@ def test_stop_clears_the_line(terminal):
 
 class Loggers:
     """`Logger`s in place of `sys.stdout` and `sys.stderr`, as
-    `myutils.setupLogger` leaves them, on a fake terminal. Made in the
+    `app_info.setupLogger` leaves them, on a fake terminal. Made in the
     test's body: pytest puts its capture back after the fixtures."""
     def __init__(self, monkeypatch, request):
         self.monkeypatch = monkeypatch
@@ -118,7 +121,7 @@ class Loggers:
         monkeypatch.setattr(sys, 'stderr', self.stream)
 
     def new(self, module):
-        logger = myutils.Logger(module=module)
+        logger = app_info.Logger(module=module)
         self.monkeypatch.setattr(sys, 'stdout', logger)
         self.monkeypatch.setattr(sys, 'stderr', logger._stderr)
 

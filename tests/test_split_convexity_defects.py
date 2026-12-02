@@ -2,17 +2,19 @@ import numpy as np
 import pytest
 
 from cellacdc.regionprops import acdcRegionprops
-from cellacdc.core_split_IDs import (
+from cellacdc.core.split_ids import (
     _convexity_defect_plane_3D,
     _cut_side_mask,
-    split_cut_components,
-    track_split_slice,
+    convexity_defects,
     split_along_convexity_defects,
     split_along_convexity_defects_3D,
     split_along_convexity_defects_slice_by_slice,
     split_connected_components,
-    convexity_defects,
+    split_cut_components,
+    track_split_slice,
 )
+
+pytestmark = pytest.mark.core
 
 
 def _dumbbell_mask(shape=(40, 40)):
@@ -49,7 +51,7 @@ def test_split_along_convexity_defects_uses_deepest_two_when_more_are_reported(
     extra_defect[3] = 0
     reported_defects = np.vstack((defects, extra_defect))
     monkeypatch.setattr(
-        'cellacdc.core_split_IDs.convexity_defects',
+        'cellacdc.core.split_ids.convexity_defects',
         lambda img, eps_percent: (contour, reported_defects),
     )
 
@@ -231,7 +233,7 @@ def test_split_slice_by_slice_returns_after_disconnected_components_and_avoids_i
         raise AssertionError('Slice splitting should not run after component separation.')
 
     monkeypatch.setattr(
-        'cellacdc.core_split_IDs.split_along_convexity_defects',
+        'cellacdc.core.split_ids.split_along_convexity_defects',
         unexpected_slice_split,
     )
     result, success, split_ids = split_along_convexity_defects_slice_by_slice(

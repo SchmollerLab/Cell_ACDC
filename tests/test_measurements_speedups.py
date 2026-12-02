@@ -13,7 +13,10 @@ import pandas as pd
 import pytest
 import skimage.measure
 
-from cellacdc import core, measurements
+from cellacdc import measurements
+from cellacdc.core import tracking as core_tracking
+
+pytestmark = pytest.mark.core
 
 QS = [0.25, 0.75, 0.05, 0.95]
 
@@ -212,6 +215,7 @@ def test_set_column_values_at_matches_df_at(seed):
         _assert_same_df(result, expected)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('seed', range(30))
 def test_metrics_values_cache_matches_to_dict(seed):
     rng = np.random.default_rng(seed)
@@ -465,7 +469,7 @@ def test_compute_twoframes_velocity_matches_reference():
     lab = rng.integers(0, 15, size=(40, 40)).astype(np.uint16)
     lab[lab == 3] = 0
     for spacing in (None, np.array([0.5, 0.25])):
-        result = core.compute_twoframes_velocity(prev_lab, lab, spacing)
+        result = core_tracking.compute_twoframes_velocity(prev_lab, lab, spacing)
         expected = _reference_twoframes_velocity(prev_lab, lab, spacing)
         for res_list, exp_list in zip(result, expected):
             assert len(res_list) == len(exp_list)
