@@ -603,7 +603,7 @@ class MainThreadSinglePosUtilBase(QDialog):
         self.progressWin.show(self.app)
 
         self._thread = QThread()
-        self.worker.moveToThread(self.thread)
+        self.worker.moveToThread(self._thread)
 
         self.worker.signals.finished.connect(self._thread.quit)
         self.worker.signals.finished.connect(self.worker.deleteLater)
@@ -624,16 +624,16 @@ class MainThreadSinglePosUtilBase(QDialog):
         self._thread.start()
     
     def workerCritical(self, error):
+        # `worker_exception_handler` emits `(worker, error)`
+        _, error = error
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
+            self.progressWin.close()
 
         try:
             raise error
-        except:
-            self.traceback_str = traceback.format_exc()
-            print('='*20)
-            self.worker.logger.log(self.traceback_str)
-            print('='*20)
+        except Exception:
+            _critical_exception_gui(self, f'{self.progressDialogueTitle} utility')
 
     def workerFinished(self, worker):
         if self.progressWin is not None:
