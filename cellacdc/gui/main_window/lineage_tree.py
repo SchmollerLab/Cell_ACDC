@@ -562,41 +562,48 @@ class LineageTreeGuiElements:
         txt = txt + 'Do you want to keep, propgagte or discard the changes?'
         txt = css + html_utils.paragraph('<b>Changes made in this frame</b><br>' + txt)
 
-        msg = widgets_message_box.myMessageBox()
-
-        propagate_btn, discard_btn, _ = msg.question(self,
-                      'Changes in lineage tree', 
-                      txt,
-                      buttonsTexts=('Propagate', 'Discard', 'Cancel'),)
-
-        if msg.clickedButton == propagate_btn:
-            self.lineage_tree.propagate(posData.frame_i, relevant_cells=changed_IDs)
-            self.original_df_lin_tree = None
-            self.original_df_lin_tree_i = None
-            self.logger.info('Lineage tree propagated.')
-
-        elif msg.clickedButton == discard_btn:
-            posData.allData_li[posData.frame_i]['acdc_df'] = self.original_df_lin_tree.copy()
-            self.original_df_lin_tree = None
-            self.original_df_lin_tree_i = None
-            self.logger.info('Lineage tree changes discarded.')
-            
-
-        elif msg.cancel:
-            # Go back to current frame
+        # The prompts are non-modal and the backup is cleared only after
+        # them: a frame change (e.g., Left/Right) would ask again (#1327)
+        why = 'Lineage tree changes prompt open'
+        self.setFrameNavigationDisabled(True, why=why, warn=False)
+        try:
             msg = widgets_message_box.myMessageBox()
-            txt = html_utils.paragraph('''
-            Changes were kept but not propagated!
-            Please make sure to come back and propagate them,
-            otherwise your table might be inconsistent!
-            There is a button for this next to the edit buttons.
-            <b>Please also do not visit new frames!</b>
-            
-            ''')
-            msg.warning(self, 'Changes kept but not propagated!', txt)
-            self.original_df_lin_tree = None
-            self.original_df_lin_tree_i = None
-            self.logger.info('Lineage tree changes kept but not propagated.')
+
+            propagate_btn, discard_btn, _ = msg.question(self,
+                          'Changes in lineage tree',
+                          txt,
+                          buttonsTexts=('Propagate', 'Discard', 'Cancel'),)
+
+            if msg.clickedButton == propagate_btn:
+                self.lineage_tree.propagate(posData.frame_i, relevant_cells=changed_IDs)
+                self.original_df_lin_tree = None
+                self.original_df_lin_tree_i = None
+                self.logger.info('Lineage tree propagated.')
+
+            elif msg.clickedButton == discard_btn:
+                posData.allData_li[posData.frame_i]['acdc_df'] = self.original_df_lin_tree.copy()
+                self.original_df_lin_tree = None
+                self.original_df_lin_tree_i = None
+                self.logger.info('Lineage tree changes discarded.')
+
+
+            elif msg.cancel:
+                # Go back to current frame
+                msg = widgets_message_box.myMessageBox()
+                txt = html_utils.paragraph('''
+                Changes were kept but not propagated!
+                Please make sure to come back and propagate them,
+                otherwise your table might be inconsistent!
+                There is a button for this next to the edit buttons.
+                <b>Please also do not visit new frames!</b>
+
+                ''')
+                msg.warning(self, 'Changes kept but not propagated!', txt)
+                self.original_df_lin_tree = None
+                self.original_df_lin_tree_i = None
+                self.logger.info('Lineage tree changes kept but not propagated.')
+        finally:
+            self.setFrameNavigationDisabled(False, why=why)
 
     def initMissingFramesLinTree(self, current_frame_i): # done Need to add partially missing previous frames and loading
         """

@@ -83,6 +83,7 @@ class FakeMsg:
     goto_answers = []
     changes_answer = 'Propagate'
     edit_answer = 'Remove'
+    on_show = None  # called with the title while the prompt is open
 
     def __init__(self, *args, **kwargs):
         self.cancel = False
@@ -93,6 +94,8 @@ class FakeMsg:
             buttonsTexts = ('Ok',)
         buttons = [SimpleNamespace(text=text) for text in buttonsTexts]
         FakeMsg.titles.append(title)
+        if FakeMsg.on_show is not None:
+            FakeMsg.on_show(title)
         if title == GOTO_TITLE:
             answer = (
                 FakeMsg.goto_answers.pop(0) if FakeMsg.goto_answers
@@ -124,12 +127,19 @@ class FakeMsg:
 class Bar:
     def __init__(self):
         self._max = 1
+        self.disabled = False
 
     def setMaximum(self, value):
         self._max = value
 
     def maximum(self):
         return self._max
+
+    def setDisabled(self, disabled):
+        self.disabled = disabled
+
+    def setToolTip(self, text):
+        pass
 
 
 # Real guiWin methods run by the tested flows
@@ -151,7 +161,7 @@ REAL_METHODS = [
     '_applyEditingWithAnnotAnswer', 'resetLin_tree_future',
     '_blankLinTreeLoadedAcdcDf', '_removeLinTreeFrames',
     'propagateLinTreeAction', 'closePostProcessSegmWin',
-    'postProcessSegmWinClosed',
+    'postProcessSegmWinClosed', 'setFrameNavigationDisabled',
 ]
 # Decorators that show errors in a dialog: unwrapped to raise them
 UNWRAPPED_METHODS = ['get_data', 'initLinTree']
@@ -235,6 +245,9 @@ class Host:
         ]
         self._acdcRegionProps = acdcRegionprops
         self.navigateScrollBar = Bar()
+        self.prevAction = QAction()
+        self.nextAction = QAction()
+        self.whyNavigateDisabled = set()
         self.navSpinBox = Bar()
         self.titleColor = 'w'
         self.logger = logging.getLogger('test_lineage_tree_mode_switch')
@@ -271,6 +284,7 @@ def fake_msg(monkeypatch):
     FakeMsg.goto_answers = []
     FakeMsg.changes_answer = 'Propagate'
     FakeMsg.edit_answer = 'Remove'
+    FakeMsg.on_show = None
     monkeypatch.setattr(widgets_message_box, 'myMessageBox', FakeMsg)
     return FakeMsg
 
@@ -548,6 +562,40 @@ def test_frame_is_restored_when_checking_other_frame_fails(app):
     del host.get_difference_table
     host.askLineageTreeChanges()
     assert host.posData.frame_i == 3
+
+
+@pytest.mark.parametrize('answer', ['Propagate', 'Discard', 'Cancel'])
+def test_frame_navigation_is_disabled_while_changes_prompt_is_open(
+        app, answer
+    ):
+    """Issue #1327: the prompts are non-modal and Left/Right (persistent
+    shortcuts of `prevAction`/`nextAction`) changed frame while they were
+    open, which checked the same changes again and opened the prompt once
+    more."""
+    host = annotated_host()
+    right_click_unknown_lineage(host, 3)
+    navigationEnabled = {}
+
+    def on_show(title):
+        navigationEnabled[title] = (
+            host.prevAction.isEnabled(), host.nextAction.isEnabled(),
+            host.navigateScrollBar.disabled, host.navSpinBox.disabled
+        )
+
+    FakeMsg.on_show = on_show
+    FakeMsg.changes_answer = answer
+    assert next_frame(host)
+
+    assert FakeMsg.titles[0] == CHANGES_TITLE
+    if answer == 'Cancel':
+        assert FakeMsg.titles[1] == 'Changes kept but not propagated!'
+    assert navigationEnabled == {
+        title: (False, False, True, True) for title in FakeMsg.titles
+    }
+    assert host.prevAction.isEnabled() and host.nextAction.isEnabled()
+    assert not host.navigateScrollBar.disabled
+    assert not host.navSpinBox.disabled
+    assert host.whyNavigateDisabled == set()
 
 
 @pytest.mark.parametrize('answer', ['Propagate', 'Discard'])

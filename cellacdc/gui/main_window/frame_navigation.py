@@ -96,7 +96,7 @@ class MainNavigationGuiElements:
             lutItem.rescaleAcrossZstackAction.setDisabled(not enabled)
 
     def setFrameNavigationDisabled(self, disable: bool, why: str, warn=True):
-        """Disables the frame navigation buttons and scrollbar.
+        """Disables the frame navigation buttons, scrollbar and spin box.
         This is used when the user is not allowed to navigate through frames
         Call again to unlock it again. Also sets tooltips to inform the user
         
@@ -125,7 +125,8 @@ class MainNavigationGuiElements:
         self.prevAction.setDisabled(disable)
         self.nextAction.setDisabled(disable)
         self.navigateScrollBar.setDisabled(disable)
-        
+        self.navSpinBox.setDisabled(disable)
+
         # Set appropriate tooltip
         if not disable:
             self.navigateScrollBar.setToolTip(
