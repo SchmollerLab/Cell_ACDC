@@ -194,7 +194,7 @@ cellacdc/                                    the package root; library modules (
       warning_boxes.py                 520   warning message boxes of the main GUI (warnTooManyItems, ...)
     main_window/                             guiWin (window.py) and its window-only <Topic>GuiElements mixins
       cca_annotation.py               2.2k   manual cell cycle annotation: clicks in Cell cycle analysis mode
-      cca_data.py                     2.0k   cca tables: auto annotation, integrity checker, annotations after segm edits
+      cca_data.py                     2.1k   cca tables: auto annotation, integrity checker, annotations after segm edits
       constants.py                      55   module constants of the main GUI (colors, sizes, _font: read/write as constants._font)
       drawing_tools.py                1.5k   brush, eraser, magic wand, curvature, expand/move label, manual background
       exports.py                       560   exports of the current view, videos and images

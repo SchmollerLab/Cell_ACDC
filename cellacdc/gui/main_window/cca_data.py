@@ -17,7 +17,7 @@ from qtpy.QtWidgets import QPushButton, QCheckBox, QMessageBox
 from cellacdc import exception_handler, disableWindow
 from cellacdc import base_cca_dict
 from cellacdc import cca_df_colnames
-from cellacdc import load, html_utils
+from cellacdc import load, html_utils, measurements, timepoint_predictors
 from ..dialogs import editing as gui_dialogs_editing
 from ..workers import annotation_checks as gui_workers_annotation_checks
 from cellacdc.myutils import table_utils
@@ -1831,7 +1831,10 @@ class AnnotationsAfterEditsGuiElements:
         column, lineage tree annotations by their values
         (`has_lineage_tree_values`): tables loaded from file have the
         lineage tree columns on every frame, all NaN where nothing is
-        annotated.
+        annotated. Measurements and the time points and phases of the
+        measurements viewer of the current frame (`derivedDataColumns`) are
+        offered for removal too (to be recalculated later); custom
+        annotations are kept.
 
         If the user ticked "Remember my choice and do not ask again" for
         this edit (edits of `warnEditingWithAnnotActions`), the remembered
@@ -1877,7 +1880,11 @@ class AnnotationsAfterEditsGuiElements:
         lineage_tree_present = (
             not return_answer and has_lineage_tree_values(acdc_df)
         )
-        if not cell_cycle_stage_present and not lineage_tree_present:
+        derived_columns = (
+            {} if return_answer else self.derivedDataColumns(acdc_df)
+        )
+        if (not cell_cycle_stage_present and not lineage_tree_present
+                and not derived_columns):
             if update_images:
                 self.updateAllImages()
             return True
@@ -1895,7 +1902,7 @@ class AnnotationsAfterEditsGuiElements:
 
             self._applyEditingWithAnnotAnswer(
                 removeAnnot, cell_cycle_stage_present, lineage_tree_present,
-                bool(dropDelIDsNoteText)
+                bool(dropDelIDsNoteText), derived_columns
             )
             if get_answer:
                 return removeAnnot
@@ -1906,7 +1913,15 @@ class AnnotationsAfterEditsGuiElements:
             annot_names.append('cell cycle')
         if lineage_tree_present:
             annot_names.append('lineage tree')
-        warn_type = f'{" and ".join(annot_names)} annotations'
+        warn_types = (
+            [f'{" and ".join(annot_names)} annotations'] if annot_names
+            else []
+        )
+        if any(value is np.nan for value in derived_columns.values()):
+            warn_types.append('measurements')
+        if any(value is not np.nan for value in derived_columns.values()):
+            warn_types.append('measurements viewer time points/phases')
+        warn_type = ' and '.join(warn_types)
 
         msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(
@@ -1951,7 +1966,7 @@ class AnnotationsAfterEditsGuiElements:
 
         self._applyEditingWithAnnotAnswer(
             removeAnnot, cell_cycle_stage_present, lineage_tree_present,
-            bool(dropDelIDsNoteText)
+            bool(dropDelIDsNoteText), derived_columns
         )
 
         if get_answer:
@@ -1976,9 +1991,90 @@ class AnnotationsAfterEditsGuiElements:
         """
         action.removeAnnot = False
 
+    def derivedDataColumns(self, acdc_df):
+        """Columns of the frame table `acdc_df` computed from the
+        segmentation, which an edit makes wrong, with the value that blanks
+        them: measurements (`measurements.unselected_measurement_columns`
+        with nothing selected) NaN, and the measurements viewer's time points
+        (``timepoint_*``) and phase markers (``phase_<name>``) with values
+        False (with them, the ``phase`` column ''). Custom annotations,
+        cell cycle and lineage tree columns are not included.
+
+        Parameters
+        ----------
+        acdc_df : pandas.DataFrame or None
+            Table of the edited frame.
+
+        Returns
+        -------
+        dict
+            {column: blank value}, empty if there is nothing to remove.
+        """
+        if acdc_df is None:
+            return {}
+        posData = self.data[self.pos_i]
+        columns = dict.fromkeys(
+            measurements.unselected_measurement_columns(
+                acdc_df.columns, getattr(posData, 'chNames', []), ()
+            ), np.nan
+        )
+        columns = {
+            col: value for col, value in columns.items()
+            if acdc_df[col].notna().any()
+        }
+        for col in acdc_df.columns:
+            if col in columns or not isinstance(col, str):
+                continue
+            prefixes = (timepoint_predictors.TIMEPOINT_PREFIX, 'phase_')
+            if not col.startswith(prefixes):
+                continue
+            # strict: phase markers only, not e.g. a numeric column
+            flags = timepoint_predictors.parse_flags(
+                acdc_df[col], strict=True
+            )
+            if flags is not None and flags.any():
+                columns[col] = False
+        hasPhases = any(col.startswith('phase_') for col in columns)
+        if hasPhases and 'phase' in acdc_df.columns:
+            columns['phase'] = ''
+        return columns
+
+    def removeDerivedData(self, posData, columns, from_frame_i):
+        """Blank the `columns` (`derivedDataColumns`) of the frames from
+        `from_frame_i` to the end: in the visited frames' tables and in the
+        rows of the table loaded from file (read for unvisited frames).
+        Rows and columns are kept; flag columns become bool.
+
+        Parameters
+        ----------
+        posData : load.loadData
+            Position of the edited frame.
+        columns : dict
+            {column: blank value} from `derivedDataColumns`.
+        from_frame_i : int
+            First frame to blank.
+        """
+        def blank(df, rows):
+            for col, value in columns.items():
+                if col not in df.columns:
+                    continue
+                values = df[col]
+                if value is False:
+                    values = timepoint_predictors.parse_flags(values)
+                df[col] = values.mask(rows, value)
+
+        for data_dict in posData.allData_li[from_frame_i:]:
+            df = data_dict['acdc_df']
+            if df is not None:
+                blank(df, np.ones(len(df), dtype=bool))
+        acdc_df = getattr(posData, 'acdc_df', None)
+        if acdc_df is not None:
+            frames = acdc_df.index.get_level_values(0)
+            blank(acdc_df, np.asarray(frames >= from_frame_i))
+
     def _applyEditingWithAnnotAnswer(
             self, removeAnnot, cell_cycle_stage_present, lineage_tree_present,
-            dropDelIDs
+            dropDelIDs, derived_columns=None
         ):
         """Apply the answer to `warnEditingWithCca_df`, prompted or
         remembered.
@@ -1997,9 +2093,17 @@ class AnnotationsAfterEditsGuiElements:
             Whether the current frame has lineage tree annotations.
         dropDelIDs : bool
             Whether the edit deleted objects.
+        derived_columns : dict, optional
+            Measurements and measurements viewer columns of the current
+            frame (`derivedDataColumns`), blanked from the current frame to
+            the end when `removeAnnot` is True.
         """
         posData = self.data[self.pos_i]
         if removeAnnot:
+            if derived_columns:
+                self.removeDerivedData(
+                    posData, derived_columns, posData.frame_i
+                )
             if cell_cycle_stage_present:
                 self.resetFutureCcaColCurrentFrame()
                 self.resetCcaFuture(posData.frame_i)
