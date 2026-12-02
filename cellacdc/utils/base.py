@@ -593,7 +593,23 @@ class MainThreadSinglePosUtilBase(QDialog):
         for handler in handlers:
             handler.close()
             self.logger.removeHandler(handler)
-    
+
+    def selectSegmFileLoadData(self, posPath):
+        """End name of the segmentation file to use ('' if cancelled)."""
+        images_path = os.path.join(posPath, 'Images')
+        basename, _ = filesystem.getBasenameAndChNames(images_path)
+        endnames = load.get_endnames(
+            basename, load.get_segm_files(images_path)
+        )
+        if len(endnames) == 1:
+            return endnames[0]
+
+        win = dialogs_file_selection.SelectSegmFileDialog(
+            endnames, posPath, parent=self, basename=basename
+        )
+        win.exec_()
+        return '' if win.cancel else win.selectedItemText
+
     def runWorker(self, worker):
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title=self.progressDialogueTitle, parent=self,

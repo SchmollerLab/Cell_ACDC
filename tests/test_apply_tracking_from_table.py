@@ -10,6 +10,7 @@ columns from a parent ID column (`core.lineage.add_cca_info_from_parentID_col`).
 import os
 import sys
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -18,20 +19,15 @@ import skimage.io
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
+from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
 from cellacdc.shared.dialogs import generic as dialogs_generic
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.utils import applyTrackFromTable as utils_applyTrackFromTable
 from cellacdc.utils import base as utils_base
-from cellacdc.utils import segm_workers
 
 pytestmark = pytest.mark.core
 
 BASENAME = 'exp_s01_'
-COLUMNS = {
-    'frameIndexCol': 'frame', 'trackIDsCol': 'track_id',
-    'maskIDsCol': 'mask_id', 'xCentroidCol': 'None', 'yCentroidCol': 'None',
-    'parentIDcol': 'None', 'isFirstFrameOne': False,
-    'deleteUntrackedIDs': False,
-}
 
 
 @pytest.fixture(scope='module')
@@ -75,6 +71,43 @@ def _make_position(tmp_path):
     return str(tmp_path / 'Position_1'), str(table_path), images_path
 
 
+def _patch_dialogs(monkeypatch, table_path):
+    monkeypatch.setattr(
+        widgets_message_box.myMessageBox, 'information',
+        lambda self, *args, **kwargs: setattr(self, 'cancel', False)
+    )
+    monkeypatch.setattr(
+        utils_applyTrackFromTable, 'QFileDialog',
+        SimpleNamespace(getOpenFileName=lambda *args: (table_path, ''))
+    )
+    columns = SimpleNamespace(
+        cancel=False, exec_=lambda: None, frameIndexCol='frame',
+        trackedIDsCol='track_id', maskIDsCol='mask_id', xCentroidCol='None',
+        yCentroidCol='None', parentIDcol='None', isFirstFrameOne=False,
+        deleteUntrackedIDs=False
+    )
+    monkeypatch.setattr(
+        utils_applyTrackFromTable, 'ApplyTrackTableSelectColumnsDialog',
+        lambda *args, **kwargs: columns
+    )
+
+    class OverwriteFilenameDialog:
+        """Answers with "Overwrite existing segmentation file"."""
+        def __init__(self, additionalButtons=(), **kwargs):
+            self.cancel = True
+            self.additionalButtons = additionalButtons
+
+        def exec_(self):
+            self.additionalButtons[0].click()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        dialogs_file_selection, 'filenameDialog', OverwriteFilenameDialog
+    )
+
+
 def _record_error_dialogs(monkeypatch):
     errors = []
     monkeypatch.setattr(
@@ -98,14 +131,14 @@ def test_overwrite_renames_ids_in_masks(
     # The real worker thread runs: keep the watchdog off the progress window
     _auto_answer_blocking_dialogs.stop()
     pos_path, table_path, images_path = _make_position(tmp_path)
+    _patch_dialogs(monkeypatch, table_path)
     errors = _record_error_dialogs(monkeypatch)
     win = utils_applyTrackFromTable.ApplyTrackingInfoFromTableUtil(
         app, 'Apply tracking info', 'info'
     )
-    win.worker = segm_workers.ApplyTrackInfoWorker(
-        win, 'segm', table_path, '', COLUMNS, pos_path
-    )
-    win.runWorker(win.worker)
+    # Undecorated: an error raises here instead of opening a dialog
+    run = utils_applyTrackFromTable.ApplyTrackingInfoFromTableUtil.run
+    assert run.__wrapped__(win, pos_path)
     _wait_for_worker(win, errors)
     assert not errors
 
