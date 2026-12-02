@@ -90,8 +90,8 @@ from cellacdc.service.schema import (
     VersionResponse,
 )
 from cellacdc.service.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
-from cellacdc.service.protocol import EXIT_WITH_PARENT_ENV
 from cellacdc._model_startup import startup_timer
+from cellacdc.service.protocol import EXIT_WITH_PARENT_ENV
 
 # Endpoints that clients of any protocol version may call: the version check
 # itself, liveness, shutdown and FastAPI's documentation pages.
