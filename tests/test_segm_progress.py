@@ -280,7 +280,6 @@ def _texts(row):
 
 def test_main_bar_counts_the_first_frame(app):
     win = _window(_Time())
-    win.QPbar.setMaximum(6)
     win.stepsWidget.setStep('load')
     win.stepsWidget.setStep('segm')
 
@@ -553,4 +552,45 @@ def test_several_positions_show_the_time_left_in_all(app):
         'Position_1 done in 4:33\nPosition_2 done in 0:02'
     )
     assert win.ETA_label.text() == ''
+    win.close()
+
+
+@pytest.mark.parametrize('tracker, maximum', [('', 3), ('CellACDC', 6)])
+def test_main_bar_has_a_step_per_frame_of_each_step_that_runs(
+        app, tracker, maximum
+    ):
+    win = _window(_Time(), tracker=tracker)
+    assert win.QPbar.maximum() == maximum
+
+    win.stepsWidget.setStep('load')
+    win.stepsWidget.setStep('segm')
+    for _ in range(3):
+        win.segmWorkerProgressBar(1)
+
+    assert win.QPbar.value() == 3
+    win.close()
+
+
+def test_inner_bar_starts_again_at_the_first_tracked_frame(app):
+    now = _Time()
+    win = _window(now, frames=(3, 3), tracker='CellACDC')
+    assert win.QPbar.maximum() == 2
+    steps = win.stepsWidget
+    steps.setStep('load')
+    steps.setStep('segm')
+    win.reset_innerQPbar(3)
+    for _ in range(3):
+        win.segmWorkerInnerProgressBar(1)
+    win.segmWorkerProgressBar(1)
+    steps.setStep('track')
+    assert win.innerQPbar.value() == 3
+
+    win.segmWorkerInnerProgressBar(1)
+    assert win.innerQPbar.value() == 1
+    win.segmWorkerInnerProgressBar(1)
+    assert win.innerQPbar.value() == 2
+
+    # A tracker that doesn't report frame 1: full when the worker finishes
+    win.segmWorkerFinished(types.SimpleNamespace(loop=QEventLoop()))
+    assert win.innerQPbar.value() == 3
     win.close()

@@ -277,6 +277,8 @@ class segmWin(QMainWindow):
         self.mainLayout.addWidget(self.progressLabel)
         # Inserted under the bars in `main`
         self.stepsWidget = segm_progress_widget.SegmStepsWidget()
+        # Set by `main`, which adds the inner bar for several Positions
+        self.innerPbar_available = False
 
         abortButton = widgets.cancelPushButton('Stop processs')
         abortButton.clicked.connect(self.close)
@@ -881,27 +883,6 @@ class segmWin(QMainWindow):
 
         self.progressLabel.setText('Starting main worker...')
 
-        max = 0
-        for i, imgPath in enumerate(user_ch_file_paths):
-            self._posData = load.loadData(imgPath, user_ch_name)
-            self._posData.getBasenameAndChNames(qparent=self)
-            self._posData.loadOtherFiles(
-                load_segm_data=False,
-                load_metadata=True
-            )
-            if self.posData.SizeT > 1:
-                max += self.stopFrames[i]
-            else:
-                max += 1
-
-        # pBar will be updated two times per frame of each pos:
-        # 1. After segmentation
-        # 2. After tracking
-        if self.innerPbar_available:
-            self.QPbar.setMaximum(len(user_ch_file_paths))
-        else:
-            self.QPbar.setMaximum(max*2)
-
         self.exp_path = exp_path
         self.user_ch_file_paths = user_ch_file_paths
         self.user_ch_name = user_ch_name
@@ -954,7 +935,15 @@ class segmWin(QMainWindow):
         self.processFinished(total_exec_time)
 
     def startRunProgress(self):
-        """Show the run's steps under the bars and start their clocks."""
+        """Set the bars up for the run, show its steps under them and start
+        their clocks."""
+        if self.innerPbar_available:
+            # A step per Position, the inner bar counts the frames
+            self.QPbar.setMaximum(len(self.stopFrames))
+        else:
+            # Segmentation and tracking move the bar once per frame
+            stepsPerFrame = 2 if self.do_tracking else 1
+            self.QPbar.setMaximum(sum(self.stopFrames)*stepsPerFrame)
         keys = segm_progress.step_keys(
             postprocess=self.applyPostProcessing,
             track=self.do_tracking,
@@ -1631,10 +1620,14 @@ class segmWin(QMainWindow):
             self.stepsWidget.addFrames(step)
 
     def segmWorkerInnerProgressBar(self, step):
-        self.innerQPbar.setValue(self.innerQPbar.value()+step)
         self.stepsWidget.addFrames(step)
+        # Segmentation's frames, then tracking's from the first one on
+        self.innerQPbar.setValue(self.stepsWidget.clock.running.frames_done)
 
     def segmWorkerFinished(self, worker):
+        if self.innerPbar_available:
+            # Some trackers don't report every frame
+            self.innerQPbar.setValue(self.innerQPbar.maximum())
         worker.is_done = True
         worker.loop.exit()
     
