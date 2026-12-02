@@ -19,6 +19,7 @@ import skimage.io
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
+from cellacdc.myutils import app_info
 from cellacdc.core import lineage as core_lineage
 from cellacdc.core import tracking as core_tracking
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
@@ -35,6 +36,14 @@ BASENAME = 'exp_s01_'
 @pytest.fixture(scope='module')
 def app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _no_system_info_log(monkeypatch):
+    # The utility's logger logs the git branch etc. (git subprocesses, ~1 s)
+    monkeypatch.setattr(
+        app_info, '_log_system_info', lambda *args, **kwargs: None
+    )
 
 
 def _segm():
@@ -147,7 +156,6 @@ def _assert_ids_swapped(segm_path):
     assert (segm[:, 2, 2] == 2).all() and (segm[:, 7, 7] == 1).all()
 
 
-@pytest.mark.slow
 def test_overwrite_renames_ids_in_masks_and_cca_table(
         app, tmp_path, monkeypatch, _auto_answer_blocking_dialogs
     ):
