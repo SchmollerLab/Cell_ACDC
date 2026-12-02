@@ -637,7 +637,9 @@ class ViewerTimepointsGuiElements:
             f'Clearing time points "{self.timepointIdentifier(uid).name}" '
             'of all cells'
         )
-        self.replaceTimepoints(uid, {}, self.timepointCellIDs(uid))
+        with self.recordUndoStep(
+                f'clear time points "{self.timepointIdentifier(uid).name}"'):
+            self.replaceTimepoints(uid, {}, self.timepointCellIDs(uid))
         self.editedTimepointCells()[uid] = set()
         self.refreshPlotForColumns(
             [self.timepointColumn(self.timepointIdentifier(uid))]
@@ -763,11 +765,13 @@ class ViewerTimepointsGuiElements:
         columns = [
             self.timepointColumn(self.timepointIdentifier(uid)) for uid in uids
         ]
+        cells = 'all cells' if IDs is None else f'Cell ID(s) {list(IDs)}'
         self.logger.info(
-            f'Re-evaluating time points {", ".join(columns)} of '
-            + ('all cells' if IDs is None else f'Cell ID(s) {list(IDs)}')
+            f'Re-evaluating time points {", ".join(columns)} of {cells}'
         )
-        return self.evaluatePredictorColumns(columns, IDs, posData)
+        with self.recordUndoStep(
+                f're-evaluate {", ".join(columns)} of {cells}', [posData]):
+            return self.evaluatePredictorColumns(columns, IDs, posData)
 
     def reevaluateAllTimepoints(self, checked=False):
         return self.reevaluateTimepoints()
@@ -855,7 +859,10 @@ class ViewerTimepointsGuiElements:
             f'Adding time point "{identifier.name}" at frame n. {frame_i+1} '
             f'for Cell ID {ID}'
         )
-        self.replaceTimepoints(uid, {ID: cellTimepoints + [frame_i]}, [ID])
+        with self.recordUndoStep(
+                f'add time point "{identifier.name}" at frame n. '
+                f'{frame_i+1} of Cell ID {ID}'):
+            self.replaceTimepoints(uid, {ID: cellTimepoints + [frame_i]}, [ID])
         self.markTimepointEdited(uid, ID)
         self.refreshPlotForColumns([self.timepointColumn(identifier)])
         self.statusBar().showMessage(
@@ -866,7 +873,10 @@ class ViewerTimepointsGuiElements:
 
     def removeTimepoint(self, uid, ID, frame_i):
         frames = [f for f in self.cellTimepoints(uid, ID) if f != frame_i]
-        self.replaceTimepoints(uid, {ID: frames}, [ID])
+        with self.recordUndoStep(
+                f'remove time point "{self.timepointIdentifier(uid).name}" '
+                f'at frame n. {frame_i+1} of Cell ID {ID}'):
+            self.replaceTimepoints(uid, {ID: frames}, [ID])
 
     def timepointLineRemoveRequested(self, line):
         self.logger.info(
@@ -891,11 +901,15 @@ class ViewerTimepointsGuiElements:
                 f'{line.ID} from frame n. {line.frame_i+1} to '
                 f'{new_frame_i+1}'
             )
-            self.removeTimepoint(line.uid, line.ID, line.frame_i)
-            frames = self.cellTimepoints(line.uid, line.ID)
-            self.replaceTimepoints(
-                line.uid, {line.ID: frames + [new_frame_i]}, [line.ID]
-            )
+            with self.recordUndoStep(
+                    'move time point '
+                    f'"{self.timepointIdentifier(line.uid).name}" of Cell '
+                    f'ID {line.ID} to frame n. {new_frame_i+1}'):
+                self.removeTimepoint(line.uid, line.ID, line.frame_i)
+                frames = self.cellTimepoints(line.uid, line.ID)
+                self.replaceTimepoints(
+                    line.uid, {line.ID: frames + [new_frame_i]}, [line.ID]
+                )
             self.markTimepointEdited(line.uid, line.ID)
             editedColumns.append(
                 self.timepointColumn(self.timepointIdentifier(line.uid))

@@ -448,7 +448,10 @@ class ViewerCustomAnnotationsGuiElements:
             return False
         self.ensureCustomAnnotColumn(acdc_df, name)
         annotated = bool(parse_flags(acdc_df.loc[mask, name]).any())
-        acdc_df.loc[mask, name] = 0 if annotated else 1
+        with self.recordUndoStep(
+                f'{"un-annotate" if annotated else "annotate"} "{name}" '
+                f'of Cell ID {ID}'):
+            acdc_df.loc[mask, name] = 0 if annotated else 1
         self.editedCustomAnnotCells()[name].add(int(ID))
         self.schedulePhaseAutoApplyForAnnotation(name, [int(ID)])
         action = 'Removed' if annotated else 'Added'
@@ -606,11 +609,13 @@ class ViewerCustomAnnotationsGuiElements:
             )
             return False
         columns = [self.customAnnotDict[button]['state']['name'] for button in buttons]
+        cells = 'all cells' if IDs is None else f'Cell ID(s) {list(IDs)}'
         self.logger.info(
-            f'Re-evaluating custom annotations {", ".join(columns)} of '
-            + ('all cells' if IDs is None else f'Cell ID(s) {list(IDs)}')
+            f'Re-evaluating custom annotations {", ".join(columns)} of {cells}'
         )
-        return self.evaluatePredictorColumns(columns, IDs, posData)
+        with self.recordUndoStep(
+                f're-evaluate {", ".join(columns)} of {cells}', [posData]):
+            return self.evaluatePredictorColumns(columns, IDs, posData)
 
     def reevaluateAllCellsCustomAnnot(self, button=None, checked=False):
         buttons = None if button is None else [button]
@@ -645,7 +650,8 @@ class ViewerCustomAnnotationsGuiElements:
             f'Clearing custom annotation "{name}" of all cells'
         )
         IDs = set(acdc_df.index.get_level_values('Cell_ID'))
-        self.replaceCustomAnnotations(name, {}, IDs)
+        with self.recordUndoStep(f'clear annotation "{name}"'):
+            self.replaceCustomAnnotations(name, {}, IDs)
         self.editedCustomAnnotCells()[name] = set()
         self.refreshCustomAnnotations([name])
 

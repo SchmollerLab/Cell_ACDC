@@ -634,6 +634,9 @@ class ViewerSetupGuiElements:
         fileMenu.addAction(self.exitAction)
         
         editMenu = self.menuBar().addMenu('&Edit')
+        editMenu.addAction(self.undoAction)
+        editMenu.addAction(self.redoAction)
+        editMenu.addSeparator()
         editMenu.addAction(self.editShortcutsAction)
         editMenu.addAction(self.editOverlayColorAction)
         # enableAutoZoomToCellsAction is not in the menu: the viewer always
@@ -1064,6 +1067,7 @@ class ViewerSetupGuiElements:
         actions = (
             self.openFolderAction, self.reloadAction, self.saveTablesAction,
             self.saveConfigurationAction, self.saveConfigurationAsAction,
+            self.undoAction, self.redoAction,
             self.focusOnSearchAction, self.editShortcutsAction, 
             self.viewCcaTableAction, 
             self.shuffleCmapAction, self.greedyShuffleCmapAction,

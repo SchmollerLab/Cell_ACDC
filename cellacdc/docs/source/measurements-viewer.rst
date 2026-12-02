@@ -417,6 +417,26 @@ Export and save
   time points, custom annotations, visited cells and evaluated phases are
   kept, but processing results that were not saved are discarded.
 
+Undo and redo
+~~~~~~~~~~~~~
+
+**Edit > Undo** (:kbd:`Ctrl+Z`) and **Edit > Redo** (:kbd:`Ctrl+Y`) undo and
+redo your edits of the table: adding, moving, removing and clearing time
+points, annotating cells and clearing annotations, re-evaluating predictors
+(each run is one step, whether on the displayed cell or on all cells) and
+evaluating phases. Phases evaluated automatically after an edit (see
+`Automatic evaluation`_) are undone together with the edit. The menu names
+the step that will be undone.
+
+* Each Position has its own history: undo and redo change only the
+  displayed Position. The last 50 steps of each Position are kept.
+* The history lasts until you close the viewer or load other data (or a
+  configuration); **Reload table** clears the history of its Position.
+  Saving keeps it: undoing after saving makes the table unsaved again.
+* Automatic predictions made when a cell is viewed for the first time are
+  not steps. Undoing a step restores only the cells it changed, so later
+  edits of other cells are kept.
+
 
 Time point identifiers
 ----------------------
@@ -889,6 +909,9 @@ shortcuts of the viewer tools.
       - Save the ``acdc_output`` tables (Positions with unsaved changes)
     * - :kbd:`Ctrl+Shift+S`
       - Save configuration
+    * - :kbd:`Ctrl+Z` / :kbd:`Ctrl+Y`
+      - Undo / redo the last edit of the displayed Position (see
+        `Undo and redo`_)
     * - :kbd:`Ctrl+F`
       - Search for a Cell ID or a functionality (the search bar blinks)
     * - :kbd:`Up` / :kbd:`Down`

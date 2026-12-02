@@ -95,6 +95,7 @@ from .phases import ViewerPhasesGuiElements
 from .timepoints import ViewerTimepointsGuiElements
 from .timepoints import ViewerPredictorEvaluationGuiElements
 from .custom_annotations import ViewerCustomAnnotationsGuiElements
+from .undo import ViewerUndoGuiElements
 
 
 pg.setConfigOption('imageAxisOrder', 'row-major')
@@ -113,6 +114,7 @@ class MeasurementsViewerWin(
         ViewerTimepointsGuiElements,
         ViewerPredictorEvaluationGuiElements,
         ViewerCustomAnnotationsGuiElements,
+        ViewerUndoGuiElements,
         MeasurementsViewerUtils,
         gui_navigation.FramesNavigationGuiElements,
         gui_navigation.ZsliceNavigationGuiElements,
@@ -260,6 +262,7 @@ class MeasurementsViewerWin(
         self.initAnnotationsAttributes()
         self.initViewerToolsAttributes()
         self.initCustomAnnotationsAttributes()
+        self.initUndoAttributes()
         if sys.platform.startswith('win'):
             self.openFolderText = 'Show in Explorer...'
         else:
