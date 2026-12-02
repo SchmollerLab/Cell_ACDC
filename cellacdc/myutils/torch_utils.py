@@ -193,16 +193,19 @@ BASE_PYTORCH_LINK = "https://download.pytorch.org/whl/"
 
 
 def get_torch_options(driver_cuda_version=None, torch_max="", torch_min="",
-                      compute_cap=None, allow_experimental=False, min_cuda=None,
+                      compute_cap=None, min_cuda=None,
                       torch_version=None, exec_path=None):
     """
     Returns (options, preferred_index).
 
     options: list of (label, index_url) tuples, e.g.
         [('CPU', '.../cpu'), ('CUDA 12.6 (NVIDIA GPU)', '.../cu126'), ('CUDA 13.0 (NVIDIA GPU)', '.../cu130')]
+        Every CUDA build on download.pytorch.org with a matching release is listed.
     index_url is None where the default PyPI install applies (macOS).
-    preferred_index: the option that fits this machine (highest CUDA build the driver
-        and GPU support, else CPU).
+    preferred_index: the option that fits this machine: among the CUDA builds the
+        driver and GPU support, the one whose newest torch release is the newest
+        (pip installs the newest release of the index; ties -> highest CUDA),
+        else CPU.
 
     torch_min / torch_max : inclusive bounds like '2.9' or '2.12'; builds without a release
                             in that range are not listed.
@@ -215,7 +218,6 @@ def get_torch_options(driver_cuda_version=None, torch_max="", torch_min="",
                             Python version, OS and architecture, not the host's.
                             Failure to query the interpreter is raised to the caller.
     """
-    EXPERIMENTAL = {"cu132"}  # only offered if allow_experimental=True
     from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
@@ -260,22 +262,24 @@ def get_torch_options(driver_cuda_version=None, torch_max="", torch_min="",
     hi = tuple(map(int, torch_max.split("."))) if torch_max else None
     limit = (12, 6) if compute_cap and compute_cap < (7, 5) else driver  # Pascal/Volta
 
-    def has_release(tag):
-        return any(v[:len(lo)] >= lo and (hi is None or v[:len(hi)] <= hi)
-                   and Version(".".join(map(str, v))) in release_spec
-                   for v in _torch_versions(tag))
+    def newest_release(tag):
+        return max((v for v in _torch_versions(tag)
+                    if v[:len(lo)] >= lo and (hi is None or v[:len(hi)] <= hi)
+                    and Version(".".join(map(str, v))) in release_spec), default=None)
 
     options = [("CPU", f"{BASE_PYTORCH_LINK}cpu")]
-    preferred = 0
-    for cuda, tag in sorted(_cuda_tags().items()):            # ascending, like your example
-        if cuda < min_cuda or (tag in EXPERIMENTAL and not allow_experimental):
+    preferred, preferred_release = 0, None
+    for cuda, tag in sorted(_cuda_tags().items()):            # ascending
+        if cuda < min_cuda:
             continue
-        if not has_release(tag):
+        release = newest_release(tag)
+        if release is None:
             continue
-        extra = ", experimental" if tag in EXPERIMENTAL else ""
-        options.append((f"CUDA {cuda[0]}.{cuda[1]} (NVIDIA GPU{extra})", f"{BASE_PYTORCH_LINK}{tag}"))
-        if driver and cuda <= driver and cuda <= limit and tag not in EXPERIMENTAL:
-            preferred = len(options) - 1                       # last match = highest
+        options.append((f"CUDA {cuda[0]}.{cuda[1]} (NVIDIA GPU)", f"{BASE_PYTORCH_LINK}{tag}"))
+        # E.g. cu128 stopped at torch 2.11 while cu126 got 2.14: prefer the newer torch
+        if (driver and cuda <= driver and cuda <= limit
+                and (preferred_release is None or release >= preferred_release)):
+            preferred, preferred_release = len(options) - 1, release
 
     return options, preferred
 
@@ -302,8 +306,8 @@ def get_pytorch_command(**options_kwargs):
     Parameters
     ----------
     **options_kwargs
-        Passed to `get_torch_options` (torch_min, torch_max, allow_experimental,
-        min_cuda, driver_cuda_version, compute_cap, exec_path). `compute_cap` is detected
+        Passed to `get_torch_options` (torch_min, torch_max, min_cuda,
+        driver_cuda_version, compute_cap, exec_path). `compute_cap` is detected
         automatically if not given.
 
     Returns

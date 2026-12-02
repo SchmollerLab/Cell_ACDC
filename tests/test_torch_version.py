@@ -237,6 +237,40 @@ def test_cuda_options_filter_pinned_release(monkeypatch, torch_version, expected
     assert preferred == (0 if sys.platform == "darwin" else 1)
 
 
+@pytest.mark.parametrize("driver, compute_cap, expected_tag", [
+    ((12, 8), None, "cu126"),      # cu128 stopped at torch 2.11
+    ((13, 1), None, "cu130"),      # cu126 has the same torch: highest CUDA
+    ((13, 2), None, "cu132"),      # 13.2 is a stable build (#1272)
+    ((13, 4), None, "cu134"),
+    ((13, 4), (6, 1), "cu126"),    # Pascal: capped at cu126
+    (False, None, "cpu"),
+])
+def test_cuda_options_prefer_newest_torch_the_driver_supports(
+    monkeypatch, driver, compute_cap, expected_tag
+):
+    # Newest torch per CUDA build on download.pytorch.org in December 2026
+    newest = {"cu126": "2.14.1", "cu128": "2.11.0", "cu130": "2.14.1",
+              "cu132": "2.15.0", "cu134": "2.15.0"}
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    py = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    pages = {torch_utils.BASE_PYTORCH_LINK: " ".join(newest)}
+    for tag, version in newest.items():
+        pages[f"{torch_utils.BASE_PYTORCH_LINK}{tag}/torch/"] = (
+            f"torch-2.9.0%2B{tag}-{py}-{py}-manylinux_2_28_x86_64.whl "
+            f"torch-{version}%2B{tag}-{py}-{py}-manylinux_2_28_x86_64.whl"
+        )
+    monkeypatch.setattr(torch_utils, "_get", pages.__getitem__)
+
+    options, preferred = torch_utils.get_torch_options(
+        driver_cuda_version=driver, compute_cap=compute_cap
+    )
+
+    assert [url.rsplit("/", 1)[-1] for _, url in options] == ["cpu", *newest]
+    assert options[4][0] == "CUDA 13.2 (NVIDIA GPU)"
+    assert options[preferred][1].endswith(expected_tag)
+
+
 @pytest.mark.parametrize("target_version, target_platform, machine, wheel_platform", [
     ([3, 10], "win32", "AMD64", "win_amd64"),
     ([3, 11], "win32", "AMD64", "win_amd64"),
