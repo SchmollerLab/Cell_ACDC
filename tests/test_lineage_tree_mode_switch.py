@@ -579,7 +579,7 @@ def test_frame_navigation_is_disabled_while_changes_prompt_is_open(
     def on_show(title):
         navigationEnabled[title] = (
             host.prevAction.isEnabled(), host.nextAction.isEnabled(),
-            host.navigateScrollBar.disabled
+            host.navigateScrollBar.disabled, host.navSpinBox.disabled
         )
 
     FakeMsg.on_show = on_show
@@ -590,10 +590,11 @@ def test_frame_navigation_is_disabled_while_changes_prompt_is_open(
     if answer == 'Cancel':
         assert FakeMsg.titles[1] == 'Changes kept but not propagated!'
     assert navigationEnabled == {
-        title: (False, False, True) for title in FakeMsg.titles
+        title: (False, False, True, True) for title in FakeMsg.titles
     }
     assert host.prevAction.isEnabled() and host.nextAction.isEnabled()
     assert not host.navigateScrollBar.disabled
+    assert not host.navSpinBox.disabled
     assert host.whyNavigateDisabled == set()
 
 
