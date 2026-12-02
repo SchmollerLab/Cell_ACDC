@@ -105,8 +105,12 @@ class AutoSaveWorker(QObject):
         if self.debug:
             self.logger.log('Autosaving is idle.')
         self.mutex.lock()
-        self.isPaused = True
-        self.waitCond.wait(self.mutex)
+        # Re-check under the mutex: a hand-over (`_enqueue`, `_stop`) between
+        # the check in `run` and the `wait` below would otherwise be lost and
+        # the worker would sleep forever (the full queue never wakes it)
+        if not self.exit and len(self.dataQ) == 0:
+            self.isPaused = True
+            self.waitCond.wait(self.mutex)
         self.mutex.unlock()
         self.isPaused = False
     
@@ -119,21 +123,22 @@ class AutoSaveWorker(QObject):
     def _enqueue(self, posData):
         if self.debug:
             self.logger.log('Enqueing posData autosave...')
+        self.mutex.lock()
         self.dataQ.append(posData)
         if len(self.dataQ) == 1:
-            # Wake up worker upon inserting first element
             self.stopSaving = False
-            self.waitCond.wakeAll()
+        self.waitCond.wakeAll()
+        self.mutex.unlock()
     
     def _stop(self):
+        self.mutex.lock()
         self.exit = True
         self.waitCond.wakeAll()
+        self.mutex.unlock()
     
     def stop(self):
         self.stopSaving = True
-        while not len(self.dataQ) == 0:
-            data = self.dataQ.pop()
-            del data
+        self.dataQ.clear()
         self._stop()
     
     def cancelSaving(self):
@@ -148,7 +153,11 @@ class AutoSaveWorker(QObject):
             elif not len(self.dataQ) == 0:
                 if self.debug:
                     self.logger.log('Autosaving...')
-                data = self.dataQ.pop()
+                try:
+                    data = self.dataQ.pop()
+                except IndexError:
+                    # Queue cleared by `stop` in the meantime
+                    continue
                 self.isSaving = True
                 try:
                     self.saveData(data)
