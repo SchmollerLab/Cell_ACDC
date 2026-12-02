@@ -539,8 +539,9 @@ named like the annotation. Custom annotations are shared with the main GUI.
   such a column named like one of the annotations (annotations stay when
   you open other data): rename or remove the annotation first.
 * Select a cell and press the annotation's shortcut to annotate or
-  un-annotate it **across its entire history**. Alternatively, activate the
-  annotation button in the toolbar and **right-click** on a cell in the image.
+  un-annotate it **across its entire history**. Clicking the annotation
+  button in the toolbar does the same for the selected cell and activates the
+  button: then **right-click** on other cells in the image to annotate them.
 * The symbols of **all** annotations are shown on the annotated cells, also
   when their button is not active (the eye button **Show all custom
   annotations** is checked when data is loaded). Uncheck it to show only the

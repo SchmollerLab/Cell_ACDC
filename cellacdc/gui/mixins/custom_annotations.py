@@ -40,6 +40,8 @@ Hooks that the inheriting class can override
 - `saveCustomAnnotPositionParams`: persist the annotations of a position.
 - `onCustomAnnotationChanged`, `onCustomAnnotationRemoved`: called after 
   an annotation is added/modified or removed.
+- `customAnnotButtonClicked`: a user click on an annotation button, after
+  it was (un)checked (nothing more in the main GUI).
 """
 import os
 import re
@@ -47,6 +49,7 @@ import html
 import json
 import traceback
 from collections import defaultdict
+from functools import partial
 
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QIcon, QColor, QKeySequence
@@ -375,6 +378,9 @@ class CustomAnnotationsGuiElements:
         toolButton.name = annotName
         self.setCustomAnnotShortcut(toolButton, shortcut)
         toolButton.toggled.connect(self.customAnnotButtonToggled)
+        toolButton.clicked.connect(
+            partial(self.customAnnotButtonClicked, toolButton)
+        )
         toolButton.sigRemoveAction.connect(self.removeCustomAnnotButton)
         toolButton.sigKeepActiveAction.connect(self.customAnnotKeepActive)
         toolButton.sigHideAction.connect(self.customAnnotHide)
@@ -882,6 +888,10 @@ class CustomAnnotationsGuiElements:
             self.removeCustomAnnotItems(button)
             self.saveCustomAnnot(only_temp=True)
             self.onCustomAnnotationRemoved(button, state)
+
+    def customAnnotButtonClicked(self, button, checked=False):
+        """Hook: `button` was clicked by the user (and `checked` by
+        `customAnnotButtonToggled`). The main GUI only activates the tool."""
 
     def customAnnotButtonToggled(self, checked):
         if checked:

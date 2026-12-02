@@ -905,6 +905,22 @@ def test_right_click_annotation_with_active_button(viewer):
     assert viewer.customAnnotButton is None
 
 
+def test_clicking_annotation_button_annotates_selected_cell(viewer):
+    """Activating the button also toggles the selected cell (#1317)."""
+    viewer.setCustomAnnotations([annot_state()])
+    button = viewer.customAnnotButtonByName('Big')
+    viewer.setSelectedID(2)
+    button.click()
+    assert viewer.customAnnotButton is button
+    assert annotated(viewer, 'Big') == [(frame, 2) for frame in range(4)]
+    # Deactivating leaves the cell as it is
+    button.click()
+    assert viewer.customAnnotButton is None
+    assert annotated(viewer, 'Big') == [(frame, 2) for frame in range(4)]
+    button.click()
+    assert annotated(viewer, 'Big') == []
+
+
 def test_shortcut_annotates_cell_absent_from_current_frame(viewer):
     # Cell 1 has no row at frame 3, but stays selected there
     viewer.acdc_df = viewer.acdc_df.drop(index=(3, 1))

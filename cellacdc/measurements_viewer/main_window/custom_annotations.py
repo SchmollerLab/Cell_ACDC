@@ -115,8 +115,9 @@ class ViewerCustomAnnotationsGuiElements:
             predictor = f'{predictor} (auto apply on unvisited cells)'
         lines = [
             f'Custom annotation: {state["name"]}', '',
-            'Usage: select a cell and press the shortcut, or\n'
-            'activate the button and RIGHT-click on a cell.',
+            'Usage: select a cell and press the shortcut or click the button. '
+            'The click\nalso activates the button: then RIGHT-click on other '
+            'cells to annotate them.',
             shortcutText, f'Predictor: {predictor}'
         ]
         if state.get('overridesPhases', False):
@@ -469,6 +470,12 @@ class ViewerCustomAnnotationsGuiElements:
             return
         if self.toggleCustomAnnotation(button, int(self.selectedID)):
             self.refreshCustomAnnotations([button.name])
+
+    def customAnnotButtonClicked(self, button, checked=False):
+        """Activating an annotation button also annotates/un-annotates the
+        selected cell, as the annotation's shortcut does."""
+        if checked and self.selectedID is not None:
+            self.customAnnotShortcutTriggered(button)
 
     def annotateClickedObject(self, xdata, ydata):
         """Annotate the object under the right-click with the active custom 

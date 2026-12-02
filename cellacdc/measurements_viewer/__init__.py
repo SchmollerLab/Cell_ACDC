@@ -466,8 +466,10 @@ conditions and recorded steps that read it, and drops the column's color
 and conditional formatting). Each annotation has a
 keyboard shortcut (defaults A, D, F, ...) that annotates/un-annotates the
 selected cell across its entire video history, while ``Shift+shortcut``
-re-evaluates its predictor on the selected cell. Alternatively, activate the
-toolbar button and RIGHT-click on a cell. The symbols of all annotations are
+re-evaluates its predictor on the selected cell. A click that activates the
+toolbar button does the same on the selected cell
+(`customAnnotButtonClicked`, a hook of the shared mixin); then a
+RIGHT-click on a cell annotates/un-annotates it. The symbols of all annotations are
 drawn, also of inactive buttons: as in the main GUI, ``setData`` checks the
 eye action ``Show all custom annotations`` (``viewAllCustomAnnotAction``);
 unchecked, only the active annotation and those whose ``Hide annotations``
