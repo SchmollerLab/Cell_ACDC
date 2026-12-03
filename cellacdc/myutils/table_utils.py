@@ -13,7 +13,7 @@ import os
 import numpy as np
 from natsort import natsorted
 from tqdm import tqdm
-from cellacdc import default_index_cols
+from cellacdc import default_index_cols, lineage_tree_cols
 from . import model_modules as myutils_models
 import pandas as pd
 import skimage
@@ -149,6 +149,31 @@ def checked_reset_index_Cell_ID(df):
         return df
     df = checked_reset_index(df)
     return df.set_index('Cell_ID')
+
+
+def lineage_tree_columns(df):
+    """Lineage tree columns of a table: `cellacdc.lineage_tree_cols` plus
+    the extra sister columns `sister_ID_tree_<i>` of divisions with more
+    than one sister.
+
+    `LINEAGE_TREE_SHARED_CCA_COLS` are not included (they are also cell
+    cycle columns).
+
+    Parameters
+    ----------
+    df : pd.DataFrame or None
+
+    Returns
+    -------
+    list of str
+        The columns present in `df`, in table order.
+    """
+    if df is None:
+        return []
+    return [
+        col for col in df.columns
+        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
+    ]
 
 
 def getBaseAcdcDf(rp):

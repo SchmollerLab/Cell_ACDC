@@ -452,38 +452,10 @@ def _add_will_divide_column(acdc_df):
     if 'will_divide' in acdc_df.columns:
         return acdc_df
 
-    acdc_df['will_divide'] = np.nan
+    # The values are set by `_fix_will_divide`, called right after
     last_index_cca_df = acdc_df[['cell_cycle_stage']].last_valid_index()
-
-    cca_df = acdc_df.loc[:last_index_cca_df, cca_df_colnames].reset_index()
-    cca_df['will_divide'] = 0.0
-
-    cca_df_buds = cca_df.query('relationship == "bud"')
-
-    for budID, bud_cca_df in cca_df_buds.groupby('Cell_ID'):
-        all_gen_nums = cca_df.query(f'Cell_ID == {budID}')['generation_num']
-        if not (all_gen_nums > 0).any():
-            # bud division is annotated in the future
-            continue        
-
-        cca_df.loc[bud_cca_df.index, 'will_divide'] = 1
-        
-        mothID = int(bud_cca_df['relative_ID'].iloc[0])
-        first_frame_bud = bud_cca_df['frame_i'].iloc[0]
-        gen_num_moth = cca_df.query(
-            f'(frame_i == {first_frame_bud}) & (Cell_ID == {mothID})'
-        )['generation_num'].iloc[0]
- 
-        mothMask = (
-            (cca_df['Cell_ID'] == mothID) 
-            & (cca_df['generation_num'] == gen_num_moth)
-        )
-
-        cca_df.loc[mothMask, 'will_divide'] = 1
-    
-    cca_df = cca_df.set_index(['frame_i', 'Cell_ID'])
-    acdc_df.loc[cca_df.index, cca_df.columns] = cca_df
-
+    acdc_df['will_divide'] = np.nan
+    acdc_df.loc[:last_index_cca_df, 'will_divide'] = 0.0
     return acdc_df
 
 def _fix_corrected_assignment_i(acdc_df: pd.DataFrame):
@@ -627,14 +599,6 @@ def read_acdc_df_csv(acdc_df_filepath, index_col=None):
     )
     return acdc_df
 
-def _lineage_tree_columns(df):
-    # Same as `CellACDC_normal_division_tracker.lineage_tree_columns`
-    # (not imported here to keep `load` free of tracker imports)
-    return [
-        col for col in df.columns
-        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
-    ]
-
 def _load_acdc_df_file(acdc_df_file_path):
     acdc_df = read_acdc_df_csv(acdc_df_file_path)
     acdc_df = _remove_redundant_columns(acdc_df)
@@ -647,7 +611,7 @@ def _load_acdc_df_file(acdc_df_file_path):
         # annotated or reset after a segmentation edit): 0 would make the
         # lineage tree treat them as annotated, so keep them NaN
         acdc_df_drop_cca = acdc_df_drop_cca.drop(
-            columns=_lineage_tree_columns(acdc_df_drop_cca)
+            columns=table_utils.lineage_tree_columns(acdc_df_drop_cca)
         ).fillna(0)
         acdc_df[acdc_df_drop_cca.columns] = acdc_df_drop_cca
     
@@ -2270,7 +2234,7 @@ class loadData:
                 except Exception as err:
                     printl(filePath)
                     printl(traceback.format_exc())
-                df = pd.read_csv(filePath).dropna()
+                df = pd.read_csv(filePath)
                 # In some old versions, there was a bug that removed the 
                 # 'filename', and the 'frame_i' column names, so 
                 # we check if they are not present and rename the 
@@ -2284,6 +2248,9 @@ class loadData:
                     )
                 if 'filename' not in df.columns:
                     df['filename'] = self.filename
+                # Drop broken rows only: other columns may be empty, e.g.
+                # when they were written for some channels only
+                df = df.dropna(subset=['filename', 'frame_i'])
                 df = df.set_index(['filename', 'frame_i']).sort_index()
                 df = df[~df.index.duplicated()]
                 self.segmInfo_df = df.sort_index()
