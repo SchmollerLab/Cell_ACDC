@@ -17,7 +17,7 @@ from qtpy.QtWidgets import QPushButton, QCheckBox, QMessageBox
 from cellacdc import exception_handler, disableWindow
 from cellacdc import base_cca_dict
 from cellacdc import cca_df_colnames
-from cellacdc import load, html_utils, measurements, timepoint_predictors
+from cellacdc import load, html_utils, timepoint_predictors
 from ..dialogs import editing as gui_dialogs_editing
 from ..workers import annotation_checks as gui_workers_annotation_checks
 from cellacdc.myutils import table_utils
@@ -1831,10 +1831,11 @@ class AnnotationsAfterEditsGuiElements:
         column, lineage tree annotations by their values
         (`has_lineage_tree_values`): tables loaded from file have the
         lineage tree columns on every frame, all NaN where nothing is
-        annotated. Measurements and the time points and phases of the
-        measurements viewer of the current frame (`derivedDataColumns`) are
-        offered for removal too (to be recalculated later); custom
-        annotations are kept.
+        annotated. Time points of the measurements viewer in the current
+        frame (`derivedDataColumns`) are offered for removal too, with the
+        phases (to be recalculated later); custom annotations and
+        measurements are kept, and phases or measurements alone never
+        prompt.
 
         If the user ticked "Remember my choice and do not ask again" for
         this edit (edits of `warnEditingWithAnnotActions`), the remembered
@@ -1917,9 +1918,7 @@ class AnnotationsAfterEditsGuiElements:
             [f'{" and ".join(annot_names)} annotations'] if annot_names
             else []
         )
-        if any(value is np.nan for value in derived_columns.values()):
-            warn_types.append('measurements')
-        if any(value is not np.nan for value in derived_columns.values()):
+        if derived_columns:
             warn_types.append('measurements viewer time points/phases')
         warn_type = ' and '.join(warn_types)
 
@@ -1992,13 +1991,15 @@ class AnnotationsAfterEditsGuiElements:
         action.removeAnnot = False
 
     def derivedDataColumns(self, acdc_df):
-        """Columns of the frame table `acdc_df` computed from the
-        segmentation, which an edit makes wrong, with the value that blanks
-        them: measurements (`measurements.unselected_measurement_columns`
-        with nothing selected) NaN, and the measurements viewer's time points
-        (``timepoint_*``) and phase markers (``phase_<name>``) with values
-        False (with them, the ``phase`` column ''). Custom annotations,
-        cell cycle and lineage tree columns are not included.
+        """Columns of the frame table `acdc_df` annotated per object by the
+        measurements viewer, which an edit makes wrong, with the value that
+        blanks them: the time points (``timepoint_*``) with values False
+        and, with them, the phase markers (``phase_<name>``) False and the
+        ``phase`` column ''. Only time points in the frame count: phases
+        cover every analyzed frame and measurements are on every frame
+        (saving recalculates them), so either would prompt on every edit.
+        Custom annotations, cell cycle and lineage tree columns are not
+        included.
 
         Parameters
         ----------
@@ -2012,28 +2013,24 @@ class AnnotationsAfterEditsGuiElements:
         """
         if acdc_df is None:
             return {}
-        posData = self.data[self.pos_i]
-        columns = dict.fromkeys(
-            measurements.unselected_measurement_columns(
-                acdc_df.columns, getattr(posData, 'chNames', []), ()
-            ), np.nan
-        )
-        columns = {
-            col: value for col, value in columns.items()
-            if acdc_df[col].notna().any()
-        }
+        columns = {}
+        hasTimepoints = False
         for col in acdc_df.columns:
-            if col in columns or not isinstance(col, str):
+            if not isinstance(col, str):
                 continue
-            prefixes = (timepoint_predictors.TIMEPOINT_PREFIX, 'phase_')
-            if not col.startswith(prefixes):
+            isTimepoint = col.startswith(timepoint_predictors.TIMEPOINT_PREFIX)
+            if not isTimepoint and not col.startswith('phase_'):
                 continue
-            # strict: phase markers only, not e.g. a numeric column
+            # strict: flag columns only, not e.g. a numeric column
             flags = timepoint_predictors.parse_flags(
                 acdc_df[col], strict=True
             )
-            if flags is not None and flags.any():
-                columns[col] = False
+            if flags is None or (isTimepoint and not flags.any()):
+                continue
+            columns[col] = False
+            hasTimepoints = hasTimepoints or isTimepoint
+        if not hasTimepoints:
+            return {}
         hasPhases = any(col.startswith('phase_') for col in columns)
         if hasPhases and 'phase' in acdc_df.columns:
             columns['phase'] = ''
@@ -2094,9 +2091,9 @@ class AnnotationsAfterEditsGuiElements:
         dropDelIDs : bool
             Whether the edit deleted objects.
         derived_columns : dict, optional
-            Measurements and measurements viewer columns of the current
-            frame (`derivedDataColumns`), blanked from the current frame to
-            the end when `removeAnnot` is True.
+            Measurements viewer columns of the current frame
+            (`derivedDataColumns`), blanked from the current frame to the
+            end when `removeAnnot` is True.
         """
         posData = self.data[self.pos_i]
         if removeAnnot:
