@@ -25,6 +25,7 @@ from cellacdc.core import (
     tracking as core_tracking,
 )
 from . import features
+from . import _equations
 from . import measurements
 from . import io
 from . import favourite_func_metrics_csv_path
@@ -2757,15 +2758,31 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 if not all([col in df.columns for col in cols]):
                     continue
             self._df_eval_equation(
-                df, newColName, equation, saveDataWorker=saveDataWorker
+                df, newColName, equation, saveDataWorker=saveDataWorker,
+                source=getattr(posData, 'custom_combine_metrics_path', '')
             )
 
-    def _df_eval_equation(self, df, newColName, expr, saveDataWorker=None):
+    def _df_eval_equation(
+            self, df, newColName, expr, saveDataWorker=None, source=''
+        ):
         # Yes/no columns as bool, as in the dialog's test (`~` = logical not)
         evalDf = load.bool_cols_as_plain_bool(df)
         try:
+            _equations.check_equation(expr)
             df[newColName] = evalDf.eval(expr)
             return
+        except _equations.UnsafeEquationError as error:
+            # Equations come from files (e.g. a shared experiment folder)
+            warning = f'{error} File: "{source}"'
+            if saveDataWorker is not None:
+                saveDataWorker.sigCombinedMetricsMissingColumn.emit(
+                    warning, newColName
+                )
+            else:
+                self.log(
+                    f'[WARNING]: {warning}. Combined measurement '
+                    f'"{newColName}" was skipped.'
+                )
         except pd.errors.UndefinedVariableError as error:
             if saveDataWorker is not None:
                 saveDataWorker.sigCombinedMetricsMissingColumn.emit(

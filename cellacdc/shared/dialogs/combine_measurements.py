@@ -22,7 +22,7 @@ from qtpy.QtWidgets import (
     QLabel, QWidget, QVBoxLayout, QLineEdit, QPushButton, QHBoxLayout,
     QGridLayout, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QTextEdit
 )
-from cellacdc import load, measurements, html_utils
+from cellacdc import load, measurements, html_utils, _equations
 from ..widgets import (
     line_edits as widgets_line_edits,
     message_box as widgets_message_box,
@@ -609,6 +609,7 @@ class _CombineMetricsDialog(dialogs_base.QBaseDialog):
                     'any(...) and all(...) are available only in the '
                     'Measurements viewer.'
                 )
+            _equations.check_equation(formula)
             result = df.eval(formula)
             if enforce_dtype_output is not None:
                 result = timepoint_predictors.CellEquation.enforce_dtype(
@@ -990,6 +991,7 @@ class CombineFeaturesCalculator(dialogs_base.QBaseDialog):
         ).round(5)
         newColName = self.newFeatureNameLineEdit.text()
         try:
+            _equations.check_equation(equation)
             df[newColName] = df.eval(equation)
         except Exception as e:
             traceback.print_exc()

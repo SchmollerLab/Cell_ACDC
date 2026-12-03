@@ -2,11 +2,13 @@ import types
 from unittest.mock import Mock
 
 import numpy as np
+import pandas as pd
 import pytest
 from qtpy.QtWidgets import QApplication, QToolButton, QWidget
 from skimage.measure import regionprops
 from types import SimpleNamespace
 
+from cellacdc import features
 from cellacdc.regionprops import acdcRegionprops
 from cellacdc.gui.workers.segmentation_tracking import SegForLostIDsWorker
 from cellacdc.gui.main_window.segmentation import SegForLostIDsGuiElements
@@ -417,3 +419,51 @@ def test_seg_for_lost_ids_does_not_cut_cells_where_cutouts_overlap(monkeypatch):
     expected = np.zeros_like(prev_lab)
     expected[2:8, 2:8] = 10
     assert (posData.lab == expected).all()
+
+
+def _old_features_range_query(features_range, df):
+    # The `query` that filter_acdc_df_by_features_range used before #1333
+    queries = []
+    for name, (low, high) in features_range.items():
+        if low is not None:
+            queries.append(f'({name} > {low})')
+        if high is not None:
+            queries.append(f'({name} < {high})')
+    return df.query(' & '.join(queries)) if queries else df
+
+
+@pytest.mark.parametrize('features_range', [
+    {},
+    {'cell_area_pxl': (10, None)},
+    {'cell_area_pxl': (None, 30.5)},
+    {'cell_area_pxl': (10, 30), 'GFP_mean': (0.5, None)},
+    {'cell_area_pxl': (None, None), 'GFP_mean': (None, 1.5)},
+])
+def test_post_processing_feature_ranges_select_the_rows_of_the_old_query(
+        features_range
+    ):
+    df = pd.DataFrame(
+        {
+            'cell_area_pxl': [5., 10., 20., 30., np.nan, 25.],
+            'GFP_mean': [1., np.nan, 0.6, 0.2, 2., 0.5],
+        },
+        index=pd.Index([1, 2, 3, 4, 5, 6], name='Cell_ID')
+    )
+    filtered = features.filter_acdc_df_by_features_range(features_range, df)
+    pd.testing.assert_frame_equal(
+        filtered, _old_features_range_query(features_range, df)
+    )
+    # Unknown features are skipped (before, the whole filter failed)
+    unknown = features.filter_acdc_df_by_features_range(
+        {**features_range, 'not_measured': (0, 1)}, df
+    )
+    pd.testing.assert_frame_equal(unknown, filtered)
+
+
+def test_post_processing_feature_names_are_not_evaluated():
+    # Workflow ini files (`acdc -p`) name the features: never code (#1350)
+    name = '@acdc_df.insert(0, "pwned", 1)'
+    df = pd.DataFrame({name: [1., 20.], 'area': [1., 2.]})
+    filtered = features.filter_acdc_df_by_features_range({name: (10, None)}, df)
+    assert df.columns.tolist() == [name, 'area']
+    assert filtered.index.tolist() == [1]
