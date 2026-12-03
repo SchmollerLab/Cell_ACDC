@@ -33,6 +33,7 @@ from cellacdc.timepoint_predictors import TIMEPOINT_PREFIX
 from cellacdc.measurements_viewer.annotation_data import VISITED_COLUMN
 from cellacdc.measurements_viewer.main_window.window import MeasurementsViewerWin
 from cellacdc.timepoint_predictors import TimepointIdentifier
+from cellacdc.myutils import filesystem
 
 # The configurations below use the test-only identity processor 'Dummy'
 pytestmark = [pytest.mark.viewer, pytest.mark.usefixtures('dummy_processor')]
@@ -745,6 +746,34 @@ def test_new_experiment_without_visible_overlays_shows_base_channel(
     viewer.configurationError.assert_not_called()
 
 
+@pytest.mark.slow
+def test_loaded_experiments_are_added_to_configuration_file(
+        viewer, tmp_path, monkeypatch
+    ):
+    """The next load lists a new experiment also without saving the
+    configuration (#1317), loaded with the configuration or as a folder."""
+    paths, path = load_clean_workflow(viewer, tmp_path / 'first', steps=False)
+    newPaths = make_experiment(tmp_path / 'second', positions=2)
+    monkeypatch.setattr(
+        viewer, 'selectConfigurationInput',
+        lambda config: input_option(newPaths[1])
+    )
+    assert viewer.saveAcdcDfs(viewer.data)
+    assert viewer.loadConfiguration(filepath=str(path))
+    assert viewer.saveAcdcDfs(viewer.data)
+    viewer.loadImagesPaths([newPaths[0]])
+    viewer.configurationError.assert_not_called()
+    stored = json.loads(path.read_text())
+    assert [option['images_paths'] for option in stored['input_options']] == [
+        paths, [newPaths[1]], [newPaths[0]]
+    ]
+    assert stored['images_paths'] == paths
+    assert not viewer.hasUnsavedConfiguration()
+    assert viewer.saveConfiguration()
+    stored = json.loads(path.read_text())
+    assert len(stored['input_options']) == 3
+
+
 def test_invalid_selected_input_is_reported(viewer, tmp_path, monkeypatch):
     paths = make_experiment(tmp_path, positions=1)
     configuration = config(paths[0])
@@ -1047,6 +1076,9 @@ def test_input_choices_include_new_experiment(viewer, tmp_path, monkeypatch):
     option = MeasurementsViewerWin.selectConfigurationInput(viewer, configuration)
     assert seen[0][-1] == 'Load a new experiment...'
     assert option == input_option(paths[0])
+    # The selected folder is a recent path (#1317)
+    recent, _ = filesystem.get_recent_paths()
+    assert recent[0] == str(tmp_path / 'new').replace('\\', '/')
     configuration['input_options'].append(option)
     monkeypatch.setattr(viewer, 'selectItem', lambda *args: args[-1][1])
     assert MeasurementsViewerWin.selectConfigurationInput(viewer, configuration) == option

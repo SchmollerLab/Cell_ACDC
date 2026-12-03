@@ -575,6 +575,7 @@ class ViewerDataIOGuiElements:
             self.savedConfiguration['measurement_steps_last_frames'] = (
                 savedStepsLastFrames
             )
+        self.addLoadedInputToConfigurationFile()
         self.logger.info(f'Loaded {len(data)} position(s)')
         self.setStatusBarLabel()
 

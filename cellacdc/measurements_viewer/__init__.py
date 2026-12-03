@@ -78,7 +78,10 @@ and categorical inputs, channel-specific cell/background/custom measurements,
 size measurements, region properties, and other numerical inputs. Plotting
 lists only numerical and boolean columns. Search keeps matching leaves and
 their ancestors visible; group headings cannot be selected for plotting or
-processing.
+processing. Fuzzy (misspelled) matches are shown only when no leaf contains
+the search text (`MeasurementTreeSearchProxy`); the "Columns to plot"
+search has a spin box for their minimum similarity (user setting
+`columnsFuzzyThreshold`, default 0.5, 1 = literal matches only).
 
 The window loads data on its own (menu `File --> Load Folder...`, 
 `Open Image File...` or `Open Recent`) and it shares only GUI elements with 
@@ -211,7 +214,15 @@ prompts for a saved input or a new experiment (which reuses the configured
 channel, segmentation and overlays when every position has them, asks for
 replacements otherwise, and offers unused channels as extra overlays; the base
 channel is shown when no configured visible channel remains), then asks whether to calculate
-the measurement steps. Calculating replays them in their original order on all
+the measurement steps. The folder picked for a new experiment (also for a
+premade template) is added to the recent paths
+(`selectExperimentImagesPaths`). An experiment (Images folders, channel,
+segmentation) loaded with a configuration, or opened as a folder while a
+configuration file is loaded, that the file does not list yet is appended
+to the file's `input_options` right after loading
+(`addLoadedInputToConfigurationFile`; nothing else of the file changes),
+because the loaded input is part of the saved snapshot and would never be
+offered for saving. Calculating replays them in their original order on all
 positions (overwriting their previous outputs) before lazy per-cell
 prediction; using existing values requires every output column to be present
 in every position. Each output column is produced by exactly one recorded
@@ -434,7 +445,10 @@ dragged like the
 current frame line and are drawn above it (z-value 11 over 10, so a time
 point added at the current frame is visible through the dashes; a drag at
 that frame moves the time point, not the current frame);
-right-click a line to remove it, or right-click an identifier action to edit,
+right-click a line to remove it (also within `TIMEPOINT_LINE_TOLERANCE`
+pixels: `_TimeCourseViewBox.rightClickHandler`, else the plot menu opens),
+or hover it and press the fixed Delete/Backspace keys
+(`deleteTimepointAction`), or right-click an identifier action to edit,
 re-evaluate its predictor, clear or remove it. Automatic predictions require
 the identifier's ``autoApply`` flag and run only when a cell is first viewed.
 Viewed Cell_IDs are tracked in the boolean ``measurements_viewer_visited``
@@ -460,8 +474,10 @@ conditions and recorded steps that read it, and drops the column's color
 and conditional formatting). Each annotation has a
 keyboard shortcut (defaults A, D, F, ...) that annotates/un-annotates the
 selected cell across its entire video history, while ``Shift+shortcut``
-re-evaluates its predictor on the selected cell. Alternatively, activate the
-toolbar button and RIGHT-click on a cell. The symbols of all annotations are
+re-evaluates its predictor on the selected cell. A click that activates the
+toolbar button does the same on the selected cell
+(`customAnnotButtonClicked`, a hook of the shared mixin); then a
+RIGHT-click on a cell annotates/un-annotates it. The symbols of all annotations are
 drawn, also of inactive buttons: as in the main GUI, ``setData`` checks the
 eye action ``Show all custom annotations`` (``viewAllCustomAnnotAction``);
 unchecked, only the active annotation and those whose ``Hide annotations``

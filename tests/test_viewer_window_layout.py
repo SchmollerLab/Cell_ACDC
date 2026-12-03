@@ -39,6 +39,7 @@ OVERRIDES = {
     'annotatedAxesIndices': 'ViewerImagePanelGuiElements',
     'bottomLayoutHeightSettingKey': 'MeasurementsViewerWin',
     'canDeleteSavedCustomAnnot': 'AnnotationDataUtils',
+    'customAnnotButtonClicked': 'ViewerCustomAnnotationsGuiElements',
     'customAnnotColumnConflict': 'AnnotationDataUtils',
     'customAnnotColumnRemovalNote': 'ViewerCustomAnnotationsGuiElements',
     'customAnnotIsVisibleMode': 'ViewerCustomAnnotationsGuiElements',

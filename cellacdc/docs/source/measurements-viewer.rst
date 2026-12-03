@@ -262,7 +262,10 @@ Time course
 
 With **Time course** selected at the top of the column list, click a column
 in **Columns to plot** to plot it for the selected cell; click it again to
-remove it. Type in **Search column...** to find a column quickly. The columns
+remove it. Type in **Search column...** to find a column quickly. Columns
+with a similar name (e.g., for a typo) are shown only when no column contains
+the typed text; **Fuzzy** next to the search field sets how similar they must
+be (0-1, default 0.5; 1 shows only columns that contain the text). The columns
 are organized in groups (e.g., intensity measurements of each channel, size
 measurements, region properties); only numerical and yes/no columns can be
 plotted.
@@ -454,7 +457,9 @@ Marking time points manually
   the red current-frame line, so at a frame with a time point, dragging the
   lines moves the time point; change frame with the arrow keys or the
   scrollbar instead.
-* **Right-click** a time point line to remove it.
+* **Right-click** a time point line (or within a few pixels of it) to
+  remove it, or hover over it and press :kbd:`Delete` (or
+  :kbd:`Backspace`).
 * **Right-click** an identifier button to edit it, re-evaluate its predictor
   (on all cells or on the displayed cell), clear its time points or remove it.
 
@@ -534,8 +539,9 @@ named like the annotation. Custom annotations are shared with the main GUI.
   such a column named like one of the annotations (annotations stay when
   you open other data): rename or remove the annotation first.
 * Select a cell and press the annotation's shortcut to annotate or
-  un-annotate it **across its entire history**. Alternatively, activate the
-  annotation button in the toolbar and **right-click** on a cell in the image.
+  un-annotate it **across its entire history**. Clicking the annotation
+  button in the toolbar does the same for the selected cell and activates the
+  button: then **right-click** on other cells in the image to annotate them.
 * The symbols of **all** annotations are shown on the annotated cells, also
   when their button is not active (the eye button **Show all custom
   annotations** is checked when data is loaded). Uncheck it to show only the
@@ -808,7 +814,11 @@ configuration, but in the tables.
   ``measurements_viewer_configurations`` folder of the Cell-ACDC settings
   folder (launcher: **Settings > Open settings folder...**).
 * When loading a configuration, select one of its saved inputs or a new
-  experiment. For a new experiment, the configured channels and segmentation
+  experiment (the selected folder is added to **File > Open Recent**). A new
+  experiment, or a single Position, is added to the configuration's inputs
+  right after loading, also when you open a folder while a configuration is
+  loaded, so the next load lists it without saving the configuration. For a
+  new experiment, the configured channels and segmentation
   are reused when every Position has them; otherwise you are asked for
   replacements. You are then asked whether to **calculate the measurement
   steps** (processing recipes and combine equations) again on the loaded
@@ -899,11 +909,15 @@ shortcuts of the viewer tools.
     * - :kbd:`Z`
       - Toggle between frame and z-slice navigation (z-stacks)
     * - :kbd:`H` (mouse over the image)
-      - Zoom to the cells; press twice to zoom out
+      - Zoom to the selected cell (to all cells when no cell is selected or
+        it is not in the frame); press twice to zoom out
     * - :kbd:`H` (mouse over the plot)
       - Fit the plot to the data; press twice to show all frames
     * - Time point shortcut (defaults Q, W, E, R, ...)
       - With the mouse over the plot: add a time point at the hovered frame
+    * - :kbd:`Delete` / :kbd:`Backspace`
+      - With the mouse over a time point line in the plot: remove that time
+        point
     * - :kbd:`Shift` + time point shortcut
       - Re-evaluate the identifier's predictor on the selected cell
     * - Annotation shortcut (defaults A, D, F, ...)

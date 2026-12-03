@@ -98,7 +98,11 @@ def test_measurement_search_matches_recipe_fuzzy_logic(app, tables, multi_table)
             )
             reference.setSourceModel(flat)
             reference.setFilterText(query)
+            # Fuzzy matches only when no column contains the text (#1317)
             expected = {
+                item.text(0) for item in items if hasattr(item, 'isCol')
+                and query.casefold() in item.text(0).casefold()
+            } or {
                 reference.index(row, 0).data()
                 for row in range(reference.rowCount())
             }
