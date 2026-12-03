@@ -35,6 +35,7 @@ from ..viewer_utils import (
     get_channels_and_segm_endnames,
     get_images_paths,
     load_display_positions,
+    refused_configuration_equations,
 )
 
 
@@ -192,6 +193,27 @@ class ViewerConfigurationGuiElements:
             ),
             # 'cell_constants': [dict(constant) for constant in self.cellConstants],
         }
+
+    def warnRefusedEquations(self, filepath, configuration):
+        """Warn about the equations of a configuration that are not allowed
+        (`_equations.check_equation`): they are never evaluated, their
+        results stay empty and the rest of the configuration loads."""
+        refused = refused_configuration_equations(configuration)
+        if not refused:
+            return
+        details = '\n'.join(refused)
+        self.logger.warning(
+            f'Equations not allowed in "{filepath}" (not evaluated):\n'
+            f'{details}'
+        )
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'Equations not allowed',
+            f'Some equations of the configuration\n\n{filepath}\n\n'
+            'are not allowed and will not be evaluated (their results stay '
+            'empty).\nSee the reasons below.',
+            detailsText=details
+        )
 
     def configurationError(self, operation, error):
         self.logger.error('Could not %s configuration: %s', operation, error)
@@ -805,6 +827,7 @@ class ViewerConfigurationGuiElements:
                     self.validateConfigurationInput(selectedInput)
             if selectedInput is None:
                 return False
+            self.warnRefusedEquations(filepath, configuration)
             inputs = self.configurationInputOptions(configuration)
             selectedKey = self.inputOptionKey(selectedInput)
             if all(self.inputOptionKey(option) != selectedKey

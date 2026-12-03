@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from cellacdc import _equations
 from cellacdc import timepoint_predictors as tp
 from cellacdc._equations import equation_variable_spans
 
@@ -397,6 +398,51 @@ def test_shared_tokens_keep_names_after_digit_quoted_names(equation, expected):
     assert [name for name, _, _ in spans] == expected
     for name, start, end in spans:
         assert equation[start:end] in (name, f'`{name}`')
+
+
+def test_safe_functions_include_the_cell_functions():
+    assert set(tp.CELL_FUNCTIONS) <= _equations.SAFE_FUNCTIONS
+
+
+@pytest.mark.parametrize('equation', [
+    # `@` and pandas' own local tag reach the variables of the function
+    # calling DataFrame.eval (`df` of CellEquation.evaluate), attributes
+    # every module (#1333, #1350 item 1)
+    '@df.insert(0, "pwned", 1)',
+    '__pd_eval_local_df.insert(0, "pwned", 1)',
+    'MIN.__globals__["os"].getcwd()',
+    'area.__class__',
+    'area[0] > 1',
+    'area @ area',
+    'area > 1\n@df.insert(0, "pwned", 1)',
+    'area > 1\x1c@df.insert(0, "pwned", 1)',
+    'getattr(area, "size")',
+    'SHIFT(*area)',
+    'area if area > 1 else 0',
+    'x = area',
+])
+def test_equations_that_could_run_code_are_refused(equation):
+    df = pd.DataFrame({'area': [1., 2.]})
+    with pytest.raises(_equations.UnsafeEquationError, match='not allowed'):
+        tp.CellEquation.evaluate(df, equation)
+    assert df.columns.tolist() == ['area']
+
+
+@pytest.mark.parametrize('equation', [
+    '(cell_area_pxl > 500) & ~(`GFP mean` <= 10) | (stage in ["G1", "S"])',
+    'abs(DIFF(GFP_mean)) / log10(area) ** 2 // 3 % 2 - sqrt(exp(-area))',
+    'SHIFT(stage, -1) == "G1"',
+    'SHIFT(area, n=2) != area',
+    'any(area > 0.5 * MAX(area)) and not all(area == FIRST(area))',
+    'MEAN_OTHER(area) + mean(GFP_mean_other) + COUNT(`cell area_other`)',
+    'stage == "a@b.c" + "[x]"',
+    '`a@b.c[0]` > `__x`',
+    '`561_mean` / `GFP-488_mean`',
+    'True',
+    '',
+])
+def test_equations_of_the_editors_are_allowed(equation):
+    _equations.check_equation(equation)
 
 
 def test_measurement_replacement_uses_shared_tokens():
