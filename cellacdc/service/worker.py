@@ -71,10 +71,8 @@ Typical sequence of requests (what `LocalBackend.start` + `ModelClient` do)
 
 import io
 import json
-import logging
 import os
 import signal
-import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -213,27 +211,6 @@ def _check_gpu() -> bool:
     except Exception:
         pass
     return False
-
-_CELLPOSE_HANDLER_NAME = 'acdc_worker_cellpose'
-
-def _show_cellpose_logs():
-    """Print cellpose's INFO logs to stdout, among them the device it uses
-    (`>>>> using GPU (CUDA)`) and the weights it loads.
-
-    In-process, `setupLogger` routes cellpose's logger to Cell-ACDC's
-    logger, but a logger can't reach a worker process
-    (`ModelClient.setupLogger` does nothing), so these lines were dropped.
-    The client prints the worker's stdout as `[<model> worker] <line>`.
-    """
-    logger = logging.getLogger('cellpose')
-    logger.setLevel(logging.INFO)
-    for handler in logger.handlers:
-        if handler.get_name() == _CELLPOSE_HANDLER_NAME:
-            return
-    handler = logging.StreamHandler(sys.stdout)
-    handler.set_name(_CELLPOSE_HANDLER_NAME)
-    handler.setFormatter(logging.Formatter('%(name)s: %(message)s'))
-    logger.addHandler(handler)
 
 def _filter_kwargs(func, kwargs: Dict[str, Any]) -> Dict[str, Any]:
     """Drop kwargs the model method doesn't accept (e.g. frame_i, start_z_slice)."""
@@ -1075,7 +1052,6 @@ def main():
         )
     init_kwargs = json.loads(args.init_kwargs) if args.init_kwargs else {}
 
-    _show_cellpose_logs()
     app = create_app(
         args.model, init_kwargs=init_kwargs, defer_init=args.defer_init,
         model_kind=args.model_kind,
