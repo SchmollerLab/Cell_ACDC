@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from cellacdc.regionprops import acdcRegionprops
 from cellacdc.gui.workers.segmentation_tracking import SegForLostIDsWorker
 from cellacdc.gui.main_window.segmentation import SegForLostIDsGuiElements
+from cellacdc.gui.main_window.tracking import TrackingGuiElements
 from cellacdc.shared.dialogs import generic as dialogs_generic
 
 from cellacdc.models.thresholding.acdcSegment import Model as ThresholdingModel
@@ -417,3 +418,36 @@ def test_seg_for_lost_ids_does_not_cut_cells_where_cutouts_overlap(monkeypatch):
     expected = np.zeros_like(prev_lab)
     expected[2:8, 2:8] = 10
     assert (posData.lab == expected).all()
+
+
+def test_new_ID_is_not_tracked_to_an_ID_pending_for_another_added_object():
+    # Segmentation for lost IDs adds 10 and 11; tracking against the previous
+    # frame gave 11 the lost ID 3, 10 is new and is tracked against the next
+    # frame, where it overlaps the object 3: 10 must not become 3 as well
+    # (merged masks, duplicated rp labels, then "cannot reindex on an axis
+    # with duplicate labels" in store_data)
+    lab = np.zeros((10, 20), np.uint32)
+    lab[1:5, 1:5] = 10
+    lab[1:5, 10:14] = 11
+    next_lab = np.zeros_like(lab)
+    next_lab[1:5, 1:5] = 3
+    posData = SimpleNamespace(
+        frame_i=1, lab=lab, rp=acdcRegionprops(lab, precache_centroids=False),
+        allData_li=[{}, {}, {
+            'labels': next_lab,
+            'regionprops': acdcRegionprops(next_lab, precache_centroids=False),
+        }],
+    )
+    host = SimpleNamespace(
+        data=[posData], pos_i=0,
+        trackFrame=lambda *args, **kwargs: {10: 3},
+    )
+    obj = posData.rp.get_obj_from_ID(10)
+
+    trackedID, assignments = TrackingGuiElements.trackNewIDtoNewIDsFutureFrame(
+        host, 10, obj, {11: 3}
+    )
+
+    assert trackedID is None
+    assert assignments == {11: 3}
+    assert sorted(o.label for o in posData.rp) == [10, 11]
