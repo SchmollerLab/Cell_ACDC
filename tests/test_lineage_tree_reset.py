@@ -980,8 +980,9 @@ def test_repeat_tracking_video_warns_about_frame_rewritten_by_tracker(
 
 
 def _add_derived_columns(host):
-    """Measurements, measurements viewer columns and a custom annotation on
-    every frame (visited tables and the table loaded from file)."""
+    """Measurements (kept by the edit prompt), measurements viewer columns
+    and a custom annotation on every frame (visited tables and the table
+    loaded from file)."""
     host.posData.chNames = ['GFP']
 
     def add(df):
@@ -997,13 +998,10 @@ def _add_derived_columns(host):
     add(host.posData.acdc_df)
 
 
-DERIVED = {
-    'GFP_mean': np.nan, 'area': np.nan, 'timepoint_Bud': False, 'phase': '',
-    'phase_G1': False,
-}
+DERIVED = {'timepoint_Bud': False, 'phase': '', 'phase_G1': False}
 
 
-def test_remove_blanks_measurements_and_viewer_columns(app, prompts):
+def test_remove_blanks_viewer_columns_and_keeps_measurements(app, prompts):
     host = _Host(with_lineage=False)
     _add_derived_columns(host)
     original = _visited_dfs(host)
@@ -1014,7 +1012,7 @@ def test_remove_blanks_measurements_and_viewer_columns(app, prompts):
     assert _delete_ID(host, 2) is True
 
     (prompt,) = _edit_prompts(prompts)
-    assert 'measurements and measurements viewer time points/phases' in prompt.txt
+    assert 'has measurements viewer time points/phases' in prompt.txt
     assert 'cell cycle' not in prompt.txt
     for frame_i in range(SIZE_T):
         df = _frame_df(host, frame_i)
@@ -1022,13 +1020,12 @@ def test_remove_blanks_measurements_and_viewer_columns(app, prompts):
             pd.testing.assert_frame_equal(df, original[frame_i])
             continue
         for col, value in DERIVED.items():
-            blanked = df[col].isna() if pd.isna(value) else df[col].eq(value)
-            assert blanked.all(), (frame_i, col)
-        # Custom annotations are kept
+            assert df[col].eq(value).all(), (frame_i, col)
+        # Custom annotations and measurements are kept
         assert df['Flag'].eq(1).all()
+        assert df['GFP_mean'].eq(1.5).all() and df['area'].eq(10).all()
     acdc_df = host.posData.acdc_df
     assert acdc_df.index.equals(loaded.index)
-    assert acdc_df.loc[3:, ['GFP_mean', 'area']].isna().all(axis=None)
     assert not acdc_df.loc[3:, ['timepoint_Bud', 'phase_G1']].any(axis=None)
     assert acdc_df.loc[3:, 'phase'].eq('').all()
     # Flags stay bool, earlier frames keep their values
@@ -1036,21 +1033,22 @@ def test_remove_blanks_measurements_and_viewer_columns(app, prompts):
     pd.testing.assert_frame_equal(
         acdc_df.loc[:2].astype(object), loaded.loc[:2].astype(object)
     )
-    pd.testing.assert_series_equal(acdc_df['Flag'], loaded['Flag'])
+    for col in ('Flag', 'GFP_mean', 'area'):
+        pd.testing.assert_series_equal(acdc_df[col], loaded[col])
 
 
 def test_keep_or_nothing_to_remove_leaves_derived_columns(app, prompts):
-    # Measurements without values and viewer columns without time points
-    # or phases: no prompt
+    # Measurements and phases with values, no time point in the frame: no
+    # prompt (both are on every frame, so they prompted on every edit)
     host = _Host(with_lineage=False)
     _add_derived_columns(host)
     for data_dict in host.posData.allData_li:
-        df = data_dict['acdc_df']
-        df[['GFP_mean', 'area']] = np.nan
-        df[['timepoint_Bud', 'phase_G1']] = False
+        data_dict['acdc_df']['timepoint_Bud'] = False
     _go_to(host, 3)
-    _delete_ID(host, 2)
+    assert _delete_ID(host, 2) is True
     assert _edit_prompts(prompts) == []
+    df = _frame_df(host, 4)
+    assert df['GFP_mean'].eq(1.5).all() and df['phase_G1'].all()
 
     host = _Host(with_lineage=False)
     _add_derived_columns(host)

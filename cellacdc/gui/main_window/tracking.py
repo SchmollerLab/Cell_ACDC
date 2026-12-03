@@ -442,7 +442,16 @@ class TrackingGuiElements:
         if posData.rp.get_obj_from_ID(trackedID, warn=False) is not None:
             # Tracked ID already exists --> do not track to avoid merging
             return None, assignments
-        
+
+        isTrackedIDassignedToOtherID = any(
+            ID == trackedID for old_ID, ID in assignments.items()
+            if old_ID != newID
+        )
+        if isTrackedIDassignedToOtherID:
+            # Another added object gets this ID (not in the stale rp yet)
+            # --> do not track to avoid merging (duplicated IDs)
+            return None, assignments
+
         # update assignments
         assignments = {
             old_ID: _tracked_ID for old_ID, _tracked_ID in assignments.items()
