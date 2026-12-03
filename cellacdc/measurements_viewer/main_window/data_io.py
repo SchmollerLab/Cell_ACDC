@@ -687,6 +687,7 @@ class ViewerDataIOGuiElements:
         # `pos_i` of previously loaded data might be out of range
         pos_i = min(max(pos_i, 0), len(self.data)-1) if hasData else 0
         self.pos_i = pos_i
+        self.clearUndoHistory()
         self.centralWidget().setEnabled(hasData)
         self.setEnabledFileToolbar(hasData)
         
@@ -800,6 +801,8 @@ class ViewerDataIOGuiElements:
         # Logged at the end of a load (Open folder, configuration), which
         # can still change it (e.g., the configuration file)
         self.setStatusBarLabel(log=not self._isLoadingData)
+        # Steps of the displayed position
+        self.updateUndoActions()
 
     def setMaskUnanalyzedFrames(self, mask, update=True):
         """Set the "Ignore frames after the last analyzed frame" option
@@ -916,6 +919,7 @@ class ViewerDataIOGuiElements:
         previous = getattr(posData, 'acdc_df', None)
         previousLast = self.analysisLastFrame(posData)
         posData.loadAcdcDf(acdc_df_path)
+        self.clearUndoHistory(posData)
         # Results of measurement processing started before are stale.
         posData.acdcDfReloadCount = getattr(posData, 'acdcDfReloadCount', 0) + 1
         normalize_loaded_acdc_df(posData)

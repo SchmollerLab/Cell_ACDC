@@ -95,6 +95,7 @@ from .phases import ViewerPhasesGuiElements
 from .timepoints import ViewerTimepointsGuiElements
 from .timepoints import ViewerPredictorEvaluationGuiElements
 from .custom_annotations import ViewerCustomAnnotationsGuiElements
+from .undo import ViewerUndoGuiElements
 
 
 pg.setConfigOption('imageAxisOrder', 'row-major')
@@ -113,6 +114,7 @@ class MeasurementsViewerWin(
         ViewerTimepointsGuiElements,
         ViewerPredictorEvaluationGuiElements,
         ViewerCustomAnnotationsGuiElements,
+        ViewerUndoGuiElements,
         MeasurementsViewerUtils,
         gui_navigation.FramesNavigationGuiElements,
         gui_navigation.ZsliceNavigationGuiElements,
@@ -260,6 +262,7 @@ class MeasurementsViewerWin(
         self.initAnnotationsAttributes()
         self.initViewerToolsAttributes()
         self.initCustomAnnotationsAttributes()
+        self.initUndoAttributes()
         if sys.platform.startswith('win'):
             self.openFolderText = 'Show in Explorer...'
         else:
@@ -420,16 +423,34 @@ class MeasurementsViewerWin(
                 'Load data to add custom annotations.', 5000
             )
             return
-        return super().addCustomAnnotation()
-    
+        return self.runUndoStep(
+            'add custom annotation', super().addCustomAnnotation
+        )
+
     def loadCustomAnnotations(self):
         if not self.data:
             self.statusBar().showMessage(
                 'Load data to load custom annotations.', 5000
             )
             return
-        with self.deferPredictorPredictions():
-            return super().loadCustomAnnotations()
+        with self.recordUndoStep('load custom annotations', configuration=True):
+            with self.deferPredictorPredictions():
+                return super().loadCustomAnnotations()
+
+    def customAnnotModify(self, button):
+        name = self.customAnnotDict[button]['state']['name']
+        return self.runUndoStep(
+            f'edit custom annotation "{name}"', super().customAnnotModify,
+            button
+        )
+
+    def removeCustomAnnotButton(self, button, askHow=True, save=True):
+        name = self.customAnnotDict[button]['state']['name']
+        return self.runUndoStep(
+            # Only user actions (with the question)
+            f'remove custom annotation "{name}"' if askHow else None,
+            super().removeCustomAnnotButton, button, askHow=askHow, save=save
+        )
 
     def reinitCustomAnnot(self):
         with self.bulkSettingCustomAnnotations():
