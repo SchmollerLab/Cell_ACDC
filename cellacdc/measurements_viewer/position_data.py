@@ -1,10 +1,9 @@
 """Widget-free per-position and per-frame data of the measurements viewer:
 the PositionDataUtils mixin (a base of MeasurementsViewerUtils in
 measurements_viewer/viewer_utils.py), the frame masking helpers
-(analysis_last_frame, mask_frames), the acdc_output file stamp and the
-intensity rescaling texts. Imports no module that imports it (it is a
-base-class module of viewer_utils.py). Spec:
-measurements_viewer/__init__.py.
+(analysis_last_frame, mask_frames) and the intensity rescaling texts.
+Imports no module that imports it (it is a base-class module of
+viewer_utils.py). Spec: measurements_viewer/__init__.py.
 """
 import copy
 import os
@@ -48,10 +47,6 @@ def mask_frames(df, last_frame):
     else:
         frames = df.index.get_level_values('frame_i').to_numpy()
     return df[frames <= last_frame]
-
-
-# Shared with the main GUI, which asks before overwriting a changed file
-acdc_df_file_stamp = load.acdc_df_file_stamp
 
 
 class PositionDataUtils:
@@ -114,7 +109,7 @@ class PositionDataUtils:
         if not hasattr(posData, 'acdcDfFileStamp'):
             return False
         filepath = getattr(posData, 'acdc_output_csv_path', None)
-        return acdc_df_file_stamp(filepath) != posData.acdcDfFileStamp
+        return load.acdc_df_file_stamp(filepath) != posData.acdcDfFileStamp
 
     @property
     def frame_i(self):

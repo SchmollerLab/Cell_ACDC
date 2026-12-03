@@ -307,9 +307,6 @@ def load_position(images_path, channel, segm_endname='segm'):
     normalize_loaded_acdc_df(posData)
     update_last_analyzed_frame(posData)
     posData.savedAcdcDf = acdc_df_snapshot(getattr(posData, 'acdc_df', None))
-    posData.acdcDfFileStamp = viewer_position_data.acdc_df_file_stamp(
-        getattr(posData, 'acdc_output_csv_path', None)
-    )
     return posData
 
 

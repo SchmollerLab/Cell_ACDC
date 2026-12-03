@@ -524,12 +524,6 @@ class LoadDataGuiElements:
     @exception_handler
     def loadingDataCompleted(self):
         self.isDataLoading = True
-        # saveData asks before overwriting tables changed on disk after
-        # this (e.g., saved by the measurements viewer)
-        for _posData in self.data:
-            _posData.acdcDfFileStamp = load.acdc_df_file_stamp(
-                _posData.acdc_output_csv_path
-            )
         posData = self.data[self.pos_i]
 
         files_format = '\n'.join([

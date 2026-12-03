@@ -1722,6 +1722,8 @@ class loadData:
             pbar.close()
             
         self.acdc_df.to_csv(self.acdc_output_csv_path)
+        # Written while loading: not a change made by another program
+        self.acdcDfFileStamp = acdc_df_file_stamp(self.acdc_output_csv_path)
     
     def getBasenameAndChNames(self, useExt=None, qparent=None):
         ls = filesystem.listdir(self.images_path)
@@ -2444,6 +2446,11 @@ class loadData:
         )
     
     def loadAcdcDf(self, filePath, updatePaths=True, return_df=False):
+        if updatePaths:
+            # Saves ask before overwriting the file if it changes on disk
+            # after this (e.g., saved by the measurements viewer). Taken
+            # before reading, so that a change while reading also counts.
+            self.acdcDfFileStamp = acdc_df_file_stamp(filePath)
         acdc_df = _load_acdc_df_file(filePath)
         if acdc_df.empty:
             self.acdc_df_found = False
@@ -2958,6 +2965,10 @@ class loadData:
                     basename = f'{self.basename}_'
                 base_path = os.path.join(self.images_path, basename)
                 self.acdc_output_csv_path = f'{base_path}{self._acdc_df_end_fn}'
+            # None if missing: saves ask if another program creates it
+            self.acdcDfFileStamp = acdc_df_file_stamp(
+                getattr(self, 'acdc_output_csv_path', None)
+            )
         if self.shiftsFound is not None and not self.shiftsFound:
             self.loaded_shifts = None
         if self.segmInfoFound is not None and not self.segmInfoFound:
