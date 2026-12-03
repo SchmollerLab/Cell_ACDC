@@ -214,7 +214,7 @@ class mainWin(QMainWindow):
         )
 
         self.measurementsGroupBox, layout = self.addModulesGroupBox(
-            mainLayout, 'Measurements visualisation'
+            mainLayout, 'Downstream analysis'
         )
         self.measurementsViewerButton = self.addModuleButton(
             layout, QPushButton('Launch measurements viewer...'),

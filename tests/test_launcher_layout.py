@@ -103,7 +103,7 @@ def test_module_buttons_are_grouped_in_stacked_group_boxes(buildLauncher):
     assert [groupBox.title() for groupBox in groupBoxes] == [
         'Image preprocessing',
         'Segmentation and tracking',
-        'Measurements visualisation',
+        'Downstream analysis',
         'Controls',
     ]
     assert groupBoxes[:3] == [

@@ -40,7 +40,7 @@ the order of a typical analysis:
 * Correct segmentation/tracking and annotate: launch GUI...
     Using the GUI the resulting data can be **inspected** and **corrected** for mistakes. Also, **cell cycle annotation** can be carried out.
 
-**Measurements visualisation**
+**Downstream analysis**
 
 * Launch measurements viewer...
     Lastly, the :doc:`measurements-viewer` **plots** the measurements of

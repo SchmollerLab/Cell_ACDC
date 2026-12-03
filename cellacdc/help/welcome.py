@@ -376,7 +376,7 @@ class welcomeWin(QWidget):
             Cell-ACDC is made of the following main modules, grouped in the
             launcher into <b>Image preprocessing</b>,
             <b>Segmentation and tracking</b> and
-            <b>Measurements visualisation</b>:
+            <b>Downstream analysis</b>:
             <ul>
                 <li>
                     <b>Data Prep</b>: used for selection of z-slice of z-projection,
