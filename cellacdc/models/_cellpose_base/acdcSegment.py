@@ -1,9 +1,13 @@
+import logging
+import sys
+
 import torch
 import numpy as np
 import skimage.measure
 
 from typing import Tuple
 
+import cellacdc
 from cellacdc.core import images as core_images
 from cellacdc.myutils import misc, model_installs
 
@@ -70,6 +74,30 @@ def check_deal_with_second_channel(
         )
     return seperatly, together, ignore
 
+_WORKER_LOG_HANDLER_NAME = 'acdc_worker_cellpose'
+
+def _show_cellpose_logs_in_worker():
+    """In a model worker (`service/worker.py`), print cellpose's INFO logs
+    to stdout, among them the device it uses (`>>>> using GPU (CUDA)`) and
+    the weights it loads.
+
+    In-process, `setupLogger` routes cellpose's logger to Cell-ACDC's
+    logger, but a logger can't reach a worker process
+    (`ModelClient.setupLogger` does nothing), so these lines were dropped.
+    The client prints the worker's stdout as `[<model> worker] <line>`.
+    """
+    if not cellacdc.RUNNING_AS_SERVER:
+        return
+    logger = logging.getLogger('cellpose')
+    logger.setLevel(logging.INFO)
+    for handler in logger.handlers:
+        if handler.get_name() == _WORKER_LOG_HANDLER_NAME:
+            return
+    handler = logging.StreamHandler(sys.stdout)
+    handler.set_name(_WORKER_LOG_HANDLER_NAME)
+    handler.setFormatter(logging.Formatter('%(name)s: %(message)s'))
+    logger.addHandler(handler)
+
 class Model:
     def __init__(
             self,
@@ -100,6 +128,8 @@ class Model:
             )
 
     def initConstants(self, is_rgb=False):
+        # Every version's `__init__` calls this before it builds the model
+        _show_cellpose_logs_in_worker()
         self.is_rgb = is_rgb
         self.img_shape = None
         self.img_ndim = None

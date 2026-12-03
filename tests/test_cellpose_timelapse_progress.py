@@ -1,8 +1,10 @@
 """The cellpose wrappers segment a time-lapse frame by frame and report each
-frame through the signals `cli.SegmKernel` passes to `segment3DT`."""
+frame through the signals `cli.SegmKernel` passes to `segment3DT`. In a
+model worker they also print cellpose's logs."""
 
 import importlib
 import importlib.util
+import logging
 import sys
 import types
 
@@ -11,7 +13,7 @@ import pytest
 
 # Imported before the fixture stubs torch: importing scipy (through seaborn)
 # with the stand-in fails (scipy checks for `torch.Tensor`)
-import cellacdc  # noqa: F401
+import cellacdc
 
 pytestmark = pytest.mark.models
 
@@ -163,3 +165,46 @@ def test_rejected_eval_kwargs_are_reported_once(cellpose_base, capsys):
 
     assert calls == [20.0] * 3
     assert capsys.readouterr().out.count('could not be used') == 1
+
+
+@pytest.fixture
+def cellpose_logger():
+    logger = logging.getLogger('cellpose')
+    level = logger.level
+    handlers = logger.handlers[:]
+    yield logger
+    for handler in logger.handlers[:]:
+        if handler not in handlers:
+            logger.removeHandler(handler)
+    logger.setLevel(level)
+
+
+def _init_wrapper(cellpose_base, monkeypatch, in_worker):
+    monkeypatch.setattr(cellacdc, 'RUNNING_AS_SERVER', in_worker)
+    monkeypatch.setattr(
+        cellpose_base.model_installs, 'get_cellpose_major_version',
+        lambda: 4
+    )
+    cellpose_base.Model.__new__(cellpose_base.Model).initConstants()
+
+
+def test_worker_prints_cellpose_logs_once(
+        cellpose_base, cellpose_logger, monkeypatch, capsys
+    ):
+    _init_wrapper(cellpose_base, monkeypatch, in_worker=True)
+    _init_wrapper(cellpose_base, monkeypatch, in_worker=True)
+
+    logging.getLogger('cellpose.core').info('>>>> using GPU (CUDA)')
+
+    out = capsys.readouterr().out
+    assert out == 'cellpose.core: >>>> using GPU (CUDA)\n'
+
+
+def test_in_process_cellpose_logs_are_not_printed(
+        cellpose_base, cellpose_logger, monkeypatch, capsys
+    ):
+    _init_wrapper(cellpose_base, monkeypatch, in_worker=False)
+
+    logging.getLogger('cellpose.core').info('>>>> using GPU (CUDA)')
+
+    assert capsys.readouterr().out == ''
