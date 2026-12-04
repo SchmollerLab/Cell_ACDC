@@ -1081,9 +1081,7 @@ def _install_package_gui_msg(
         command = f'{pip_prefix} --upgrade {pkg_command}'
     elif installer == 'conda':
         command = f'{conda_prefix} {pkg_command}'
-        
-    command_html = command.lower().replace('<', '&lt;').replace('>', '&gt;')
-    
+
     txt = html_utils.paragraph(f"""
         {caller_name} is going to <b>download and {install_text}</b>
         <code>{pkg_name}</code>.<br><br>
@@ -1100,7 +1098,8 @@ def _install_package_gui_msg(
     _, okButton = msg.information(
         parent, f'Install {pkg_name}', txt, 
         buttonsTexts=('Cancel', 'Ok'), 
-        commands=(command_html,)
+        # Plain text: CopiableCommandWidget escapes it (issue #1366)
+        commands=(command,)
     )
     return msg.clickedButton == okButton
 
