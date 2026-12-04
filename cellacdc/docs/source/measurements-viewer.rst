@@ -13,7 +13,7 @@ Position.
 .. admonition:: TL;DR
 
     * **Open** the viewer from the launcher (**Launch measurements
-      viewer...** in the **Measurements visualisation** box, or **Utilities >
+      viewer...** in the **Downstream analysis** box, or **Utilities >
       Measurements > Measurements viewer...**), pick a saved or premade
       configuration (or
       start a new one) and load an experiment with **File > Load Folder...**
@@ -87,7 +87,7 @@ Starting the viewer
 ~~~~~~~~~~~~~~~~~~~
 
 * From the launcher: **Launch measurements viewer...** (in the
-  **Measurements visualisation** box) or **Utilities > Measurements >
+  **Downstream analysis** box) or **Utilities > Measurements >
   Measurements viewer...**
 * From a terminal, in the environment where Cell-ACDC is installed::
 

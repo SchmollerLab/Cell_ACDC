@@ -127,7 +127,7 @@ the main GUI (`guiWin`) through the mixins in:
 - `gui_custom_annotations`: custom annotations of the objects.
 
 Open it from the launcher (button "Launch measurements viewer..." in the
-"Measurements visualisation" box, or Utilities > Measurements > Measurements
+"Downstream analysis" box, or Utilities > Measurements > Measurements
 viewer..., both `launcher_window.mainWin.launchMeasurementsViewer`) or run it with
 `python -m cellacdc.measurements_viewer [folder_path]`.
 After data is loaded (on the first event loop pass after `setData`, i.e.
