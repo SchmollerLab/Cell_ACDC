@@ -538,6 +538,12 @@ How and when predictors run:
   you display it. Cells that you have already viewed (also in an earlier
   session, as recorded in the ``measurements_viewer_visited`` column) are not
   predicted again, so your corrections are never overwritten automatically.
+* Editing the segmentation in the main GUI can remove the time points,
+  custom annotations, phases and processed measurements from the edited
+  frame to the last one (the main GUI asks first). A cell stays visited
+  through its earlier frames, so auto apply does not predict it again:
+  re-evaluate the predictors (and the annotation predictors and phases) on
+  all cells after such edits.
 * :kbd:`Shift` + the identifier's shortcut re-evaluates the predictor on the
   selected cell.
 * **Re-evaluate predictors on all cells** and **Re-evaluate predictors on

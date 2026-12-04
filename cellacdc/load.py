@@ -652,6 +652,8 @@ def save_acdc_df_file(
         custom_annot_columns=None, 
         last_cca_frame_i=None
     ):
+    """Returns True if the file was written, False if writing failed (e.g.
+    open in Excel: the error is printed, not raised)."""
     if custom_annot_columns is not None:
         new_order_cols = [*sorted_cols, *custom_annot_columns]
     else:
@@ -688,7 +690,8 @@ def save_acdc_df_file(
         acdc_df.to_csv(csv_path)
     except Exception as err:
         printl(f'[WARNING]: {err}')
-        return
+        return False
+    return True
 
 def store_copy_acdc_df(posData, acdc_output_csv_path, log_func=printl):
     try:

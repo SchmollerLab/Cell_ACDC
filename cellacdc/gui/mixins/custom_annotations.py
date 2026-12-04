@@ -185,7 +185,11 @@ class CustomAnnotationsGuiElements:
     
     def initCustomAnnotColumn(self, button, name):
         """Add a column of 0s called `name` to the acdc_df of each frame 
-        or initialize the annotated IDs from the existing column."""
+        or initialize the annotated IDs from the existing column.
+
+        NaN counts as not annotated (0): `doCustomAnnotation` creates the
+        column with NaN for the other objects on frames without it, and
+        tables saved without cell cycle columns are loaded with NaN."""
         allPosAnnotatedIDs = self.customAnnotDict[button]['annotatedIDs']
         for pos_i, posData in enumerate(self.data):
             for frame_i, data_dict in enumerate(posData.allData_li):
@@ -195,7 +199,7 @@ class CustomAnnotationsGuiElements:
                 if name not in acdc_df.columns:
                     acdc_df[name] = 0
                 else:
-                    acdc_df[name] = acdc_df[name].astype(int)
+                    acdc_df[name] = acdc_df[name].fillna(0).astype(int)
                     acdc_df_annot = acdc_df[acdc_df[name] == 1].reset_index()
                     annot_IDs = acdc_df_annot['Cell_ID'].to_list()
                     allPosAnnotatedIDs[pos_i][frame_i].extend(annot_IDs)
@@ -207,7 +211,9 @@ class CustomAnnotationsGuiElements:
                 posData.acdc_df[name] = 0
                 continue
             
-            posData.acdc_df[name] = posData.acdc_df[name].astype(int)
+            posData.acdc_df[name] = (
+                posData.acdc_df[name].fillna(0).astype(int)
+            )
             acdc_df_annot = (
                 posData.acdc_df[posData.acdc_df[name] == 1].reset_index()
             )

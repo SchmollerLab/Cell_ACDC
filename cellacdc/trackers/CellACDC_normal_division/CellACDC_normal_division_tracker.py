@@ -13,6 +13,7 @@ from cellacdc._types import NotGUIParam
 from cellacdc import printl, lineage_tree_cols, base_cca_dict
 from cellacdc.core.labels import lab_replace_values
 from cellacdc.myutils.table_utils import (
+    LINEAGE_TREE_SHARED_CCA_COLS,
     checked_reset_index,
     checked_reset_index_Cell_ID,
     lineage_tree_columns,
@@ -172,13 +173,6 @@ def filter_current_IDs(df, current_IDs):
     """
     df = checked_reset_index_Cell_ID(df)
     return df[df.index.isin(current_IDs)]
-
-# Columns of `cellacdc.cca_df_colnames` that the lineage tree also writes
-# (`normal_division_lineage_tree.add_new_frame`). In frames without
-# `cell_cycle_stage` they belong to the lineage tree annotations.
-LINEAGE_TREE_SHARED_CCA_COLS = (
-    'emerg_frame_i', 'division_frame_i', 'is_history_known'
-)
 
 # Values of `LINEAGE_TREE_SHARED_CCA_COLS` of a cell whose history is not
 # known (as in `table_utils.getBaseCca_df`), used for continuing cells when the

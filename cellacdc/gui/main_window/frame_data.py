@@ -235,10 +235,16 @@ class UndoRedoGuiElements:
         ):
         posData = self.data[self.pos_i]
         if UndoFutFrames:
-            # Since we modified current frame all future frames that were already
-            # visited are not valid anymore. Undo changes there
+            # Since we modified current frame all future frames that were
+            # already visited are not valid anymore. Undo changes there.
+            # The current frame keeps its stored data (the re-initialization
+            # starts at it): the edit asks whether to remove them
+            # (`warnEditingWithCca_df`), else they were lost silently
+            current_frame_i = posData.frame_i
+            current_data = posData.allData_li[current_frame_i]
             self.reInitLastSegmFrame(updateImages=False)
-        
+            posData.allData_li[current_frame_i] = current_data
+
         # Keep only 5 Undo/Redo states
         if len(posData.UndoRedoStates[posData.frame_i]) > 5:
             posData.UndoRedoStates[posData.frame_i].pop(-1)
@@ -1080,6 +1086,13 @@ class FrameDataGuiElements:
                         cols = self.cca_df_int_cols
                         df[cols] = df[cols].astype('Int64')
                     
+                # Without the columns that are empty in this frame (e.g.
+                # data removed after a segmentation edit,
+                # `removeDataFromFrame`), with the dtypes inferred again
+                df = table_utils.clean_loaded_frame_acdc_df(df, getattr(
+                    posData, 'getCustomAnnotColumnNames', lambda: None
+                )())
+
                 i = posData.frame_i
                 posData.allData_li[i]['acdc_df'] = df.copy()
         

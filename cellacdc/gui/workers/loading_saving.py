@@ -313,6 +313,18 @@ class AutoSaveWorker(QObject):
             df_right = saved_acdc_df.drop(
                 columns=existing_cols.union(annot_cols)
             )
+            # Nor the data removed after a segmentation edit since the last
+            # save: the columns of each removed family from the frame it
+            # was removed from on (`guiWin.removeDataFromFrame`; the cell
+            # cycle family also covers the derived cell cycle columns)
+            removed_families = getattr(
+                posData, 'dataRemovedFromFrame', None
+            )
+            if removed_families:
+                df_right = table_utils.blank_data_families_from_frames(
+                    df_right, dict(removed_families),
+                    **table_utils.acdc_df_family_kwargs(posData)
+                )
             recovery_acdc_df = df_left.join(df_right, how='left')
         except Exception as error:
             self.logger.log(f'[WARNING]: {error}')

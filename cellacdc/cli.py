@@ -2020,7 +2020,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         all_frames_acdc_df = pd.concat(
             acdc_df_li, keys=keys, names=['frame_i', 'time_seconds', 'Cell_ID']
         )
-        
+        loaded_acdc_df = getattr(posData, 'acdc_df', None)
+        if loaded_acdc_df is not None:
+            # Loaded column order, new columns last: frames read without
+            # their all-NaN columns (`clean_loaded_frame_acdc_df`) would
+            # move them to the end
+            cols = all_frames_acdc_df.columns
+            all_frames_acdc_df = all_frames_acdc_df[list(dict.fromkeys([
+                *loaded_acdc_df.columns.intersection(cols, sort=False), *cols
+            ]))]
+
         if save_metrics:
             self._add_combined_metrics(
                 posData, all_frames_acdc_df, saveDataWorker=saveDataWorker
@@ -2097,12 +2106,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                     posData, posData.acdc_output_csv_path, 
                     log_func=saveDataWorker.progress.emit
                 )
-            load.save_acdc_df_file(
+            saved = load.save_acdc_df_file(
                 all_frames_acdc_df, posData.acdc_output_csv_path, 
                 custom_annot_columns=custom_annot_columns,
                 last_cca_frame_i=last_cca_frame_i
             )
             posData.acdc_df = all_frames_acdc_df
+            if saved:
+                # The file no longer holds the removed data: the autosave
+                # may take its columns again (`AutoSaveWorker`)
+                posData.dataRemovedFromFrame = {}
         except PermissionError as error:
             traceback_str = traceback.format_exc()
             if computeMetricsWorker is not None:
