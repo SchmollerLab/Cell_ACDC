@@ -3793,7 +3793,9 @@ class loadData:
         
         with open(self.delROIs_info_path, 'r') as f:
             save_dict_info = json.load(f)
-        save_dict_masks = np.load(self.delROIs_cutout_path, allow_pickle=True)
+        # No pickle: saveROIInfo writes plain bool masks, and a pickled
+        # entry of a shared folder could run code on load.
+        save_dict_masks = np.load(self.delROIs_cutout_path, allow_pickle=False)
 
         ROI_key_frame_lookup = {}
         
