@@ -300,6 +300,7 @@ cellacdc/                                    the package root; library modules (
     model_installs.py                  670   check_install_<model> functions, Cellpose versions, GPU checks
     model_modules.py                   290   Qt-free model module introspection (its own ArgSpec), import acdcSegment
     segm_models.py                     790   model/tracker registry and discovery, ArgSpec, import/init models and trackers
+    segm_progress.py                   210   step and frame times of a segmentation run (SegmRunClock; no Qt, also acdc -p)
     table_utils.py                     380   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df
     torch_utils.py                     650   PyTorch install, wheel discovery, version checks, get_torch_device
   napari_utils/                              napari plugins integration
@@ -314,6 +315,7 @@ cellacdc/                                    the package root; library modules (
   segmentation_module/                       PART segmentation and tracking module (whole experiments, outside the GUI)
     dialogs.py                         530   stop frame and z-plane prompts of the module
     main_window.py                    1.8k   segmWin and its segmentation/tracking worker flow
+    widgets.py                         400   SegmStepsWidget: per-step clocks and time left under segmWin's bars
   service/                                   model service: HTTP worker in a model env, client and env management
     __init__.py                         55   re-exports ModelClient, the backends and PROTOCOL_VERSION
     client.py                          880   ModelClient, LocalBackend, RemoteBackend (client side)

@@ -78,6 +78,7 @@ class KernelCliSignals:
         self.progressBar = HeadlessSignal(int)
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
+        self.sigStep = HeadlessSignal(str)
         pbar = TerminalProgressBar()
         self.progress_tqdm = CallbackCliSignal(pbar.update)
         self.signal_close_tqdm = CallbackCliSignal(pbar.close)
@@ -629,6 +630,7 @@ class SegmKernel(_WorkflowKernel):
         ):    
         posData = load.loadData(img_path, self.user_ch_name)
 
+        self.signals.sigStep.emit('load')
         self.logger_func(f'Loading {posData.relPath}...')
 
         posData.getBasenameAndChNames()
@@ -837,6 +839,7 @@ class SegmKernel(_WorkflowKernel):
             return
         
         """Segmentation routine"""
+        self.signals.sigStep.emit('segm')
         self.logger_func(f'\nSegmenting with {self.model_name}...')
         t0 = time.perf_counter()
         if posData.SizeT > 1:
@@ -910,6 +913,7 @@ class SegmKernel(_WorkflowKernel):
             )
         
         if self.do_postprocess:
+            self.signals.sigStep.emit('postprocess')
             if posData.SizeT > 1:
                 pbar = tqdm(total=len(lab_stack), ncols=100)
                 for t, lab in enumerate(lab_stack):
@@ -938,6 +942,7 @@ class SegmKernel(_WorkflowKernel):
                     )
 
         if posData.SizeT > 1 and self.do_tracking:     
+            self.signals.sigStep.emit('track')
             self.logger_func(f'\nTracking with {self.tracker_name} tracker...')       
             if self.do_save:
                 # Since tracker could raise errors we save the not-tracked 
@@ -965,22 +970,13 @@ class SegmKernel(_WorkflowKernel):
             posData.fromTrackerToAcdcDf(self.tracker, tracked_stack, save=True)
         else:
             tracked_stack = lab_stack
-            try:
-                if self.innerPbar_available:
-                    self.signals.innerProgressBar.emit(stop_frame_n)
-                else:
-                    self.signals.progressBar.emit(stop_frame_n)
-            except AttributeError:
-                if self.innerPbar_available:
-                    self.signals.innerProgressBar.emit(1)
-                else:
-                    self.signals.progressBar.emit(1)
 
         if isROIactive:
             self.logger_func(f'Padding with zeros {pad_info}...')
             tracked_stack = np.pad(tracked_stack, pad_info, mode='constant')
 
         if self.do_save:
+            self.signals.sigStep.emit('save')
             self.logger_func(f'Saving {posData.relPath}...')
             io.savez_compressed(posData.segm_npz_path, tracked_stack)
 
