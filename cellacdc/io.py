@@ -1,6 +1,5 @@
 import os
 import shutil
-import pathlib
 import sys
 import re
 import h5py
@@ -181,13 +180,21 @@ def savez_compressed(filepath, *args, safe=True, **kwargs):
         np.savez_compressed(filepath, *args, **kwargs)
         return
     
+    # Write a temporary file first: the old file stays intact until
+    # os.replace swaps them in one step
+    temp_filepath = filepath.replace('.npz', '.new.npz')
     try:
-        pathlib.Path(filepath).unlink()
-        temp_filepath = filepath.replace('.npz', '.new.npz')
         np.savez_compressed(temp_filepath, *args, **kwargs)
         os.replace(temp_filepath, filepath)
-    except PermissionError as err:
-        np.savez_compressed(filepath, *args, **kwargs)
+        return
+    except PermissionError:
+        # Windows refuses to replace a file open in another app
+        pass
+    finally:
+        # A leftover .new.npz would be listed as a segmentation file
+        if os.path.exists(temp_filepath):
+            os.remove(temp_filepath)
+    np.savez_compressed(filepath, *args, **kwargs)
 
 def rename_files_replace_invalid_chars(files, src_path, replacement_char='_'):
     renamed_files = []
