@@ -1,4 +1,5 @@
-"""`dataStruct.bioFormatsWorker` as a thin adapter of `convert()`.
+"""`data_structure.data_struct.bioFormatsWorker` as a thin adapter of
+`convert()`.
 
 The worker runs synchronously in this thread (fake mutex and wait
 condition, no QThread) with `InProcessBackend(FakeBioImage)` and every
@@ -39,7 +40,7 @@ from . import (
 )
 from .harness_module0 import CONFIRM_ARG_NAMES, FakeMutex, FakeWaitCondition
 
-pytestmark = conditions.requires_qt
+pytestmark = [pytest.mark.gui, conditions.requires_qt]
 
 FACTORY = fake_bioio.FakeBioImage
 METADATA_ERROR_ACTION = 'reading image data or metadata'
@@ -164,7 +165,7 @@ class WorkerRun:
     of the next scripted answer ({} = Ok)."""
     def __init__(self, src, files, dst, *, layout: int = 1, backend=None,
                  answers=(), **kwargs) -> None:
-        from cellacdc import dataStruct
+        from cellacdc.data_structure import data_struct
 
         self.answers = list(answers)
         self.mutex = RecordingMutex()
@@ -173,7 +174,7 @@ class WorkerRun:
         self.locked_at_confirm: list[bool] = []
         self.pbar: list[tuple] = []
         kwargs.setdefault('move_raw_microscopy_files', False)
-        worker = dataStruct.bioFormatsWorker(
+        worker = data_struct.bioFormatsWorker(
             str(src), list(files), str(dst), self.mutex,
             CheckingWaitCondition(), layout, 'bioio', backend=backend,
             **kwargs
@@ -393,12 +394,12 @@ def test_one_file_per_channel_confirm_args(tmp_path):
     """Arg 0 is the first raw file (askConfirmMetadata shows the
     basename); channel names are the natural-sorted raw tokens; no sample
     data."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     files = one_per_channel_files(src)
     stub = SimpleNamespace(logger=None, criticalNoFilenamePattern=None)
-    assert dataStruct.createDataStructWin.attemptSeparateMultiChannel(
+    assert data_struct.createDataStructWin.attemptSeparateMultiChannel(
         stub, files
     )
     run = WorkerRun(src, files, dst, layout=2, backend=SpyBackend())
@@ -494,7 +495,10 @@ def test_ask_confirm_metadata_wakes_the_worker_under_the_lock(monkeypatch):
     """GUI side of the hand-shake: after the dialog closed, `metadataWin`
     is handed over and the worker woken while holding the mutex (the
     worker holds it until it waits, so the wake-up cannot be lost)."""
-    from cellacdc import apps, dataStruct
+    from cellacdc.data_structure import data_struct
+    from cellacdc.data_structure.dialogs import (
+        metadata as data_structure_dialogs_metadata
+    )
 
     calls = []
 
@@ -516,14 +520,15 @@ def test_ask_confirm_metadata_wakes_the_worker_under_the_lock(monkeypatch):
         def wakeAll(self):
             calls.append(('wakeAll', type(stub.worker.metadataWin).__name__))
 
-    monkeypatch.setattr(apps, 'QDialogMetadataXML', Dialog)
+    monkeypatch.setattr(data_structure_dialogs_metadata,
+                        'QDialogMetadataXML', Dialog)
     stub = SimpleNamespace(
         rawDataStruct=2, basename='ASY015_', mutex=Mutex(),
         waitCond=WaitCondition(), worker=SimpleNamespace(metadataWin=None),
     )
     args = ['ASY015_1_GFP.czi', 1.4, 3, 1, 2, 2, 1.0, 's', 1.0, 1.0, 1.0,
             'μm', ['GFP', 'mCherry'], [500.0, 500.0], '', 'path', None]
-    dataStruct.createDataStructWin.askConfirmMetadata(stub, *args)
+    data_struct.createDataStructWin.askConfirmMetadata(stub, *args)
     assert calls == [
         ('dialog', 'Metadata for ASY015_', 2), ('exec_',), ('lock',),
         ('wakeAll', 'Dialog'), ('unlock',),
@@ -540,10 +545,10 @@ def test_ask_confirm_metadata_wakes_the_worker_under_the_lock(monkeypatch):
 ])
 def test_separate_multichannel_names(files, basename, positions, channels):
     """GV-08: natural-sorted raw tokens ('.ome' removed), zero padding."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     stub = SimpleNamespace(logger=None, criticalNoFilenamePattern=None)
-    assert dataStruct.createDataStructWin.attemptSeparateMultiChannel(
+    assert data_struct.createDataStructWin.attemptSeparateMultiChannel(
         stub, files
     ) is True
     assert stub.basename == basename == stub.one_per_channel.basename
@@ -555,14 +560,14 @@ def test_separate_multichannel_names(files, basename, positions, channels):
 def test_separate_multichannel_pattern_error():
     import logging
 
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     boxes = []
     stub = SimpleNamespace(
         logger=logging.getLogger('test_module0_adapter'),
         criticalNoFilenamePattern=lambda error='': boxes.append(error),
     )
-    assert dataStruct.createDataStructWin.attemptSeparateMultiChannel(
+    assert data_struct.createDataStructWin.attemptSeparateMultiChannel(
         stub, ['ASY015_1_GFP.tif', 'notes.tif']
     ) is False
     assert boxes == ['notes.tif']
@@ -587,7 +592,7 @@ def test_initbioio_installs_per_extension(installs, monkeypatch, tmp_path):
     """GV-20: the reader of every extension is checked in the GUI
     process (the worker children cannot install); one init_reader task for
     the first file."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     tasks = []
 
@@ -598,7 +603,7 @@ def test_initbioio_installs_per_extension(installs, monkeypatch, tmp_path):
     monkeypatch.setattr(runner, 'run_task', fake_run_task)
     src = str(tmp_path)
     stub = SimpleNamespace(bioformats_backend='bioio')
-    dataStruct.createDataStructWin.initBioIO(
+    data_struct.createDataStructWin.initBioIO(
         stub, src, ['a.czi', 'b.czi', 'c.nd2']
     )
     message = ('Failed installing reader dependencies from the GUI, '
@@ -608,11 +613,11 @@ def test_initbioio_installs_per_extension(installs, monkeypatch, tmp_path):
 
 
 def test_initbioio_python_bioformats_does_nothing(installs, monkeypatch):
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     monkeypatch.setattr(runner, 'run_task', None)
     stub = SimpleNamespace(bioformats_backend='python-bioformats')
-    dataStruct.createDataStructWin.initBioIO(stub, 'unused', ['a.czi'])
+    data_struct.createDataStructWin.initBioIO(stub, 'unused', ['a.czi'])
     assert installs == []
 
 
@@ -621,7 +626,7 @@ def test_child_process_count(installs, monkeypatch, tmp_path):
     runs 1 init_reader + 3 x (read_metadata + read_sample +
     save_positions) = 10 worker tasks with the production backend (the
     runner is replaced by an in-process spy)."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     in_process = backends.InProcessBackend(reader_factory=FACTORY)
     tasks = []
@@ -635,7 +640,7 @@ def test_child_process_count(installs, monkeypatch, tmp_path):
     monkeypatch.setattr(runner, 'run_task', spy_run_task)
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     files = one_per_pos_files(src, count=3)
-    dataStruct.createDataStructWin.initBioIO(
+    data_struct.createDataStructWin.initBioIO(
         SimpleNamespace(bioformats_backend='bioio'), str(src), files
     )
     run = WorkerRun(src, files, dst).run()        # default backend
@@ -647,12 +652,13 @@ def test_child_process_count(installs, monkeypatch, tmp_path):
     assert len(tasks) == 10
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_parent_never_opens_raw_gui(installs, monkeypatch, tmp_path):
     """With every raw-file open refused in this process, the GUI path
     (initBioIO + worker with the default backend) converts through worker
     children (FakeBioImage test hook)."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
     from cellacdc.acdc_bioio_bioformats import reader
 
     def refuse(*args, **kwargs):
@@ -672,7 +678,7 @@ def test_parent_never_opens_raw_gui(installs, monkeypatch, tmp_path):
 
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     files = one_per_pos_files(src, count=1)
-    dataStruct.createDataStructWin.initBioIO(
+    data_struct.createDataStructWin.initBioIO(
         SimpleNamespace(bioformats_backend='bioio'), str(src), files
     )
     run = WorkerRun(src, files, dst).run()
@@ -767,6 +773,7 @@ def pos(n: int, name: str) -> str:
     return f'Position_{n}/Images/pos{n}_s{n}_{name}'
 
 
+@pytest.mark.slow
 @conditions.requires_bioio
 @pytest.mark.parametrize('scenario_id, mutate', [
     pytest.param('S08', drop('Position_1/Images/*.tif'),

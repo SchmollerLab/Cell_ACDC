@@ -973,9 +973,9 @@ class _Session:
         self._add_handler(handler)
         self.log_file = path
         if not explicit:
-            from . import myutils
+            from cellacdc.myutils import app_info
             try:
-                myutils.delete_older_log_files(os.path.dirname(path))
+                app_info.delete_older_log_files(os.path.dirname(path))
             except Exception as err:
                 logger.debug(f'Old log files not deleted: {err!r}')
 
@@ -1108,8 +1108,8 @@ def _install_reader_packages(missing, paths: Sequence[str], *,
     the packages of a file extension through
     ``install.install_reader_dependencies`` for the first file of that
     extension, the others (bioio, zarr) through
-    ``myutils.check_install_package``."""
-    from . import myutils
+    ``myutils.installs.check_install_package``."""
+    from cellacdc.myutils import installs
     from .acdc_bioio_bioformats import install
     from .acdc_datastruct import errors, sources
 
@@ -1139,7 +1139,7 @@ def _install_reader_packages(missing, paths: Sequence[str], *,
         if spec.pypi_name in tied:
             continue
         try:
-            myutils.check_install_package(
+            installs.check_install_package(
                 spec.pypi_name, import_pkg_name=spec.import_name,
                 installer=spec.installer, is_cli=True,
                 auto_install=auto_install, logger_func=logger.info

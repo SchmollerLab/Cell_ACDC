@@ -10,6 +10,8 @@ import pytest
 
 from cellacdc.acdc_datastruct import errors, metadata, sources
 
+pytestmark = pytest.mark.core
+
 RawLayout = sources.RawLayout
 
 FULL = dict(

@@ -23,6 +23,8 @@ import pytest
 
 from . import conditions, harness_module0, manifest, scenarios
 
+pytestmark = pytest.mark.core
+
 # Scenario id -> `acdc-data convert` flags equivalent to its GUI answers.
 CLI_FLAGS = {
     'S01': ['--layout', 'one-per-pos'],
@@ -100,6 +102,7 @@ def test_every_comparable_scenario_has_cli_flags():
     assert set(CLI_FLAGS) == set(scenarios.MODULE0_IDS) - not_comparable
 
 
+@pytest.mark.slow
 @conditions.requires_qt
 @conditions.requires_bioio
 @pytest.mark.parametrize('scenario_id', list(CLI_FLAGS))
@@ -122,6 +125,7 @@ def test_cli_writes_the_same_files_as_the_gui(scenario_id, tmp_path, capsys):
     _assert_same_files(gui, _manifests(src, dst))
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 @conditions.requires_qt
 @conditions.requires_bioio

@@ -28,13 +28,16 @@ from pathlib import Path
 import pytest
 import tifffile
 
-from cellacdc import data_cli, myutils
+from cellacdc import data_cli
+from cellacdc.myutils import installs
 from cellacdc.acdc_bioio_bioformats import install, reader
 from cellacdc.acdc_datastruct import (
     backends, errors, restructure, runner, sources, units, writers
 )
 
 from . import conditions, fake_bioio, synthetic
+
+pytestmark = pytest.mark.core
 
 FACTORY = fake_bioio.FakeBioImage
 REPO_ROOT = Path(conditions.REPO_ROOT)
@@ -311,6 +314,7 @@ def test_removed_flags_exit_2_with_hint(command, flag, hint, tmp_path,
 
 
 # ================================================================= metadata
+@pytest.mark.slow
 def test_metadata_text(tmp_path, capsys):
     raw = tmp_path / 'raw'
     fake(raw, 'pos1.czi', channel_names=['GFP', 'mCh!'])
@@ -1143,7 +1147,7 @@ def test_reader_packages_installed_with_yes_or_in_a_terminal(
     monkeypatch.setattr(
         install, 'install_reader_dependencies', install_reader_dependencies
     )
-    monkeypatch.setattr(myutils, 'check_install_package',
+    monkeypatch.setattr(installs, 'check_install_package',
                         check_install_package)
     monkeypatch.setattr(data_cli, '_isatty', lambda stream: tty)
     src, dst = tmp_path / 'raw', tmp_path / 'exp'
@@ -1499,6 +1503,7 @@ def worker_hooks(monkeypatch):
     )
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_parent_never_opens_raw_cli(tmp_path, monkeypatch, worker_hooks,
                                     capsys):
@@ -1534,6 +1539,7 @@ def test_parent_never_opens_raw_cli(tmp_path, monkeypatch, worker_hooks,
     assert tasks == ['read_metadata', 'check_positions', 'save_positions']
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_relative_paths(tmp_path, monkeypatch, worker_hooks, capsys):
     monkeypatch.chdir(tmp_path)

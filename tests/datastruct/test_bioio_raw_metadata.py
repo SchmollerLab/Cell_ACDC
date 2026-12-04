@@ -24,6 +24,15 @@ from .fake_bioio import FakeBioImage
 
 from cellacdc.acdc_bioio_bioformats import raw_metadata, reader
 
+try:
+    # Imported at collection: its one-time import (about 0.5 s, also done by
+    # bioio_tifffile) would otherwise be charged to the first test using it
+    import ome_types
+except ImportError:
+    ome_types = None
+
+pytestmark = pytest.mark.core
+
 KEYS = (
     'schema', 'path', 'source', 'reader', 'lens_na', 'size_s', 'size_z',
     'size_t', 'time_increment', 'time_increment_unit', 'size_c',
@@ -395,7 +404,8 @@ def test_lxml_element_metadata_is_written_as_xml():
 
 
 def test_ome_types_metadata_is_written_as_ome_xml():
-    ome_types = pytest.importorskip('ome_types')
+    if ome_types is None:
+        pytest.skip('could not import ome_types')
     ome = ome_types.OME(images=[{
         'name': 's1',
         'pixels': {

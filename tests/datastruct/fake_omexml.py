@@ -1,8 +1,8 @@
 """`FakeOMEXML`: duck-typed legacy metadata object for the metadata cascade.
 
 It answers exactly the accessor expressions of
-`dataStruct.bioFormatsWorker.readMetadata`, each one returning a value or
-raising per a JSON-able spec:
+`data_structure.data_struct.bioFormatsWorker.readMetadata`, each one
+returning a value or raising per a JSON-able spec:
 
     metadata.instrument().Objective.LensNA         spec['LensNA']
     metadata.get_image_count()                     spec['image_count']

@@ -1,0 +1,278 @@
+{
+  "shard": "others",
+  "default_commit": "C3",
+  "modules": {
+    "cellacdc/gui/dialogs/warning_boxes.py": {
+      "doc": "Warning message boxes of the main GUI only (from _warnings.py): one function per warning, opened from the guiWin mixins of gui/main_window/ (cell cycle integrity, missing annotations, segmentation prompts, brush strokes, exports, projections, ...). Each function imports the message box inside its body. warnTooManyItems, warn_segment_for_lost_IDs_first_frame and warnSelectedIDisNotInS have no caller.",
+      "alias": "gui_dialogs_warning_boxes"
+    },
+    "cellacdc/shared/dialogs/warning_boxes.py": {
+      "doc": "Warning message boxes used by several program parts or library modules (from _warnings.py): the restart prompts after a color scheme change (launcher and gui/mixins/viewer_tools.py, warnRestartCellACDCcolorModeToggled) and after an icon update (warnRestartAcdcIconsUpdated, imported by _run.py inside _setup_app). Each function imports the message box inside its body.",
+      "alias": "dialogs_warning_boxes"
+    }
+  },
+  "items": {
+    "cellacdc/_warnings.py::warnTooManyItems": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnTooManyNewItems": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warn_cca_integrity": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warn_segment_for_lost_IDs_first_frame": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnPromptSegmentPointsLayerNotInit": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnNoIDsInS": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnSelectedIDisNotInS": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnPromptSegmentModelNotInit": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnBrushStrokesMissing": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnBrushStrokesMissingClass": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnNotEnoughG1Cells": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnExportToVideo": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnDivisionAnnotationCannotBeUndone": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnCannotAddRemoveBoxesProjection": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnNoBoxPrompts": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnCannotAddRemovePointsProjection": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnMissingCca": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnAskTransparencyModeNeededForExport": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnEditCcaDisabledInAnnotSingleMothBudMode": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnAskAboutSaveSingleMotherBudPairsCcaDf": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnCannotInterpolateZVolume": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnExportCurrentViewDstFolderPathInvalid": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnSegmentImageRequiresZslice": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnSegmentZstackRequires3DMasks": {
+      "to": "cellacdc/gui/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnRestartCellACDCcolorModeToggled": {
+      "to": "cellacdc/shared/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warnRestartAcdcIconsUpdated": {
+      "to": "cellacdc/shared/dialogs/warning_boxes.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::DataTypeWarning": {
+      "to": "cellacdc/myutils/image_utils.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warn_image_overflow_dtype": {
+      "to": "cellacdc/myutils/image_utils.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::log_pytorch_not_installed": {
+      "to": "cellacdc/myutils/torch_utils.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warn_installing_different_cellpose_version": {
+      "to": "cellacdc/myutils/model_installs.py",
+      "commit": "C8"
+    },
+    "cellacdc/_warnings.py::warn_download_bioformats_jar_failed": {
+      "to": "cellacdc/data_structure/helpers.py",
+      "commit": "C8"
+    },
+    "cellacdc/QtScoped.py::SliderNoAction": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::SliderSingleStepAdd": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::SliderSingleStepSub": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::SliderPageStepAdd": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::SliderPageStepSub": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::SliderToMinimum": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::SliderToMaximum": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::SliderMove": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::QStyleCC_ScrollBar": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::QStyleSC_ScrollBarSubLine": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::QEventTypeAttribute": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::stmt:if not PYQT6:": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/QtScoped.py::mouse_button_name": {
+      "to": "cellacdc/qutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/rst_utils.py::format_bullet_points": {
+      "to": "cellacdc/html_utils.py",
+      "commit": "C3"
+    },
+    "cellacdc/rst_utils.py::format_number_list": {
+      "to": "cellacdc/html_utils.py",
+      "commit": "C3"
+    },
+    "cellacdc/rst_utils.py::autoLineBreak": {
+      "to": "cellacdc/html_utils.py",
+      "commit": "C3"
+    },
+    "cellacdc/rst_utils.py::get_tooltips_from_docs": {
+      "to": "cellacdc/html_utils.py",
+      "commit": "C3"
+    },
+    "cellacdc/_debug.py::split_segm_masks_mother_bud_line": {
+      "to": "cellacdc/debugutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/_debug.py::print_all_callers": {
+      "to": "cellacdc/debugutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/_debug.py::_debug_lineage_tree": {
+      "to": "cellacdc/debugutils.py",
+      "commit": "C3"
+    },
+    "cellacdc/prompts.py::exportToImageFinished": {
+      "to": "cellacdc/gui/dialogs/data_io.py",
+      "commit": "C6"
+    },
+    "cellacdc/prompts.py::exportToVideoFinished": {
+      "to": "cellacdc/gui/dialogs/data_io.py",
+      "commit": "C6"
+    },
+    "cellacdc/prompts.py::askSamSaveEmbeddings": {
+      "to": "cellacdc/shared/dialogs/model_params.py",
+      "commit": "C6"
+    },
+    "cellacdc/prompts.py::askSamLoadEmbeddings": {
+      "to": "cellacdc/shared/dialogs/model_params.py",
+      "commit": "C6"
+    },
+    "cellacdc/prompts.py::init_prompt_model_params": {
+      "to": "cellacdc/shared/dialogs/model_params.py",
+      "commit": "C6"
+    },
+    "cellacdc/prompts.py::init_segm_model_params": {
+      "to": "cellacdc/shared/dialogs/model_params.py",
+      "commit": "C6"
+    },
+    "cellacdc/plot.py::VisPyMarkerSymbols": {
+      "to": "cellacdc/shared/widgets/plot_items.py",
+      "commit": "C6"
+    },
+    "cellacdc/plot.py::PyQtGraphScatterPlotSymbolToVispyMapper": {
+      "to": "cellacdc/shared/widgets/plot_items.py",
+      "commit": "C6"
+    },
+    "cellacdc/plot.py::PyQtGraphScatterPlotSymbolPathMatter": {
+      "to": "cellacdc/shared/widgets/plot_items.py",
+      "commit": "C6"
+    },
+    "cellacdc/plot.py::stmt:if GUI_INSTALLED: #2": {
+      "to": "cellacdc/shared/widgets/plot_items.py",
+      "commit": "C6"
+    },
+    "cellacdc/plot.py::text_to_pg_scatter_symbol": {
+      "to": "cellacdc/shared/widgets/plot_items.py",
+      "commit": "C6"
+    },
+    "cellacdc/plot.py::get_symbol_sizes": {
+      "to": "cellacdc/shared/widgets/plot_items.py",
+      "commit": "C6"
+    },
+    "cellacdc/plot.py::texts_to_pg_scatter_symbols": {
+      "to": "cellacdc/shared/widgets/plot_items.py",
+      "commit": "C6"
+    }
+  },
+  "notes": [
+    "Round 2 (user decisions 2026-11-30: _warnings.py is split by the callers of its functions, the small helper modules are merged into existing ones, prompts.py and plot.py are split by item): the item moves of the top-level modules other than core. Whole-module moves are in the moves shard. Every function keeps its text (byte-exact moves); dead code moves like the rest.",
+    "_warnings.py is split in C8, the first commit in which all its homes exist (myutils/ is created in C8): the 21 main-GUI warning boxes and the 3 without caller (warnTooManyItems, warn_segment_for_lost_IDs_first_frame, warnSelectedIDisNotInS) -> gui/dialogs/warning_boxes.py; the two restart prompts -> shared/dialogs/warning_boxes.py (_run._setup_app keeps its import inside the function); DataTypeWarning and warn_image_overflow_dtype -> myutils/image_utils.py, log_pytorch_not_installed -> myutils/torch_utils.py, warn_installing_different_cellpose_version -> myutils/model_installs.py (Qt imported inside the function) and warn_download_bioformats_jar_failed -> data_structure/helpers.py, next to their single callers. Library and myutils code never imports gui/dialogs/warning_boxes.py. The module stem is never \"warnings\" (standard library clash, commit 44731cdd).",
+    "Merges into existing top-level modules in C3: QtScoped.py -> qutils.py (qutils keeps importing only qtpy and the standard library), rst_utils.py -> html_utils.py (its unused qtpy import is not copied: html_utils stays Qt-free), _debug.py -> debugutils.py (its unused `core` import is not copied: core imports debugutils).",
+    "Item splits of modules that stay: prompts.py keeps select_channel_name; its model prompts (init_segm_model_params, init_prompt_model_params, askSamSaveEmbeddings, askSamLoadEmbeddings) go to shared/dialogs/model_params.py and the export notices (exportToImageFinished, exportToVideoFinished) to gui/dialogs/data_io.py in C6, the commit in which QDialogModelParams and the export dialogs arrive there (the modules exist from C5), so that `import cellacdc.load` (load imports prompts) no longer loads the dialog chain. plot.py keeps imshow, heatmap, binned_means_plot, the matplotlib helpers and matplotlib_cmap_to_lut (see below); the scatter symbol tables (VisPyMarkerSymbols, PyQtGraphScatterPlotSymbolToVispyMapper, PyQtGraphScatterPlotSymbolPathMatter with the `if GUI_INSTALLED:` block that fills it) and the text symbol helpers go to shared/widgets/plot_items.py in C6. matplotlib_cmap_to_lut stays in plot.py (planned for colors.py): plot.imshow uses it too, so its home must import without Qt, and a byte-exact move to colors.py is not possible: its signature annotation reads matplotlib.colors at definition time, while colors.py, which html_utils.py and load.py import also in model environments without matplotlib, binds matplotlib only under GUI_INSTALLED. The plot items move in C6, after C5 created both modules: moved into a new module in the same commit, they would come first and their guarded pyqtgraph import would replace the plain `import pyqtgraph as pg` of plot_items.py (and its pg.setConfigOption line). Both kept modules get a compat block (moved_module __getattr__) like whitelist.py."
+  ]
+}

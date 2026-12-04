@@ -15,6 +15,8 @@ import pytest
 
 from cellacdc import _copy_qrc_resources_file, _write_text_file_atomic
 
+pytestmark = pytest.mark.infra
+
 # CRLF line endings and non-ASCII bytes check that the copy is exact
 SRC_CONTENT = (
     b'from qtpy import QtCore\r\n\r\nqt_resource_data = b"\\x00\\xff"\r\n'

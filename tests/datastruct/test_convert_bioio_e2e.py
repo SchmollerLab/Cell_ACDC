@@ -19,7 +19,7 @@ from cellacdc.acdc_datastruct import backends, convert, sources
 
 from . import conditions, synthetic
 
-pytestmark = conditions.requires_bioio
+pytestmark = [pytest.mark.core, conditions.requires_bioio]
 
 ODD_FOLDER = 'raw dàta, µ x'
 
@@ -67,6 +67,7 @@ def origins(pos_data) -> list[tuple[int, int, int, int]]:
     return [synthetic.decode_pixel(plane[0, 0]) for plane in planes]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('use_symlinks', [False, True])
 def test_layout0_ome_tif_scenes(tmp_path, use_symlinks):
     src = tmp_path / ODD_FOLDER / 'src'
@@ -137,6 +138,7 @@ def test_layout2_zero_padded_ome_tif(tmp_path):
         assert pos_data.chNames == ['GFP', 'mNeon_Green']
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_child_reads_the_same_metadata(tmp_path):
     src = tmp_path / ODD_FOLDER

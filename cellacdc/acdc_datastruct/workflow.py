@@ -1,6 +1,7 @@
-"""Data structure workflow files: a GUI Module 0 conversion ("Create data
-structure from microscopy/image file(s)") saved as an INI file, to run it
-later (e.g. on a computer without a display) with ``acdc -p <file>``.
+"""Data structure workflow files: a conversion of the data structure module
+("Create data structure from microscopy/image file(s)...") saved as an INI
+file, to run it later (e.g. on a computer without a display) with
+``acdc -p <file>``.
 
 The GUI asks "Run now / Save and run later" once, after the first metadata
 dialog was confirmed and before any file was moved or written

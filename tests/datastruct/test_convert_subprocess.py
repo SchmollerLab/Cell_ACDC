@@ -30,7 +30,7 @@ from .test_convert_inprocess import (
     layout0_inputs, layout1_inputs, layout2_inputs, make_request, overrides
 )
 
-pytestmark = conditions.subprocess_heavy
+pytestmark = [pytest.mark.core, pytest.mark.slow, conditions.subprocess_heavy]
 
 
 @pytest.fixture

@@ -23,7 +23,7 @@ from .test_module0_adapter import (
     SpyBackend, fake_file, one_per_pos_files, written_positions
 )
 
-pytestmark = conditions.requires_qt
+pytestmark = [pytest.mark.gui, conditions.requires_qt]
 
 TIMEOUT_S = 120
 
@@ -40,10 +40,14 @@ def qt():
 
 @pytest.fixture
 def scripted_dialogs(qt, monkeypatch):
-    """Replace `apps.QDialogMetadataXML` by a subclass that presses the
-    next scripted button `delay_ms` after `exec_` starts; message boxes do
-    not block. Returns `configure(script, delay_ms, events)`."""
-    from cellacdc import apps, widgets
+    """Replace `data_structure_dialogs_metadata.QDialogMetadataXML` by a
+    subclass that presses the next scripted button `delay_ms` after `exec_`
+    starts; message boxes do not block. Returns
+    `configure(script, delay_ms, events)`."""
+    from cellacdc.data_structure.dialogs import (
+        metadata as data_structure_dialogs_metadata
+    )
+    from cellacdc.shared.widgets import message_box as widgets_message_box
 
     QTimer = qt['QtCore'].QTimer
     settings = {'script': [], 'delay_ms': 0, 'events': []}
@@ -55,7 +59,7 @@ def scripted_dialogs(qt, monkeypatch):
         def __getattr__(self, name):
             return lambda *args, **kwargs: None
 
-    class ScriptedDialog(apps.QDialogMetadataXML):
+    class ScriptedDialog(data_structure_dialogs_metadata.QDialogMetadataXML):
         def exec_(self):
             action = settings['script'].pop(0) if settings['script'] else 'ok'
             QTimer.singleShot(settings['delay_ms'], lambda: self._act(action))
@@ -73,8 +77,9 @@ def scripted_dialogs(qt, monkeypatch):
                 self.SizeZ_SB.setValue(1)
                 self.showChannelDataButtons[0].click()
 
-    monkeypatch.setattr(apps, 'QDialogMetadataXML', ScriptedDialog)
-    monkeypatch.setattr(widgets, 'myMessageBox', MessageBox)
+    monkeypatch.setattr(data_structure_dialogs_metadata,
+                        'QDialogMetadataXML', ScriptedDialog)
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox', MessageBox)
 
     def configure(script, delay_ms, events):
         settings.update(script=list(script), delay_ms=delay_ms, events=events)
@@ -85,13 +90,13 @@ def run_in_thread(qt, src, files, dst, *, backend, events):
     """Run the worker as `createDataStructWin.main` does and wait (in a
     local event loop) until its thread finished. Returns the worker and
     whether the thread finished in time."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     QtCore, QtWidgets = qt['QtCore'], qt['QtWidgets']
 
     class Host(QtWidgets.QWidget):
         """Stands in for createDataStructWin (GUI thread)."""
-        askConfirmMetadata = dataStruct.createDataStructWin.askConfirmMetadata
+        askConfirmMetadata = data_struct.createDataStructWin.askConfirmMetadata
 
         def __init__(self, worker, mutex, waitCond) -> None:
             super().__init__()
@@ -109,7 +114,7 @@ def run_in_thread(qt, src, files, dst, *, backend, events):
 
     mutex, waitCond = QtCore.QMutex(), QtCore.QWaitCondition()
     thread = QtCore.QThread()
-    worker = dataStruct.bioFormatsWorker(
+    worker = data_struct.bioFormatsWorker(
         str(src), list(files), str(dst), mutex, waitCond, 1, 'bioio',
         move_raw_microscopy_files=False, backend=backend
     )
@@ -148,6 +153,7 @@ def save_index(events, input_id: int) -> int:
     return events.index(('save_positions', [input_id]))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('count, delay_ms', [(50, 0), (3, 300)])
 def test_no_deadlock_and_each_file_written_after_its_dialog(
         qt, scripted_dialogs, tmp_path, count, delay_ms):

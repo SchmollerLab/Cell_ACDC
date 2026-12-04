@@ -4,6 +4,12 @@ import shutil
 import sys
 from importlib.metadata import version
 
+# Old module paths of the package layout refactor (cellacdc.apps,
+# cellacdc.widgets, cellacdc.gui_navigation, ...) have no files: an import
+# hook serves them for external code, with a DeprecationWarning (_compat.py)
+from . import _compat
+_compat.install()
+
 # Server mode is selected with the `--server` command-line flag, e.g.
 # `python -m cellacdc.service.worker --server ...`. It must be read here, at
 # import time, because it decides which (GUI/config) modules are loaded.
@@ -595,6 +601,7 @@ saved_promptable_models_path = os.path.join(
 favourite_func_metrics_csv_path = os.path.join(
     settings_folderpath, 'favourite_func_metrics.csv'
 )
+shortcut_filepath = os.path.join(settings_folderpath, 'shortcuts.ini')
 recentPaths_path = os.path.join(settings_folderpath, 'recentPaths.csv')
 export_current_view_gui_recent_paths_csv_path = os.path.join(
     settings_folderpath, 'export_current_view_gui_recent_paths.csv'
@@ -802,7 +809,8 @@ graphLayoutBkgrColor = (235, 235, 235)
 darkBkgrColor = [255-v for v in graphLayoutBkgrColor]
 
 def _critical_exception_gui(self, func_name):
-    from . import widgets, html_utils
+    from . import html_utils
+    from cellacdc.shared.widgets import message_box as widgets_message_box
     result = None
     traceback_str = traceback.format_exc()
     
@@ -820,7 +828,7 @@ def _critical_exception_gui(self, func_name):
     except Exception as e:
         pass
     
-    msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+    msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
     if hasattr(self, 'logs_path'):
         msg.addShowInFileManagerButton(
             self.logs_path, txt='Show log file...'
@@ -1008,5 +1016,8 @@ valid_image_data_ends = (
 if GUI_INSTALLED:
     try:
         from cellacdc.volume_renderer.canvas import VolumeRendererWindow
-    except ModuleNotFoundError:
-        pass
+    except ModuleNotFoundError as err:
+        # Optional dependencies (vispy) may be missing, cellacdc modules
+        # may not
+        if (err.name or '').split('.')[0] == 'cellacdc':
+            raise

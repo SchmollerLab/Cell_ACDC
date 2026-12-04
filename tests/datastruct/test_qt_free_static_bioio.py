@@ -16,6 +16,8 @@ import pytest
 from . import qt_free_rules
 from .conditions import REPO_ROOT
 
+pytestmark = pytest.mark.infra
+
 BIOIO_DIR = os.path.join(qt_free_rules.PACKAGE_DIR, 'acdc_bioio_bioformats')
 BIOIO_MODULES = (
     '__init__', 'reader', '_utils', 'install', 'raw_metadata', 'writer'

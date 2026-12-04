@@ -1,5 +1,6 @@
 """Unit conversion of the frame interval (to seconds) and the pixel size (to
-micrometers) for Module 0 and the command line (standard library only).
+micrometers) for the data structure module and the command line (standard
+library only).
 
 The "Re-structure image files" dialog keeps its own time-unit table.
 """

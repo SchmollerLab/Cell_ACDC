@@ -2,12 +2,14 @@
 
 Each scenario of `scenarios.MODULE0` runs through `harness_module0` (real
 `bioFormatsWorker`, real offscreen `QDialogMetadataXML`, real bioio) and is
-compared with `golden/module0/<id>.json` (captured on main) under the
-registry `expected_module0_changes.CHANGES`. The worker converts with the
+compared with `golden/module0/<id>.json` (captured on main @ 7c0f7532,
+before the data structure refactor, from the old `cellacdc/dataStruct.py`)
+under the registry `expected_module0_changes.CHANGES`. The worker converts with the
 shared core (`acdc_datastruct.convert`) on one of two backends:
 
 - in process (`backends.InProcessBackend`); skipped when the worker has no
-  `backend=` parameter (main, where the goldens are captured);
+  `backend=` parameter (main before the refactor, where the goldens were
+  captured);
 - through real child processes (the worker's default
   `backends.SubprocessBackend`): only with ACDC_SLOW_TESTS=1.
 
@@ -30,6 +32,8 @@ from . import (
     conditions, expected_module0_changes, harness_module0, manifest, scenarios
 )
 
+pytestmark = pytest.mark.core
+
 
 def _compare(scenario_id: str, tmp_path, backend) -> None:
     golden = scenarios.load_golden('module0', scenario_id)
@@ -42,6 +46,7 @@ def _compare(scenario_id: str, tmp_path, backend) -> None:
     )
 
 
+@pytest.mark.slow
 @conditions.requires_qt
 @conditions.requires_bioio
 @pytest.mark.parametrize('scenario_id', scenarios.MODULE0_IDS)
@@ -54,6 +59,7 @@ def test_module0_golden_in_process(scenario_id, tmp_path):
     _compare(scenario_id, tmp_path, backends.InProcessBackend())
 
 
+@pytest.mark.slow
 @conditions.slow
 @conditions.requires_qt
 @conditions.requires_bioio
@@ -127,15 +133,15 @@ def test_goldens_hold_no_machine_paths():
 def test_strip_traceback_paths():
     text = (
         'Traceback (most recent call last):\n'
-        '  File "C:\\Users\\me\\repo\\cellacdc\\dataStruct.py", line 1, '
-        'in run\n'
+        '  File "C:\\Users\\me\\repo\\cellacdc\\data_structure\\'
+        'data_struct.py", line 1, in run\n'
         '  File "/home/me/env/site-packages/bioio/bio_image.py", line 2, '
         'in f\n'
         'IndexError: list index out of range\n'
     )
     assert harness_module0.strip_traceback_paths(text) == (
         'Traceback (most recent call last):\n'
-        '  File "dataStruct.py", line 1, in run\n'
+        '  File "data_struct.py", line 1, in run\n'
         '  File "bio_image.py", line 2, in f\n'
         'IndexError: list index out of range\n'
     )

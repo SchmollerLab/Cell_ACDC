@@ -7,6 +7,8 @@ import pytest
 
 from cellacdc.acdc_datastruct import naming
 
+pytestmark = pytest.mark.core
+
 
 def _dialog_rule(chName):
     """Inline copy of QDialogMetadataXML.removeInvalidCharacters (main)."""

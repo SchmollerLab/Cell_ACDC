@@ -1,16 +1,18 @@
 """Module 0 dialogs, real widgets offscreen.
 
-`apps.QDialogMetadataXML` delegates to the shared core: unit conversion
-(GV-03), channel-name validation after sanitizing and ignoring case (GV-04),
-checks of the time range, the position selection, the saved channels and the
-one-file-per-channel SizeC in `ok_cb` (GV-05, GV-05b, GV-05c; a hidden time
-range is never checked) and `metadata.settings_from_dialog_values`; the
-"Include image name" checkbox works for any number of channels (GV-14).
-`apps.DataStructureSetupDialogue` lists and checks the source files with
-`sources` (GV-15: upper-case extensions, the "not supported" details list
-the file names), numbers Positions with `planning` and renames invalid
-file names with `sources.plan_invalid_name_renames` and `writers` (GV-21:
-main's new names; nothing is renamed when a new name is taken).
+`data_structure.dialogs.metadata.QDialogMetadataXML` delegates to the
+shared core: unit conversion (GV-03), channel-name validation after
+sanitizing and ignoring case (GV-04), checks of the time range, the position
+selection, the saved channels and the one-file-per-channel SizeC in `ok_cb`
+(GV-05, GV-05b, GV-05c; a hidden time range is never checked) and
+`metadata.settings_from_dialog_values`; the "Include image name" checkbox
+works for any number of channels (GV-14).
+`data_structure.dialogs.setup.DataStructureSetupDialogue` lists and checks
+the source files with `sources` (GV-15: upper-case extensions, the "not
+supported" details list the file names), numbers Positions with `planning`
+and renames invalid file names with `sources.plan_invalid_name_renames` and
+`writers` (GV-21: main's new names; nothing is renamed when a new name is
+taken).
 
 Message boxes are replaced by a non-blocking recorder (one GV-21 test
 shows the real box without blocking, to measure it).
@@ -23,7 +25,7 @@ import pytest
 
 from . import conditions
 
-pytestmark = conditions.requires_qt
+pytestmark = [pytest.mark.gui, conditions.requires_qt]
 
 
 @pytest.fixture(scope='module')
@@ -32,9 +34,10 @@ def qapp():
 
 
 class MessageBoxRecorder:
-    """Stand-in for `widgets.myMessageBox`: records every call (method,
-    title, text, keyword arguments) in `calls`, never blocks. `click` is
-    the index in `buttonsTexts` of the button "clicked" (None = Cancel)."""
+    """Stand-in for `widgets_message_box.myMessageBox`: records every call
+    (method, title, text, keyword arguments) in `calls`, never blocks.
+    `click` is the index in `buttonsTexts` of the button "clicked" (None =
+    Cancel)."""
     calls: list[dict] = []
     click: int | None = None
 
@@ -69,11 +72,12 @@ class MessageBoxRecorder:
 
 @pytest.fixture
 def boxes(monkeypatch):
-    from cellacdc import widgets
+    from cellacdc.shared.widgets import message_box as widgets_message_box
 
     monkeypatch.setattr(MessageBoxRecorder, 'calls', [])
     monkeypatch.setattr(MessageBoxRecorder, 'click', None)
-    monkeypatch.setattr(widgets, 'myMessageBox', MessageBoxRecorder)
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox',
+                        MessageBoxRecorder)
     return MessageBoxRecorder
 
 
@@ -90,7 +94,9 @@ def open_dialogs():
 def make_dialog(qapp, boxes, open_dialogs):
     """Metadata dialog with the kwargs of `askConfirmMetadata`, shown
     offscreen (as the user sees it)."""
-    from cellacdc import apps
+    from cellacdc.data_structure.dialogs import (
+        metadata as data_structure_dialogs_metadata
+    )
 
     def make(**kwargs):
         values = dict(
@@ -103,7 +109,7 @@ def make_dialog(qapp, boxes, open_dialogs):
             sampleImgData=None, rawFilePath='pos1.tif',
         )
         values.update(kwargs)
-        dlg = apps.QDialogMetadataXML(**values)
+        dlg = data_structure_dialogs_metadata.QDialogMetadataXML(**values)
         open_dialogs.append(dlg)
         dlg.show()
         return dlg
@@ -399,11 +405,16 @@ def test_time_range_none_only_for_every_frame_of_the_file(
 # ------------------------------------------------- setup dialog (GV-15)
 @pytest.fixture
 def setup_dialog(qapp, boxes, open_dialogs, monkeypatch):
-    from cellacdc import apps, myutils
+    from cellacdc.data_structure.dialogs import (
+        setup as data_structure_dialogs_setup
+    )
+    from cellacdc.myutils import filesystem
 
     # Never touch the user's recent paths
-    monkeypatch.setattr(myutils, 'addToRecentPaths', lambda *a, **k: None)
-    dlg = apps.DataStructureSetupDialogue(logger_func=lambda *a: None)
+    monkeypatch.setattr(filesystem, 'addToRecentPaths', lambda *a, **k: None)
+    dlg = data_structure_dialogs_setup.DataStructureSetupDialogue(
+        logger_func=lambda *a: None
+    )
     open_dialogs.append(dlg)
     return dlg
 
@@ -415,6 +426,7 @@ def _touch(folder, *names) -> None:
             file.write(b'x')
 
 
+@pytest.mark.slow
 def test_unsupported_files_are_listed_by_name(setup_dialog, boxes):
     files = ['a.TIF', 'b.notanimage', 'c.ome.tif', 'd.alsonotanimage']
     assert setup_dialog.checkFilesExtensions(files) is False
@@ -567,9 +579,13 @@ def test_rename_collision_box_fits_long_names(
     """The real "Files not renamed" box is as wide for 70-character file
     names as for short ones: the collisions are in its details (a text box
     that wraps and scrolls), not in its text."""
-    from cellacdc import apps, myutils, widgets
+    from cellacdc.data_structure.dialogs import (
+        setup as data_structure_dialogs_setup
+    )
+    from cellacdc.myutils import filesystem
+    from cellacdc.shared.widgets import message_box as widgets_message_box
 
-    monkeypatch.setattr(myutils, 'addToRecentPaths', lambda *a, **k: None)
+    monkeypatch.setattr(filesystem, 'addToRecentPaths', lambda *a, **k: None)
     shown = []
 
     def show_without_blocking(self):
@@ -577,8 +593,11 @@ def test_rename_collision_box_fits_long_names(
         shown.append(self)
         open_dialogs.append(self)
 
-    monkeypatch.setattr(widgets.myMessageBox, 'exec_', show_without_blocking)
-    dlg = apps.DataStructureSetupDialogue(logger_func=lambda *a: None)
+    monkeypatch.setattr(widgets_message_box.myMessageBox, 'exec_',
+                        show_without_blocking)
+    dlg = data_structure_dialogs_setup.DataStructureSetupDialogue(
+        logger_func=lambda *a: None
+    )
     open_dialogs.append(dlg)
     long_stem = (
         '20240512_experiment_strainXYZ_condition-A_60x_oil_timelapse_pos+12'

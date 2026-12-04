@@ -1,10 +1,11 @@
 """Qt-free core of "Re-structure image files" (loose TIFF files ->
 ``Position_<n>/Images``), shared by the GUI dialog
-(``apps.ReStructTiffDataStructureSetupDialogue`` + ``dataReStruct.run``) and
-the command line (``acdc-data restructure``).
+(``data_structure.dialogs.setup.ReStructTiffDataStructureSetupDialogue`` +
+``data_structure.data_restruct.run``) and the command line
+(``acdc-data restructure``).
 
 The core functions report progress only through the optional, duck-typed
-``signals`` object of ``workers.SimpleWorker``
+``signals`` object of ``shared.workers.base.SimpleWorker``
 (``initProgressBar.emit(n)``, ``progress.emit(text, level)``,
 ``progressBar.emit(k)``); headless callers pass
 ``callbacks.SignalsAdapter``. Recipes are the JSON files saved by the dialog

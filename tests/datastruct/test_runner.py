@@ -41,6 +41,8 @@ from cellacdc.acdc_datastruct import _worker, errors, runner
 
 from . import conditions, fake_bioio, qt_free_rules, runner_test_ops
 
+pytestmark = pytest.mark.core
+
 OPS = runner_test_ops.OPS_MODULE
 HOOKS = {runner.TEST_HOOKS_ENV: '1'}
 PACKAGE_DIR = os.path.dirname(os.path.abspath(cellacdc.__file__))
@@ -952,6 +954,7 @@ def popen_spy(monkeypatch) -> list[subprocess.Popen]:
     return processes
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_child_imports_the_parents_cellacdc(tmp_path):
     """Real child: package identity, server mode, cwd, environment, a
@@ -1004,6 +1007,7 @@ def test_child_imports_the_parents_cellacdc(tmp_path):
     assert os.listdir(temp_root) == []
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_child_exception_gives_the_remote_traceback(tmp_path):
     context = {'path': 'C:/x, y/\u00b5.tif', 'n': 3}
@@ -1032,6 +1036,7 @@ def test_child_exception_gives_the_remote_traceback(tmp_path):
     assert os.listdir(tmp_path) == []
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_event_channel_survives_noise(tmp_path):
     """print, C-level fd-1 writes, tqdm-style '\\r' updates, a 10,000
@@ -1057,6 +1062,7 @@ def test_event_channel_survives_noise(tmp_path):
     assert not any(line.startswith(runner.EVENT_PREFIX) for line in output)
 
 
+@pytest.mark.slow
 @requires_tasks
 @conditions.subprocess_heavy
 def test_production_ping_child(tmp_path, monkeypatch):
@@ -1134,6 +1140,7 @@ def test_keyboard_interrupt_terminates_the_running_child(
     assert os.listdir(tmp_path) == []
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_timeout_kills_the_running_child(
         light_root, light_parent, popen_spy, tmp_path):

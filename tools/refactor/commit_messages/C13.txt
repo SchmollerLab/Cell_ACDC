@@ -1,0 +1,31 @@
+test: enforce the new import paths
+
+pytest turns the MovedWarning of old import paths into an error,
+so Cell-ACDC code and tests cannot fall back to the compat layer.
+New tests: test_compat (the compat layer on a synthetic package and
+the real tables), test_no_old_paths (cellacdc/, tests/ and
+notebooks/ use no old path; files at old paths are shims),
+test_import_paths, test_import_layering, the window layout tests
+of guiWin and MeasurementsViewerWin (mixin composition, MRO),
+test_package_init_files and tests of read_version, plot.imshow and
+python -m cellacdc.measurements_viewer. tests/related_tests.py
+skips compat shims and counts importers per program part, so that
+splitting the windows into mixins does not hide related tests.
+
+The development scripts move out of the package (git mv) to
+tools/dev/ (with a README on how to run them): _get_app_palette.py
+to print_app_palette.py, _view_all_buttons.py and _view_all_icons.py
+to view_all_buttons.py and view_all_icons.py, test_segm_model.py and
+test_tracker.py to try_segm_model.py and try_tracker.py (pytest no
+longer needs --ignore=cellacdc/test_tracker.py). They move after the
+reference rewrite, which covers cellacdc/, tests/ and notebooks/ but
+not tools/, so their imports already name the new modules.
+try_segm_model.py loses its module-level pytest.skip guard: it only
+kept pytest from collecting cellacdc/test_segm_model.py, and since
+pytest's Skipped is a BaseException the script stopped there
+whenever pytest was installed. No old import path is kept for the
+scripts: the compat entries naming them go, so
+cellacdc.apps.TestSegmModelInitalDialog (the dialog of
+test_segm_model.py) raises AttributeError (dev only).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

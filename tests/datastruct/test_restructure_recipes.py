@@ -3,10 +3,12 @@ image files" dialog saves is what `acdc-data restructure --recipe`
 consumes, so saving, loading and turning a recipe into core options must
 match the dialog byte for byte.
 
-Legacy oracles below are inline copies of the dialog code on main
-(apps.py:23523-23551 `metadataDataFrame`, 23962-23964 `saveRecipe`,
-24067-24069 `saveLastParameters`, 24033-24034 `loadRecipe`, 23988-23999
-`selectRecipeFilepath`).
+Legacy oracles below are inline copies of the dialog code on main before
+the package-layout refactor, in the old `cellacdc/apps.py` (lines
+23523-23551 `metadataDataFrame`, 23962-23964 `saveRecipe`, 24067-24069
+`saveLastParameters`, 24033-24034 `loadRecipe`, 23988-23999
+`selectRecipeFilepath`; the dialog is now
+`data_structure.dialogs.setup.ReStructTiffDataStructureSetupDialogue`).
 """
 from __future__ import annotations
 
@@ -19,6 +21,8 @@ import pytest
 from cellacdc.acdc_datastruct import errors, restructure, units
 
 from . import conditions, manifest, synthetic
+
+pytestmark = pytest.mark.core
 
 _APP = None
 
@@ -37,21 +41,22 @@ METADATA = {
 
 # ------------------------------------------------------------ legacy oracles
 def legacy_save(path, dimensionOptions, metadata):
-    """apps.py saveRecipe / saveLastParameters on main."""
+    """saveRecipe / saveLastParameters of the old `apps.py` on main."""
     recipe = {**dimensionOptions, 'metadata': metadata}
     with open(path, 'w') as f:
         json.dump(recipe, f, indent=2)
 
 
 def legacy_load(path):
-    """apps.py loadRecipe / loadLastParameters on main."""
+    """loadRecipe / loadLastParameters of the old `apps.py` on main."""
     with open(path, 'r') as f:
         savedOptions = json.load(f)
     return savedOptions
 
 
 def legacy_metadata_df(metadata, channelNames):
-    """apps.py metadataDataFrame on main (channel names already stripped)."""
+    """metadataDataFrame of the old `apps.py` on main (channel names
+    already stripped)."""
     TimeIncrementUnit = metadata['TimeIncrementUnit']
     toSecondsFactor = {
         'ms': 1e-3, 'seconds': 1.0, 'minutes': 60.0, 'hours': 3600.0
@@ -91,12 +96,12 @@ def read_bytes(path):
 
 
 def legacy_recipe_files(folder):
-    """apps.py selectRecipeFilepath on main: (display name, file name) of
-    the listed recipes, in the listed order."""
-    from cellacdc import myutils
+    """selectRecipeFilepath of the old `apps.py` on main: (display name,
+    file name) of the listed recipes, in the listed order."""
+    from cellacdc.myutils import filesystem
 
     recipes = []
-    for file in myutils.listdir(folder):
+    for file in filesystem.listdir(folder):
         if not file.startswith('datastruct_restructure_recipe'):
             continue
         if not file.lower().endswith('.json'):
@@ -390,21 +395,32 @@ def dialog_factory(tmp_path, monkeypatch):
     recipes folder in tmp_path and no recent-paths side effects."""
     global _APP
     _APP = conditions.qapp()
-    from cellacdc import apps
+    from cellacdc.data_structure.dialogs import (
+        setup as data_structure_dialogs_setup
+    )
+    from cellacdc.myutils import filesystem
+    from cellacdc.shared.dialogs import (
+        file_selection as dialogs_file_selection, generic as dialogs_generic
+    )
 
     folder = tmp_path / 'recipes'
-    monkeypatch.setattr(apps, 'restruct_files_recipes_path', str(folder))
-    monkeypatch.setattr(apps.myutils, 'addToRecentPaths',
+    monkeypatch.setattr(data_structure_dialogs_setup,
+                        'restruct_files_recipes_path', str(folder))
+    monkeypatch.setattr(filesystem, 'addToRecentPaths',
                         lambda *args, **kwargs: None)
     created = []
 
     def make():
-        dlg = apps.ReStructTiffDataStructureSetupDialogue()
+        dlg = (data_structure_dialogs_setup
+               .ReStructTiffDataStructureSetupDialogue())
         created.append(dlg)
         return dlg
 
     make.folder = folder
-    make.apps = apps
+    # The modules that define the dialogs the setup dialog opens (patch
+    # them there: the setup dialog looks them up through these modules)
+    make.file_selection = dialogs_file_selection
+    make.generic = dialogs_generic
     yield make
     for dlg in created:
         dlg.close()
@@ -443,8 +459,8 @@ class _FakeFilenameDialog:
 
 @conditions.requires_qt
 def test_dialog_saves_and_loads_recipes(dialog_factory, monkeypatch):
-    apps = dialog_factory.apps
-    monkeypatch.setattr(apps, 'filenameDialog', _FakeFilenameDialog)
+    monkeypatch.setattr(dialog_factory.file_selection, 'filenameDialog',
+                        _FakeFilenameDialog)
     dlg = dialog_factory()
     _configure(dlg)
     assert dlg.dimensionOptions() == RECIPE_PER_FILE
@@ -514,9 +530,9 @@ def test_dialog_recipe_files_use_the_core(dialog_factory, monkeypatch):
     `restructure.recipe_filenames` exactly as main listed the recipes."""
     import datetime
 
-    apps = dialog_factory.apps
     folder = dialog_factory.folder
-    monkeypatch.setattr(apps, 'QTreeDialog', _FakeTreeDialog)
+    monkeypatch.setattr(dialog_factory.generic, 'QTreeDialog',
+                        _FakeTreeDialog)
     monkeypatch.setattr(_FakeTreeDialog, 'items', None)
     dlg = dialog_factory()
     warnings = []

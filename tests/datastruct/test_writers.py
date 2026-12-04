@@ -14,11 +14,14 @@ import pytest
 
 from cellacdc.acdc_datastruct import errors, planning, writers
 
+pytestmark = pytest.mark.core
+
 
 def _legacy_metadata_csv(self, metadata_csv_path, basename):
-    """Inline oracle: dataStruct.bioFormatsWorker.saveData (main,
-    dataStruct.py:815-876), verbatim except that `self` is a namespace and
-    the unused exception names are dropped (flake8 F841)."""
+    """Inline oracle: bioFormatsWorker.saveData of the old
+    `cellacdc/dataStruct.py` (main before the data structure refactor,
+    lines 815-876), verbatim except that `self` is a namespace and the
+    unused exception names are dropped (flake8 F841)."""
     savedSizeT = (
         self.timeRangeToSave[1] - self.timeRangeToSave[0] + 1
     )

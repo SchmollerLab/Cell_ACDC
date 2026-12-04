@@ -8,7 +8,7 @@ import importlib.util
 from dataclasses import dataclass
 from typing import Literal, Sequence
 
-from cellacdc import myutils
+from cellacdc.myutils import installs
 
 from . import EXTENSION_PACKAGE_MAPPER
 
@@ -34,7 +34,7 @@ def _reader_extension(image_filepath: os.PathLike) -> str:
 def _check_install_bioio_bioformats(
         qparent=None, auto_install=False, logger_func=print
     ):
-    myutils.check_install_package(
+    installs.check_install_package(
         'scyjava',
         installer='conda', 
         is_cli=qparent is None,
@@ -44,7 +44,7 @@ def _check_install_bioio_bioformats(
         logger_func=logger_func,
     )
     
-    myutils.check_install_package(
+    installs.check_install_package(
         'bioio-bioformats',
         installer='pip', 
         is_cli=qparent is None,
@@ -76,7 +76,7 @@ def _check_install_extra_format_dependency(
         )
         return
     
-    myutils.check_install_package(
+    installs.check_install_package(
         package_name,
         installer='pip', 
         is_cli=qparent is None,

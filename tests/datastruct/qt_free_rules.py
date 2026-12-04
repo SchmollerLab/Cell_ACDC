@@ -2,15 +2,20 @@
 
 `check_file(path, qf=..., stdlib_only=..., new_file=..., parent_never_opens_raw=...)`
 returns the list of `Violation`s of one module; `check_gui_lazy_imports(path)`
-checks apps.py/widgets.py. `rules_for(relpath)` gives the flags that
-apply to a file (relpath inside the `cellacdc` package, POSIX).
+checks one of the GUI modules that hold the code of the old apps.py and
+widgets.py (`GUI_LAZY_IMPORT_FILES`). `rules_for(relpath)` gives the flags
+that apply to a file (relpath inside the `cellacdc` package, POSIX).
 
 Rule ids (Violation.rule):
     qt-import           module-level import of a Qt module (QF)
-    forbidden-import    module-level import of a forbidden cellacdc module (QF)
+    forbidden-import    module-level import of a forbidden cellacdc module or
+                        of an old module path served by the compat hook (QF)
     not-allowlisted     module-level import of another cellacdc module (QF)
     import-style        module-level `from cellacdc.<myutils|load|io|core|
-                        prompts> import Name` (absolute or relative) (QF)
+                        prompts>[.<submodule>] import Name` where Name is not
+                        a module (absolute or relative); importing a submodule
+                        (`from cellacdc.myutils import filesystem`) is the
+                        required style (QF)
     qt-name             identifier or annotation string matching QT_NAME_RE (QF)
     stdlib-only         module-level import outside the stdlib (stdlib_only)
     future-annotations  missing `from __future__ import annotations` (new_file)
@@ -30,6 +35,7 @@ class bodies, and excludes function bodies and `if TYPE_CHECKING:` blocks
 from __future__ import annotations
 
 import ast
+import functools
 import os
 import re
 import sys
@@ -49,24 +55,36 @@ ALLOWED_MODULES = frozenset({
     'myutils', 'load', 'io', 'acdc_regex', 'config', 'acdc_bioio_bioformats',
     'acdc_datastruct', '_entry_points',
 })
-"""cellacdc submodules (and their subpackages) importable at module level."""
+"""cellacdc submodules (and their subpackages) importable at module level.
+`myutils` is the package of the Qt-free helper modules by theme
+(`cellacdc.myutils.filesystem`, ...): all of them are allowed."""
 FORBIDDEN_MODULES = frozenset({
-    'apps', 'widgets', 'workers', 'gui', '_main', 'dataStruct',
-    'dataReStruct', 'qutils', 'qrc_resources', 'volume_renderer',
-    'html_utils', 'colors', 'prompts', 'plot', 'gui_utils',
+    # The program parts and the GUI code they share (CODEMAP.md): the code
+    # of the old GUI modules apps.py, widgets.py, workers.py, _main.py,
+    # dataStruct.py, dataReStruct.py and gui.py is in these packages
+    'gui', 'measurements_viewer', 'launcher', 'data_prep', 'data_structure',
+    'segmentation_module', 'utils', 'shared',
+    # Library modules that import Qt
+    'qutils', 'qrc_resources', 'volume_renderer', 'html_utils', 'colors',
+    'prompts', 'plot',
 })
+"""cellacdc submodules (and their subpackages) never imported at module
+level. Old module paths (`OLD_MODULES` of cellacdc/_compat_moves.py, served
+by the import hook of cellacdc/_compat.py) are forbidden too."""
 FROM_IMPORT_FORBIDDEN_MODULES = frozenset({
     'cellacdc.myutils', 'cellacdc.load', 'cellacdc.io', 'cellacdc.core',
     'cellacdc.prompts',
 })
-"""`from <these> import Name` is forbidden at module level."""
+"""`from <these or their submodules> import Name` is forbidden at module
+level unless Name is a module (`from cellacdc.myutils import filesystem`)."""
 GRANDFATHERED = frozenset({
     ('acdc_bioio_bioformats/reader.py',
-     'from ..myutils import safe_get_or_call'),
+     'from cellacdc.myutils.misc import safe_get_or_call'),
     ('acdc_bioio_bioformats/_utils.py',
      'from cellacdc.config import ConfigParser'),
 })
-"""(relpath, statement text) pairs exempt from the import-style rule."""
+"""(relpath, statement text) pairs exempt from the import-style rule (the
+reader.py import as main's package-layout refactor rewrote it)."""
 QT_NAME_RE = re.compile(r'\bQ[A-Z][a-z]\w*\b')
 NEW_FILE_FORBIDDEN_NAMES = frozenset({
     '_process', 'bioio_sample_data_folderpath', 'check_raise_exception',
@@ -102,7 +120,43 @@ PARENT_NEVER_OPENS_RAW_FILES = (
     'acdc_datastruct/metadata.py', 'acdc_datastruct/writers.py',
     'data_cli.py',
 )
-GUI_LAZY_IMPORT_FILES = ('apps.py', 'widgets.py')
+GUI_LAZY_IMPORT_LOCATIONS = (
+    'data_structure/dialogs/', 'shared/dialogs/', 'shared/widgets/',
+    'gui/dialogs/', 'gui/widgets/', 'gui/mixins/dialogs.py',
+    'gui/mixins/widgets.py', 'launcher/dialogs.py', 'data_prep/dialogs.py',
+    'segmentation_module/dialogs.py', 'measurements_viewer/widgets.py',
+    'measurements_viewer/dialogs/processing_recipe.py', 'utils/',
+    'volume_renderer/_widgets.py',
+)
+"""Where the code of the old GUI modules apps.py and widgets.py went
+(CODEMAP.md "Old name -> new location"): the data structure dialogs in
+data_structure/dialogs/, the rest in the shared and part dialogs and widgets.
+Folders end with '/' and include their subfolders."""
+
+
+def gui_lazy_import_files(package_dir: str = PACKAGE_DIR) -> tuple[str, ...]:
+    """The modules (relpaths) of GUI_LAZY_IMPORT_LOCATIONS that exist."""
+    relpaths = set()
+    for location in GUI_LAZY_IMPORT_LOCATIONS:
+        path = os.path.join(package_dir, *location.rstrip('/').split('/'))
+        if not location.endswith('/'):
+            if os.path.isfile(path):
+                relpaths.add(location)
+            continue
+        for dirpath, dirnames, filenames in os.walk(path):
+            dirnames[:] = [d for d in dirnames if d != '__pycache__']
+            for filename in filenames:
+                if filename.endswith('.py'):
+                    relpaths.add(os.path.relpath(
+                        os.path.join(dirpath, filename), package_dir
+                    ).replace(os.sep, '/'))
+    return tuple(sorted(relpaths))
+
+
+GUI_LAZY_IMPORT_FILES = gui_lazy_import_files()
+"""GUI modules that import the shared core only inside functions (the
+data structure windows data_structure/data_struct.py and data_restruct.py
+may import it at module level)."""
 
 
 @dataclass(frozen=True)
@@ -202,6 +256,26 @@ def _resolve_from(node: ast.ImportFrom, package: str) -> str | None:
     return f'{base}.{node.module}' if node.module else base
 
 
+@functools.lru_cache(maxsize=None)
+def old_module_paths(package_dir: str = PACKAGE_DIR) -> frozenset[str]:
+    """Dotted old module paths that the import hook of cellacdc/_compat.py
+    serves (keys of `OLD_MODULES` in <package_dir>/_compat_moves.py, read
+    without importing cellacdc); empty when there is no such table."""
+    path = os.path.join(package_dir, '_compat_moves.py')
+    if not os.path.isfile(path):
+        return frozenset()
+    with open(path, 'r', encoding='utf-8') as file:
+        tree = ast.parse(file.read(), filename=path)
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign) and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == 'OLD_MODULES'
+        ):
+            return frozenset(ast.literal_eval(node.value))
+    return frozenset()
+
+
 def _is_package_module(dotted: str, package_dir: str) -> bool:
     parts = dotted.split('.')
     if parts[0] != PACKAGE:
@@ -209,7 +283,14 @@ def _is_package_module(dotted: str, package_dir: str) -> bool:
     if len(parts) == 1:
         return True
     path = os.path.join(package_dir, *parts[1:])
-    return os.path.isfile(path + '.py') or os.path.isdir(path)
+    return (
+        os.path.isfile(path + '.py') or os.path.isdir(path)
+        or dotted in old_module_paths(package_dir)
+    )
+
+
+def _is_under(name: str | None, prefixes) -> bool:
+    return name is not None and _under(name, prefixes)
 
 
 def _is_type_checking(test: ast.expr) -> bool:
@@ -381,6 +462,7 @@ def check_source(source: str, *, filename: str = '<snippet>',
         ref for ref in refs if ref.module_level and not ref.type_checking
     ]
     if qf:
+        old_paths = old_module_paths(package_dir)
         for ref in runtime_module_level:
             tops = {_top(t) for t in ref.targets} | {_top(ref.base)}
             if tops & QT_MODULES:
@@ -389,14 +471,29 @@ def check_source(source: str, *, filename: str = '<snippet>',
                 if _top(module) != PACKAGE or module == PACKAGE:
                     continue
                 first = module.split('.')[1]
-                if first in FORBIDDEN_MODULES:
+                old = next((
+                    p for p in old_paths if module == p
+                    or module.startswith(p + '.')
+                ), None)
+                if old:
+                    add(ref.line, 'forbidden-import',
+                        f'{ref.text} ({old} is an old module path served '
+                        'by the compat hook)')
+                elif first in FORBIDDEN_MODULES:
                     add(ref.line, 'forbidden-import',
                         f'{ref.text} (cellacdc.{first} is forbidden)')
                 elif first not in ALLOWED_MODULES:
                     add(ref.line, 'not-allowlisted',
                         f'{ref.text} (cellacdc.{first} is not allowlisted)')
+            names_not_modules = [
+                name for name, target, module in zip(
+                    ref.names, ref.targets, ref.modules
+                ) if name == '*' or target != module
+            ]
             if (
-                ref.is_from and ref.base in FROM_IMPORT_FORBIDDEN_MODULES
+                ref.is_from
+                and _is_under(ref.base, FROM_IMPORT_FORBIDDEN_MODULES)
+                and names_not_modules
                 and (relpath, ref.text) not in GRANDFATHERED
             ):
                 add(ref.line, 'import-style',
@@ -469,7 +566,7 @@ def check_file(path: str, *, qf: bool = True, stdlib_only: bool = False,
 
 
 def check_gui_lazy_source(source: str, *, filename: str = '<snippet>',
-                          relpath: str = 'apps.py',
+                          relpath: str = 'data_structure/dialogs/setup.py',
                           package_dir: str = PACKAGE_DIR) -> list[Violation]:
     """`check_gui_lazy_imports` on source text."""
     try:
@@ -489,12 +586,15 @@ def check_gui_lazy_source(source: str, *, filename: str = '<snippet>',
     return out
 
 
-def check_gui_lazy_imports(path: str) -> list[Violation]:
-    """apps.py / widgets.py: no module-level import of cellacdc.acdc_datastruct
-    (or of the new acdc_bioio_bioformats.raw_metadata / writer)."""
+def check_gui_lazy_imports(path: str, *,
+                           relpath: str | None = None) -> list[Violation]:
+    """A GUI module of GUI_LAZY_IMPORT_FILES (the code of the old apps.py and
+    widgets.py): no module-level import of cellacdc.acdc_datastruct (or of
+    the new acdc_bioio_bioformats.raw_metadata / writer). `relpath` (default
+    derived from `path`) drives relative-import resolution."""
     located = _locate(path)
     with open(located, 'r', encoding='utf-8') as file:
         source = file.read()
     return check_gui_lazy_source(
-        source, filename=path, relpath=_derive_relpath(located)
+        source, filename=path, relpath=relpath or _derive_relpath(located)
     )

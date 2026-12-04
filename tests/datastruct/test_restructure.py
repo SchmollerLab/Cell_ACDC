@@ -1,5 +1,6 @@
 """Re-structure core `cellacdc.acdc_datastruct.restructure`: the move out
-of `dataReStruct` (re-exports, Qt-free import), the headless signal
+of the GUI module `data_structure/data_restruct.py` (the old
+`cellacdc/dataReStruct.py`; re-exports, Qt-free import), the headless signal
 adapters of `callbacks` driving the core, option normalization,
 plan-before-write, squeeze, segmentation warning, the GUI side (thread
 quits on error, dialog backstop) and the registry predicates. The golden
@@ -20,6 +21,8 @@ from cellacdc.acdc_datastruct import callbacks, errors, restructure
 from . import conditions, expected_restructure_changes, harness_restructure
 from . import manifest, scenarios, synthetic
 
+pytestmark = pytest.mark.core
+
 _APP = None
 
 MOVED_NAMES = (
@@ -27,9 +30,10 @@ MOVED_NAMES = (
     'parse_channel', 'axis_index', 'get_layout', 'normalize_array',
     'create_datastruct_from_restruct_tiff_dialogue_options',
 )
-GUI_MODULES = ('cellacdc.apps', 'cellacdc.widgets', 'cellacdc.workers',
-               'cellacdc._main', 'cellacdc.dataStruct',
-               'cellacdc.dataReStruct')
+# The GUI packages: a package is in sys.modules as soon as any of its
+# modules is imported, so these names catch every module inside them
+GUI_MODULES = ('cellacdc.shared', 'cellacdc.gui', 'cellacdc.launcher',
+               'cellacdc.data_structure')
 
 run_core = restructure.create_datastruct_from_restruct_tiff_dialogue_options
 
@@ -53,18 +57,19 @@ def prepare_case(case_id: str, tmp_path) -> tuple[dict, dict]:
 # ------------------------------------------------------------------- move
 @conditions.requires_qt
 def test_datarestruct_reexports_the_moved_core():
-    from cellacdc import dataReStruct
+    from cellacdc.data_structure import data_restruct
 
     for name in MOVED_NAMES:
-        assert getattr(dataReStruct, name) is getattr(restructure, name), name
+        assert getattr(data_restruct, name) is getattr(restructure, name), \
+            name
 
 
 @conditions.requires_qt
 def test_datarestruct_keeps_its_gui_names():
-    from cellacdc import dataReStruct
+    from cellacdc.data_structure import data_restruct
 
     for name in ('run', '_log', 'saveTiff'):
-        assert callable(getattr(dataReStruct, name)), name
+        assert callable(getattr(data_restruct, name)), name
 
 
 def test_harness_uses_the_qt_free_core():
@@ -100,6 +105,7 @@ print(json.dumps({'gui': cellacdc.GUI_INSTALLED, 'loaded': loaded,
 '''
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_restructure_runs_without_qt(tmp_path):
     """Import and run the core in a child where every Qt binding is blocked:
@@ -615,7 +621,10 @@ def test_worker_thread_quits_after_an_error(tmp_path, monkeypatch):
     _APP = app = conditions.qapp()
     from qtpy.QtCore import QThread
 
-    from cellacdc import dataReStruct
+    from cellacdc.data_structure import data_restruct
+    from cellacdc.data_structure.dialogs import (
+        setup as data_structure_dialogs_setup
+    )
 
     threads, threadEvents = [], []
 
@@ -636,8 +645,8 @@ def test_worker_thread_quits_after_an_error(tmp_path, monkeypatch):
         def exec_(self):
             pass
 
-    monkeypatch.setattr(dataReStruct, 'QThread', RecordingThread)
-    monkeypatch.setattr(dataReStruct.apps,
+    monkeypatch.setattr(data_restruct, 'QThread', RecordingThread)
+    monkeypatch.setattr(data_structure_dialogs_setup,
                         'ReStructTiffDataStructureSetupDialogue',
                         FakeSetupDialog)
     criticals, finished = [], []
@@ -648,7 +657,7 @@ def test_worker_thread_quits_after_an_error(tmp_path, monkeypatch):
         workerProgress=lambda *args: None,
         workerFinished=lambda *args: finished.append(args),
     )
-    assert dataReStruct.run(mainWin) is True
+    assert data_restruct.run(mainWin) is True
     try:
         deadline = time.monotonic() + 10
         while 'finished' not in threadEvents \
@@ -672,11 +681,14 @@ def test_dialog_ok_rejects_invalid_options(tmp_path, monkeypatch):
     backstop: its widgets already prevent such options)."""
     global _APP
     _APP = conditions.qapp()
-    from cellacdc import apps
+    from cellacdc.data_structure.dialogs import (
+        setup as data_structure_dialogs_setup
+    )
 
-    monkeypatch.setattr(apps, 'restruct_files_recipes_path',
+    monkeypatch.setattr(data_structure_dialogs_setup,
+                        'restruct_files_recipes_path',
                         str(tmp_path / 'recipes'))
-    dlg = apps.ReStructTiffDataStructureSetupDialogue()
+    dlg = data_structure_dialogs_setup.ReStructTiffDataStructureSetupDialogue()
     try:
         warnings = []
         monkeypatch.setattr(dlg, '_warn', warnings.append)

@@ -11,11 +11,14 @@ import shutil
 import pytest
 from natsort import natsorted
 
-from cellacdc import io, myutils
+from cellacdc import io
+from cellacdc.data_structure import helpers as data_structure_helpers
 from cellacdc.acdc_bioio_bioformats import _utils as bioio_utils
 from cellacdc.acdc_datastruct import errors, sources
 
 from . import conditions
+
+pytestmark = pytest.mark.core
 
 RawLayout = sources.RawLayout
 SUPPORTED = frozenset({'.tif', '.tiff', '.czi', '.nd2', '.ome.tiff'})
@@ -418,7 +421,7 @@ def _random_stems(n, seed=7):
 
 def test_split_position_channel_parity_with_findalliter():
     for stem in _random_stems(500):
-        m_iter = myutils.findalliter(r'(\d+)_(.+)', stem)
+        m_iter = data_structure_helpers.findalliter(r'(\d+)_(.+)', stem)
         expected = None if len(m_iter) <= 1 else m_iter[-2][0]
         assert sources.split_position_channel(stem) == expected, stem
 

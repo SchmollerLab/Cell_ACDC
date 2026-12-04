@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Iterable, Literal, Mapping, Sequence
 
-from .. import myutils
+from cellacdc.myutils import filesystem
 from . import errors, metadata, naming, sources
 
 IMAGES_FOLDERNAME = 'Images'
@@ -46,12 +46,13 @@ class OnExisting(str, Enum):
 def existing_position_numbers(dst_dir: str) -> list[int]:
     """Sorted numbers of the valid Position folders of ``dst_dir``
     (``Position_<n>`` with a non-empty ``Images`` folder, as
-    ``myutils.get_pos_foldernames``); [] when ``dst_dir`` does not exist."""
+    ``myutils.filesystem.get_pos_foldernames``); [] when ``dst_dir`` does
+    not exist."""
     if not os.path.isdir(dst_dir):
         return []
     return sorted(
         int(name.split('_')[-1])
-        for name in myutils.get_pos_foldernames(dst_dir)
+        for name in filesystem.get_pos_foldernames(dst_dir)
     )
 
 

@@ -1,5 +1,6 @@
-"""Orchestrator of a Module 0 conversion ("Create data structure from
-microscopy files"), shared by the GUI worker and ``acdc-data convert``.
+"""Orchestrator of a conversion of the data structure module ("Create data
+structure from microscopy/image file(s)..."), shared by its worker and
+``acdc-data convert``.
 
 ``convert(request, callbacks=..., backend=...)`` reads the metadata of each
 metadata unit, asks ``callbacks.confirm`` for the settings, plans the

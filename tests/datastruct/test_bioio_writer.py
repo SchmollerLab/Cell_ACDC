@@ -22,9 +22,11 @@ from . import fake_bioio, manifest, synthetic
 from .conditions import hooks_env, requires_bioio, slow
 from .fake_bioio import FakeBioImage
 
-from cellacdc import _process
+from cellacdc.data_structure import _process as data_structure_process
 from cellacdc import acdc_bioio_bioformats as bioformats
 from cellacdc.acdc_bioio_bioformats import _utils, reader, writer
+
+pytestmark = pytest.mark.core
 
 
 @pytest.fixture(autouse=True)
@@ -309,11 +311,13 @@ def test_dump_exception_creates_its_folder(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------- legacy child scripts
+@pytest.mark.slow
 @slow
 @requires_bioio
 def test_legacy_save_data_child_still_runs(tmp_path):
-    """_save_data.py through _process.py, exactly as dataStruct.saveData
-    calls it on the BioIO path (comma-joined command)."""
+    """_save_data.py through data_structure/_process.py, exactly as
+    data_struct.bioFormatsWorker.saveData calls it on the BioIO path
+    (comma-joined command)."""
     raw = synthetic.make_imagej_tif(str(tmp_path / 'raw' / 'img.tif'), T=3)
     images_path = _images_dir(tmp_path, 'Position_1')
     save_data_py = os.path.join(
@@ -327,7 +331,7 @@ def test_legacy_save_data_child_still_runs(tmp_path):
         f'-uuid, {error_id}'
     )
     subprocess.run(
-        [sys.executable, _process.__file__, '-c', command],
+        [sys.executable, data_structure_process.__file__, '-c', command],
         env=hooks_env(), stdin=subprocess.DEVNULL, capture_output=True,
         timeout=600
     )

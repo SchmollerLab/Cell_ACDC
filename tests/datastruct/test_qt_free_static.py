@@ -12,6 +12,8 @@ import pytest
 
 from . import qt_free_rules as rules
 
+pytestmark = pytest.mark.infra
+
 PACKAGE_DIR = rules.PACKAGE_DIR
 DATASTRUCT = 'acdc_datastruct'
 
@@ -123,9 +125,30 @@ def test_writers_imports_planning_not_the_reverse():
 
 @pytest.mark.parametrize('relpath', rules.GUI_LAZY_IMPORT_FILES)
 def test_gui_modules_import_the_core_lazily(relpath):
-    """apps.py / widgets.py import acdc_datastruct inside methods."""
-    violations = rules.check_gui_lazy_imports(_path(relpath))
+    """The GUI modules holding the code of the old apps.py / widgets.py
+    (data structure dialogs, shared and part dialogs and widgets) import
+    acdc_datastruct inside methods."""
+    violations = rules.check_gui_lazy_imports(_path(relpath), relpath=relpath)
     assert not violations, rules.format_violations(violations)
+
+
+def test_gui_lazy_import_rule_covers_the_data_structure_dialogs():
+    """Every location of the rule exists (a moved module would silently
+    leave it), and it covers the dialogs that use the shared core."""
+    missing = [
+        location for location in rules.GUI_LAZY_IMPORT_LOCATIONS
+        if not os.path.exists(_path(location.rstrip('/')))
+    ]
+    assert not missing, missing
+    for name in ('setup', 'metadata'):
+        assert f'data_structure/dialogs/{name}.py' in \
+            rules.GUI_LAZY_IMPORT_FILES
+    for relpath in ('shared/widgets/message_box.py', 'gui/mixins/dialogs.py',
+                    'utils/resize/util.py'):
+        assert relpath in rules.GUI_LAZY_IMPORT_FILES
+    # The data structure windows import the core at module level
+    for name in ('data_struct', 'data_restruct'):
+        assert f'data_structure/{name}.py' not in rules.GUI_LAZY_IMPORT_FILES
 
 
 def _package_dirs():
@@ -160,8 +183,18 @@ def test_module_names_unique_ignoring_case():
 
 
 def test_no_shadowing_packages():
-    for name in ('core', 'data'):
-        assert not os.path.isdir(os.path.join(PACKAGE_DIR, name)), name
+    """No folder sits next to a module of the same name (the package would
+    shadow the module, e.g. a cellacdc/data/ folder would hide data.py).
+    core/ is the package that replaced core.py (package-layout refactor)."""
+    shadowing = []
+    for dirpath in _package_dirs():
+        for entry in os.listdir(dirpath):
+            full = os.path.join(dirpath, entry)
+            if os.path.isdir(full) and os.path.isfile(full + '.py'):
+                shadowing.append(
+                    os.path.relpath(full, PACKAGE_DIR).replace(os.sep, '/')
+                )
+    assert not shadowing, shadowing
 
 
 def test_no_new_test_files_inside_the_package():

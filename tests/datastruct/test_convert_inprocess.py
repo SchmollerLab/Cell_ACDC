@@ -35,6 +35,8 @@ from cellacdc.acdc_datastruct import (
 
 from . import conditions, fake_bioio, synthetic
 
+pytestmark = pytest.mark.core
+
 FACTORY = fake_bioio.FakeBioImage
 RAW = sources.RAW_MICROSCOPY_FILES_FOLDERNAME
 LAYOUT0, LAYOUT1, LAYOUT2 = (sources.RawLayout(n) for n in range(3))

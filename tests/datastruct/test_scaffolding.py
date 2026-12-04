@@ -20,7 +20,11 @@ import tifffile
 from . import conditions, fake_bioio, fake_omexml, manifest, qt_free_rules
 from . import synthetic
 
-MAIN_COMMIT = '7c0f7532'
+pytestmark = pytest.mark.infra
+
+# main right after the package-layout refactor (merge of #1329), without the
+# data structure changes of this branch (an ancestor of the branch)
+MAIN_COMMIT = '8a75d9c4'
 
 
 def _sha(path) -> str:
@@ -40,6 +44,33 @@ def _git_show(relpath: str) -> str:
     if result.returncode != 0:
         pytest.skip(f'commit {MAIN_COMMIT} is not available (shallow clone?)')
     return result.stdout.decode('utf-8')
+
+
+def _git_show_files(relpaths) -> dict[str, str]:
+    """{relpath: text} of the files of `relpaths` (repo-relative, POSIX)
+    that exist at MAIN_COMMIT, read with one git call."""
+    request = ''.join(f'{MAIN_COMMIT}:{relpath}\n' for relpath in relpaths)
+    try:
+        result = subprocess.run(
+            ['git', '-C', conditions.REPO_ROOT, 'cat-file', '--batch'],
+            input=request.encode('utf-8'), capture_output=True, timeout=60
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pytest.skip('git is not available')
+    if result.returncode != 0:
+        pytest.skip('git cat-file failed')
+    out, pos, sources = result.stdout, 0, {}
+    for relpath in relpaths:
+        end = out.index(b'\n', pos)
+        header = out[pos:end].split()
+        pos = end + 1
+        if len(header) != 3:
+            continue        # '<object> missing'
+        size = int(header[2])
+        if header[1] == b'blob':
+            sources[relpath] = out[pos:pos + size].decode('utf-8')
+        pos += size + 1
+    return sources
 
 
 # ================================================================ conditions
@@ -521,6 +552,7 @@ def test_fake_bioimage_dotted_path_resolves():
     )
 
 
+@pytest.mark.slow
 @conditions.requires_bioio
 def test_fake_bioimage_matches_bioio_on_same_content(tmp_path):
     from bioio import BioImage
@@ -856,6 +888,9 @@ import numpy as np
 
 from .. import myutils, load, io, acdc_regex, config, printl
 from cellacdc import myutils as mu
+from cellacdc.myutils import filesystem
+from ..myutils import installs, misc
+import cellacdc.myutils.table_utils
 import cellacdc.acdc_bioio_bioformats._utils
 from . import errors
 from .errors import UsageError
@@ -863,8 +898,8 @@ from ..acdc_bioio_bioformats import _utils
 
 if TYPE_CHECKING:
     import qtpy
-    from ..myutils import listdir
-    from .. import apps
+    from cellacdc.myutils.filesystem import listdir
+    from cellacdc.shared.widgets import message_box
 
 logger = logging.getLogger(__name__)
 QUEUE_POLL_S = 0.2
@@ -873,9 +908,10 @@ QC = 1
 
 def f(path: str, flag: 'bool | None' = None) -> 'list[str]':
     from .. import colors
-    from ..myutils import listdir
+    from cellacdc.myutils.filesystem import listdir
     return listdir(path) + [colors, np, mu, myutils, load, io, acdc_regex,
-                            config, printl, errors, UsageError, _utils]
+                            config, printl, errors, UsageError, _utils,
+                            filesystem, installs, misc]
 '''
 
 
@@ -896,14 +932,24 @@ def test_good_module_passes_every_rule():
     ('if TYPE_CHECKING:\n    pass\nelse:\n    import PySide6', {},
      'qt-import'),
     ('with open("x"):\n    import PySide2', {}, 'qt-import'),
-    ('from .. import apps', {}, 'forbidden-import'),
-    ('import cellacdc.widgets', {}, 'forbidden-import'),
+    ('from .. import shared', {}, 'forbidden-import'),
+    ('import cellacdc.shared.widgets.message_box', {}, 'forbidden-import'),
+    ('from cellacdc.gui.mixins import dialogs', {}, 'forbidden-import'),
     ('from cellacdc import colors', {}, 'forbidden-import'),
-    ('from ..dataStruct import bioFormatsWorker', {}, 'forbidden-import'),
+    ('from ..data_structure.data_struct import bioFormatsWorker', {},
+     'forbidden-import'),
     ('from .. import prompts', {}, 'forbidden-import'),
+    # Old module paths, served by the compat hook (cellacdc/_compat.py)
+    ('from .. import apps', {}, 'forbidden-import'),
+    ('from ..dataStruct import bioFormatsWorker', {}, 'forbidden-import'),
     ('from .. import core', {}, 'not-allowlisted'),
     ('import cellacdc.core', {}, 'not-allowlisted'),
+    ('import cellacdc.core.labels', {}, 'not-allowlisted'),
     ('from ..myutils import listdir', {}, 'import-style'),
+    ('from cellacdc.myutils import filesystem, x', {}, 'import-style'),
+    ('from cellacdc.myutils.filesystem import listdir', {}, 'import-style'),
+    ('from ..myutils.misc import safe_get_or_call', {}, 'import-style'),
+    ('from cellacdc.myutils import *', {}, 'import-style'),
     ('from cellacdc.load import loadData', {}, 'import-style'),
     ('from cellacdc.io import rename', {}, 'import-style'),
     ('from ..core import x', {}, 'import-style'),
@@ -960,6 +1006,10 @@ def test_bad_snippets_are_flagged(snippet, flags, rule):
     ('from .. import printl, logs_path', {}),
     ('import cellacdc', {}),
     ('import cellacdc._entry_points', {}),
+    ('from cellacdc.myutils import filesystem', {}),
+    ('from ..myutils import filesystem, installs', {}),
+    ('import cellacdc.myutils.filesystem', {}),
+    ('from cellacdc.myutils import filesystem as myutils_filesystem', {}),
     ('from ..acdc_bioio_bioformats import EXTENSION_PACKAGE_MAPPER', {}),
     ('QUEUE_POLL_S = 0.2\nQC = 1\nx = "QWidget"', {}),
     ('def f():\n    from qtpy.QtCore import Signal', {}),
@@ -981,12 +1031,17 @@ def test_violation_fields():
 
 
 def test_grandfathered_statements():
-    statement = 'from ..myutils import safe_get_or_call'
+    statement = 'from cellacdc.myutils.misc import safe_get_or_call'
     assert qt_free_rules.check_source(
         statement, relpath='acdc_bioio_bioformats/reader.py'
     ) == []
     assert [v.rule for v in qt_free_rules.check_source(
         statement, relpath='acdc_bioio_bioformats/other.py'
+    )] == ['import-style']
+    # Exact statement text: another spelling is not exempt
+    assert [v.rule for v in qt_free_rules.check_source(
+        'from ..myutils.misc import safe_get_or_call',
+        relpath='acdc_bioio_bioformats/reader.py'
     )] == ['import-style']
     assert qt_free_rules.check_source(
         'from cellacdc.config import ConfigParser',
@@ -1004,7 +1059,7 @@ import numpy as np
 
 from .. import printl
 from .. import colors
-from ..myutils import safe_get_or_call
+from cellacdc.myutils.misc import safe_get_or_call
 from . import _utils
 from . import install, EXTENSION_PACKAGE_MAPPER
 from . import EXTENSION_BIOIMAGE_KWARGS_MAPPER
@@ -1055,29 +1110,46 @@ def test_check_file_resolves_repo_relative_paths():
 
 
 @pytest.mark.parametrize('snippet, flagged', [
-    ('from .acdc_datastruct import convert', True),
-    ('from . import acdc_datastruct', True),
+    ('from cellacdc.acdc_datastruct import convert', True),
+    ('from ... import acdc_datastruct', True),
+    ('from ...acdc_datastruct import convert', True),
     ('import cellacdc.acdc_datastruct.metadata', True),
     ('from cellacdc.acdc_datastruct.sources import RawLayout', True),
     ('from cellacdc.acdc_bioio_bioformats import writer', True),
-    ('from .acdc_bioio_bioformats import raw_metadata', True),
-    ('try:\n    from .acdc_datastruct import convert\nexcept Exception:\n'
-     '    pass', True),
-    ('from . import acdc_bioio_bioformats', False),
-    ('class D:\n    def m(self):\n        from .acdc_datastruct import x', False),
-    ('if TYPE_CHECKING:\n    from .acdc_datastruct import convert', False),
+    ('from ...acdc_bioio_bioformats import raw_metadata', True),
+    ('try:\n    from cellacdc.acdc_datastruct import convert\n'
+     'except Exception:\n    pass', True),
+    ('from cellacdc import acdc_bioio_bioformats', False),
+    ('from .. import data_struct', False),
+    ('class D:\n    def m(self):\n'
+     '        from cellacdc.acdc_datastruct import x', False),
+    ('if TYPE_CHECKING:\n    from cellacdc.acdc_datastruct import convert',
+     False),
 ])
 def test_check_gui_lazy_imports_snippets(snippet, flagged):
+    """Snippets as if in data_structure/dialogs/setup.py (the default
+    relpath: `...` is the cellacdc package)."""
     violations = qt_free_rules.check_gui_lazy_source(snippet)
     assert bool(violations) is flagged, violations
     assert all(v.rule == 'gui-eager-import' for v in violations)
 
 
-def test_check_gui_lazy_imports_on_main(tmp_path):
-    for name in qt_free_rules.GUI_LAZY_IMPORT_FILES:
-        path = tmp_path / name
-        path.write_text(_git_show(f'cellacdc/{name}'), encoding='utf-8')
-        assert qt_free_rules.check_gui_lazy_imports(str(path)) == []
+def test_check_gui_lazy_imports_on_main():
+    """main's versions of the GUI modules (before the data structure changes
+    of this branch) pass the rule."""
+    sources = _git_show_files([
+        f'cellacdc/{relpath}'
+        for relpath in qt_free_rules.GUI_LAZY_IMPORT_FILES
+    ])
+    if not sources:
+        pytest.skip(f'commit {MAIN_COMMIT} is not available (shallow clone?)')
+    assert 'cellacdc/data_structure/dialogs/setup.py' in sources
+    assert 'cellacdc/data_structure/dialogs/metadata.py' in sources
+    for repo_relpath, source in sources.items():
+        assert qt_free_rules.check_gui_lazy_source(
+            source, filename=repo_relpath,
+            relpath=repo_relpath[len('cellacdc/'):]
+        ) == [], repo_relpath
 
 
 def test_rules_for_gives_the_flags_of_each_file():
@@ -1104,7 +1176,8 @@ def test_rules_for_gives_the_flags_of_each_file():
     }
     assert rules('acdc_bioio_bioformats/raw_metadata.py')['new_file']
     assert rules('acdc_bioio_bioformats\\writer.py')['new_file']
-    assert rules('apps.py') is None and rules('colors.py') is None
+    assert rules('data_structure/dialogs/setup.py') is None
+    assert rules('colors.py') is None
     assert rules('acdc_datastruct/sub/x.py') is None
 
 

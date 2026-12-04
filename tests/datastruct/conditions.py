@@ -1,11 +1,14 @@
 """Shared skip conditions and environment helpers for tests/datastruct.
 
-Every skip condition of the data-structure tests comes from here, so no test
-depends on pytest markers registered elsewhere:
+Every skip condition of the data-structure tests comes from here (the
+suite's area and tier markers, e.g. `pytest.mark.core` and
+`pytest.mark.slow`, are registered in pyproject.toml; CLAUDE.md "Testing"):
 
     requires_qt        a Qt binding and qtpy are importable
     requires_bioio     bioio and bioio-tifffile are importable
-    slow               runs only with ACDC_SLOW_TESTS set
+    slow               runs only with ACDC_SLOW_TESTS set (a skip condition,
+                       not the tier marker: such tests also carry
+                       `pytest.mark.slow`)
     subprocess_heavy   child-spawning tests: on CI only on Python 3.12 (or
                        with ACDC_SLOW_TESTS); locally they always run
 

@@ -21,6 +21,8 @@ from cellacdc.acdc_datastruct import metadata, sources
 
 from . import fake_omexml, scenarios
 
+pytestmark = pytest.mark.core
+
 CONFIRM_NAMES = (
     'filename', 'LensNA', 'SizeT', 'SizeZ', 'SizeC', 'SizeS',
     'TimeIncrement', 'TimeIncrementUnit', 'PhysicalSizeX', 'PhysicalSizeY',

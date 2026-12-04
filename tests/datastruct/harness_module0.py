@@ -3,16 +3,20 @@
 `run_module0_scenario(scenario, workdir, *, backend=None)` runs one
 `scenarios.Module0Scenario` synchronously in this process: it builds the
 inputs under `workdir` (`src/`, `dst/`), constructs the real
-`dataStruct.bioFormatsWorker` as `createDataStructWin.main` does (layout 2:
-after the real `createDataStructWin.attemptSeparateMultiChannel` on a stub),
-connects every signal to recorders (direct calls, same thread), answers each
-`confirmMetadata` with the real `apps.QDialogMetadataXML` (built with the
-kwargs of `askConfirmMetadata`, shown offscreen, scripted widget edits, then
-the scripted button) and calls `worker.run()`.
+`data_structure.data_struct.bioFormatsWorker` as `createDataStructWin.main`
+does (layout 2: after the real
+`createDataStructWin.attemptSeparateMultiChannel` on a stub), connects every
+signal to recorders (direct calls, same thread), answers each
+`confirmMetadata` with the real
+`data_structure.dialogs.metadata.QDialogMetadataXML` (built with the kwargs
+of `askConfirmMetadata`, shown offscreen, scripted widget edits, then the
+scripted button) and calls `worker.run()`.
 
 `backend` is passed to the worker only when its constructor accepts it
-(`worker_accepts_backend()`; not on main, where the goldens are captured);
-`None` keeps the worker's default (real child processes).
+(`worker_accepts_backend()`; not on main before the data structure
+refactor, where the goldens were captured, from the old
+`cellacdc/dataStruct.py`); `None` keeps the worker's default (real child
+processes).
 
 The returned record (JSON-serializable, paths normalized to '<SRC>'/'<DST>'):
 
@@ -24,7 +28,8 @@ The returned record (JSON-serializable, paths normalized to '<SRC>'/'<DST>'):
     confirm         the 17 confirmMetadata args by name (sample arrays as
                     shape/dtype/sha256)
     dialogs         per metadata dialog: title, button, accepted
-    message_boxes   widgets.myMessageBox calls (method, title, plain text)
+    message_boxes   shared.widgets.message_box.myMessageBox calls (method,
+                    title, plain text)
     task_ended      per `finished`: what createDataStructWin.taskEnded shows
                     ('ended', 'cancelled' or 'nothing')
     pbar            initPbar values and the progressPbar sum
@@ -144,10 +149,10 @@ def _keep_qapp():
 
 def worker_accepts_backend() -> bool:
     """True when `bioFormatsWorker.__init__` has a `backend` parameter."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     parameters = inspect.signature(
-        dataStruct.bioFormatsWorker.__init__
+        data_struct.bioFormatsWorker.__init__
     ).parameters
     return 'backend' in parameters
 
@@ -162,8 +167,9 @@ def plain_text(text) -> str:
 
 
 class _MessageBoxRecorder:
-    """Non-blocking stand-in for `widgets.myMessageBox`: every method call
-    (critical, warning, information, question, ...) is recorded."""
+    """Non-blocking stand-in for `widgets_message_box.myMessageBox`: every
+    method call (critical, warning, information, question, ...) is
+    recorded."""
 
     def __init__(self, log: list, placeholders: dict) -> None:
         self._log = log
@@ -190,17 +196,18 @@ class _MessageBoxRecorder:
 
 @contextlib.contextmanager
 def recorded_message_boxes(log: list, placeholders: dict):
-    """Replace `widgets.myMessageBox` by a recorder during the block."""
-    from cellacdc import widgets
+    """Replace `widgets_message_box.myMessageBox` by a recorder during the
+    block."""
+    from cellacdc.shared.widgets import message_box as widgets_message_box
 
-    original = widgets.myMessageBox
-    widgets.myMessageBox = lambda *a, **k: _MessageBoxRecorder(
+    original = widgets_message_box.myMessageBox
+    widgets_message_box.myMessageBox = lambda *a, **k: _MessageBoxRecorder(
         log, placeholders
     )
     try:
         yield
     finally:
-        widgets.myMessageBox = original
+        widgets_message_box.myMessageBox = original
 
 
 def _array_summary(array) -> dict:
@@ -453,7 +460,9 @@ class _Recorder:
             )
 
     def _confirm(self, *args) -> None:
-        from cellacdc import apps
+        from cellacdc.data_structure.dialogs import (
+            metadata as data_structure_dialogs_metadata
+        )
 
         values = dict(zip(CONFIRM_ARG_NAMES, args))
         record = {
@@ -476,7 +485,7 @@ class _Recorder:
             raise HarnessError(
                 f'no answer for dialog {occurrence + 1} of {filename!r}'
             )
-        dlg = apps.QDialogMetadataXML(
+        dlg = data_structure_dialogs_metadata.QDialogMetadataXML(
             title=f'Metadata for {filename}', rawFilename=filename,
             LensNA=values['LensNA'], SizeT=values['SizeT'],
             SizeZ=values['SizeZ'], SizeC=values['SizeC'],
@@ -519,7 +528,7 @@ class _Recorder:
 
 def _separate_multichannel(files: list[str], boxes: list[dict]):
     """createDataStructWin.attemptSeparateMultiChannel on a stub."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     def critical_no_pattern(error=''):
         boxes.append({'method': 'criticalNoFilenamePattern',
@@ -530,7 +539,7 @@ def _separate_multichannel(files: list[str], boxes: list[dict]):
         logger=logging.getLogger(LOGGER_NAME),
         criticalNoFilenamePattern=critical_no_pattern,
     )
-    proceed = dataStruct.createDataStructWin.attemptSeparateMultiChannel(
+    proceed = data_struct.createDataStructWin.attemptSeparateMultiChannel(
         stub, files
     )
     return stub, proceed
@@ -563,7 +572,7 @@ def run_module0_scenario(scenario: scenarios.Module0Scenario | str,
         scenario = scenarios.MODULE0[scenario]
     assert_imports_this_checkout()
     _keep_qapp()
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     work = os.path.abspath(workdir)
     src = os.path.join(work, 'src')
@@ -592,7 +601,7 @@ def run_module0_scenario(scenario: scenarios.Module0Scenario | str,
 
     with children_import_this_checkout(), \
             recorded_message_boxes(boxes, placeholders):
-        worker = dataStruct.bioFormatsWorker(
+        worker = data_struct.bioFormatsWorker(
             src, files, dst, FakeMutex(), FakeWaitCondition(),
             scenario.layout, 'bioio', lazy_load=scenario.lazy_load,
             move_raw_microscopy_files=scenario.move_raw,
@@ -641,9 +650,9 @@ def run_module0_scenario(scenario: scenarios.Module0Scenario | str,
 def _cascade_worker(layout: int, placeholders: dict):
     """A legacy worker whose `readMetadata` runs without children: the
     dialog answers Cancel and sample data is not read."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
-    worker = dataStruct.bioFormatsWorker(
+    worker = data_struct.bioFormatsWorker(
         placeholders['<SRC>'], [], placeholders['<SRC>'], FakeMutex(),
         FakeWaitCondition(), layout, 'bioio'
     )

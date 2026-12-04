@@ -4,7 +4,8 @@
 `scenarios.RestructureCase` under `workdir` (`src/`, `dst/`), calls
 `create_datastruct_from_restruct_tiff_dialogue_options(selectedOptions,
 signals=...)` with a recording duck-typed `signals` object (the contract of
-`workers.SimpleWorker.signals`) and returns a JSON-serializable record:
+`shared.workers.base.SimpleWorker.signals`) and returns a JSON-serializable
+record:
 
     dst, src     manifest.build_manifest of both folders after the call
     signals      every emit, in order: [name, *args] (paths normalized)
@@ -13,7 +14,9 @@ signals=...)` with a recording duck-typed `signals` object (the contract of
 
 Paths are normalized to '<SRC>', '<DST>' and '<WORK>'. The function is taken
 from the Qt-free `cellacdc.acdc_datastruct.restructure` when it exists, else
-from `cellacdc.dataReStruct` (main; needs Qt).
+from `cellacdc.data_structure.data_restruct` (main without the Qt-free core,
+where the function needs Qt; the goldens were captured on a main commit
+before the package-layout refactor, from the old `cellacdc/dataReStruct.py`).
 """
 from __future__ import annotations
 
@@ -25,7 +28,8 @@ import os
 from . import conditions, manifest, scenarios
 
 CORE_MODULES = (
-    'cellacdc.acdc_datastruct.restructure', 'cellacdc.dataReStruct'
+    'cellacdc.acdc_datastruct.restructure',
+    'cellacdc.data_structure.data_restruct',
 )
 FUNCTION_NAME = 'create_datastruct_from_restruct_tiff_dialogue_options'
 SIGNAL_NAMES = ('initProgressBar', 'progress', 'progressBar', 'critical',
@@ -41,7 +45,7 @@ def _module_exists(name: str) -> bool:
 
 def core_module_name() -> str | None:
     """Module that will provide the restructure function, or None when
-    neither the Qt-free core nor (without Qt) `dataReStruct` can load."""
+    neither the Qt-free core nor (without Qt) `data_restruct` can load."""
     if _module_exists(CORE_MODULES[0]):
         return CORE_MODULES[0]
     if conditions.qt_available() and _module_exists(CORE_MODULES[1]):
@@ -54,7 +58,7 @@ def restructure_function():
     if name is None:
         raise RuntimeError(
             'No restructure core: cellacdc.acdc_datastruct.restructure is '
-            'missing and cellacdc.dataReStruct needs Qt'
+            'missing and cellacdc.data_structure.data_restruct needs Qt'
         )
     return getattr(importlib.import_module(name), FUNCTION_NAME)
 
@@ -93,7 +97,8 @@ def _resolve(value, placeholders: dict):
 
 
 def _metadata_df(rows):
-    """Dialog-style metadata DataFrame (apps.py metadataDataFrame layout)."""
+    """Dialog-style metadata DataFrame (layout of `metadataDataFrame` of
+    `data_structure.dialogs.setup.ReStructTiffDataStructureSetupDialogue`)."""
     import pandas as pd
 
     return pd.DataFrame({

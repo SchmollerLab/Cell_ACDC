@@ -5,6 +5,8 @@ import pytest
 
 from cellacdc.acdc_datastruct import errors, units
 
+pytestmark = pytest.mark.core
+
 VALUES = (0.0, 1.0, 0.1, 0.3, 1e-9, 2.5, 7, 13.37, 1234.5678, 1e12)
 
 

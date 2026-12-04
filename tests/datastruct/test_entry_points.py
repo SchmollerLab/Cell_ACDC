@@ -10,6 +10,8 @@ from cellacdc import _entry_points
 
 from . import conditions
 
+pytestmark = pytest.mark.infra
+
 PYTHON = 'C:\\envs\\acdc\\python.exe'
 
 
@@ -128,6 +130,7 @@ print('@@probe@@' + json.dumps(out))
 '''
 
 
+@pytest.mark.slow
 @conditions.subprocess_heavy
 def test_config_parser_args_in_child():
     """`acdc`, `acdc -p x.ini`, `acdc --reset` parse as before; own-parser

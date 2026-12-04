@@ -14,7 +14,7 @@ import skimage.color
 
 from cellacdc import printl
 from cellacdc.transformation import resize_lab
-from cellacdc.core import nearest_nonzero_2D, get_obj_contours
+from cellacdc.core.labels import get_obj_contours, nearest_nonzero_2D
 
 from ..CellACDC import CellACDC_tracker
 

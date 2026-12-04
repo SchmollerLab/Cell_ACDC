@@ -1,10 +1,10 @@
 """Child-side extraction of raw-file metadata into a JSON-safe dict.
 
 The values are what the legacy accessor expressions of
-`dataStruct.bioFormatsWorker.readMetadata` return on the legacy metadata
-objects (`load.OMEXML` for '.ome.tif', `reader.OMEXML` otherwise), with None
-wherever the legacy code took its except branch. The defaults and warnings of
-the legacy cascade are applied later, by
+`data_structure.data_struct.bioFormatsWorker.readMetadata` return on the
+legacy metadata objects (`load.OMEXML` for '.ome.tif', `reader.OMEXML`
+otherwise), with None wherever the legacy code took its except branch. The
+defaults and warnings of the legacy cascade are applied later, by
 `cellacdc.acdc_datastruct.metadata.resolve_metadata`.
 
 This module runs where raw files may be opened (worker children, tests); the
@@ -87,7 +87,8 @@ def extract_from_metadata_object(
         metadata: object, *, path: str, source: Literal['ome_tif', 'bioio'],
         reader: str, metadata_xml: str
     ) -> dict:
-    """Evaluate the expressions of `dataStruct.readMetadata` on `metadata`.
+    """Evaluate the expressions of `data_struct.bioFormatsWorker.readMetadata`
+    on `metadata`.
 
     Each expression is evaluated on its own, in the legacy order, with the
     legacy `float()`/`int()` casts. A field is None when the legacy code

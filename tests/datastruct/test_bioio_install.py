@@ -1,14 +1,16 @@
 """acdc_bioio_bioformats.install: required_reader_packages, missing_packages
 and install_reader_dependencies (case-insensitive extensions,
 auto_install/logger_func plumbing, chained cause). Nothing is installed:
-myutils.check_install_package is replaced by a recorder.
+myutils.installs.check_install_package is replaced by a recorder.
 """
 from __future__ import annotations
 
 import pytest
 
-from cellacdc import myutils
+from cellacdc.myutils import installs
 from cellacdc.acdc_bioio_bioformats import install
+
+pytestmark = pytest.mark.core
 
 PackageSpec = install.PackageSpec
 
@@ -92,7 +94,7 @@ def recorded_installs(monkeypatch):
     def check_install_package(pkg_name, **kwargs):
         calls.append((pkg_name, kwargs))
 
-    monkeypatch.setattr(myutils, 'check_install_package', check_install_package)
+    monkeypatch.setattr(installs, 'check_install_package', check_install_package)
     return calls
 
 
@@ -138,7 +140,7 @@ def test_failure_raises_the_given_exception_chained(monkeypatch):
     def check_install_package(pkg_name, **kwargs):
         raise cause
 
-    monkeypatch.setattr(myutils, 'check_install_package', check_install_package)
+    monkeypatch.setattr(installs, 'check_install_package', check_install_package)
     exception = RuntimeError('Failed installing reader dependencies')
     with pytest.raises(RuntimeError) as info:
         install.install_reader_dependencies('a.czi', exception)

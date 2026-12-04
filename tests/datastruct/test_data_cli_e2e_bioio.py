@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 
+import pytest
 import tifffile
 
 from cellacdc import data_cli
@@ -19,7 +20,10 @@ from cellacdc.acdc_datastruct import writers
 
 from . import conditions, synthetic
 
-pytestmark = [conditions.requires_bioio, conditions.subprocess_heavy]
+pytestmark = [
+    pytest.mark.core, pytest.mark.slow, conditions.requires_bioio,
+    conditions.subprocess_heavy,
+]
 
 
 def test_time_range_through_the_real_runner(tmp_path, capsys):

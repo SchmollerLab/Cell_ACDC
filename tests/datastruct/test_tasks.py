@@ -30,6 +30,8 @@ from cellacdc.acdc_datastruct import (
 
 from . import fake_bioio, synthetic
 
+pytestmark = pytest.mark.core
+
 FACTORY = fake_bioio.FakeBioImage
 
 

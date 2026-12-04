@@ -2,7 +2,7 @@ import ast
 import os
 import re
 
-from ..myutils import safe_get_or_call
+from cellacdc.myutils.misc import safe_get_or_call
 from . import _utils
 from . import install, EXTENSION_PACKAGE_MAPPER
 from . import EXTENSION_BIOIMAGE_KWARGS_MAPPER

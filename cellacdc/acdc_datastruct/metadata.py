@@ -1,4 +1,4 @@
-"""Metadata model of Module 0 and the command line.
+"""Metadata model of the data structure module and the command line.
 
 - ``RawFileMetadata``: what the worker read from one raw file (lossless,
   None = not found).

@@ -15,6 +15,8 @@ from cellacdc.acdc_datastruct import errors, metadata, planning, sources
 
 from . import conditions
 
+pytestmark = pytest.mark.core
+
 RawLayout = sources.RawLayout
 OnExisting = planning.OnExisting
 

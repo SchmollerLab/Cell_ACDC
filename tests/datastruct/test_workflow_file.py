@@ -41,6 +41,8 @@ from .test_convert_inprocess import (
     layout2_inputs, make_request
 )
 
+pytestmark = pytest.mark.core
+
 FACTORY = fake_bioio.FakeBioImage
 LAYOUT0, LAYOUT1, LAYOUT2 = (sources.RawLayout(n) for n in range(3))
 SETUP_OPTIONS = [
@@ -295,6 +297,7 @@ SIZES_1 = [0.5, 0.10833333333333334, 0.10833333333333334]
 SIZES_2 = [0.5, 0.21666666666666667, 0.21666666666666667]
 
 
+@pytest.mark.slow
 def test_values_only_rounded_by_the_dialog_are_unedited(tmp_path, capsys):
     """With several files a value the dialog only rounded is not written:
     the second file keeps its own pixel size (with "Trust", as Run now)."""
@@ -633,7 +636,8 @@ def cli_run(monkeypatch, tmp_path):
     """`_run.run_cli` without its logger setup (which replaces
     sys.stdout/sys.stderr) and model downloads, with a recording
     `data_cli.run_workflow_file`."""
-    from cellacdc import _run, myutils
+    from cellacdc import _run
+    from cellacdc.myutils import app_info
 
     def setup_logger(**kwargs):
         return (logging.getLogger('test_workflow_file'), str(tmp_path),
@@ -645,7 +649,7 @@ def cli_run(monkeypatch, tmp_path):
         result.streams.append((sys.stdout, sys.stderr))
         return result.exit_code
 
-    monkeypatch.setattr(myutils, 'setupLogger', setup_logger)
+    monkeypatch.setattr(app_info, 'setupLogger', setup_logger)
     monkeypatch.setattr(_run, 'download_model_params', lambda: None)
     monkeypatch.setattr(data_cli, 'run_workflow_file', run_workflow_file)
     result = CliRun(_run.run_cli, [])
@@ -670,7 +674,7 @@ def test_run_cli_runs_data_structure_workflows(tmp_path, cli_run,
 
 def test_run_cli_gives_acdc_data_the_terminal_streams(tmp_path, cli_run,
                                                       monkeypatch):
-    """`myutils.setupLogger` wraps sys.stdout/sys.stderr (without file
+    """`app_info.setupLogger` wraps sys.stdout/sys.stderr (without file
     descriptors or TTY state); acdc-data gets the wrapped streams and the
     wrappers are back afterwards."""
     import io
@@ -804,9 +808,10 @@ def plain(text) -> str:
 
 
 class Boxes:
-    """Scripted `widgets.myMessageBox`: every box shown is logged as (method,
-    title, plain text, button texts, kwargs) and clicks the next scripted
-    answer (an index into its buttons; 'cancel' or no answer: Cancel)."""
+    """Scripted `widgets_message_box.myMessageBox`: every box shown is
+    logged as (method, title, plain text, button texts, kwargs) and clicks
+    the next scripted answer (an index into its buttons; 'cancel' or no
+    answer: Cancel)."""
     def __init__(self) -> None:
         self.log: list[tuple] = []
         self.script: list = []
@@ -866,14 +871,19 @@ def host(qapp, monkeypatch, tmp_path):
     """A stand-in for `createDataStructWin` with its workflow slots, scripted
     message boxes (`host.boxes`) and file dialogs (`host.filenames`: next
     file names, None = Cancel; the folder is `host.folder`)."""
-    from cellacdc import apps, dataStruct, myutils, widgets
+    from cellacdc.data_structure import data_struct
+    from cellacdc.myutils import filesystem
+    from cellacdc.shared.dialogs import (
+        file_selection as dialogs_file_selection
+    )
+    from cellacdc.shared.widgets import message_box as widgets_message_box
 
     from .test_module0_adapter import CheckingWaitCondition, RecordingMutex
 
-    Win = dataStruct.createDataStructWin
+    Win = data_struct.createDataStructWin
     boxes = Boxes()
-    monkeypatch.setattr(widgets, 'myMessageBox', boxes)
-    monkeypatch.setattr(myutils, 'getMostRecentPath', lambda: '')
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox', boxes)
+    monkeypatch.setattr(filesystem, 'getMostRecentPath', lambda: '')
 
     class Host:
         askRunNowOrSaveWorkflow = Win.askRunNowOrSaveWorkflow
@@ -920,9 +930,11 @@ def host(qapp, monkeypatch, tmp_path):
         def exec_(self) -> None:
             pass
 
-    monkeypatch.setattr(apps, 'filenameDialog', FilenameDialog)
+    monkeypatch.setattr(dialogs_file_selection, 'filenameDialog',
+                        FilenameDialog)
     monkeypatch.setattr(
-        apps, 'get_existing_directory', lambda **kwargs: the_host.folder
+        dialogs_file_selection, 'get_existing_directory',
+        lambda **kwargs: the_host.folder
     )
     the_host = Host()
     os.makedirs(the_host.folder)
@@ -1093,6 +1105,7 @@ def test_question_lists_the_differences_from_run_now(host, tmp_path):
 
 
 # ---------------------------------------------------------- GUI parity
+@pytest.mark.slow
 @conditions.requires_qt
 @conditions.requires_bioio
 @pytest.mark.parametrize('scenario_id', list(CLI_FLAGS))
@@ -1102,7 +1115,7 @@ def test_saved_workflow_writes_the_same_files_as_run_now(
     sizes of S14/S18 cannot be saved; S15 cancels and S16 is unreadable):
     "Save and run later" in the first dialog changes nothing, and the saved
     file run like `acdc -p` writes the same files as "Run now"."""
-    from cellacdc import dataStruct
+    from cellacdc.data_structure import data_struct
 
     from . import harness_module0
     from .test_cli_gui_parity import (
@@ -1111,7 +1124,7 @@ def test_saved_workflow_writes_the_same_files_as_run_now(
 
     saved = []
 
-    class SavingWorker(dataStruct.bioFormatsWorker):
+    class SavingWorker(data_struct.bioFormatsWorker):
         """Answers "Save and run later" (the GUI then writes the file)."""
         def __init__(self, *args, backend=None, **kwargs) -> None:
             # `backend` named: the harness checks the signature for it
@@ -1124,7 +1137,7 @@ def test_saved_workflow_writes_the_same_files_as_run_now(
             self.runNow = False
 
     with monkeypatch.context() as patch:
-        patch.setattr(dataStruct, 'bioFormatsWorker', SavingWorker)
+        patch.setattr(data_struct, 'bioFormatsWorker', SavingWorker)
         record = harness_module0.run_module0_scenario(
             scenario_id, str(tmp_path / 'saved'),
             backend=backends.InProcessBackend()

@@ -9,8 +9,9 @@
     (when the module exists).
 (d) Server mode (`--server`, the configuration of worker children):
     `cellacdc.acdc_bioio_bioformats` and the child-side modules import.
-(e) Qt installed: `import cellacdc, cellacdc.apps, cellacdc.dataStruct,
-    cellacdc.dataReStruct` works.
+(e) Qt installed: `cellacdc` and the GUI modules of the data structure part
+    (`cellacdc.data_structure.dialogs.setup`, `.dialogs.metadata`,
+    `.data_struct`, `.data_restruct`) import.
 
 (a)-(c) also check GUI_INSTALLED is False and that no GUI module was loaded.
 """
@@ -25,11 +26,14 @@ from .conditions import (
 
 import pytest
 
-pytestmark = subprocess_heavy
+pytestmark = [pytest.mark.infra, pytest.mark.slow, subprocess_heavy]
 
+# A package is in sys.modules as soon as any of its modules is imported, so
+# these cover the GUI code of the old apps, widgets, workers, _main,
+# dataStruct and dataReStruct modules (CODEMAP.md "Old name -> new location")
 GUI_MODULES = (
-    'cellacdc.apps', 'cellacdc.widgets', 'cellacdc.workers', 'cellacdc._main',
-    'cellacdc.dataStruct', 'cellacdc.dataReStruct',
+    'cellacdc.shared', 'cellacdc.gui', 'cellacdc.launcher',
+    'cellacdc.data_structure',
 )
 BIOIO_SUBMODULES = ('reader', '_utils', 'install', 'raw_metadata', 'writer')
 
@@ -123,8 +127,11 @@ print('OK')
 @requires_qt
 def test_e_gui_modules_import_with_qt():
     stdout = _run(
-        'import cellacdc, cellacdc.apps, cellacdc.dataStruct, '
-        'cellacdc.dataReStruct\n'
+        'import cellacdc\n'
+        'import cellacdc.data_structure.dialogs.setup\n'
+        'import cellacdc.data_structure.dialogs.metadata\n'
+        'import cellacdc.data_structure.data_struct\n'
+        'import cellacdc.data_structure.data_restruct\n'
         'assert cellacdc.GUI_INSTALLED\n'
         "print('OK')\n"
     )

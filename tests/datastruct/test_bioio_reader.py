@@ -23,6 +23,8 @@ from .fake_bioio import FakeBioImage
 from cellacdc import acdc_bioio_bioformats as bioformats
 from cellacdc.acdc_bioio_bioformats import _utils, reader
 
+pytestmark = pytest.mark.core
+
 READER_PY = os.path.join(
     qt_free_rules.PACKAGE_DIR, 'acdc_bioio_bioformats', 'reader.py'
 )
@@ -327,6 +329,7 @@ def test_supported_extensions_without_bioio(monkeypatch):
     assert all(ext == ext.strip() for ext in extensions)
 
 
+@pytest.mark.slow
 @requires_bioio
 def test_supported_extensions_are_stripped():
     extensions = _utils.get_supported_image_extensions()

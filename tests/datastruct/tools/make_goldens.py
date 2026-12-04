@@ -3,10 +3,14 @@
 Goldens describe main @ 7c0f7532 and are captured from a pristine git
 worktree of that commit with the test helpers copied in, because
 `python -m` puts the cwd first on sys.path and main's child processes
-inherit PYTHONPATH::
+inherit PYTHONPATH. 7c0f7532 has the old module layout (`cellacdc/apps.py`,
+`cellacdc/dataStruct.py`, ...), while the harnesses now import the package
+layout (`cellacdc.data_structure.data_struct`, ...): copy the helpers of
+1fe3ba08, the last commit of the data structure branch before it merged the
+package-layout refactor, whose harnesses import the old modules::
 
     git -C <repo> worktree add --detach <wt> 7c0f7532
-    cp -r <repo>/tests/datastruct <wt>/tests/
+    git -C <repo> archive 1fe3ba08 tests/datastruct | tar -x -C <wt>
     rm -rf <wt>/tests/datastruct/golden
     cd <wt>
     PYTHONHASHSEED=0 PYTHONPATH=<wt> QT_QPA_PLATFORM=offscreen \\

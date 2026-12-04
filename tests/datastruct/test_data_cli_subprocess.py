@@ -26,11 +26,13 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from cellacdc.acdc_datastruct import metadata
 
 from . import conditions, fake_bioio
 
-pytestmark = conditions.subprocess_heavy
+pytestmark = [pytest.mark.core, pytest.mark.slow, conditions.subprocess_heavy]
 
 BOOTSTRAP = (
     "import sys; sys.argv[0] = 'acdc-data'; "

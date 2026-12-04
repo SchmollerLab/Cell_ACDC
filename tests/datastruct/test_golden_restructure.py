@@ -1,9 +1,11 @@
 """Re-structure goldens and the golden-comparison machinery.
 
 Every case of `scenarios.RESTRUCTURE` is run with tifffile inputs and
-compared with `golden/restructure/<id>.json` (captured on main) under the
+compared with `golden/restructure/<id>.json` (captured on main before the
+package-layout refactor, from the old `cellacdc/dataReStruct.py`) under the
 registry `expected_restructure_changes.CHANGES`. Fast; needs only tifffile
-(plus Qt on main, where the core lives in `cellacdc.dataReStruct`).
+(plus Qt on main without the Qt-free core, where the function lives in
+`cellacdc.data_structure.data_restruct`).
 """
 from __future__ import annotations
 
@@ -14,12 +16,15 @@ import pytest
 from . import expected_restructure_changes, harness_restructure, manifest
 from . import scenarios
 
+pytestmark = pytest.mark.core
+
 
 @pytest.fixture(scope='module')
 def restructure_core():
     if harness_restructure.core_module_name() is None:
-        pytest.skip('restructure core needs Qt on main, where it lives '
-                    'in cellacdc.dataReStruct')
+        pytest.skip('restructure core needs Qt on main without the Qt-free '
+                    'core, where it lives in '
+                    'cellacdc.data_structure.data_restruct')
 
 
 @pytest.mark.parametrize('case_id', scenarios.RESTRUCTURE_IDS)

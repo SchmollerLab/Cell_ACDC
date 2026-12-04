@@ -15,7 +15,8 @@ from typing import Collection, Literal, Mapping, Sequence
 
 from natsort import natsorted
 
-from .. import acdc_regex, io, myutils
+from .. import acdc_regex, io
+from cellacdc.myutils import filesystem
 from . import errors, naming
 
 RAW_MICROSCOPY_FILES_FOLDERNAME = 'raw_microscopy_files'
@@ -58,8 +59,8 @@ _CLI_NAMES = {
 
 def list_source_files(src_dir: str) -> list[str]:
     """Natural-sorted regular files of ``src_dir`` as the setup dialog lists
-    them (``myutils.listdir``: no dot files, ``desktop.ini``, ``recovery``,
-    ``*.new.npz``; no folders).
+    them (``myutils.filesystem.listdir``: no dot files, ``desktop.ini``,
+    ``recovery``, ``*.new.npz``; no folders).
 
     Raises
     ------
@@ -71,7 +72,7 @@ def list_source_files(src_dir: str) -> list[str]:
             f'The source folder does not exist: {src_dir}'
         )
     return [
-        filename for filename in natsorted(myutils.listdir(src_dir))
+        filename for filename in natsorted(filesystem.listdir(src_dir))
         if os.path.isfile(os.path.join(src_dir, filename))
     ]
 
@@ -447,8 +448,9 @@ class OnePerChannelIndex:
 
 
 def _findalliter(text: str) -> list[list[tuple[str, str]]]:
-    """Port of ``myutils.findalliter``: repeated ``(\\d+)_(.+)`` matches,
-    each on the remainder of the previous one; the last entry is ``[]``."""
+    """Port of ``data_structure.helpers.findalliter``: repeated
+    ``(\\d+)_(.+)`` matches, each on the remainder of the previous one; the
+    last entry is ``[]``."""
     match = _POSITION_CHANNEL_RE.findall(text)
     matches = [match]
     while match:
@@ -479,8 +481,9 @@ def parse_one_per_channel_filenames(
     For each file, ``stem = naming.raw_file_stem(f)`` ('.ome' removed),
     (digits, token) = ``split_position_channel(stem)`` and the prefix is the
     stem without the suffix ``f'{digits}_{token}'``; the basename is
-    ``myutils.getBasename`` of the prefixes (legacy). Missing (position,
-    channel) pairs are not an error here (see ``OnePerChannelIndex.missing``).
+    ``myutils.filesystem.getBasename`` of the prefixes (legacy). Missing
+    (position, channel) pairs are not an error here (see
+    ``OnePerChannelIndex.missing``).
 
     Raises
     ------
@@ -515,7 +518,7 @@ def parse_one_per_channel_filenames(
             files=no_pattern, hint=hint, details='\n'.join(no_pattern)
         )
 
-    basename = myutils.getBasename([prefix for _, prefix, _, _ in parsed])
+    basename = filesystem.getBasename([prefix for _, prefix, _, _ in parsed])
     if not basename:
         parsed_names = [filename for filename, _, _, _ in parsed]
         raise errors.FilenamePatternError(

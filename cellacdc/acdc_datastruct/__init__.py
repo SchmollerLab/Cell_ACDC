@@ -1,5 +1,6 @@
-"""Qt-free core shared by the "Create data structure" GUI (Module 0), the
-"Re-structure image files" GUI and the ``acdc-data`` command line tool.
+"""Qt-free core shared by the data structure module ("Create data structure
+from microscopy/image file(s)..."), its "Re-structure image files" option
+and the ``acdc-data`` command line tool.
 
 Layering (lower layers never import higher ones):
 
@@ -17,8 +18,11 @@ Layering (lower layers never import higher ones):
    ("Save and run later", run with ``acdc -p``).
 
 Every module imports without Qt. Other ``cellacdc`` modules are imported at
-module level only as module objects (``from .. import myutils``), never as
-``from ..myutils import name``, because ``import cellacdc`` executes the GUI
-modules while ``myutils``, ``load`` and ``core`` are still partially
-initialised. This package intentionally imports nothing here.
+module level only as module objects (``from cellacdc.myutils import
+filesystem``, ``from .. import io``), never as
+``from cellacdc.myutils.filesystem import name``, because ``import cellacdc``
+runs import cycles in which modules such as ``myutils.filesystem`` and
+``load`` are still partially initialised (they import the shared GUI
+widgets, which import them back). This package intentionally imports
+nothing here.
 """
