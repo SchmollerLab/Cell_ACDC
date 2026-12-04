@@ -1,10 +1,13 @@
+import logging
+import sys
+
 import torch
 import numpy as np
 import skimage.measure
 
 from typing import Tuple
 
-from cellacdc import printl
+import cellacdc
 from cellacdc.core import images as core_images
 from cellacdc.myutils import misc, model_installs
 
@@ -71,6 +74,30 @@ def check_deal_with_second_channel(
         )
     return seperatly, together, ignore
 
+_WORKER_LOG_HANDLER_NAME = 'acdc_worker_cellpose'
+
+def _show_cellpose_logs_in_worker():
+    """In a model worker (`service/worker.py`), print cellpose's INFO logs
+    to stdout, among them the device it uses (`>>>> using GPU (CUDA)`) and
+    the weights it loads.
+
+    In-process, `setupLogger` routes cellpose's logger to Cell-ACDC's
+    logger, but a logger can't reach a worker process
+    (`ModelClient.setupLogger` does nothing), so these lines were dropped.
+    The client prints the worker's stdout as `[<model> worker] <line>`.
+    """
+    if not cellacdc.RUNNING_AS_SERVER:
+        return
+    logger = logging.getLogger('cellpose')
+    logger.setLevel(logging.INFO)
+    for handler in logger.handlers:
+        if handler.get_name() == _WORKER_LOG_HANDLER_NAME:
+            return
+    handler = logging.StreamHandler(sys.stdout)
+    handler.set_name(_WORKER_LOG_HANDLER_NAME)
+    handler.setFormatter(logging.Formatter('%(name)s: %(message)s'))
+    logger.addHandler(handler)
+
 class Model:
     def __init__(
             self,
@@ -101,6 +128,8 @@ class Model:
             )
 
     def initConstants(self, is_rgb=False):
+        # Every version's `__init__` calls this before it builds the model
+        _show_cellpose_logs_in_worker()
         self.is_rgb = is_rgb
         self.img_shape = None
         self.img_ndim = None
@@ -110,6 +139,8 @@ class Model:
         self._sizemodelnotfound = True
         self.batch_size = None
         self.printed_model_params = False
+        # Arguments this cellpose version's `eval` rejected (see `_eval`)
+        self.rejected_eval_kwargs = set()
         
     def setupLogger(self, logger):
         from cellpose import models
@@ -150,6 +181,10 @@ class Model:
                 print(f"Image min: {sample_img.min()}, max: {sample_img.max()}")
             self.printed_model_params = True
         
+        # Time-lapses call this once per frame: try and report the arguments
+        # cellpose rejects only once
+        for kwarg in self.rejected_eval_kwargs:
+            kwargs.pop(kwarg, None)
         out, removed_kwargs = misc.try_kwargs(
             self.model.eval,
             image,
@@ -163,14 +198,7 @@ class Model:
                 {removed_kwargs}
                 """
             )
-            for kwarg in removed_kwargs:
-                if kwarg in kwargs:
-                    del kwargs[kwarg]
-                else:
-                    printl(
-                        f"Warning: {kwarg} not found in kwargs, "
-                        "but was removed from eval method."
-                    )
+            self.rejected_eval_kwargs.update(removed_kwargs)
         return segm
     
     def second_ch_img_to_stack(self, first_ch_data, second_ch_data):
@@ -376,7 +404,26 @@ class Model:
         return labels
     
     def segment3DT_eval(
-            self, images, eval_kwargs, init_imgs=True, **kwargs
+            self, images, eval_kwargs, init_imgs=True, signals=None, **kwargs
+        ):
+        """Segment the frames of `images` one by one.
+
+        With `signals` (`(signals, innerPbar_available)`, as
+        `cli.SegmKernel` passes them), each frame is reported like in
+        `cli.SegmKernel`'s per-frame loop, and the frames on a tqdm bar.
+        """
+        if signals is not None:
+            signals[0].create_tqdm.emit(len(images))
+        try:
+            return self._segment3DT_eval(
+                images, eval_kwargs, init_imgs, signals, **kwargs
+            )
+        finally:
+            if signals is not None:
+                signals[0].signal_close_tqdm.emit()
+
+    def _segment3DT_eval(
+            self, images, eval_kwargs, init_imgs, signals, **kwargs
         ):
         if not kwargs['segment_3D_volume'] and self.isZstack:
             if init_imgs:
@@ -407,8 +454,8 @@ class Model:
                     **eval_kwargs
                 )
                 labels[i] = lab
+                _emit_frame_done(signals)
         else:
-            eval_kwargs['channels'] = [eval_kwargs['channels']]*len(images)
             if init_imgs:
                 images, z_axis, channel_axis = _initialize_image(images, self.is_rgb,
                                             iter_axis_time=0,
@@ -421,10 +468,26 @@ class Model:
 
             self.z_axis = z_axis - 1 if z_axis is not None else None # video doesnt count as dim
             self.channel_axis = channel_axis - 1 if channel_axis is not None else None
-            images = [image.astype(np.float32) for image in images] # convert to list
-            labels = np.array(self._eval(images, **eval_kwargs))
+            # One call per frame, so that each frame can be reported. Given
+            # a list, cellpose's `eval` makes the same call for each image
+            labels = []
+            for image in images:
+                labels.append(
+                    self._eval(image.astype(np.float32), **eval_kwargs)
+                )
+                _emit_frame_done(signals)
+            labels = np.array(labels)
 
         return labels
+
+def _emit_frame_done(signals):
+    if signals is None:
+        return
+    signals[0].progress_tqdm.emit(1)
+    if signals[1]:
+        signals[0].innerProgressBar.emit(1)
+    else:
+        signals[0].progressBar.emit(1)
     
 def _initialize_image(image:np.ndarray,
                       is_rgb:bool,

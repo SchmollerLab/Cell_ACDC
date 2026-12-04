@@ -356,7 +356,7 @@ class Model(CellposeBaseModel):
         )
 
         labels = self.segment3DT_eval(
-            video_data, eval_kwargs, **kwargs
+            video_data, eval_kwargs, signals=signals, **kwargs
         )
 
         self.img_shape = None

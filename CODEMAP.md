@@ -111,7 +111,7 @@ cellacdc/                                    the package root; library modules (
   _compat_moves.py                    2.3k   GENERATED tables old module -> new home of every moved name (do not edit)
   _equations.py                         65   input-token detection of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
-  _palettes.py                         250   light/dark color palettes and text/highlight colors of the Qt app
+  _palettes.py                         260   light/dark color palettes and text/highlight colors of the Qt app
   _run.py                              720   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
   _types.py                            110   typed parameter markers of model/function signatures (Vector, FolderPath, NotGUIParam, ...)
   acdc_regex.py                         95   regexes for floats, function names and alphanumeric names
@@ -200,7 +200,7 @@ cellacdc/                                    the package root; library modules (
       exports.py                       560   exports of the current view, videos and images
       frame_data.py                   1.7k   store_data/get_data, labels, regionprops, undo/redo
       frame_navigation.py             1.1k   frame, Position and z-slice navigation of guiWin only
-      hover_cursors.py                1.1k   tool cursors and image hover handlers
+      hover_cursors.py                1.0k   tool cursors and image hover handlers
       image_display.py                1.2k   image and labels display, title label with IDs, status bar label
       image_processing.py             1.1k   preprocessing recipes and combine channels in the GUI (CombineGuiElements)
       keyboard.py                      640   key handling helpers, shortcut registry (reservedShortcuts, getHardcodedShortcuts)
@@ -229,7 +229,7 @@ cellacdc/                                    the package root; library modules (
       custom_annotations.py            920   custom annotations (CustomAnnotationsGuiElements) and their host hooks
       dialogs.py                      2.3k   dialogs opened only from these mixins (customAnnotationDialog, ShortcutEditorDialog, ...)
       navigation.py                    860   frames, z-slices, zoom to object, recent paths, LutGuiElements (per-channel LUT SPEC)
-      object_info.py                   960   cca table, object counts, search ID, hover info, region properties
+      object_info.py                   950   cca table, object counts, search ID, hover info, region properties
       overlay.py                      1.7k   overlay channels and overlay labels
       viewer_tools.py                  960   zoom, ruler, scale bar/timestamp, color scheme, labels cmap, slideshow, 3D viewer
       widgets.py                      1.5k   widgets reached from these mixins (FontSizeWidget, TimeWidget, ...)
@@ -289,7 +289,7 @@ cellacdc/                                    the package root; library modules (
     _yeaz_v2_weights.py                 65   weights registry of YeaZ v2 and its parameter widget
     _cellpose_base/                          shared Cellpose model base of the cellpose plugins
       _directML.py                      82   DirectML device setup for Cellpose
-      acdcSegment.py                   720   Cellpose Model base class
+      acdcSegment.py                   750   Cellpose Model base class
   myutils/                                   helper library by theme, imports without Qt (cellacdc.myutils.X plugin API kept without warning)
     app_info.py                        590   version (read_version), git info, logging (setupLogger, Logger), log files
     downloads.py                       550   URL/zip helpers, model weights (get_model_path, download_model), manual, ffmpeg
@@ -313,10 +313,10 @@ cellacdc/                                    the package root; library modules (
   scripts/                                   standalone user scripts, not imported
   segmentation_module/                       PART segmentation and tracking module (whole experiments, outside the GUI)
     dialogs.py                         530   stop frame and z-plane prompts of the module
-    main_window.py                    1.7k   segmWin and its segmentation/tracking worker flow
+    main_window.py                    1.8k   segmWin and its segmentation/tracking worker flow
   service/                                   model service: HTTP worker in a model env, client and env management
     __init__.py                         55   re-exports ModelClient, the backends and PROTOCOL_VERSION
-    client.py                          850   ModelClient, LocalBackend, RemoteBackend (client side)
+    client.py                          880   ModelClient, LocalBackend, RemoteBackend (client side)
     environment.py                    1.4k   model environments: create, check (_check_environment_dependencies), repair
     model_execution.py                 560   decides where a segmentation model runs and creates it
     payload.py                         270   encodes model call arguments for HTTP
@@ -324,7 +324,8 @@ cellacdc/                                    the package root; library modules (
     protocol.py                         34   PROTOCOL_VERSION of client <-> worker
     schema.py                           54   response schemas of the worker
     setup_models.py                     46   acdc-setup-models: prepares model environments
-    worker.py                         1.0k   HTTP worker that serves one model (python -m cellacdc.service.worker --server)
+    worker.py                         1.1k   HTTP worker that serves one model (python -m cellacdc.service.worker --server)
+    worker_output.py                   120   segment3DT signals of a worker model relayed as stdout marker lines (WorkerSignals, SignalRelay)
   shared/                                    SHARED code used by several parts, library modules or plugins
     dialogs/                                 shared dialogs, by theme
       autopilot.py                     120   AutoPilot: replays the dialog answers of the last loading (AutoPilotProfile)
