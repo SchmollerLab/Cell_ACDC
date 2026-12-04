@@ -19,7 +19,7 @@ from ..annotation_data import (
     flag_column_conflicts,
     flag_column_conflicts_text,
 )
-from ..position_data import acdc_df_file_stamp, analysis_last_frame
+from ..position_data import analysis_last_frame
 from ..viewer_utils import (
     LAST_ANALYZED_CCA,
     acdc_df_snapshot,
@@ -122,7 +122,7 @@ class ViewerDataIOGuiElements:
                 )
                 return False
             posData.savedAcdcDf = acdc_df.copy()
-            posData.acdcDfFileStamp = acdc_df_file_stamp(filepath)
+            posData.acdcDfFileStamp = load.acdc_df_file_stamp(filepath)
             self.logger.info(f'Table saved to "{filepath}"')
         if positions:
             self.statusBar().showMessage(
@@ -926,7 +926,6 @@ class ViewerDataIOGuiElements:
         # More frames may have been annotated in the main GUI meanwhile
         update_last_analyzed_frame(posData)
         posData.savedAcdcDf = acdc_df_snapshot(getattr(posData, 'acdc_df', None))
-        posData.acdcDfFileStamp = acdc_df_file_stamp(acdc_df_path)
         self.restoreTimepointColumns(posData, previous)
         last = self.analysisLastFrame(posData)
         # Step outputs are empty after the frame they were calculated up to

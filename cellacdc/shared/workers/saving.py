@@ -295,7 +295,13 @@ class saveDataWorker(QObject):
                 )
             else:
                 self.saveAcdcDf(posData, end_i)
-                
+            if not self.saveWin.aborted:
+                # The next save asks only if the table changes on disk
+                # after this one
+                posData.acdcDfFileStamp = load.acdc_df_file_stamp(
+                    acdc_output_csv_path
+                )
+
             self.progress.emit(f'Saving {posData.relPath}')
 
             if not self.do_not_save_og_whitelist:
