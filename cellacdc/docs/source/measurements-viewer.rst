@@ -571,16 +571,17 @@ named like the annotation. Custom annotations are shared with the main GUI.
   loading a configuration or opening data is refused when the tables have
   such a column named like one of the annotations (annotations stay when
   you open other data): rename or remove the annotation first.
-* Select a cell and press the annotation's shortcut to annotate or
-  un-annotate it **across its entire history**. Clicking the annotation
-  button in the toolbar does the same for the selected cell and activates the
-  button: then **right-click** on other cells in the image to annotate them.
-* The symbols of **all** annotations are shown on the annotated cells, also
-  when their button is not active (the eye button **Show all custom
-  annotations** is checked when data is loaded). Uncheck it to show only the
-  active annotation and those whose **Hide annotations** option (right-click
-  the annotation button) is off. Cell-ACDC remembers this option for each
-  annotation name, also when a configuration is loaded again.
+* The annotation buttons in the toolbar show the **selected cell**: a button
+  is checked when the selected cell has that annotation (in every frame).
+  Click the button (or press the annotation's shortcut) to annotate or
+  un-annotate the selected cell **across its entire history**. Right-clicking
+  a cell in the image does not annotate it, unlike in the main GUI.
+* The symbols of **all** annotations are shown on the annotated cells (the
+  eye button **Show all custom annotations** is checked when data is
+  loaded). Uncheck it to show only the annotations whose **Hide
+  annotations** option (right-click the annotation button) is off.
+  Cell-ACDC remembers this option for each annotation name, also when a
+  configuration is loaded again.
 * A predictor works like a time point predictor, but it returns yes/no
   values (one per frame, or one for the whole cell). These are combined into
   one value per cell with **All** (default: yes only if yes in every frame),

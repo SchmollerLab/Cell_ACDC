@@ -595,8 +595,6 @@ class MeasurementsViewerWin(
                 self.tempSegmentON = False
                 self.ax1_rulerPlotItem.setData([], [])
                 self.ax1_rulerAnchorsItem.setData([], [])
-            elif self.customAnnotButton is not None:
-                self.setUncheckedAllCustomAnnotButtons()
             else:
                 self.uncheckLeftClickButtons(None)
         elif key == Qt.Key_Z:
