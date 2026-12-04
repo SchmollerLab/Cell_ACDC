@@ -309,7 +309,7 @@ cellacdc/                                    the package root; library modules (
     _yeaz_v2_weights.py                 65   weights registry of YeaZ v2 and its parameter widget
     _cellpose_base/                          shared Cellpose model base of the cellpose plugins
       _directML.py                      82   DirectML device setup for Cellpose
-      acdcSegment.py                   720   Cellpose Model base class
+      acdcSegment.py                   780   Cellpose Model base class
   myutils/                                   helper library by theme, imports without Qt (cellacdc.myutils.X plugin API kept without warning)
     app_info.py                        590   version (read_version), git info, logging (setupLogger, Logger), log files
     downloads.py                       550   URL/zip helpers, model weights (get_model_path, download_model), manual, ffmpeg
@@ -333,10 +333,10 @@ cellacdc/                                    the package root; library modules (
   scripts/                                   standalone user scripts, not imported
   segmentation_module/                       PART segmentation and tracking module (whole experiments, outside the GUI)
     dialogs.py                         530   stop frame and z-plane prompts of the module
-    main_window.py                    1.7k   segmWin and its segmentation/tracking worker flow
+    main_window.py                    1.8k   segmWin and its segmentation/tracking worker flow
   service/                                   model service: HTTP worker in a model env, client and env management
     __init__.py                         55   re-exports ModelClient, the backends and PROTOCOL_VERSION
-    client.py                          850   ModelClient, LocalBackend, RemoteBackend (client side)
+    client.py                          880   ModelClient, LocalBackend, RemoteBackend (client side)
     environment.py                    1.4k   model environments: create, check (_check_environment_dependencies), repair
     model_execution.py                 560   decides where a segmentation model runs and creates it
     payload.py                         270   encodes model call arguments for HTTP
@@ -344,7 +344,8 @@ cellacdc/                                    the package root; library modules (
     protocol.py                         34   PROTOCOL_VERSION of client <-> worker
     schema.py                           54   response schemas of the worker
     setup_models.py                     46   acdc-setup-models: prepares model environments
-    worker.py                         1.0k   HTTP worker that serves one model (python -m cellacdc.service.worker --server)
+    worker.py                         1.1k   HTTP worker that serves one model (python -m cellacdc.service.worker --server)
+    worker_output.py                   120   segment3DT signals of a worker model relayed as stdout marker lines (WorkerSignals, SignalRelay)
   shared/                                    SHARED code used by several parts, library modules or plugins
     dialogs/                                 shared dialogs, by theme
       autopilot.py                     120   AutoPilot: replays the dialog answers of the last loading (AutoPilotProfile)
