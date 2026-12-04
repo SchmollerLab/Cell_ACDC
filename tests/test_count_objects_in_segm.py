@@ -152,3 +152,30 @@ def test_count_objects_utility_on_a_2D_timelapse(tmp_path, monkeypatch, app):
     assert not criticals
     df = pd.read_csv(images_path / f'{basename}acdc_objects_count.csv')
     assert df['In entire video'].tolist() == [7]
+
+
+def test_saving_counts_into_acdc_output_keeps_empty_cells(tmp_path):
+    """Empty cells (e.g., the speed on the first frame) of a table with
+    cell cycle columns must stay empty: reading it with the loading
+    normalization wrote 0 into them (#1350, item 23)."""
+    acdc_csv = tmp_path / 'exp_acdc_output.csv'
+    df = pd.DataFrame({'frame_i': [0, 1], 'Cell_ID': [1, 1]})
+    for col in load.cca_df_colnames:
+        df[col] = 0
+    df['cell_cycle_stage'] = 'G1'
+    df['velocity_pixel'] = [np.nan, 2.0]
+    df.to_csv(acdc_csv, index=False)
+    posData = load.loadData.__new__(load.loadData)
+    posData.basename = 'exp_'
+    posData.images_path = str(tmp_path)
+    posData.segm_npz_path = str(tmp_path / 'exp_segm.npz')
+    posData.acdc_output_csv_path = str(acdc_csv)
+
+    posData.saveObjCounts(
+        {'In entire video': 2}, {0: 1, 1: 1}, saveToAcdcDf=True
+    )
+
+    saved = pd.read_csv(acdc_csv)
+    assert saved['velocity_pixel'].isna().tolist() == [True, False]
+    assert saved['number_of_objects_per_frame'].tolist() == [1, 1]
+    assert saved['number_of_objects_in_entire_video'].tolist() == [2, 2]

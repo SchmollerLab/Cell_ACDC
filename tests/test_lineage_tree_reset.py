@@ -1565,7 +1565,7 @@ def test_removed_data_stay_removed_after_save_and_reload(
     posData.acdc_output_csv_path = str(tmp_path / 'acdc_output.csv')
     posData.getCustomAnnotColumnNames = lambda: None
     cli.ComputeMeasurementsKernel._save_acdc_df(
-        SimpleNamespace(), all_frames_acdc_df, posData, None
+        SimpleNamespace(log=MagicMock()), all_frames_acdc_df, posData, None
     )
     # The saved table holds no removed data: the autosave may use it again
     assert posData.dataRemovedFromFrame == {}
@@ -1597,9 +1597,9 @@ def test_failed_save_keeps_the_removed_data_out_of_the_autosave(
         app, prompts, monkeypatch, tmp_path
     ):
     """The save of a table open in Excel fails (`load.save_acdc_df_file`
-    prints the error and returns False): the file still holds the removed
-    data, so the autosave must keep leaving them out (the marker was
-    cleared and 'Recover unsaved data' restored them)."""
+    raises): the file still holds the removed data, so the autosave must
+    keep leaving them out (the marker was cleared and 'Recover unsaved
+    data' restored them). The GUI's "close the file" retry writes it."""
     monkeypatch.setattr(load, 'printl', MagicMock())
     host = _Host(with_lineage=False)
     _add_derived_columns(host)
@@ -1614,27 +1614,42 @@ def test_failed_save_keeps_the_removed_data_out_of_the_autosave(
     removed = dict.fromkeys(table_utils.ACDC_DF_DATA_FAMILIES, 0)
     assert posData.dataRemovedFromFrame == removed
 
-    to_csv = pd.DataFrame.to_csv
+    replace = load.os.replace
 
-    def locked_to_csv(df, path_or_buf=None, *args, **kwargs):
-        if str(path_or_buf) == posData.acdc_output_csv_path:
+    def locked_replace(src, dst, *args, **kwargs):
+        if str(dst) == posData.acdc_output_csv_path:
             raise PermissionError('The file is open in another app')
-        return to_csv(df, path_or_buf, *args, **kwargs)
+        return replace(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(pd.DataFrame, 'to_csv', locked_to_csv)
+    monkeypatch.setattr(load.os, 'replace', locked_replace)
     all_frames_acdc_df = _concat_frames(host)
-    assert load.save_acdc_df_file(
-        all_frames_acdc_df, posData.acdc_output_csv_path
-    ) is False
-    cli.ComputeMeasurementsKernel._save_acdc_df(
-        SimpleNamespace(), all_frames_acdc_df, posData, None
-    )
+    kernel = SimpleNamespace(log=MagicMock())
+    with pytest.raises(PermissionError):
+        cli.ComputeMeasurementsKernel._save_acdc_df(
+            kernel, all_frames_acdc_df, posData, None
+        )
     assert posData.dataRemovedFromFrame == removed
     # The file still has the removed data, the recovery table does not
     saved = pd.read_csv(posData.acdc_output_csv_path)
     assert saved[DERIVED_COLS].notna().all(axis=None)
     recovered = _autosave(posData, _concat_frames(host, time_keys=True))
     assert recovered[DERIVED_COLS].isna().all(axis=None)
+
+    def retry_after_closing(df, csv_path, custom_annot_columns):
+        monkeypatch.setattr(load.os, 'replace', replace)
+        load.save_acdc_df_file(
+            df, csv_path, custom_annot_columns=custom_annot_columns
+        )
+
+    saveDataWorker = SimpleNamespace(
+        progress=SimpleNamespace(emit=MagicMock()),
+        emitSigPermissionErrorAndSave=retry_after_closing
+    )
+    cli.ComputeMeasurementsKernel._save_acdc_df(
+        kernel, all_frames_acdc_df, posData, None,
+        saveDataWorker=saveDataWorker
+    )
+    assert posData.dataRemovedFromFrame == {}
 
 
 

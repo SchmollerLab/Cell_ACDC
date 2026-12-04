@@ -116,8 +116,8 @@ class ViewerCustomAnnotationsGuiElements:
         lines = [
             f'Custom annotation: {state["name"]}', '',
             'Usage: select a cell and press the shortcut or click the button. '
-            'The click\nalso activates the button: then RIGHT-click on other '
-            'cells to annotate them.',
+            'The button\nis checked when the selected cell has the '
+            'annotation.',
             shortcutText, f'Predictor: {predictor}'
         ]
         if state.get('overridesPhases', False):
@@ -475,46 +475,46 @@ class ViewerCustomAnnotationsGuiElements:
             self.refreshCustomAnnotations([button.name])
 
     def customAnnotButtonClicked(self, button, checked=False):
-        """Activating an annotation button also annotates/un-annotates the
-        selected cell, as the annotation's shortcut does."""
-        if checked and self.selectedID is not None:
-            self.customAnnotShortcutTriggered(button)
+        """The buttons show the annotations of the selected cell
+        (`syncCustomAnnotButtons`): a click annotates/un-annotates it, as
+        the annotation's shortcut does, and else is undone."""
+        self.customAnnotShortcutTriggered(button)
+        self.syncCustomAnnotButtons()
 
-    def annotateClickedObject(self, xdata, ydata):
-        """Annotate the object under the right-click with the active custom 
-        annotation (as in `guiWin` right-click with an active button)."""
-        button = self.customAnnotButton
-        posData = self.posData()
-        lab2D = self.get_2Dlab(posData.lab)
-        try:
-            ID = int(lab2D[ydata, xdata])
-        except IndexError:
-            ID = 0
-        if ID == 0:
-            self.statusBar().showMessage(
-                'RIGHT-click on a cell to annotate it.', 5000
-            )
-            return
-        self.doCustomAnnotation(ID)
-        if not button.keepToolActive:
-            button.setChecked(False)
+    def customAnnotButtonToggled(self, checked):
+        """No active annotation tool in the viewer (no right-click
+        annotation, buttons not exclusive): the check state only shows the
+        selected cell's annotation."""
+
+    def syncCustomAnnotButtons(self):
+        """Check the buttons of the annotations of the selected cell."""
+        for button, annot in self.customAnnotDict.items():
+            button.setChecked(self.isCellCustomAnnotated(
+                annot['state']['name'], self.selectedID
+            ))
+
+    def customAnnotButtonsToDraw(self):
+        """As the shared hook, but a checked button does not draw its
+        annotations: it only shows the selected cell's state."""
+        if self.viewAllCustomAnnotAction.isChecked():
+            return list(self.customAnnotDict.keys())
+        return [b for b in self.customAnnotDict if not b.isHideChecked]
+
+    def applyCustomAnnotVisibility(self, button):
+        # `doCustomAnnotation` clears the buttons not drawn
+        self.doCustomAnnotation(0)
 
     def doCustomAnnotation(self, ID):
-        """Toggle the annotation of `ID` across its entire history with the
-        active button (pass 0 to only redraw) and draw the annotations of 
-        the current frame."""
+        """Check the buttons of the selected cell's annotations and draw
+        the annotations of the current frame (`ID` is ignored: cells are
+        annotated with the buttons or shortcuts, not by right-click)."""
         if not self.data or not self.customAnnotDict:
             return
+        self.syncCustomAnnotButtons()
         if self.switchPlaneCombobox.depthAxes() != 'z':
             self.clearCustomAnnot()
             return
-        
-        if ID > 0 and self.customAnnotButton in self.customAnnotDict:
-            button = self.customAnnotButton
-            if self.toggleCustomAnnotation(button, ID):
-                if self.plotReadsColumns([button.name]):
-                    self.plotMeasurements()
-        
+
         if getattr(self.posData(), 'rp', None) is None:
             # Position still loading (e.g., predictions run by
             # `initIDsNavigation`): `updateImages` draws the annotations
@@ -675,7 +675,6 @@ class ViewerCustomAnnotationsGuiElements:
         saved phases, `bulkSettingCustomAnnotations`); the automatic
         predictions of the displayed cell, run afterwards, do when they
         change an annotation that affects phases."""
-        self.setUncheckedAllCustomAnnotButtons()
         self.reinitCustomAnnot()
         if not self.data or not states:
             return
