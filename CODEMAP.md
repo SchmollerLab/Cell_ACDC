@@ -112,7 +112,7 @@ cellacdc/                                    the package root; library modules (
   _equations.py                         65   input-token detection of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
   _palettes.py                         260   light/dark color palettes and text/highlight colors of the Qt app
-  _run.py                              720   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
+  _run.py                              820   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
   _types.py                            110   typed parameter markers of model/function signatures (Vector, FolderPath, NotGUIParam, ...)
   acdc_regex.py                         95   regexes for floats, function names and alphanumeric names
   background_values.py                 410   SPEC (docstring): background intensity of channels and normalization constants
@@ -300,8 +300,9 @@ cellacdc/                                    the package root; library modules (
     model_installs.py                  670   check_install_<model> functions, Cellpose versions, GPU checks
     model_modules.py                   290   Qt-free model module introspection (its own ArgSpec), import acdcSegment
     segm_models.py                     790   model/tracker registry and discovery, ArgSpec, import/init models and trackers
-    segm_progress.py                   210   step and frame times of a segmentation run (SegmRunClock; no Qt, also acdc -p)
+    segm_progress.py                   370   step and frame times of a segmentation run and their texts (SegmRunClock; no Qt, also acdc -p)
     table_utils.py                     380   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df
+    terminal_line.py                   140   live line at the bottom of the terminal under all other output (segmentation step clock)
     torch_utils.py                     650   PyTorch install, wheel discovery, version checks, get_torch_device
   napari_utils/                              napari plugins integration
     arboretum.py                       130   napari-arboretum lineage tree viewer dialog
@@ -315,7 +316,7 @@ cellacdc/                                    the package root; library modules (
   segmentation_module/                       PART segmentation and tracking module (whole experiments, outside the GUI)
     dialogs.py                         530   stop frame and z-plane prompts of the module
     main_window.py                    1.8k   segmWin and its segmentation/tracking worker flow
-    widgets.py                         400   SegmStepsWidget: per-step clocks and time left under segmWin's bars
+    widgets.py                         410   SegmStepsWidget: per-step clocks and time left under segmWin's bars
   service/                                   model service: HTTP worker in a model env, client and env management
     __init__.py                         55   re-exports ModelClient, the backends and PROTOCOL_VERSION
     client.py                          880   ModelClient, LocalBackend, RemoteBackend (client side)

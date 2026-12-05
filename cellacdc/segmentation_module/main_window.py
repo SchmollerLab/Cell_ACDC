@@ -20,8 +20,6 @@ from functools import partial
 import skimage.exposure
 import skimage.morphology
 
-from tqdm import tqdm
-
 from qtpy.QtWidgets import (
     QApplication, QMainWindow, QFileDialog,
     QVBoxLayout, QPushButton, QLabel, QProgressBar, QHBoxLayout,
@@ -80,34 +78,56 @@ if os.name == 'nt':
 SEGM_ORPHAN_THREADS = []
 
 class QTerminal(QTextEdit):
-    """The log window. As the file of a tqdm bar, it redraws only the bar's
-    own line."""
+    """The log window. Its last line can be a live line (the run's step
+    clock), redrawn in place in a fixed-width font (its frame bar keeps its
+    width), with the lines appended above it. While the view is at the
+    bottom, it stays there when the text grows or the window shrinks."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.barCursor = None
+        self.liveCursor = None
+        self.atBottom = True
+        scrollBar = self.verticalScrollBar()
+        scrollBar.valueChanged.connect(self.rememberBottom)
+        scrollBar.rangeChanged.connect(self.followBottom)
 
-    def write(self, message):
-        # tqdm writes '\r<bar>' to draw the bar and '\n' to close it
-        text = message.replace('\r', '').rstrip()
-        if text and self.barCursor is None:
-            self.append(text)
-            self.barCursor = QtGui.QTextCursor(self.document().lastBlock())
-        elif text:
-            self.barCursor.movePosition(QtGui.QTextCursor.StartOfBlock)
-            self.barCursor.movePosition(
-                QtGui.QTextCursor.EndOfBlock, QtGui.QTextCursor.KeepAnchor
-            )
-            self.barCursor.insertText(text)
-        if '\n' in message:
-            self.barCursor = None
+    def rememberBottom(self, value):
+        self.atBottom = value >= self.verticalScrollBar().maximum()
+
+    def followBottom(self, minimum, maximum):
+        if self.atBottom:
+            self.verticalScrollBar().setValue(maximum)
+
+    def setLiveLine(self, text):
+        if self.liveCursor is None:
+            self.append('')
+            self.liveCursor = QtGui.QTextCursor(self.document().lastBlock())
+        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+        font.setPointSize(self.font().pointSize())
+        liveFormat = QtGui.QTextCharFormat()
+        liveFormat.setFont(font)
+        self.liveCursor.movePosition(QtGui.QTextCursor.StartOfBlock)
+        self.liveCursor.movePosition(
+            QtGui.QTextCursor.EndOfBlock, QtGui.QTextCursor.KeepAnchor
+        )
+        self.liveCursor.insertText(text, liveFormat)
+
+    def clearLiveLine(self):
+        if self.liveCursor is None:
+            return
+        cursor = QtGui.QTextCursor(self.liveCursor.block())
+        # With the line break before it
+        cursor.select(QtGui.QTextCursor.BlockUnderCursor)
+        cursor.removeSelectedText()
+        self.liveCursor = None
 
     def appendLine(self, text):
-        """Append `text`, above the bar while a bar is drawn."""
-        if self.barCursor is None:
+        """Append `text`, above the live line while there is one."""
+        if self.liveCursor is None:
             self.append(text)
             return
-        cursor = QtGui.QTextCursor(self.barCursor.block())
-        cursor.insertText(text)
+        cursor = QtGui.QTextCursor(self.liveCursor.block())
+        # Not in the live line's font
+        cursor.insertText(text, QtGui.QTextCharFormat())
         cursor.insertBlock()
 
 class SegmWorkerSignals(QObject):
@@ -284,6 +304,7 @@ class segmWin(QMainWindow):
         self.mainLayout.addWidget(self.progressLabel)
         # Inserted under the bars in `main`
         self.stepsWidget = segm_widgets.SegmStepsWidget()
+        self.terminalBar = cli.TerminalProgressBar()
         # Set by `main`, which adds the inner bar for several Positions
         self.innerPbar_available = False
 
@@ -961,7 +982,8 @@ class segmWin(QMainWindow):
         self.stepsWidget.startRun(
             segm_progress.SegmRunClock(keys, self.stopFrames),
             self.user_ch_file_paths, self.trackerName,
-            self.progressLabel, self.ETA_label, innerEtaLabel
+            self.progressLabel, self.ETA_label, self.logTerminal,
+            innerEtaLabel
         )
 
     def runSegmWorkers(self):
@@ -1013,6 +1035,9 @@ class segmWin(QMainWindow):
             if is_error:
                 return 'error'
 
+            record = self.stepsWidget.positionLine(pos_idx)
+            if record is not None:
+                self.log(record)
             skipped_paths = self.user_ch_file_paths[pos_idx+1:]
             if not stopped and skipped_paths:
                 # If this was the last position, all positions were
@@ -1509,8 +1534,8 @@ class segmWin(QMainWindow):
     def log(self, text):
         self.logger.info(text)
         try:
-            self.logTerminal.append(text)
-            self.logTerminal.append('-'*30)
+            self.logTerminal.appendLine(text)
+            self.logTerminal.appendLine('-'*30)
             maxScrollbar = self.logTerminal.verticalScrollBar().maximum()
             self.logTerminal.verticalScrollBar().setValue(maxScrollbar)
         except AttributeError:
@@ -1533,27 +1558,6 @@ class segmWin(QMainWindow):
     def reset_innerQPbar(self, num_frames):
         self.innerQPbar.setValue(0)
         self.innerQPbar.setMaximum(num_frames)
-
-    def create_tqdm_pbar(self, num_frames):
-        # One bar in the log window, one in the terminal. `position=0`:
-        # tqdm would draw the second open bar one line lower in the
-        # terminal, but the first one is not in the terminal. No fixed
-        # width in the terminal: a wrapped line leaves a copy per redraw
-        self.tqdm_pbars = [
-            tqdm(
-                total=num_frames, unit=' frames', ncols=75,
-                file=self.logTerminal
-            ),
-            tqdm(total=num_frames, unit='frame', position=0),
-        ]
-
-    def update_tqdm_pbar(self, step):
-        for pbar in self.tqdm_pbars:
-            pbar.update(step)
-
-    def close_tqdm(self):
-        for pbar in self.tqdm_pbars:
-            pbar.close()
 
     def setPredictBuddingModel(self):
         self.downloadYeastMate = dialogs_model_selection.downloadModel('YeastMate', parent=self)
@@ -1595,9 +1599,10 @@ class segmWin(QMainWindow):
         worker.signals.innerProgressBar.connect(self.segmWorkerInnerProgressBar)
         worker.signals.resetInnerPbar.connect(self.reset_innerQPbar)
         worker.signals.sigStep.connect(self.stepsWidget.setStep)
-        worker.signals.create_tqdm.connect(self.create_tqdm_pbar)
-        worker.signals.progress_tqdm.connect(self.update_tqdm_pbar)
-        worker.signals.signal_close_tqdm.connect(self.close_tqdm)
+        # The model's frames: a terminal bar when the clock line is off
+        worker.signals.create_tqdm.connect(self.terminalBar.create)
+        worker.signals.progress_tqdm.connect(self.terminalBar.update)
+        worker.signals.signal_close_tqdm.connect(self.terminalBar.close)
         worker.signals.critical.connect(self.workerCritical)
         
         thread.started.connect(worker.run)
@@ -1750,6 +1755,7 @@ class segmWin(QMainWindow):
         
         self.stopModelExecution()
         self.stepsWidget.timer.stop()
+        self.stepsWidget.clearClockLine()
         
         self.log('Segmentation module closed.')
         self.sigClosed.emit()

@@ -26,7 +26,7 @@ from cellacdc import settings_folderpath
 from cellacdc import cellacdc_installation_path
 if GUI_INSTALLED:
     from qtpy.QtWidgets import QPlainTextEdit
-from . import installs
+from . import installs, terminal_line
 
 
 def get_logs_path():
@@ -68,9 +68,9 @@ class Logger(logging.Logger):
         """     
         if write_to_stdout:
             try:
-                self._stdout.write(text)
+                terminal_line.write(self._stdout, text)
             except UnicodeEncodeError:
-                self._stdout.write(text.encode(
+                terminal_line.write(self._stdout, text.encode(
                     self._stdout.encoding, errors='replace'
                 ).decode(self._stdout.encoding))
         
@@ -191,7 +191,7 @@ class StdErr:
         if text.startswith('Traceback'):
             print('-'*100)
             
-        self._sys_stderr.write(text)
+        terminal_line.write(self._sys_stderr, text)
         
         if not text:
             return

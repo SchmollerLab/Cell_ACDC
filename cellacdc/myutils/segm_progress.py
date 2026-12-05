@@ -10,7 +10,22 @@ the whole run. No Qt here: `now` gives the time, so tests can drive it.
 A step ends when the next one starts or when the run ends. A Position
 starts with its first step and ends when the next Position starts or when
 the run ends.
+
+The texts are here too, for the window, the log window and the terminal
+(`acdc -p` imports this module, so no Qt). While a step runs, the clock
+line says where the run is, the same text in the log window and on the
+terminal's last line (`terminal_line`):
+
+    Position_2 (2 of 3) | Segmentation 7:41 | 33% [###-------] 1/3 | frame 2: 0:16
+
+`line_parts` gives its parts, each only when it has a value; `fit` drops
+them from the right to fit a terminal. When a Position is done, one record
+line goes to the log (`position_line`):
+
+    Position_1 done in 22:13: loading data 0:08, segmentation 22:03 (3
+    frames, 7:21 per frame), tracking 0:01, saving 0:01
 """
+import os
 import time
 
 # The steps of `cli.SegmKernel.run` and `SegmWorker.run_kernels`
@@ -20,10 +35,65 @@ STEP_KEYS = ('load', 'segm', 'postprocess', 'track', 'save', 'measurements')
 # frame, a tracker some, all or none
 FRAME_STEPS = ('segm', 'track')
 
+# The steps in the clock line (capitalized) and the record line
+STEP_WORDS = {
+    'load': 'loading data',
+    'segm': 'segmentation',
+    'postprocess': 'post-processing',
+    'track': 'tracking',
+    'save': 'saving',
+    'measurements': 'measurements',
+}
+# Between the parts of the clock line
+SEPARATOR = ' | '
+# Characters of the frame bar in the clock line
+BAR_WIDTH = 10
+
 # Weight of the newest frame in the average time per frame (as tqdm's)
 SMOOTHING = 0.3
 # A frame is slow past twice the usual time, and never before this
 SLOW_MIN_SECONDS = 10
+
+
+def clock_text(seconds):
+    """`m:ss`, or `h:mm:ss` from one hour on."""
+    seconds = max(0, round(seconds))
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    if hours:
+        return f'{hours}:{minutes:02}:{seconds:02}'
+    return f'{minutes}:{seconds:02}'
+
+
+def frames_text(n):
+    return f'{n} frame' if n == 1 else f'{n} frames'
+
+
+def rate_text(seconds):
+    """A time per frame: `0.05 s` under a second (two significant digits,
+    `< 0.01 s` below), `8.4 s` under a minute, else as `clock_text`."""
+    if seconds < 0.01:
+        # Two frame events can reach the window in the same pass
+        return '< 0.01 s'
+    if seconds < 1:
+        return f'{seconds:.2g} s'
+    if seconds < 60:
+        return f'{seconds:.1f} s'
+    return clock_text(seconds)
+
+
+def bar_text(done, total):
+    """`33% [###-------] 1/3`: a bar of `done` out of `total`, at most
+    full. No spaces in it: the log window wraps a long line at spaces."""
+    done = min(done, total)
+    filled = BAR_WIDTH*done // total
+    bar = '#'*filled + '-'*(BAR_WIDTH - filled)
+    return f'{100*done // total}% [{bar}] {done}/{total}'
+
+
+def position_name(image_path):
+    """The Position folder of an image file (`<Position>/Images/<file>`)."""
+    return os.path.basename(os.path.dirname(os.path.dirname(image_path)))
 
 
 def step_keys(postprocess, track, save, measurements):
@@ -210,3 +280,88 @@ class SegmRunClock:
         for frames in self.frames[i+1:]:
             left += sum(price(key, frames) for key in self.keys)
         return left
+
+
+def frames_done_text(clock, step):
+    """`3 frames, 7:21 per frame`: the Position's frames and the time per
+    frame of those the step reported, or '' if it reported none. Some
+    trackers don't report the first frame, which needs no tracking."""
+    per_frame = clock.time_per_frame(step)
+    if per_frame is None:
+        return ''
+    return f'{frames_text(step.frames)}, {rate_text(per_frame)} per frame'
+
+
+def line_parts(clock, names):
+    """The parts of the clock line while a step of `clock` runs.
+
+    Parameters
+    ----------
+    clock : SegmRunClock
+        The run, with a running step.
+    names : list of str
+        The name of each Position (`position_name`).
+
+    Returns
+    -------
+    list of str
+        The Position, the step and its time, then each only when it has a
+        value: the bar of the step's frames (for a step that counts them),
+        the running frame and its time, the time left in the step, the time
+        left in all Positions and `slower than usual`.
+    """
+    step = clock.running
+    i = len(clock.positions) - 1
+    position = names[i]
+    if len(clock.frames) > 1:
+        position = f'{position} ({i + 1} of {len(clock.frames)})'
+    word = STEP_WORDS[step.key].capitalize()
+    parts = [position, f'{word} {clock_text(clock.elapsed(step))}']
+    if clock.shows_frames(step):
+        parts.append(bar_text(step.frames_done, step.frames))
+        frame_elapsed = clock.frame_elapsed()
+        if frame_elapsed is not None:
+            parts.append(
+                f'frame {step.frames_done + 1}: {clock_text(frame_elapsed)}'
+            )
+    left = clock.time_left()
+    if left is not None:
+        parts.append(f'{clock_text(left)} left')
+    total = clock.total_left()
+    if total is not None:
+        parts.append(f'{clock_text(total)} left in all')
+    if clock.is_slow():
+        parts.append('slower than usual')
+    return parts
+
+
+def fit(parts, width):
+    """The clock line in fewer than `width` characters: a line as wide as
+    the terminal can wrap, and a carriage return can't clear a wrapped
+    line. Parts go from the right, down to the Position and the step, then
+    the text is cut."""
+    limit = max(0, width - 1)
+    parts = list(parts)
+    text = SEPARATOR.join(parts)
+    while len(text) > limit and len(parts) > 2:
+        parts.pop()
+        text = SEPARATOR.join(parts)
+    return text[:limit]
+
+
+def position_line(clock, i, name):
+    """The record of Position `i`: its time, and each of its steps in order
+    with its time (and its frames, for a step that reported some)."""
+    steps = clock.positions[i]
+    texts = []
+    for key in clock.keys:
+        step = steps.get(key)
+        if step is None:
+            continue
+        text = f'{STEP_WORDS[key]} {clock_text(clock.elapsed(step))}'
+        frames = frames_done_text(clock, step)
+        if frames:
+            text = f'{text} ({frames})'
+        texts.append(text)
+    total = clock_text(clock.position_time(i))
+    return f'{name} done in {total}: {", ".join(texts)}'
