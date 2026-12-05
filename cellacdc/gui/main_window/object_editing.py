@@ -85,11 +85,18 @@ class ObjectEditingGuiElements:
         worker, cleared_segm_data, delIDs = result
         if posData.SizeT == 1:
             cleared_segm_data = cleared_segm_data[np.newaxis]
-        
+
         self.update_cca_df_deletedIDs(posData, delIDs)
-        
+
         current_frame_i = posData.frame_i
+        # First frame that lost objects (None: nothing deleted)
+        first_changed_i = None
         for frame_i, cleared_lab in enumerate(cleared_segm_data):
+            prev_lab = posData.allData_li[frame_i]['labels']
+            if first_changed_i is None and not np.array_equal(
+                    prev_lab, cleared_lab
+                ):
+                first_changed_i = frame_i
             # Store change
             posData.allData_li[frame_i]['labels'] = cleared_lab
             # Get the rest of the stored metadata based on the new lab
@@ -110,6 +117,12 @@ class ObjectEditingGuiElements:
         self.titleLabel.setText(
             'Deleting objects outside of ROIs finished.', color='w'
         )
+        if first_changed_i is not None:
+            # Objects were deleted from the first frame with changes on
+            self.warnEditingWithCca_df(
+                'Delete objects outside of ROIs',
+                from_frame_i=first_changed_i, update_images=False
+            )
         self.updateAllImages()
 
     def startRelabellingWorker(self, posFoldernames):
@@ -337,7 +350,10 @@ class ObjectEditingGuiElements:
             posData, edge_ids, dropInPast=False, dropInFuture=False
         )
         self.store_data()
-        self.updateAllImages()
+        if len(edge_ids) > 0 and not self.isApplyingToolsOnNewFrame:
+            self.warnEditingWithCca_df('Delete bordering objects')
+        else:
+            self.updateAllImages()
 
     def delNewObj(self, checked):
         # Store undo state before modifying stuff
@@ -360,11 +376,14 @@ class ObjectEditingGuiElements:
         posData.lab = lab
         
         self.update_rp(deletionIDs=new_IDs)
-                
+
         if posData.cca_df is not None:
             posData.cca_df = posData.cca_df.drop(index=new_IDs)
         self.store_data()
-        self.updateAllImages()
+        if new_IDs and not self.isApplyingToolsOnNewFrame:
+            self.warnEditingWithCca_df('Delete newly segmented objects')
+        else:
+            self.updateAllImages()
 
     def mergeIDs_cb(self, checked):
         posData = self.data[self.pos_i]
@@ -487,10 +506,12 @@ class ObjectEditingGuiElements:
             if posData.frame_i-1 <= last_annot_i:
                 ask_back_prop = False
 
+        # First frame changed by the merge (the past frames merged too)
+        first_changed_i = posData.frame_i
         if ask_back_prop:
             proceed = self.askPropagateChangePast(f'Merge IDs {unique_ids}')
             if proceed:
-                self.propagateMergeObjsPast(
+                first_changed_i = self.propagateMergeObjsPast(
                     unique_ids, stop_frame_i=last_annot_i
                 )
                 self.whitelistPropagateIDs(
@@ -506,7 +527,12 @@ class ObjectEditingGuiElements:
             self.fixCcaDfAfterEdit('Merge IDs')
             self.updateAllImages()
         else:
-            self.warnEditingWithCca_df('Merge IDs')
+            # The data of the merged past frames (e.g. measurements: the
+            # cell cycle and lineage tree annotated frames are never
+            # merged) is offered for removal too
+            self.warnEditingWithCca_df(
+                'Merge IDs', from_frame_i=first_changed_i
+            )
 
         self.store_data()
         return True
@@ -599,14 +625,21 @@ class ObjectEditingGuiElements:
             Frames up to this index are not modified (e.g. the last frame
             with annotations, see `getLastAnnotatedFrames`). Default is -1
             (down to frame 0).
+
+        Returns
+        -------
+        int
+            The earliest frame changed: the current frame if no past
+            frame was merged.
         """
         self.store_data(autosave=False)
         posData = self.data[self.pos_i]
         current_frame_i = posData.frame_i
+        first_changed_i = current_frame_i
         for past_frame_i in range(posData.frame_i-1, stop_frame_i, -1):
             posData.frame_i = past_frame_i
             self.get_data()
-            
+
             IDs = posData.allData_li[past_frame_i]['regionprops'].IDs
             stop_loop = False
             for ID in IDs_to_merge:
@@ -616,9 +649,13 @@ class ObjectEditingGuiElements:
 
                 if ID == 0:
                     continue
+                if ID != self.firstID:
+                    # Merged into `firstID` (the IDs before it in
+                    # `IDs_to_merge` stay merged when the loop stops)
+                    first_changed_i = past_frame_i
                 obj = posData.rp.get_obj_from_ID(ID)
                 posData.lab[obj.slice][obj.image] = self.firstID
-            
+
             specific_IDs = [ID for ID in IDs_to_merge if ID in IDs]
             preloaded_bbox = self.update_rp_get_bbox(
                 specific_IDs=specific_IDs, use_bbox=True
@@ -629,9 +666,10 @@ class ObjectEditingGuiElements:
             
             if stop_loop:
                 break
-        
+
         posData.frame_i = current_frame_i
         self.get_data()
+        return first_changed_i
 
     def propagateChange(
             self, 
@@ -1357,19 +1395,24 @@ class KeepIDsGuiElements:
                 self.keptIDsLineEdit, self.keepIDsConfirmAction
             )
             return
-        else:
-            removeAnnot = self.warnEditingWithCca_df(
-                'Deleted non-selected objects', get_answer=True
-            )
-            if not removeAnnot:
-                # We can propagate changes only if the user agrees on 
-                # removing annotations
-                return
-        
+
         self.current_frame_i = posData.frame_i
+        # Asked before the annotations: the data of the past frames changed
+        # too must be offered for removal
+        applyToPast = False
+        propagate = True
         if posData.frame_i > 0:
-            txt = html_utils.paragraph("""
-                Do you want to <b>remove un-kept objects in the past</b> frames too?
+            note = ''
+            if self.hasDataFromFrame(0, scope='annotations'):
+                # Kept annotations block the propagation (see below)
+                note = (
+                    '<br><br>NOTE: the frames have <b>cell cycle or lineage '
+                    'tree annotations</b>.<br>'
+                    '"Keep IDs" can be applied to other frames only if '
+                    'they are <b>removed</b>.'
+                )
+            txt = html_utils.paragraph(f"""
+                Do you want to <b>remove un-kept objects in the past</b> frames too?{note}
             """)
             msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
             _, _, applyToPastButton = msg.question(
@@ -1377,32 +1420,64 @@ class KeepIDsGuiElements:
                 buttonsTexts=('Cancel', 'No', 'Yes, apply to past frames')
             )
             if msg.cancel:
-                return
-            if msg.clickedButton == applyToPastButton:
-                self.store_data()
-                self.logger.info('Applying keep objects to past frames...')
-                if not removeAnnot and posData.cca_df is not None:
-                    delIDs = [
-                        ID for ID in posData.cca_df.index 
-                        if ID not in posData.IDs
-                    ]
-                    self.update_cca_df_deletedIDs(posData, delIDs)
-                
-                for i in tqdm(range(posData.frame_i), ncols=100):
-                    lab = posData.allData_li[i]['labels']
-                    rp = posData.allData_li[i]['regionprops']
-                    keepLab = self._keepObjects(lab=lab, rp=rp)
-                    # Store change
-                    posData.allData_li[i]['labels'] = keepLab.copy()
-                    # Get the rest of the stored metadata based on the new lab
-                    posData.frame_i = i
-                    self.get_data()
-                    self.update_rp()
-                    self.store_data(autosave=False)
-                
-                # Back to current frame
-                posData.frame_i = self.current_frame_i
+                # Only the current frame was edited
+                propagate = False
+            else:
+                applyToPast = msg.clickedButton == applyToPastButton
+
+        # Past propagation changes every past frame
+        from_frame_i = 0 if applyToPast else posData.frame_i
+        removeAnnot = self.warnEditingWithCca_df(
+            'Deleted non-selected objects', get_answer=True,
+            get_cancelled=True, from_frame_i=from_frame_i
+        )
+        if removeAnnot == 'cancelled' or not propagate:
+            return
+
+        keptAnnotations = (
+            not removeAnnot
+            and self.hasDataFromFrame(from_frame_i, scope='annotations')
+        )
+        if keptAnnotations:
+            # Deleting objects in other frames would make the kept cell
+            # cycle or lineage tree annotations wrong (kept measurements
+            # do not prevent it): say so, else an explicit "Yes, apply to
+            # past frames" would be dropped silently
+            self.logger.info(
+                '"Keep IDs" not applied to other frames: they have cell '
+                'cycle or lineage tree annotations that were not removed.'
+            )
+            txt = html_utils.paragraph(
+                f'The frames from n. {from_frame_i+1} on have <b>cell cycle '
+                'or lineage tree annotations</b> that were not removed.<br>'
+                '<br>Deleting the objects in the other frames would make '
+                'them wrong, therefore "Keep IDs" was <b>applied only to the '
+                f'current frame</b> (n. {posData.frame_i+1}).'
+            )
+            msg = widgets_message_box.myMessageBox()
+            msg.warning(
+                self, '"Keep IDs" applied only to current frame', txt
+            )
+            return
+
+        if applyToPast:
+            self.store_data()
+            self.logger.info('Applying keep objects to past frames...')
+            for i in tqdm(range(posData.frame_i), ncols=100):
+                lab = posData.allData_li[i]['labels']
+                rp = posData.allData_li[i]['regionprops']
+                keepLab = self._keepObjects(lab=lab, rp=rp)
+                # Store change
+                posData.allData_li[i]['labels'] = keepLab.copy()
+                # Get the rest of the stored metadata based on the new lab
+                posData.frame_i = i
                 self.get_data()
+                self.update_rp()
+                self.store_data(autosave=False)
+
+            # Back to current frame
+            posData.frame_i = self.current_frame_i
+            self.get_data()
 
         # Ask to propagate change to all future visited frames
         key = 'Keep ID'
@@ -1433,13 +1508,6 @@ class KeepIDsGuiElements:
             self.logger.info('Applying to future frames...')
             pbar = tqdm(total=posData.SizeT-posData.frame_i-1, ncols=100)
             segmSizeT = len(posData.segm_data)
-            if not removeAnnot and posData.cca_df is not None:
-                delIDs = [
-                    ID for ID in posData.cca_df.index 
-                    if ID not in posData.IDs
-                ]
-                self.update_cca_df_deletedIDs(posData, delIDs)
-                
             for i in range(posData.frame_i+1, segmSizeT):
                 lab = posData.allData_li[i]['labels']
                 if lab is None and not includeUnvisited:
