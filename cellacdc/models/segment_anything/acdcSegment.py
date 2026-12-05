@@ -16,7 +16,7 @@ from segment_anything import (
     sam_model_registry, SamAutomaticMaskGenerator, SamPredictor
 )
 from cellacdc import printl, _types, sam_embeddings
-from cellacdc.myutils import image_utils
+from cellacdc.myutils import image_utils, torch_utils
 
 
 class _EmbeddingPredictor(sam_embeddings.EmbeddingPredictorMixin, SamPredictor):
@@ -138,14 +138,7 @@ class Model:
             If 'None' and `input_points_path` is empty, SAM will run 
             in automatic mode on the entire image. Default is 'None' 
         """        
-        if gpu:
-            from cellacdc import is_mac_arm64
-            if is_mac_arm64:
-                device = 'cpu'
-            else:
-                device = 'cuda'
-        else:
-            device = 'cpu'
+        device = torch_utils.get_cuda_or_cpu_device(gpu)
         
         if isinstance(input_points_df, str) and input_points_df=='None':
             input_points_df = None
