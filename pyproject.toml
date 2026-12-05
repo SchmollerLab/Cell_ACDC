@@ -56,6 +56,10 @@ dependencies = [
     "sympy",
     "imagecodecs",
     "fastapi",
+    # shortcut: FastAPI <= 0.165.1 (the last for Python 3.10 is 0.162.5)
+    # calls get_logger positionally, which opentelemetry-api 1.46 refuses
+    # (HTTP 500 on every request); drop with Python 3.10 support
+    "opentelemetry-api<1.46",
     "uvicorn",
     "python-multipart",
     "pydantic",
