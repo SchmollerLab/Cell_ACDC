@@ -13,7 +13,7 @@ Position.
 .. admonition:: TL;DR
 
     * **Open** the viewer from the launcher (**Launch measurements
-      viewer...** in the **Measurements visualisation** box, or **Utilities >
+      viewer...** in the **Downstream analysis** box, or **Utilities >
       Measurements > Measurements viewer...**), pick a saved or premade
       configuration (or
       start a new one) and load an experiment with **File > Load Folder...**
@@ -87,7 +87,7 @@ Starting the viewer
 ~~~~~~~~~~~~~~~~~~~
 
 * From the launcher: **Launch measurements viewer...** (in the
-  **Measurements visualisation** box) or **Utilities > Measurements >
+  **Downstream analysis** box) or **Utilities > Measurements >
   Measurements viewer...**
 * From a terminal, in the environment where Cell-ACDC is installed::
 
@@ -262,7 +262,10 @@ Time course
 
 With **Time course** selected at the top of the column list, click a column
 in **Columns to plot** to plot it for the selected cell; click it again to
-remove it. Type in **Search column...** to find a column quickly. The columns
+remove it. Type in **Search column...** to find a column quickly. Columns
+with a similar name (e.g., for a typo) are shown only when no column contains
+the typed text; **Fuzzy** next to the search field sets how similar they must
+be (0-1, default 0.5; 1 shows only columns that contain the text). The columns
 are organized in groups (e.g., intensity measurements of each channel, size
 measurements, region properties); only numerical and yes/no columns can be
 plotted.
@@ -417,6 +420,39 @@ Export and save
   time points, custom annotations, visited cells and evaluated phases are
   kept, but processing results that were not saved are discarded.
 
+Undo and redo
+~~~~~~~~~~~~~
+
+**Edit > Undo** (:kbd:`Ctrl+Z`) and **Edit > Redo** (:kbd:`Ctrl+Y`) undo and
+redo your edits of the table: adding, moving, removing and clearing time
+points, annotating cells and clearing annotations, re-evaluating predictors
+(each run is one step, whether on the displayed cell or on all cells) and
+evaluating phases. Phases evaluated automatically after an edit (see
+`Automatic evaluation`_) are undone together with the edit. The menu names
+the step that will be undone.
+
+Changes of the configuration are steps too: adding, editing and removing
+time point identifiers and custom annotations (also loading saved ones),
+the time point to phase translator (OK or Apply), **Process measurements**
+and **Combine measurements**. Undoing one restores the toolbars, the phase
+rules or the measurement steps together with the columns and values in the
+tables of every Position (e.g. undoing **Remove** of an identifier brings
+its time points back).
+
+* Each Position has its own history: undo and redo change only the
+  displayed Position. The last 50 steps of each Position are kept.
+* The history lasts until you close the viewer or load other data (or a
+  configuration); **Reload table** clears the history of its Position.
+  Saving keeps it: undoing after saving makes the table unsaved again.
+* Automatic predictions made when a cell is viewed for the first time are
+  not steps. Undoing a step restores only the cells it changed, so later
+  edits of other cells are kept.
+* A configuration change affects every Position: to undo it, first undo the
+  edits made after it on other Positions (the status bar names them).
+  Undoing it also restores the colors, conditional formatting and y axes of
+  the columns as they were before it. Edits made while its dialog was open
+  belong to its step, and undo/redo wait until the dialog is closed.
+
 
 Time point identifiers
 ----------------------
@@ -454,7 +490,9 @@ Marking time points manually
   the red current-frame line, so at a frame with a time point, dragging the
   lines moves the time point; change frame with the arrow keys or the
   scrollbar instead.
-* **Right-click** a time point line to remove it.
+* **Right-click** a time point line (or within a few pixels of it) to
+  remove it, or hover over it and press :kbd:`Delete` (or
+  :kbd:`Backspace`).
 * **Right-click** an identifier button to edit it, re-evaluate its predictor
   (on all cells or on the displayed cell), clear its time points or remove it.
 
@@ -533,15 +571,17 @@ named like the annotation. Custom annotations are shared with the main GUI.
   loading a configuration or opening data is refused when the tables have
   such a column named like one of the annotations (annotations stay when
   you open other data): rename or remove the annotation first.
-* Select a cell and press the annotation's shortcut to annotate or
-  un-annotate it **across its entire history**. Alternatively, activate the
-  annotation button in the toolbar and **right-click** on a cell in the image.
-* The symbols of **all** annotations are shown on the annotated cells, also
-  when their button is not active (the eye button **Show all custom
-  annotations** is checked when data is loaded). Uncheck it to show only the
-  active annotation and those whose **Hide annotations** option (right-click
-  the annotation button) is off. Cell-ACDC remembers this option for each
-  annotation name, also when a configuration is loaded again.
+* The annotation buttons in the toolbar show the **selected cell**: a button
+  is checked when the selected cell has that annotation (in every frame).
+  Click the button (or press the annotation's shortcut) to annotate or
+  un-annotate the selected cell **across its entire history**. Right-clicking
+  a cell in the image does not annotate it, unlike in the main GUI.
+* The symbols of **all** annotations are shown on the annotated cells (the
+  eye button **Show all custom annotations** is checked when data is
+  loaded). Uncheck it to show only the annotations whose **Hide
+  annotations** option (right-click the annotation button) is off.
+  Cell-ACDC remembers this option for each annotation name, also when a
+  configuration is loaded again.
 * A predictor works like a time point predictor, but it returns yes/no
   values (one per frame, or one for the whole cell). These are combined into
   one value per cell with **All** (default: yes only if yes in every frame),
@@ -808,7 +848,11 @@ configuration, but in the tables.
   ``measurements_viewer_configurations`` folder of the Cell-ACDC settings
   folder (launcher: **Settings > Open settings folder...**).
 * When loading a configuration, select one of its saved inputs or a new
-  experiment. For a new experiment, the configured channels and segmentation
+  experiment (the selected folder is added to **File > Open Recent**). A new
+  experiment, or a single Position, is added to the configuration's inputs
+  right after loading, also when you open a folder while a configuration is
+  loaded, so the next load lists it without saving the configuration. For a
+  new experiment, the configured channels and segmentation
   are reused when every Position has them; otherwise you are asked for
   replacements. You are then asked whether to **calculate the measurement
   steps** (processing recipes and combine equations) again on the loaded
@@ -889,6 +933,9 @@ shortcuts of the viewer tools.
       - Save the ``acdc_output`` tables (Positions with unsaved changes)
     * - :kbd:`Ctrl+Shift+S`
       - Save configuration
+    * - :kbd:`Ctrl+Z` / :kbd:`Ctrl+Y`
+      - Undo / redo the last edit of the displayed Position (see
+        `Undo and redo`_)
     * - :kbd:`Ctrl+F`
       - Search for a Cell ID or a functionality (the search bar blinks)
     * - :kbd:`Up` / :kbd:`Down`
@@ -899,11 +946,15 @@ shortcuts of the viewer tools.
     * - :kbd:`Z`
       - Toggle between frame and z-slice navigation (z-stacks)
     * - :kbd:`H` (mouse over the image)
-      - Zoom to the cells; press twice to zoom out
+      - Zoom to the selected cell (to all cells when no cell is selected or
+        it is not in the frame); press twice to zoom out
     * - :kbd:`H` (mouse over the plot)
       - Fit the plot to the data; press twice to show all frames
     * - Time point shortcut (defaults Q, W, E, R, ...)
       - With the mouse over the plot: add a time point at the hovered frame
+    * - :kbd:`Delete` / :kbd:`Backspace`
+      - With the mouse over a time point line in the plot: remove that time
+        point
     * - :kbd:`Shift` + time point shortcut
       - Re-evaluate the identifier's predictor on the selected cell
     * - Annotation shortcut (defaults A, D, F, ...)

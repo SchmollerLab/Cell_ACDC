@@ -194,7 +194,7 @@ cellacdc/                                    the package root; library modules (
       warning_boxes.py                 520   warning message boxes of the main GUI (warnTooManyItems, ...)
     main_window/                             guiWin (window.py) and its window-only <Topic>GuiElements mixins
       cca_annotation.py               2.2k   manual cell cycle annotation: clicks in Cell cycle analysis mode
-      cca_data.py                     2.0k   cca tables: auto annotation, integrity checker, annotations after segm edits
+      cca_data.py                     2.1k   cca tables: auto annotation, integrity checker, annotations after segm edits
       constants.py                      55   module constants of the main GUI (colors, sizes, _font: read/write as constants._font)
       drawing_tools.py                1.5k   brush, eraser, magic wand, curvature, expand/move label, manual background
       exports.py                       560   exports of the current view, videos and images
@@ -254,12 +254,13 @@ cellacdc/                                    the package root; library modules (
   measurement_processing/                    measurement processing plugins, one folder per step (<Name>/acdcProcess.py)
     __init__.py                        250   plugin loading (_load_processors) and apply_recipe
   measurements_viewer/                       PART measurements viewer (MeasurementsViewerWin)
-    __init__.py                        700   the viewer SPEC (docstring) + lazy compat of old names
+    __init__.py                        740   the viewer SPEC (docstring) + lazy compat of old names
     __main__.py                         10   python -m cellacdc.measurements_viewer [folder]
     annotation_data.py                 630   AnnotationDataUtils: widget-free time points, annotations, predictors, phases
     custom_annotation_predictors.py    270   boolean per-cell annotation predictors (All/None/Most)
     phase_translator.py                900   time point boundaries -> phase / phase_<name> columns
     position_data.py                   540   PositionDataUtils: widget-free per-position and per-frame data
+    undo_history.py                    200   undo/redo steps (changed cells of the viewer's columns) and per-position history
     viewer_utils.py                   1.8k   MeasurementsViewerUtils + module functions (load_position, signal_color, get_logger, ...)
     widgets.py                         540   _TimeCoursePlotItem, extra y-axis view boxes, time point lines, _ShortcutAwareAction
     workers.py                          97   _ThreadTaskWorker (runInThread), MeasurementProcessingWorkerGUI
@@ -272,16 +273,17 @@ cellacdc/                                    the package root; library modules (
     main_window/                             MeasurementsViewerWin (window.py) and its Viewer<Topic>GuiElements mixins
       columns.py                       360   Columns to plot list: colors (getSignalColor), y axes, conditional formatting
       configuration.py                 990   configurations: save/select/load, premade templates (instantiatePremadeConfiguration)
-      custom_annotations.py            680   custom annotations of the viewer (hook overrides of gui/mixins/custom_annotations.py)
+      custom_annotations.py            690   custom annotations of the viewer (hook overrides of gui/mixins/custom_annotations.py)
       data_io.py                      1.0k   load/save/reload/export, runInThread, loading guards, unsaved-changes prompts
       image_panel.py                   870   image panel: images, text annotations, LUTs, viewer tools, status bar label
       navigation.py                    560   frame, z-slice, Cell ID navigation, arrow keys (navigateWithArrowKey)
-      phases.py                        390   phase translator UI and phase evaluation scheduling
+      phases.py                        400   phase translator UI and phase evaluation scheduling
       plotting.py                      770   plotMeasurements, comparison scatter, extra y axes, autoscale, phase band
       processing.py                    380   Process measurements and Combine measurements
-      timepoints.py                   1.1k   time point identifiers UI and predictor evaluation
+      timepoints.py                   1.2k   time point identifiers UI and predictor evaluation
       ui_setup.py                     1.9k   builds the window: actions, menus, toolbars, widgets, docks
-      window.py                        660   class MeasurementsViewerWin (bases, class attributes, Qt/super() overrides) and run()
+      undo.py                          360   undo/redo actions, step recording, configuration steps (ViewerUndoGuiElements)
+      window.py                        680   class MeasurementsViewerWin (bases, class attributes, Qt/super() overrides) and run()
     premade_configurations/                  premade configuration templates (*.json)
   metrics/                                   example custom metric scripts for users
   models/                                    segmentation model plugins, one folder per model (<Name>/acdcSegment.py)

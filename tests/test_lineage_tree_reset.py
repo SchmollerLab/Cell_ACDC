@@ -71,6 +71,7 @@ LINEAGE = {
 
 REAL_METHODS = (
     'warnEditingWithCca_df', '_applyEditingWithAnnotAnswer',
+    'derivedDataColumns', 'removeDerivedData',
     'warnEditingWithAnnotActionTriggered',
     'resetLin_tree_future', '_blankLinTreeLoadedAcdcDf',
     '_removeLinTreeFrames', 'clearLineageTreeBackup',
@@ -976,3 +977,108 @@ def test_repeat_tracking_video_warns_about_frame_rewritten_by_tracker(
     _store_tracker_output_like_worker(host, start_n=3)
     for frame_i in range(2, SIZE_T):
         assert has_lineage_tree_values(_frame_df(host, frame_i))
+
+
+def _add_derived_columns(host):
+    """Measurements (kept by the edit prompt), measurements viewer columns
+    and a custom annotation on every frame (visited tables and the table
+    loaded from file)."""
+    host.posData.chNames = ['GFP']
+
+    def add(df):
+        df['GFP_mean'] = 1.5
+        df['area'] = 10
+        df['timepoint_Bud'] = True
+        df['phase'] = 'G1'
+        df['phase_G1'] = True
+        df['Flag'] = 1
+
+    for data_dict in host.posData.allData_li:
+        add(data_dict['acdc_df'])
+    add(host.posData.acdc_df)
+
+
+DERIVED = {'timepoint_Bud': False, 'phase': '', 'phase_G1': False}
+
+
+def test_remove_blanks_viewer_columns_and_keeps_measurements(app, prompts):
+    host = _Host(with_lineage=False)
+    _add_derived_columns(host)
+    original = _visited_dfs(host)
+    loaded = host.posData.acdc_df.copy()
+    prompts.answers[EDIT_TITLE] = REMOVE
+    _go_to(host, 3)
+
+    assert _delete_ID(host, 2) is True
+
+    (prompt,) = _edit_prompts(prompts)
+    assert 'has measurements viewer time points/phases' in prompt.txt
+    assert 'cell cycle' not in prompt.txt
+    for frame_i in range(SIZE_T):
+        df = _frame_df(host, frame_i)
+        if frame_i < 3:
+            pd.testing.assert_frame_equal(df, original[frame_i])
+            continue
+        for col, value in DERIVED.items():
+            assert df[col].eq(value).all(), (frame_i, col)
+        # Custom annotations and measurements are kept
+        assert df['Flag'].eq(1).all()
+        assert df['GFP_mean'].eq(1.5).all() and df['area'].eq(10).all()
+    acdc_df = host.posData.acdc_df
+    assert acdc_df.index.equals(loaded.index)
+    assert not acdc_df.loc[3:, ['timepoint_Bud', 'phase_G1']].any(axis=None)
+    assert acdc_df.loc[3:, 'phase'].eq('').all()
+    # Flags stay bool, earlier frames keep their values
+    assert acdc_df['timepoint_Bud'].dtype == bool
+    pd.testing.assert_frame_equal(
+        acdc_df.loc[:2].astype(object), loaded.loc[:2].astype(object)
+    )
+    for col in ('Flag', 'GFP_mean', 'area'):
+        pd.testing.assert_series_equal(acdc_df[col], loaded[col])
+
+
+def test_keep_or_nothing_to_remove_leaves_derived_columns(app, prompts):
+    # Measurements and phases with values, no time point in the frame: no
+    # prompt (both are on every frame, so they prompted on every edit)
+    host = _Host(with_lineage=False)
+    _add_derived_columns(host)
+    for data_dict in host.posData.allData_li:
+        data_dict['acdc_df']['timepoint_Bud'] = False
+    _go_to(host, 3)
+    assert _delete_ID(host, 2) is True
+    assert _edit_prompts(prompts) == []
+    df = _frame_df(host, 4)
+    assert df['GFP_mean'].eq(1.5).all() and df['phase_G1'].all()
+
+    host = _Host(with_lineage=False)
+    _add_derived_columns(host)
+    prompts.answers[EDIT_TITLE] = KEEP
+    _go_to(host, 3)
+    _delete_ID(host, 2)
+    assert len(_edit_prompts(prompts)) == 1
+    df = _frame_df(host, 4)
+    assert df['GFP_mean'].eq(1.5).all()
+    assert df['timepoint_Bud'].all()
+    assert host.posData.acdc_df['phase'].eq('G1').all()
+
+
+def test_store_data_keeps_bool_columns_bool_when_adding_IDs(app):
+    # `store_data` reindexes with fill_value=0: without the cast, the yes/no
+    # columns of a frame with a new object became object (True/False/0)
+    host = _Host()
+    for data_dict in host.posData.allData_li:
+        data_dict['acdc_df']['timepoint_Bud'] = True
+    _go_to(host, 3)
+    posData = host.posData
+    posData.lab[_BOX_5[0]:_BOX_5[1], _BOX_5[2]:_BOX_5[3]] = 9
+    posData.rp = acdcRegionprops(posData.lab, precache_centroids=False)
+    posData.IDs = posData.rp.IDs
+    host.update_rp_metadata(draw=False)
+
+    host.store_data(autosave=False)
+
+    df = _frame_df(host, 3)
+    for col in ('timepoint_Bud', 'is_history_known', 'is_cell_dead'):
+        assert df[col].dtype == bool, col
+        assert df.loc[9, col] == False, col
+    assert df.loc[2, 'timepoint_Bud'] == True

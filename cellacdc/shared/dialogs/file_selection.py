@@ -86,14 +86,14 @@ class filenameDialog(QDialog):
             hintText='', existingNames='', parent=None, allowEmpty=True,
             helpText='', defaultEntry='', resizeOnShow=True,
             additionalButtons=None, addDoNotSaveButton=False,
-            caseInsensitiveNames=False
+            caseInsensitiveNames=True
         ):
         self.cancel = True
         super().__init__(parent)
 
         self.resizeOnShow = resizeOnShow
-        # If True, `existingNames` are matched ignoring the case (e.g., names
-        # of files on case-insensitive file systems)
+        # If True, `existingNames` are matched ignoring the case: Windows and
+        # macOS disks do, so "Phase" would overwrite "segm_phase.npz"
         self.caseInsensitiveNames = caseInsensitiveNames
 
         if hintText.find('segmentation') != -1:

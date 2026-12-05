@@ -693,6 +693,47 @@ class SaveDataGuiElements:
         )
         return msg.cancel
 
+    def warnAcdcDfChangedOnDisk(self):
+        """Ask before overwriting acdc_output files of the Positions to save
+        that changed on disk since the GUI loaded or saved them (e.g., time
+        points, phases or annotations saved by the measurements viewer).
+        Return True if the user cancels."""
+        changed = []
+        for posData in self.data:
+            if self.posToSave is not None:
+                if posData.pos_foldername not in self.posToSave:
+                    continue
+            if not hasattr(posData, 'acdcDfFileStamp'):
+                continue
+            stamp = load.acdc_df_file_stamp(posData.acdc_output_csv_path)
+            if stamp is not None and stamp != posData.acdcDfFileStamp:
+                changed.append(posData)
+
+        if not changed:
+            return False
+
+        posNames = ', '.join(posData.pos_foldername for posData in changed)
+        txt = html_utils.paragraph(f"""
+            The acdc_output table of <b>{posNames}</b> was
+            <b>modified on disk</b> (e.g., saved in the measurements viewer)
+            after the GUI loaded or saved it.<br><br>
+            <b>Overwrite</b> replaces it with the GUI's table: the changes
+            saved by the other program (e.g., time points, phases or
+            annotations) are lost.<br><br>
+            <i>The previous file is backed up in the "recovery" folder.</i>
+        """)
+        msg = widgets_message_box.myMessageBox(showCentered=False, wrapText=False)
+        msg.warning(
+            self, 'Table changed on disk', txt,
+            detailsText='\n'.join(
+                posData.acdc_output_csv_path for posData in changed
+            ),
+            buttonsTexts=('Cancel', 'Overwrite')
+        )
+        if msg.cancel:
+            self.logger.info('Saving cancelled: table changed on disk.')
+        return msg.cancel
+
     @exception_handler
     def saveData(self, checked=False, finishedCallback=None, isQuickSave=False):
         self.setDisabled(True, keepDisabled=True)
@@ -764,7 +805,13 @@ class SaveDataGuiElements:
         if isQuickSave:
             # Quick save only current pos
             self.posToSave = {self.data[self.pos_i].pos_foldername}
-        
+
+        if self.warnAcdcDfChangedOnDisk():
+            self.cancelSavingInitialisation()
+            self.setDisabled(False, keepDisabled=False)
+            self.activateWindow()
+            return True
+
         if self.isSnapshot:
             self.store_data(mainThread=False)
 

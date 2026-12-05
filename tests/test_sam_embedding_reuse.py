@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from cellacdc import _types, sam_embeddings
-from cellacdc.myutils import image_utils
+from cellacdc.myutils import image_utils, torch_utils
 
 pytestmark = pytest.mark.models
 
@@ -68,6 +68,7 @@ def sam_wrapper(monkeypatch):
     )
     namespace = {
         'np': np, 'pd': pd, 'cv2': cv2, 'image_utils': image_utils,
+        'torch_utils': torch_utils,
         '_types': _types,
         'skimage': skimage, 'tqdm': tqdm,
         'hashlib': hashlib, 'sam_embeddings': sam_embeddings,

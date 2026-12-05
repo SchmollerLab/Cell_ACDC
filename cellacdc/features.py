@@ -20,21 +20,18 @@ def add_rotational_volume_regionprops(
     return rp
 
 def filter_acdc_df_by_features_range(features_range, acdc_df):
-    queries = [] 
+    # Masks, not `query`: feature names come from workflow files and must
+    # never be evaluated as code
+    keep = pd.Series(True, index=acdc_df.index)
     for feature_name, thresholds in features_range.items():
         if feature_name not in acdc_df.columns:
-            pass
+            continue
         _min, _max = thresholds
         if _min is not None:
-            queries.append(f'({feature_name} > {_min})')
+            keep &= acdc_df[feature_name] > _min
         if _max is not None:
-            queries.append(f'({feature_name} < {_max})')
-    if not queries:
-        return acdc_df
-    
-    query = ' & '.join(queries)
-
-    return acdc_df.query(query)
+            keep &= acdc_df[feature_name] < _max
+    return acdc_df[keep]
 
 def _eval_equation_df(df, new_col_name, expression):
     try:

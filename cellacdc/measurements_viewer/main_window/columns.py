@@ -99,6 +99,11 @@ class ViewerColumnsGuiElements:
             self.columnsListWidget.expandAll()
         self.columnsListWidget.viewport().update()
 
+    def columnsFuzzyThresholdChanged(self, value):
+        self.columnsSearchProxy.FUZZY_THRESHOLD = value
+        self._set_setting_value('columnsFuzzyThreshold', value)
+        self.filterColumns(self.columnsSearchLineEdit.text())
+
     def renameMeasurementColumnReferences(self, oldColumn, newColumn):
         """Move the plot selection, axes (comparison and time course y
         axis), color and conditional formatting of the renamed table column
