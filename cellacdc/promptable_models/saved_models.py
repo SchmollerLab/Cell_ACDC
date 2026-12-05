@@ -107,11 +107,12 @@ def _is_link_file(filename: str, name: str, ignore_case=False) -> bool:
         return _same_name(stem, name)
     return stem == name
 
-def get_model_filepath(model_name: str, name: str, ext: str) -> str:
-    """Path of the file of a model saved (not linked) in the models folder."""
-    return os.path.join(
-        get_folderpath(model_name), f'{name}{_normalize_ext(ext)}'
-    )
+# Unused (#1350 item 25): commented out, delete later
+# def get_model_filepath(model_name: str, name: str, ext: str) -> str:
+#     """Path of the file of a model saved (not linked) in the models folder."""
+#     return os.path.join(
+#         get_folderpath(model_name), f'{name}{_normalize_ext(ext)}'
+#     )
 
 def get_link_filepath(model_name: str, name: str) -> str:
     return os.path.join(get_folderpath(model_name), f'{name}{LINK_SUFFIX}')
