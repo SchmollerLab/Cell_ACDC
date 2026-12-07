@@ -65,6 +65,7 @@ class ViewerProcessingGuiElements:
         )
         dialog.sigOk.connect(
             partial(
+                self.runUndoStep, 'combine measurements',
                 self.applyCombinedMeasurements, posData=posData,
                 source=source, lastFrame=self.analysisLastFrame(posData)
             )
@@ -284,7 +285,10 @@ class ViewerProcessingGuiElements:
         )
         worker.moveToThread(self.measurementProcessingThread)
         self.measurementProcessingThread.started.connect(worker.runJob)
-        worker.sigDone.connect(self.measurementProcessingDone)
+        worker.sigDone.connect(partial(
+            self.runUndoStep, 'process measurements',
+            self.measurementProcessingDone
+        ))
         worker.signals.critical.connect(self.measurementProcessingFailed)
         worker.signals.finished.connect(self.measurementProcessingThread.quit)
         worker.signals.finished.connect(worker.deleteLater)

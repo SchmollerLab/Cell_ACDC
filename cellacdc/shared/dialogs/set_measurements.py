@@ -2071,7 +2071,7 @@ class ComputeMetricsErrorsDialog(dialogs_base.QBaseDialog):
                 <b>not have cell cycle annotations</b>.<br><br>
                 To add lineage tree information you first need to <b>do the 
                 cell cycle analysis</b> in the GUI (launcher button
-                "Correction: launch GUI...").<br><br>
+                "Correct segmentation/tracking and annotate: launch GUI...").<br><br>
             """)
         else:
             infoText = ("""

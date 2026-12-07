@@ -826,19 +826,30 @@ class PostProcessSegmDialog(dialogs_base.QBaseDialog):
         self.origLab = self.posData.lab.copy()
         self.origRp = skimage.measure.regionprops(self.origLab) # why seperate rp here?
         self.origObjs = {obj.label:obj for obj in self.origRp}
+        # New frame or position: nothing previewed yet (`valueChanged`), no
+        # objects deleted on the first visit (`guiWin.postProcessing`)
+        self.pendingFrame_i = None
+        self.autoDelIDs = set()
 
     def valueChanged(self, value):
         lab, delObjs = self.apply()
+        # The preview changes only the shown masks: if it deleted objects
+        # (not those deleted on the first visit), the main window asks about
+        # their data before it stores the frame, until it is applied or
+        # cancelled (`guiWin.askPendingPostProcessData`)
+        deleted = any(ID not in self.autoDelIDs for ID in delObjs)
+        self.pendingFrame_i = self.posData.frame_i if deleted else None
         self.sigValueChanged.emit(lab, delObjs)
-        
-    def apply(self, origLab=None):
-        self.mainWin.warnEditingWithCca_df(
-            'post-processing segmentation mask', update_images=False
-        )
-        ccaAnnotRemoved = self.mainWin.removeCcaAnnotationsCurrentFrame()
-        if ccaAnnotRemoved:
-            self.mainWin.updateAllImages()
 
+    def hasPendingPreview(self, posData):
+        """Whether the shown preview of `posData` deleted objects and was
+        not applied yet (`valueChanged`)."""
+        return self.pendingFrame_i is not None and self.posData is posData
+
+    def apply(self, origLab=None):
+        """Post-processed labels of `origLab` (default: the masks of the
+        frame when the dialog was opened or the frame changed) and the
+        deleted objects. Asks nothing (`warnEditingWithAnnot`)."""
         if origLab is None:
             origLab = self.origLab.copy()
 
@@ -866,16 +877,31 @@ class PostProcessSegmDialog(dialogs_base.QBaseDialog):
     def onEditingFinished(self):
         self.sigEditingFinished.emit()
 
+    def warnEditingWithAnnot(self, delObjs):
+        """Once per Apply/OK, ask about the data of the objects that the
+        post-processing deleted (`delObjs`, not counting `autoDelIDs`)."""
+        if all(ID in self.autoDelIDs for ID in delObjs):
+            return
+        self.mainWin.warnEditingWithCca_df(
+            'Post-process segmentation', update_images=False
+        )
+
     def ok_cb(self):
         self.cancel = False
-        self.apply()
+        _, delObjs = self.apply()
+        # Applied: asked about once below
+        self.pendingFrame_i = None
         self.onEditingFinished()
         self.close()
+        self.warnEditingWithAnnot(delObjs)
 
     def apply_cb(self):
         self.cancel = False
-        self.apply()
+        _, delObjs = self.apply()
+        # Applied: asked about once below
+        self.pendingFrame_i = None
         self.onEditingFinished()
+        self.warnEditingWithAnnot(delObjs)
 
     def applyAll_cb(self):
         self.cancel = False
@@ -942,6 +968,8 @@ class PostProcessSegmDialog(dialogs_base.QBaseDialog):
     def closeEvent(self, event):
         self.sigClosed.emit()
         if self.cancel:
+            # The original masks are restored: nothing to ask about
+            self.pendingFrame_i = None
             self.undoChanges()
         super().closeEvent(event)
 

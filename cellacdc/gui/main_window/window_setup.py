@@ -148,6 +148,9 @@ class WindowGuiElements:
         
         # Keep track on what frames the on first visit tools already ran
         self.lastFrameRanOnFirstVisitTools = 0
+        # True while they run (`apply_tools_on_new_frame`): their edits of
+        # a new frame do not ask about the annotations
+        self.isApplyingToolsOnNewFrame = False
         
         # Buttons added to QButtonGroup will be mutually exclusive
         self.checkableQButtonsGroup = QButtonGroup(self)
@@ -292,6 +295,9 @@ class WindowGuiElements:
         self.isMouseDragImg2 = False
         self.isMouseDragImg1 = False
         self.isMovingLabel = False
+        # Object expanded/shrunk, asked about once the key is released
+        # (`warnExpandLabelEdited`)
+        self.isExpandLabelEditPending = False
         self.isRightClickDragImg1 = False
         self.clickObjYc, self.clickObjXc = None, None
 

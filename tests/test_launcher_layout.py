@@ -103,7 +103,7 @@ def test_module_buttons_are_grouped_in_stacked_group_boxes(buildLauncher):
     assert [groupBox.title() for groupBox in groupBoxes] == [
         'Image preprocessing',
         'Segmentation and tracking',
-        'Measurements visualisation',
+        'Downstream analysis',
         'Controls',
     ]
     assert groupBoxes[:3] == [
@@ -123,7 +123,7 @@ def test_module_buttons_are_grouped_in_stacked_group_boxes(buildLauncher):
     assert buttons == [win.segmButton, win.guiButton]
     assert texts == [
         'Automatic: launch segmentation and tracking module...',
-        'Correction: launch GUI...',
+        'Correct segmentation/tracking and annotate: launch GUI...',
     ]
 
     texts, buttons = _buttonTexts(win.measurementsGroupBox)

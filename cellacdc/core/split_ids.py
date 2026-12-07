@@ -738,29 +738,30 @@ def _solidity_improves(parent_solidity, first, second, spacing):
     return min(child_solidities) > parent_solidity
 
 
-def should_split_3D(
-        mask,
-        voxel_size=None,
-        min_solidity=0.93,
-        smooth_sigma=1.0,
-        h_maxima_frac=0.25,
-    ):
-    """
-    Whether an object is worth splitting at all.
-
-    Two independent votes: a convexity vote (solidity below threshold)
-    and a multiplicity vote (more than one h-maximum in the smoothed
-    EDT). Either one is enough.
-    """
-    mask = np.asarray(mask, dtype=bool)
-    spacing = _as_spacing(voxel_size, mask.ndim)
-    if not mask.any():
-        return False
-    if _solidity(mask, spacing) < min_solidity:
-        return True
-    distance = _smoothed_edt(mask, spacing, smooth_sigma)
-    _, n_seeds, _, _ = _h_maxima_seeds(distance, h_frac=h_maxima_frac)
-    return n_seeds > 1
+# Unused (#1350 item 25): commented out, delete later
+# def should_split_3D(
+#         mask,
+#         voxel_size=None,
+#         min_solidity=0.93,
+#         smooth_sigma=1.0,
+#         h_maxima_frac=0.25,
+#     ):
+#     """
+#     Whether an object is worth splitting at all.
+#
+#     Two independent votes: a convexity vote (solidity below threshold)
+#     and a multiplicity vote (more than one h-maximum in the smoothed
+#     EDT). Either one is enough.
+#     """
+#     mask = np.asarray(mask, dtype=bool)
+#     spacing = _as_spacing(voxel_size, mask.ndim)
+#     if not mask.any():
+#         return False
+#     if _solidity(mask, spacing) < min_solidity:
+#         return True
+#     distance = _smoothed_edt(mask, spacing, smooth_sigma)
+#     _, n_seeds, _, _ = _h_maxima_seeds(distance, h_frac=h_maxima_frac)
+#     return n_seeds > 1
 
 
 def split_along_convexity_defects_3D(
@@ -970,25 +971,26 @@ def split_along_convexity_defects_3D(
     return lab, True, [ID1, ID2]
 
 
-def split_all_along_convexity_defects_3D(lab, voxel_size=None, max_iter=3, **kwargs):
-    """
-    Apply the splitter to every object, repeatedly, until nothing splits.
-
-    Repetition matters for clumps of three or more: each pass separates
-    one lobe, and the children are re-examined on the next pass.
-    """
-    lab = lab.copy()
-    for _ in range(max_iter):
-        was_split_any = False
-        for ID in np.unique(lab[lab > 0]):
-            max_ID = int(lab.max())
-            lab, was_split, _ = split_along_convexity_defects_3D(
-                ID, lab, max_ID, max_i=1, voxel_size=voxel_size, **kwargs
-            )
-            was_split_any |= was_split
-        if not was_split_any:
-            break
-    return lab
+# Unused (#1350 item 25): commented out, delete later
+# def split_all_along_convexity_defects_3D(lab, voxel_size=None, max_iter=3, **kwargs):
+#     """
+#     Apply the splitter to every object, repeatedly, until nothing splits.
+#
+#     Repetition matters for clumps of three or more: each pass separates
+#     one lobe, and the children are re-examined on the next pass.
+#     """
+#     lab = lab.copy()
+#     for _ in range(max_iter):
+#         was_split_any = False
+#         for ID in np.unique(lab[lab > 0]):
+#             max_ID = int(lab.max())
+#             lab, was_split, _ = split_along_convexity_defects_3D(
+#                 ID, lab, max_ID, max_i=1, voxel_size=voxel_size, **kwargs
+#             )
+#             was_split_any |= was_split
+#         if not was_split_any:
+#             break
+#     return lab
 
 def split_along_convexity_defects_slice_by_slice(
         ID, lab, max_ID, eps_percent=0.01, split_disconnected=False, rp=None

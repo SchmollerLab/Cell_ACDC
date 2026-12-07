@@ -115,7 +115,7 @@ class _TimepointLine(pg.InfiniteLine):
         self.frame_i = frame_i
         self.setToolTip(qutils.wrap_tooltip(
             f'{identifier.name} (Cell ID {ID}, frame n. {frame_i+1})\n\n'
-            'Drag to move. Right-click to remove.'
+            'Drag to move. Right-click (or hover and press Delete) to remove.'
         ))
         # Above the current frame line (10), else a time point added at the
         # current frame (button click) is hidden under it. The dash gaps keep
@@ -143,6 +143,17 @@ class _TimeCourseViewBox(pg.ViewBox):
     (`axis` given by the `AxisItem`) change only this view box.
     """
     sigYRangeChangedInPlot = Signal(object, object)
+    # Called with the scene position of a right-click: True skips the
+    # context menu (the viewer removes a time point line near the click)
+    rightClickHandler = None
+
+    def mouseClickEvent(self, ev):
+        if (ev.button() == Qt.MouseButton.RightButton
+                and self.rightClickHandler is not None
+                and self.rightClickHandler(ev.scenePos())):
+            ev.accept()
+            return
+        super().mouseClickEvent(ev)
 
     def wheelEvent(self, ev, axis=None):
         before, wasAuto = self.viewRange()[1], self.autoRangeEnabled()[1]

@@ -577,7 +577,9 @@ def run_segm_workflow(workflow_params, logger, log_path):
         kernel.init_args_from_params(workflow_params, logger.info)
         ch_filepaths = kernel.parse_paths(workflow_params)
         stop_frame_nums = kernel.parse_stop_frame_numbers(workflow_params)
-        pbar = tqdm(total=len(ch_filepaths), ncols=100)
+        # No fixed width: a line wider than the terminal wraps, and every
+        # line printed under the bar then leaves a copy of it
+        pbar = tqdm(total=len(ch_filepaths))
         for ch_filepath, stop_frame_n in zip(ch_filepaths, stop_frame_nums):
             logger.info(f'\nProcessing "{ch_filepath}"...')
             kernel.run(ch_filepath, stop_frame_n)
@@ -596,7 +598,7 @@ def run_measurements_workflow(workflow_params, logger, log_path):
     kernel.set_metrics_from_workflow_config_params(
         workflow_params['measurements']
     )
-    pbar = tqdm(total=len(ch_filepaths), ncols=100)
+    pbar = tqdm(total=len(ch_filepaths))  # no fixed width, see above
     for ch_filepath, stop_frame_n in zip(ch_filepaths, stop_frame_nums):
         logger.info(f'\nProcessing "{ch_filepath}"...')
         kernel.run(

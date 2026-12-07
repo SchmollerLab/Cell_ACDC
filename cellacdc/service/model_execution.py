@@ -113,9 +113,16 @@ def run_in_background(parent, func, *args, log_func=None, **kwargs):
     Must be called from the GUI thread. If `func` accepts `logger_func` or
     `prompt_func`, they are passed so that logs and prompts are shown safely
     in the GUI. Exceptions are re-raised in the calling thread.
+
+    The other windows of the application (not the window of `parent` and
+    its child windows) are disabled meanwhile, as in the measurements
+    viewer's `runInThread`: a model setup started from them would run its
+    own event loop inside this one, and this call could return only once
+    that setup ended.
     """
     import inspect
     from qtpy.QtCore import QEventLoop, QObject, QThread, Signal
+    from qtpy.QtWidgets import QApplication
 
     class _Task(QObject):
         log = Signal(str)
@@ -142,9 +149,34 @@ def run_in_background(parent, func, *args, log_func=None, **kwargs):
     loop = QEventLoop(parent)
     thread = _Thread(parent)
     thread.finished.connect(loop.quit)
-    thread.start()
-    loop.exec_()
-    thread.wait()
+    window = parent.window() if parent is not None else None
+
+    def is_owned_by_window(widget):
+        # Parent chain: `isAncestorOf` stops at child windows (dialogs)
+        while widget is not None:
+            if widget is window:
+                return True
+            widget = widget.parentWidget()
+        return False
+
+    other_windows = [
+        other for other in QApplication.topLevelWidgets()
+        if other.isVisible() and other.isEnabled()
+        and not is_owned_by_window(other)
+    ]
+    for other in other_windows:
+        other.setEnabled(False)
+    try:
+        thread.start()
+        loop.exec_()
+        thread.wait()
+    finally:
+        for other in other_windows:
+            try:
+                other.setEnabled(True)
+            except RuntimeError:
+                # Deleted meanwhile
+                pass
     result, error = thread.result, thread.error
     thread.result = thread.error = None
     thread.deleteLater()
@@ -194,6 +226,9 @@ class ModelExecution:
         Receives progress messages.
     use_model_env : bool, optional
         Defaults to the module-level `USE_MODEL_ENV`.
+    output_func : callable, optional
+        Receives each line the model worker prints, from another thread
+        (`LocalBackend`'s `output_func`).
     """
 
     def __init__(
@@ -204,9 +239,11 @@ class ModelExecution:
             log_func: Callable = print,
             use_model_env: Optional[bool] = None,
             model_kind: str = 'segmentation',
+            output_func: Optional[Callable[[str], None]] = None,
         ):
         self.model_name = model_name
         self.model_kind = model_kind
+        self.output_func = output_func
         self.run_in_background = run_in_background or _call_directly
         self.prompt_func = prompt_func
         self.log = log_func
@@ -429,6 +466,8 @@ class ModelExecution:
         )
         if self.model_kind != 'segmentation':
             backend_kwargs['model_kind'] = self.model_kind
+        if self.output_func is not None:
+            backend_kwargs['output_func'] = self.output_func
         return LocalBackend(**backend_kwargs)
 
     def _start_worker(self, init_kwargs, key, env_key) -> '_Worker':

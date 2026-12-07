@@ -2,26 +2,41 @@
 measurements viewer, driven on minimal host objects."""
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
 import pytest
 from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
-from qtpy.QtGui import QKeyEvent, QMouseEvent
+from qtpy.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import (
     QAbstractSlider, QAction, QApplication, QGridLayout, QGroupBox,
     QMainWindow, QPushButton, QScrollBar, QStyle, QStyleOptionSlider, QWidget
 )
 
+import cellacdc
+from cellacdc.gui import helpers as gui_helpers
+from cellacdc.gui.dialogs import segmentation as gui_dialogs_segmentation
 from cellacdc.gui.main_window import (
     constants as gui_main_constants,
     hover_cursors as gui_hover_cursors,
+    object_editing as gui_object_editing,
+    segmentation as gui_segmentation,
+    tracking as gui_tracking,
     window as gui_window,
 )
+from cellacdc.gui.workers import (
+    segmentation_tracking as gui_workers_segmentation_tracking,
+)
+from cellacdc.myutils import model_installs, segm_models
+from cellacdc.shared.dialogs import (
+    generic as dialogs_generic,
+    model_selection as dialogs_model_selection,
+)
 from cellacdc.gui.mixins import (
+    annotation_items as gui_mixin_annotation_items,
     dialogs as gui_mixin_dialogs,
     widgets as gui_mixin_widgets,
 )
@@ -695,3 +710,226 @@ def test_modify_dialog_hide_option_updates_drawn_symbols(
     finally:
         host.close()
         host.deleteLater()
+
+
+_Tracking = gui_tracking.TrackingGuiElements
+_LostObjects = gui_tracking.LostObjectsGuiElements
+_Segmentation = gui_segmentation.SegmentationGuiElements
+_ObjectEditing = gui_object_editing.ObjectEditingGuiElements
+
+
+class _BackgroundJobsHost(QWidget):
+    """Runs the real start/finished methods of the background jobs, any
+    other attribute is a mock."""
+    repeatTrackingVideo = _Tracking.repeatTrackingVideo
+    trackingWorkerFinished = _Tracking.trackingWorkerFinished
+    skipForwardToNewID = _LostObjects.skipForwardToNewID
+    findNextNewIdWorkerFinished = _LostObjects.findNextNewIdWorkerFinished
+    repeatSegmVideo = _Segmentation.repeatSegmVideo
+    segmVideoWorkerFinished = _Segmentation.segmVideoWorkerFinished
+    postProcessSegmApplyToAllFutureFrames = (
+        _Segmentation.postProcessSegmApplyToAllFutureFrames
+    )
+    postProcessSegmWorkerFinished = _Segmentation.postProcessSegmWorkerFinished
+    relabelSequentialCallback = _ObjectEditing.relabelSequentialCallback
+    relabelWorkerFinished = _ObjectEditing.relabelWorkerFinished
+    startDelObjsOutSegmMaskWorker = _ObjectEditing.startDelObjsOutSegmMaskWorker
+    delObjsOutSegmMaskWorkerFinished = (
+        _ObjectEditing.delObjsOutSegmMaskWorkerFinished
+    )
+
+    def __getattr__(self, name):
+        if name.startswith('__'):
+            raise AttributeError(name)
+        mock = MagicMock(name=name)
+        setattr(self, name, mock)
+        return mock
+
+
+def _start_repeat_tracking(host, monkeypatch):
+    win = SimpleNamespace(
+        cancel=False, selectedItemsText=['CellACDC'], startFrame=1,
+        stopFrame=2, exec_=lambda: None
+    )
+    monkeypatch.setattr(
+        gui_dialogs_segmentation, 'selectTrackerGUI', Mock(return_value=win)
+    )
+    monkeypatch.setattr(
+        segm_models, 'init_tracker', Mock(return_value=(Mock(), {}, {}))
+    )
+    monkeypatch.setattr(
+        gui_helpers, 'validate_tracker_input', Mock(return_value=None)
+    )
+    host.askRemoveAnnotationsRepeatTrackingVideo = Mock(return_value=True)
+    host.repeatTrackingVideo()
+    return host.startTrackingWorker
+
+
+def _finish_repeat_tracking(host):
+    host.trackingWorker = SimpleNamespace(trackingOnNeverVisitedFrames=False)
+    host.trackingWorkerFinished()
+
+
+def _start_segment_video(host, monkeypatch):
+    monkeypatch.setattr(dialogs_model_selection, 'downloadModel', MagicMock())
+    monkeypatch.setattr(segm_models, 'log_segm_params', Mock())
+    monkeypatch.setattr(model_installs, 'check_gpu_requested_segm_model', Mock())
+    monkeypatch.setattr(
+        model_installs, 'check_gpu_available', Mock(return_value=True)
+    )
+    monkeypatch.setattr(
+        gui_workers_segmentation_tracking, 'segmVideoWorker', MagicMock()
+    )
+    host.prepareModelExecution = Mock(return_value=(None, None, None))
+    host.repeatSegmVideo('cellpose_v3', 1, 2)
+    return gui_segmentation.QThread.return_value.start
+
+
+def _start_delete_outside_rois(host, monkeypatch):
+    monkeypatch.setattr(
+        gui_workers_segmentation_tracking, 'DelObjectsOutsideSegmROIWorker',
+        MagicMock()
+    )
+    host.getStoredSegmData = Mock(return_value=np.zeros((2, 4, 4), np.uint32))
+    host.startDelObjsOutSegmMaskWorker('segm')
+    return gui_object_editing.QThread.return_value.start
+
+
+def _start_post_processing(host, monkeypatch):
+    host.warnEditingWithCca_df = Mock(return_value=True)
+    host.postProcessSegmApplyToAllFutureFrames({}, {}, {})
+    return host.startPostProcessSegmWorker
+
+
+def _start_relabel_sequential(host, monkeypatch):
+    host.relabelSequentialCallback()
+    return host.startRelabellingWorker
+
+
+def _start_skip_to_new_id(host, monkeypatch):
+    host.skipForwardToNewID()
+    return host.startFindNextNewIdWorker
+
+
+@pytest.mark.parametrize('start, finish', [
+    (_start_repeat_tracking, _finish_repeat_tracking),
+    (_start_segment_video, lambda host: host.segmVideoWorkerFinished(1, 1, 2)),
+    (_start_post_processing, lambda host: host.postProcessSegmWorkerFinished()),
+    (_start_relabel_sequential, lambda host: host.relabelWorkerFinished()),
+    (
+        _start_delete_outside_rois,
+        lambda host: host.delObjsOutSegmMaskWorkerFinished(
+            (None, np.zeros((2, 4, 4), np.uint32), [])
+        )
+    ),
+    (_start_skip_to_new_id, lambda host: host.findNextNewIdWorkerFinished(1)),
+], ids=[
+    'repeat_tracking', 'segment_video', 'post_processing',
+    'relabel_sequential', 'delete_outside_rois', 'skip_to_new_id'
+])
+def test_background_jobs_disable_the_gui_until_they_finish(
+        app, monkeypatch, start, finish
+    ):
+    # Issue #1350 item 7: starting a second job while one ran replaced the
+    # running QThread (Qt aborts the process)
+    def reraise(*args):
+        raise
+
+    monkeypatch.setattr(cellacdc, '_critical_exception_gui', reraise)
+    for module in (gui_tracking, gui_segmentation, gui_object_editing):
+        monkeypatch.setattr(module, 'QThread', MagicMock())
+    host = _BackgroundJobsHost()
+    progress_parent_enabled = []
+
+    def progress_window(*args, **kwargs):
+        progress_parent_enabled.append(host.isEnabled())
+        return MagicMock()
+
+    monkeypatch.setattr(
+        dialogs_generic, 'QDialogWorkerProgress', progress_window
+    )
+    host.data = [SimpleNamespace(
+        SizeT=2, frame_i=0, pos_foldername='Position_1', images_path='',
+        segm_data=np.zeros((2, 4, 4), np.uint32),
+        allData_li=[{'labels': None}, {'labels': None}],
+    )]
+    host.pos_i = 0
+    host.progressWin = None
+    try:
+        start_worker = start(host, monkeypatch)
+
+        start_worker.assert_called_once()
+        assert not host.isEnabled()
+        # A window created by a disabled parent stays enabled (abort keys)
+        assert progress_parent_enabled == [False]
+
+        finish(host)
+
+        assert host.isEnabled()
+    finally:
+        host.deleteLater()
+
+
+def _text_annot_plot(scaling):
+    win = pg.GraphicsLayoutWidget()
+    ax = win.addPlot()
+    ax.invertY(True)
+    ax.setAspectLocked(True)
+    item = gui_mixin_annotation_items.TextAnnotationsScatterItem(
+        size=13, scalingMode=scaling
+    )
+    item.setColors({'label': (255, 255, 255, 255)})
+    ax.addItem(item)
+    for ID, pos in enumerate(((10.0, 10.0), (40.0, 30.0)), start=1):
+        item.annotData.append(
+            {'pos': pos, 'text': str(ID), 'bold': False, 'color_name': 'label'}
+        )
+    win.resize(200, 300)
+    win.show()
+    QApplication.processEvents()
+    ax.vb.setRange(xRange=(0, 50), yRange=(0, 50), padding=0)
+    return win, ax, item
+
+
+def _draw_and_paint_text_annot(item, win):
+    # As the GUI's updateAllImages: rebuild the picture, then paint it
+    item.draw()
+    item.getViewBox().updateMatrix()  # pyqtgraph updates it lazily
+    transform = item.deviceTransform(win.viewportTransform())
+    image = QImage(200, 300, QImage.Format.Format_ARGB32_Premultiplied)
+    painter = QPainter(image)
+    painter.setWorldTransform(transform)
+    try:
+        item.paint(painter)
+    finally:
+        painter.end()
+
+
+@pytest.mark.parametrize('scaling', [False, True])
+def test_text_annotations_survive_degenerate_view_zoom(app, scaling):
+    win, ax, item = _text_annot_plot(scaling)
+    try:
+        _draw_and_paint_text_annot(item, win)
+        assert item.cached_picture is not None  # normal zoom keeps the cache
+
+        # View box without width (e.g. the hidden right image): pixel size 0
+        ax.vb.resize(0, ax.vb.height())
+        assert ax.vb.viewPixelSize()[0] == 0
+        item.clearData()  # ZeroDivisionError in _zoomBucketFor before the fix
+        item.annotData.append(
+            {'pos': (10.0, 10.0), 'text': '1', 'bold': False,
+             'color_name': 'label'}
+        )
+        _draw_and_paint_text_annot(item, win)
+        for zoom in (item.zoom, item._pictureTargetZoom):
+            assert zoom is None or zoom > 0
+
+        # Deep zoom on a label: the padded cache would overflow QImage sizes
+        ax.vb.resize(150, 260)
+        ax.vb.setRange(
+            xRange=(10, 10 + 1e-8), yRange=(10, 10 + 1e-8), padding=0
+        )
+        _draw_and_paint_text_annot(item, win)  # OverflowError before the fix
+        assert item.cached_picture is None  # painted from the picture instead
+    finally:
+        win.close()

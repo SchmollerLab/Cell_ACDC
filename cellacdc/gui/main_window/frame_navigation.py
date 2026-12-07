@@ -250,6 +250,8 @@ class MainNavigationGuiElements:
             self.SizeZlabel.setText(f'/{posData.SizeZ}')
 
     def next_pos(self):
+        if not self.askPendingPostProcessData():
+            return
         self.store_data(autosave=False)
         self.exportCurrentView(isOnNext=True)
         prev_pos_i = self.pos_i
@@ -288,6 +290,8 @@ class MainNavigationGuiElements:
         self.updateItemsMousePos()
 
     def prev_pos(self):
+        if not self.askPendingPostProcessData():
+            return
         self.store_data(debug=False, autosave=False)
         prev_pos_i = self.pos_i
         if self.pos_i > 0:
@@ -345,7 +349,7 @@ class MainNavigationGuiElements:
         if posData.frame_i >= posData.SizeT-1:
             # Store data for current frame
             self.exportCurrentView(isOnNext=True)
-            if mode != 'Viewer':
+            if mode != 'Viewer' and self.askPendingPostProcessData():
                 self.store_data(debug=False)
             msg = 'You reached the last segmented frame!'
             self.logger.info(msg)
@@ -355,7 +359,13 @@ class MainNavigationGuiElements:
         proceed = self.warnLostObjects()
         if not proceed:
             self.resetNavigateScrollbar()
-            return     
+            return
+
+        # One prompt: its answer covers the next frame (`postProcessing`)
+        proceed = self.askPendingPostProcessData()
+        if not proceed:
+            self.resetNavigateScrollbar()
+            return
 
         # Store data for current frame
         if mode != 'Viewer':
@@ -422,8 +432,12 @@ class MainNavigationGuiElements:
         for name, checkbox in self.applyToolNewFrameActions.items():
             if not checkbox.isChecked():
                 continue
-            
+
             tool_button = self.applyToolNewFrameButtons[name]
+            # Automatic edits of a frame visited for the first time: the
+            # tools do not ask about the annotations of the next frames
+            # (`delBorderObj`, `delNewObj`, `SegForLostIDsWorkerFinished`)
+            self.isApplyingToolsOnNewFrame = True
             try:
                 if tool_button.start_event_loop:
                     self.wait_worker_loop = QEventLoop()
@@ -438,10 +452,12 @@ class MainNavigationGuiElements:
 
                 if hasattr(self, "wait_worker_loop") and self.wait_worker_loop is not None and tool_button.start_event_loop:
                     self.wait_worker_loop.exec_()
-                    
+
 
             except Exception as e:
                 self.logger.info(f"Error applying tool {name}: {e}")
+            finally:
+                self.isApplyingToolsOnNewFrame = False
 
     def setNavigateScrollBarMaximum(self, last_cca_frame_i=None):
         posData = self.data[self.pos_i]
@@ -496,7 +512,12 @@ class MainNavigationGuiElements:
             self.logger.info(msg)
             self.titleLabel.setText(msg, color=self.titleColor)
             return
-        
+
+        proceed = self.askPendingPostProcessData()
+        if not proceed:
+            self.resetNavigateScrollbar()
+            return
+
         # Store data for current frame
         mode = str(self.modeComboBox.currentText())
         if mode != 'Viewer':

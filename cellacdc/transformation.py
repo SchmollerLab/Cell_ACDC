@@ -209,34 +209,35 @@ def retrack_based_on_untracked_first_frame(
     
     return tracked_video
 
-def remove_padding_2D(arr, val=0, return_crop_slice=False):
-    crop_slice = []
-    for a, ax in enumerate((1, 0)):
-        pad_ax = arr.sum(axis=ax)
-        if np.isnan(val):
-            pad_ax_mask = np.isnan(pad_ax)
-        else:
-            pad_ax_mask = pad_ax == val
-            
-        pad_ax_left = 0
-        for i, val in enumerate(pad_ax_mask):
-            if not val:
-                pad_ax_left = i
-                break  
-        
-        pad_ax_right = arr.shape[a]
-        for j, val in enumerate(pad_ax_mask[::-1]):
-            if not val:
-                pad_ax_right -= j
-                break  
-        
-        crop_slice.append(slice(pad_ax_left, pad_ax_right))
-    
-    crop_slice = tuple(crop_slice)
-    if return_crop_slice:
-        return arr[crop_slice], crop_slice
-    
-    return arr[tuple(crop_slice)]
+# Unused (#1350 item 25): commented out, delete later
+# def remove_padding_2D(arr, val=0, return_crop_slice=False):
+#     crop_slice = []
+#     for a, ax in enumerate((1, 0)):
+#         pad_ax = arr.sum(axis=ax)
+#         if np.isnan(val):
+#             pad_ax_mask = np.isnan(pad_ax)
+#         else:
+#             pad_ax_mask = pad_ax == val
+#
+#         pad_ax_left = 0
+#         for i, val in enumerate(pad_ax_mask):
+#             if not val:
+#                 pad_ax_left = i
+#                 break
+#
+#         pad_ax_right = arr.shape[a]
+#         for j, val in enumerate(pad_ax_mask[::-1]):
+#             if not val:
+#                 pad_ax_right -= j
+#                 break
+#
+#         crop_slice.append(slice(pad_ax_left, pad_ax_right))
+#
+#     crop_slice = tuple(crop_slice)
+#     if return_crop_slice:
+#         return arr[crop_slice], crop_slice
+#
+#     return arr[tuple(crop_slice)]
 
 def crop_outer_padding(arr, value=0, copy=False):
     if isinstance(value, (int, float)):
