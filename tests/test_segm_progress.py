@@ -230,6 +230,32 @@ def test_the_log_window_follows_its_last_line(app):
     terminal.close()
 
 
+def test_the_windows_log_lines_leave_a_scrolled_up_log_there(app):
+    win = _window(_Time())
+    win.show()
+    bar = win.logTerminal.verticalScrollBar()
+    for i in range(40):
+        win.log(f'line {i}')
+    assert bar.value() == bar.maximum() > 0
+
+    bar.setValue(0)
+    win.log('Saving...')
+    win.appendWorkerOutput('[cellpose_v4 worker] >>>> using CPU')
+
+    assert bar.value() == 0
+    win.close()
+
+
+def test_live_line_redraws_keep_no_undo_steps(app):
+    terminal = segm_window.QTerminal()
+    terminal.setReadOnly(True)
+    for i in range(10):
+        terminal.setLiveLine(f'Position_1 | Segmentation 0:{i:02}')
+        terminal.appendLine(f'line {i}')
+
+    assert terminal.document().availableUndoSteps() == 0
+
+
 def test_no_terminal_bar_while_the_clock_line_is_on(capsys):
     # The clock line shows the frames
     signals = cli.KernelCliSignals(print)

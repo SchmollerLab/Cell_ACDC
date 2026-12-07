@@ -84,6 +84,9 @@ class QTerminal(QTextEdit):
     bottom, it stays there when the text grows or the window shrinks."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Read-only keeps undo on, and each redraw of the live line would
+        # add two steps, every second of the run
+        self.setUndoRedoEnabled(False)
         self.liveCursor = None
         self.atBottom = True
         scrollBar = self.verticalScrollBar()
@@ -1536,16 +1539,12 @@ class segmWin(QMainWindow):
         try:
             self.logTerminal.appendLine(text)
             self.logTerminal.appendLine('-'*30)
-            maxScrollbar = self.logTerminal.verticalScrollBar().maximum()
-            self.logTerminal.verticalScrollBar().setValue(maxScrollbar)
         except AttributeError:
             pass
 
     def appendWorkerOutput(self, text):
         # Not `self.log`: the worker's lines are already in the terminal
         self.logTerminal.appendLine(text)
-        maxScrollbar = self.logTerminal.verticalScrollBar().maximum()
-        self.logTerminal.verticalScrollBar().setValue(maxScrollbar)
 
     def addlogTerminal(self):
         self.logTerminal = QTerminal()
