@@ -503,22 +503,30 @@ class PostProcessSegmParams(QGroupBox):
         return self.selectedFeaturesDialog.groupbox.groupedFeatures()
     
     def restoreDefault(self):
-        self.minSolidity_DSB.setValue(0.5)
-        self.minSize_SB.setValue(10)
-        self.maxElongation_DSB.setValue(3)
-        self.minObjSizeZ_SB.setValue(3)
+        self.restoreFromKwargs({
+            'min_solidity': 0.5, 'min_area': 10, 'max_elongation': 3,
+            'min_obj_no_zslices': 3
+        })
         self.selectedFeaturesDialog.groupbox.resetFields()
     
     def restoreFromKwargs(self, kwargs):
+        """Set the filters from `kwargs()`-like values (None = disabled)"""
+        widgets = {
+            'min_solidity': self.minSolidity_DSB,
+            'min_area': self.minSize_SB,
+            'max_elongation': self.maxElongation_DSB,
+            'min_obj_no_zslices': self.minObjSizeZ_SB,
+        }
         for name, value in kwargs.items():
-            if name == 'min_solidity':
-                self.minSolidity_DSB.setValue(value)
-            elif name == 'min_area':
-                self.minSize_SB.setValue(value)
-            elif name == 'max_elongation':
-                self.maxElongation_DSB.setValue(value)
-            elif name == 'min_obj_no_zslices':
-                self.minObjSizeZ_SB.setValue(value)
+            widget = widgets.get(name)
+            if widget is None:
+                continue
+            # NoneWidget (2D data) has no "Disable" checkbox
+            checkbox = getattr(widget, 'checkbox', None)
+            if checkbox is not None:
+                checkbox.setChecked(value is None)
+            if value is not None:
+                widget.setValue(value)
     
     def kwargs(self):
         kwargs = {
@@ -1640,39 +1648,24 @@ class QDialogModelParams(QDialog):
             configPars = self.configPars
 
         if postProcessSection in configPars.sections():
-            try:
-                minSize = configPars.getint(
-                    postProcessSection, 'minSize', fallback=10
-                )
-            except ValueError:
-                minSize = 10
+            def read(key, getter, default):
+                # A disabled filter is saved as 'None' (`kwargs()` value)
+                if configPars.get(postProcessSection, key, fallback='') == 'None':
+                    return None
+                try:
+                    return getter(postProcessSection, key, fallback=default)
+                except ValueError:
+                    return default
 
-            try:
-                minSolidity = configPars.getfloat(
-                    postProcessSection, 'minSolidity', fallback=0.5
-                )
-            except ValueError:
-                minSolidity = 0.5
-
-            try: 
-                maxElongation = configPars.getfloat(
-                    postProcessSection, 'maxElongation', fallback=3
-                )
-            except ValueError:
-                maxElongation = 3
-            
-            try:
-                minObjSizeZ = configPars.getint(
-                    postProcessSection, 'min_obj_no_zslices', fallback=3
-                )
-            except ValueError:
-                minObjSizeZ = 3
-            
             kwargs = {
-                'min_solidity': minSolidity,
-                'min_area': minSize,
-                'max_elongation': maxElongation,
-                'min_obj_no_zslices': minObjSizeZ
+                'min_solidity': read('minSolidity', configPars.getfloat, 0.5),
+                'min_area': read('minSize', configPars.getint, 10),
+                'max_elongation': read(
+                    'maxElongation', configPars.getfloat, 3
+                ),
+                'min_obj_no_zslices': read(
+                    'min_obj_no_zslices', configPars.getint, 3
+                )
             }
             self.postProcessGroupbox.restoreFromKwargs(kwargs)
 
