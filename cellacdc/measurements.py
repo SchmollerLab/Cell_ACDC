@@ -1026,7 +1026,8 @@ def regionprops_table(labels, props, logger_func=None):
     # Additional regionprops (circularity, roundness, aspect_ratio) do not
     # depend on `prop` --> compute them only once per object (they were
     # re-computed for every prop, which is expensive for 3D objects).
-    # If they fail, every prop of that object fails like before.
+    # If they fail (e.g., minor axis 0 of one-pixel-high objects), only these
+    # three props of that object fail, the others are still saved (#1157).
     additional_rp_errors = [None]*len(rp)
     for o, obj in enumerate(rp):
         try:
@@ -1040,7 +1041,10 @@ def regionprops_table(labels, props, logger_func=None):
         for o, obj in enumerate(rp):
             try:
                 additional_rp_error = additional_rp_errors[o]
-                if additional_rp_error is not None:
+                is_additional_prop = (
+                    prop in ('circularity', 'roundness', 'aspect_ratio')
+                )
+                if is_additional_prop and additional_rp_error is not None:
                     err, err_tb = additional_rp_error
                     raise err.with_traceback(err_tb)
                 metric = getattr(obj, prop)
