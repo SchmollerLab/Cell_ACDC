@@ -20,6 +20,7 @@ import cellacdc
 from cellacdc.gui import helpers as gui_helpers
 from cellacdc.gui.dialogs import segmentation as gui_dialogs_segmentation
 from cellacdc.gui.main_window import (
+    cca_annotation as gui_main_cca_annotation,
     constants as gui_main_constants,
     hover_cursors as gui_hover_cursors,
     object_editing as gui_object_editing,
@@ -933,3 +934,97 @@ def test_text_annotations_survive_degenerate_view_zoom(app, scaling):
         assert item.cached_picture is None  # painted from the picture instead
     finally:
         win.close()
+
+
+class _ToggleButton:
+    """Checkable button whose `toggled` slot runs at once (an exception in
+    a real Qt slot would abort the process)."""
+    def __init__(self, slot):
+        self._checked = False
+        self._slot = slot
+
+    def isChecked(self):
+        return self._checked
+
+    def setChecked(self, checked):
+        if checked != self._checked:
+            self._checked = checked
+            self._slot(checked)
+
+
+class _LockIdHost:
+    """Runs the real toggle of "Lock ID and annotate past frames", any other
+    attribute is a mock. No `manualAnnotState` yet: first use in a session."""
+    manualAnnotPast_cb = (
+        gui_main_cca_annotation.CcaManualAnnotationGuiElements
+        .manualAnnotPast_cb
+    )
+    checkIfFutureFrameManualAnnotPastFrames = (
+        gui_window.guiWin.checkIfFutureFrameManualAnnotPastFrames
+    )
+
+    def __init__(self):
+        self.data = [SimpleNamespace(frame_i=3)]
+        self.pos_i = 0
+        self.navigateScrollBar.maximum.return_value = 10
+        self.getLastHoveredID.return_value = 0  # asks for the ID to lock
+        self.manualAnnotPastButton = _ToggleButton(self.manualAnnotPast_cb)
+
+    def __getattr__(self, name):
+        if name.startswith('__') or name == 'manualAnnotState':
+            raise AttributeError(name)
+        mock = MagicMock(name=name)
+        setattr(self, name, mock)
+        return mock
+
+
+def _patch_lock_id_prompt(monkeypatch, on_exec, cancel=False):
+    class _Prompt:
+        def __init__(self, **kwargs):
+            self.cancel = cancel
+            self.EntryID = 5
+
+        def exec_(self):  # non-modal: the GUI keeps running meanwhile
+            on_exec()
+
+    monkeypatch.setattr(dialogs_generic, 'QLineEditDialog', _Prompt)
+    monkeypatch.setattr(gui_main_cca_annotation, 'QTimer', MagicMock())
+
+
+def test_lock_id_mode_has_frame_to_restore_while_starting(app, monkeypatch):
+    # #1176: unchecking the eraser (onEscape) and painting while the ID
+    # prompt is open redraw, and the redraw reads the frame to restore
+    host = _LockIdHost()
+    reads = []
+
+    def read_state(*args, **kwargs):
+        reads.append(host.checkIfFutureFrameManualAnnotPastFrames())
+
+    host.onEscape.side_effect = read_state
+    _patch_lock_id_prompt(monkeypatch, read_state)
+
+    host.manualAnnotPastButton.setChecked(True)
+
+    assert reads == [True] * 4
+    assert host.manualAnnotState['frame_i_to_restore'] == 3
+    host.ax1.setHighlighted.assert_called_once_with(True, color='green')
+
+
+@pytest.mark.parametrize('answer', ['cancel', 'uncheck'])
+def test_lock_id_mode_stays_off_after_the_id_prompt(app, monkeypatch, answer):
+    host = _LockIdHost()
+    button = host.manualAnnotPastButton
+    on_exec = (
+        (lambda: button.setChecked(False)) if answer == 'uncheck'
+        else (lambda: None)
+    )
+    _patch_lock_id_prompt(monkeypatch, on_exec, cancel=answer == 'cancel')
+
+    button.setChecked(True)
+
+    assert not button.isChecked()
+    host.ax1.sigRangeChanged.connect.assert_not_called()
+    if answer == 'uncheck':  # turned off while the prompt was open
+        host.manualAnnotRestoreLastTrackedFrame.assert_called_once_with(9)
+    else:
+        host.manualAnnotRestoreLastTrackedFrame.assert_not_called()
