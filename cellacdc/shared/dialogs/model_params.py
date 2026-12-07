@@ -1857,9 +1857,12 @@ class QDialogModelParams(QDialog):
             postProcessConfig['maxElongation'] = str(
                 postProcKwargs['max_elongation']
             )
-            postProcessConfig['min_obj_no_zslices'] = str(
-                postProcKwargs['min_obj_no_zslices']
-            )
+            # 2D data has no z-slice filter: its 'None' would disable the
+            # filter when these parameters are loaded for 3D data
+            if self.postProcessGroupbox.isSegm3D:
+                postProcessConfig['min_obj_no_zslices'] = str(
+                    postProcKwargs['min_obj_no_zslices']
+                )
             postProcessConfig['applyPostProcessing'] = str(
                 self.postProcessGroupbox.isChecked()
             )
