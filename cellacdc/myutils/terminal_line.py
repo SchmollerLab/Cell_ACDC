@@ -11,12 +11,16 @@ text, and draws the line again once the cursor is at the start of a line
 `\\r 33%|...`, a `print(..., end='')`) the line waits until a write ends
 that line. A redraw of the line waits too.
 
-The line is drawn only on an interactive terminal (`isatty()`, `TERM` not
-`dumb`). In a pipe or a file it is off and nothing changes: Python reads
-`\\r` as a line end, so a reader of the pipe would get every redraw as a
-line. It is written to the stream given to `start` (`sys.__stderr__`), not
-through the `Logger`, so it never reaches the log file. It is cleared with
-`\\r`, spaces and `\\r`: a plain Windows console prints ANSI codes as text.
+The line is drawn only when the stream given to `start`
+(`sys.__stderr__`) and stdout are an interactive terminal (`isatty()`,
+`TERM` not `dumb`). In a pipe or a file it is off and nothing changes:
+Python reads `\\r` as a line end, so a reader of the pipe would get every
+redraw as a line. The log text goes to stdout, so stdout counts too: with
+`acdc -p workflow.ini | tee run.log` stderr is still the terminal, and tee
+would print each line after the line's redraw. The line is written to the
+stream given to `start`, not through the `Logger`, so it never reaches the
+log file. It is cleared with `\\r`, spaces and `\\r`: a plain Windows
+console prints ANSI codes as text.
 
 One terminal per process, so the state is the module's. No Qt and no
 Cell-ACDC imports: `myutils/app_info.py` imports this module.
@@ -29,6 +33,7 @@ terminal wraps and can't be cleared, so the caller keeps it narrower
 """
 import os
 import shutil
+import sys
 import threading
 
 # One lock for the state and the drawing: writes come from the main
@@ -46,7 +51,8 @@ _line_start = True
 
 
 def start(stream):
-    """Turn the line on, on `stream`, if it is an interactive terminal.
+    """Turn the line on, on `stream`, if it and stdout are an interactive
+    terminal.
 
     Returns
     -------
@@ -56,12 +62,9 @@ def start(stream):
     global _stream, _text, _line_start
     with _lock:
         stop()
-        try:
-            is_terminal = stream.isatty()
-        except (AttributeError, ValueError):
-            # None (no terminal at all), or a closed file
-            is_terminal = False
-        if not is_terminal or os.environ.get('TERM') == 'dumb':
+        if not (_is_terminal(stream) and _is_terminal(sys.__stdout__)):
+            return False
+        if os.environ.get('TERM') == 'dumb':
             return False
         _stream = stream
         _text = ''
@@ -71,6 +74,14 @@ def start(stream):
 
 def is_on():
     return _stream is not None
+
+
+def _is_terminal(stream):
+    try:
+        return stream.isatty()
+    except (AttributeError, ValueError):
+        # None (no terminal at all), or a closed file
+        return False
 
 
 def width():

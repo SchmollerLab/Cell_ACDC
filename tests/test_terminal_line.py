@@ -9,13 +9,14 @@ import sys
 import pytest
 
 from cellacdc.myutils import app_info, terminal_line
-from tests.utils.terminal import FakeTerminal, screen
+from tests.utils.terminal import FakeTerminal, screen, terminal_env
 
 pytestmark = pytest.mark.models
 
 
 @pytest.fixture(autouse=True)
-def _line_off():
+def _terminal(monkeypatch):
+    terminal_env(monkeypatch)
     yield
     terminal_line.stop()
 
@@ -39,6 +40,12 @@ def test_the_line_is_drawn_only_on_a_terminal(monkeypatch):
     monkeypatch.setenv('TERM', 'xterm-256color')
     assert terminal_line.start(FakeTerminal())
     assert terminal_line.is_on()
+
+    # `acdc -p workflow.ini | tee run.log`: the log text goes to the pipe,
+    # which would print it after the line's redraw
+    monkeypatch.setattr(sys, '__stdout__', FakeTerminal(tty=False))
+    assert not terminal_line.start(FakeTerminal())
+    assert not terminal_line.is_on()
 
 
 @pytest.mark.skipif(not hasattr(os, 'openpty'), reason='no pty')

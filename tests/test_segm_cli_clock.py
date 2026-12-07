@@ -11,7 +11,7 @@ import pytest
 
 from cellacdc import _run, cli
 from cellacdc.myutils import segm_progress, terminal_line
-from tests.utils.terminal import FakeTerminal, screen
+from tests.utils.terminal import FakeTerminal, screen, terminal_env
 
 pytestmark = pytest.mark.models
 
@@ -73,7 +73,8 @@ class _Kernel:
 
 
 @pytest.fixture(autouse=True)
-def _line_off():
+def _terminal(monkeypatch):
+    terminal_env(monkeypatch)
     yield
     terminal_line.stop()
 

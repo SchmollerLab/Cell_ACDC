@@ -1,5 +1,6 @@
 """A fake terminal for tests of `cellacdc.terminal_line`."""
 import io
+import sys
 
 
 class FakeTerminal(io.StringIO):
@@ -29,3 +30,11 @@ def screen(stream):
             row[column] = char
             column += 1
     return [''.join(row).rstrip() for row in rows]
+
+
+def terminal_env(monkeypatch):
+    """What the line needs besides a terminal on `sys.__stderr__`: stdout
+    on a terminal, and a `TERM` other than `dumb` (an Emacs shell has
+    `dumb`)."""
+    monkeypatch.setenv('TERM', 'xterm')
+    monkeypatch.setattr(sys, '__stdout__', FakeTerminal())

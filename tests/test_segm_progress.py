@@ -21,7 +21,7 @@ from cellacdc import _run, cli
 from cellacdc.myutils import app_info, segm_progress, terminal_line
 from cellacdc.segmentation_module import main_window as segm_window
 from cellacdc.segmentation_module import widgets as segm_widgets
-from tests.utils.terminal import FakeTerminal, screen
+from tests.utils.terminal import FakeTerminal, screen, terminal_env
 
 pytestmark = pytest.mark.models
 
@@ -32,7 +32,8 @@ def app():
 
 
 @pytest.fixture(autouse=True)
-def _line_off():
+def _terminal(monkeypatch):
+    terminal_env(monkeypatch)
     yield
     terminal_line.stop()
 
