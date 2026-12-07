@@ -62,6 +62,13 @@ def _widest_line(err):
     return max(len(line) for line in re.split('[\r\n]', err))
 
 
+def test_every_step_has_its_texts():
+    # The step list's name and the clock line's words
+    keys = set(segm_progress.STEP_KEYS)
+    assert set(segm_widgets.STEP_NAMES) == keys
+    assert set(segm_progress.STEP_WORDS) == keys
+
+
 def test_cli_signals_draw_a_terminal_bar(capsys):
     signals = cli.KernelCliSignals(print)
 
