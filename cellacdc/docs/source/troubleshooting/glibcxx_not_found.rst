@@ -2,8 +2,8 @@
 
 .. _glibcxx-not-found:
 
-Linux: ``GLIBCXX_3.4.30`` not found
-===================================
+Linux: version ``GLIBCXX_3.4.x`` not found
+===========================================
 
 If Cell-ACDC does not start on Linux (e.g., Ubuntu 24.04) and the terminal
 shows an error like the following::
@@ -11,13 +11,15 @@ shows an error like the following::
     ImportError: .../envs/acdc/lib/python3.10/site-packages/numexpr/../../../libstdc++.so.6: version `GLIBCXX_3.4.30' not found (required by .../scipy/fft/_pocketfft/pypocketfft.cpython-310-x86_64-linux-gnu.so)
 
 the C++ standard library (``libstdc++``) of the ``acdc`` environment is older
-than the one a package installed with ``pip`` (here ``scipy``) needs.
+than the one a compiled library needs (here ``scipy``). The version number
+after ``GLIBCXX_`` can differ.
 
-This usually happens when the GUI libraries were installed with ``conda``
-(e.g., ``conda install -c conda-forge seaborn``) into an environment where
-Cell-ACDC was installed with ``pip``. ``conda`` then installs its own older
-versions of packages that ``pip`` already installed (e.g., ``scipy``),
-together with an old ``libstdc++``.
+This usually happens when ``conda`` and ``pip`` install packages into the same
+environment (e.g., ``conda install -c conda-forge seaborn`` or ``pytables``
+after ``pip install cellacdc``), especially in environments created with
+Miniconda or Anaconda, whose default channel provides an old ``libstdc++``.
+Miniforge, which we recommend, creates environments with a current
+``libstdc++``.
 
 To solve it, activate the ``acdc`` environment and install a recent
 ``libstdc++`` with the following command::
