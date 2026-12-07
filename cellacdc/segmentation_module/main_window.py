@@ -958,6 +958,8 @@ class segmWin(QMainWindow):
             return
 
         if status == 'thread_timeout':
+            # Not behind the warning
+            self.stepsWidget.endRun()
             self.warnSegmWorkerThreadTimeout()
             self.close()
             return
@@ -1616,7 +1618,7 @@ class segmWin(QMainWindow):
         worker.is_done = True
         worker.loop.exit()
         # Not behind the error dialog
-        self.stepsWidget.endRun()
+        self.stepsWidget.endRun(failed=True)
         raise error
 
     def segmWorkerProgress(self, text):
