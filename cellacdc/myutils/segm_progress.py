@@ -233,6 +233,13 @@ class SegmRunClock:
         rate = self._rates.get(key)
         return None if rate is None else rate.value()
 
+    def bar_frames(self, step):
+        """The frames of `step` that a bar shows done: all of them once the
+        step reported every frame it reports (`frames_to_report`)."""
+        if step.frames_done >= frames_to_report(step.key, step.frames):
+            return step.frames
+        return step.frames_done
+
     def frame_elapsed(self):
         """Seconds since the running step's last frame, or None if all its
         frames are done."""
@@ -354,7 +361,7 @@ def line_parts(clock, names, model_bar=None):
         # The step's running frame and time left don't cover this work
         parts.append(bar_text(*model_bar))
     elif clock.shows_frames(step):
-        parts.append(bar_text(step.frames_done, step.frames))
+        parts.append(bar_text(clock.bar_frames(step), step.frames))
         frame_elapsed = clock.frame_elapsed()
         if frame_elapsed is not None:
             parts.append(

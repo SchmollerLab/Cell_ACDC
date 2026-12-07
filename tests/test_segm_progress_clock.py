@@ -291,7 +291,9 @@ def test_clock_line_after_the_tracker_returned():
     now.t += 60
 
     line = _line(clock)
-    assert line[:2] == ['Position_1', 'Tracking 1:02']
+    assert line[:3] == [
+        'Position_1', 'Tracking 1:02', '100% [##########] 3/3'
+    ]
     assert not any(part.startswith('frame ') for part in line)
     assert 'slower than usual' not in line
 

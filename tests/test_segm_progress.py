@@ -870,11 +870,29 @@ def test_inner_bar_starts_again_at_the_first_tracked_frame(app):
 
     win.segmWorkerInnerProgressBar(1)
     assert win.innerQPbar.value() == 1
-    win.segmWorkerInnerProgressBar(1)
-    assert win.innerQPbar.value() == 2
 
-    # A tracker that doesn't report frame 1: full when the worker finishes
+    # A tracker that reports fewer frames (BayesianTracker skips frames
+    # without cells): full when the worker finishes
     win.segmWorkerFinished(types.SimpleNamespace(loop=QEventLoop()))
+    assert win.innerQPbar.value() == 3
+    win.close()
+
+
+def test_inner_bar_is_full_after_the_trackers_last_frame(app):
+    win = _window(_Time(), frames=(3, 3), tracker='CellACDC')
+    steps = win.stepsWidget
+    steps.setStep('load')
+    steps.setStep('segm')
+    win.reset_innerQPbar(3)
+    for _ in range(3):
+        win.segmWorkerInnerProgressBar(1)
+    win.segmWorkerProgressBar(1)
+    steps.setStep('track')
+
+    # Like the CellACDC tracker: frames 2 and 3, none for frame 1
+    for _ in range(2):
+        win.segmWorkerInnerProgressBar(1)
+
     assert win.innerQPbar.value() == 3
     win.close()
 

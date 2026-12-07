@@ -1635,7 +1635,8 @@ class segmWin(QMainWindow):
     def segmWorkerInnerProgressBar(self, step):
         self.stepsWidget.addFrames(step)
         # Segmentation's frames, then tracking's from the first one on
-        self.innerQPbar.setValue(self.stepsWidget.clock.running.frames_done)
+        clock = self.stepsWidget.clock
+        self.innerQPbar.setValue(clock.bar_frames(clock.running))
 
     def segmWorkerFinished(self, worker):
         if self.innerPbar_available:
