@@ -1,4 +1,5 @@
 import collections
+import contextlib
 import gc
 import io
 import json
@@ -8,11 +9,13 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Dict, Any, Optional
+from typing import Callable, Dict, Any, Optional
 
 import numpy as np
 import requests
+from tqdm import tqdm
 
+from cellacdc.service import worker_output
 from cellacdc.service.protocol import PROTOCOL_VERSION, headers as _protocol_headers
 from cellacdc.service.protocol import EXIT_WITH_PARENT_ENV
 from cellacdc.service.schema import InfoResponse, VersionResponse, parse_response
@@ -201,6 +204,10 @@ class ModelClient:
     """HTTP client interface for Cell-ACDC segmentation models.
     Presents the same interface as an in-process acdcSegment.Model instance.
     """
+    # Set by a `LocalBackend`, which reads the worker's output, where the
+    # signals given to `segment3DT` come back (see `worker_output`)
+    signal_relay: Optional[worker_output.SignalRelay] = None
+
     @staticmethod
     def _raise_for_status(res):
         if res.ok:
@@ -316,11 +323,16 @@ class ModelClient:
             raise NotImplementedError(
                 f"Model {self.model_name} does not support segment3DT"
             )
-        res = self.session.post(
-            f"{self.base_url}/segment3DT",
-            files=_segment_files(video_data, kwargs),
-            timeout=self.timeout
-        )
+        relaying = contextlib.nullcontext()
+        if signals is not None and self.signal_relay is not None:
+            kwargs = {**kwargs, worker_output.RELAY_KWARG: bool(signals[1])}
+            relaying = self.signal_relay.relaying(signals[0])
+        with relaying:
+            res = self.session.post(
+                f"{self.base_url}/segment3DT",
+                files=_segment_files(video_data, kwargs),
+                timeout=self.timeout
+            )
         self._raise_for_status(res)
         return np.load(io.BytesIO(res.content))
 
@@ -488,6 +500,7 @@ class LocalBackend:
             host: str = "127.0.0.1",
             init_model_kwargs: Optional[Dict[str, Any]] = None,
             model_kind: str = 'segmentation',
+            output_func: Optional[Callable[[str], None]] = None,
         ):
         self.model_name = model_name
         self.env_python = env_python if env_python else sys.executable
@@ -500,6 +513,10 @@ class LocalBackend:
         self.proc: Optional[subprocess.Popen] = None
         self.client: Optional[ModelClient] = None
         self.base_url = f"http://{self.host}:{self.port}"
+        # Called with each line the worker prints (from the reader thread),
+        # except uvicorn's line per request
+        self.output_func = output_func
+        self.signal_relay = worker_output.SignalRelay()
 
     @property
     def url(self) -> str:
@@ -536,6 +553,7 @@ class LocalBackend:
             )
             self.stop()
             raise RuntimeError(message) from err
+        self.client.signal_relay = self.signal_relay
         return self.client
 
     def _start_process(self, timeout):
@@ -711,12 +729,24 @@ class LocalBackend:
             raise RuntimeError(message) from err
 
     def _read_output(self):
-        """Forward worker output live and retain recent lines for failures."""
+        """Forward worker output live and retain recent lines for failures.
+
+        Marker lines of the worker's signals are emitted, not printed.
+        """
         try:
             for line in iter(self.proc.stdout.readline, b""):
                 text = line.decode(errors="replace").rstrip()
+                if self.signal_relay.handle(text):
+                    continue
                 self._output.append(text)
-                print(f'[{self.model_name} worker] {text}', flush=True)
+                # Clears a terminal progress bar and draws it again below
+                with tqdm.external_write_mode():
+                    print(f'[{self.model_name} worker] {text}', flush=True)
+                if (
+                        self.output_func is not None
+                        and not worker_output.is_access_line(text)
+                    ):
+                    self.output_func(text)
         except Exception:
             pass
 

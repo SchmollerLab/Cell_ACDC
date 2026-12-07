@@ -45,6 +45,33 @@ class ProgressCliSignal:
     def emit(self, text):
         self.logger_func(text)
 
+class CallbackCliSignal:
+    def __init__(self, func):
+        self.func = func
+
+    def emit(self, *args):
+        self.func(*args)
+
+class TerminalProgressBar:
+    """Draws the frames that a model's `segment3DT` reports with the
+    `create_tqdm`, `progress_tqdm` and `signal_close_tqdm` signals."""
+    def __init__(self):
+        self.pbar = None
+
+    def create(self, total):
+        self.close()
+        # No fixed width: a line wider than the terminal wraps, and every
+        # redraw then leaves a line behind
+        self.pbar = tqdm(total=total, unit='frame')
+
+    def update(self, step):
+        self.pbar.update(step)
+
+    def close(self):
+        if self.pbar is not None:
+            self.pbar.close()
+        self.pbar = None
+
 class KernelCliSignals:
     def __init__(self, logger_func):
         self.finished = HeadlessSignal(float)
@@ -52,9 +79,11 @@ class KernelCliSignals:
         self.progressBar = HeadlessSignal(int)
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
-        self.progress_tqdm = HeadlessSignal(int)
-        self.signal_close_tqdm = HeadlessSignal()
-        self.create_tqdm = HeadlessSignal(int)
+        self.sigStep = HeadlessSignal(str)
+        pbar = TerminalProgressBar()
+        self.progress_tqdm = CallbackCliSignal(pbar.update)
+        self.signal_close_tqdm = CallbackCliSignal(pbar.close)
+        self.create_tqdm = CallbackCliSignal(pbar.create)
         self.debug = HeadlessSignal(object)
         self.critical = HeadlessSignal(object)
 
@@ -602,6 +631,7 @@ class SegmKernel(_WorkflowKernel):
         ):    
         posData = load.loadData(img_path, self.user_ch_name)
 
+        self.signals.sigStep.emit('load')
         self.logger_func(f'Loading {posData.relPath}...')
 
         posData.getBasenameAndChNames()
@@ -810,6 +840,7 @@ class SegmKernel(_WorkflowKernel):
             return
         
         """Segmentation routine"""
+        self.signals.sigStep.emit('segm')
         self.logger_func(f'\nSegmenting with {self.model_name}...')
         t0 = time.perf_counter()
         if posData.SizeT > 1:
@@ -883,6 +914,7 @@ class SegmKernel(_WorkflowKernel):
             )
         
         if self.do_postprocess:
+            self.signals.sigStep.emit('postprocess')
             if posData.SizeT > 1:
                 pbar = tqdm(total=len(lab_stack), ncols=100)
                 for t, lab in enumerate(lab_stack):
@@ -911,6 +943,7 @@ class SegmKernel(_WorkflowKernel):
                     )
 
         if posData.SizeT > 1 and self.do_tracking:     
+            self.signals.sigStep.emit('track')
             self.logger_func(f'\nTracking with {self.tracker_name} tracker...')       
             if self.do_save:
                 # Since tracker could raise errors we save the not-tracked 
@@ -938,22 +971,13 @@ class SegmKernel(_WorkflowKernel):
             posData.fromTrackerToAcdcDf(self.tracker, tracked_stack, save=True)
         else:
             tracked_stack = lab_stack
-            try:
-                if self.innerPbar_available:
-                    self.signals.innerProgressBar.emit(stop_frame_n)
-                else:
-                    self.signals.progressBar.emit(stop_frame_n)
-            except AttributeError:
-                if self.innerPbar_available:
-                    self.signals.innerProgressBar.emit(1)
-                else:
-                    self.signals.progressBar.emit(1)
 
         if isROIactive:
             self.logger_func(f'Padding with zeros {pad_info}...')
             tracked_stack = np.pad(tracked_stack, pad_info, mode='constant')
 
         if self.do_save:
+            self.signals.sigStep.emit('save')
             self.logger_func(f'Saving {posData.relPath}...')
             io.savez_compressed(posData.segm_npz_path, tracked_stack)
 

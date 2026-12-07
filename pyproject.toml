@@ -100,51 +100,6 @@ pyside2 = [
 pyside6 = [
     "PySide6",
 ]
-torch = [
-  "torchvision"
-]
-tf = [
-  "tensorflow<2.16"
-]
-tensorflow = [
-  "tensorflow<2.16"
-]
-pytorch = [
-    "torchvision",
-]
-cellpose3 = [
-    "cellpose<4.0.0",
-]
-cellpose = [
-    "cellpose>=4",
-]
-stardist = [
-    "tensorflow<2.20",
-    "numpy<2.0",
-    "tifffile<2025",
-    "scipy<1.14",
-    "stardist",
-]
-yeaz = [
-    "yeaz",
-]
-
-trackastra = [
-    "trackastra",
-]
-
-deepsea = [
-    "torch",
-    "deepsea",
-    "munkres",
-]
-
-all = [
-    "PyQt6",
-    "torchvision",
-    "tensorflow<2.16",
-    "tables",
-]
 dev = [
     "pytest",
     "pytest-cov",

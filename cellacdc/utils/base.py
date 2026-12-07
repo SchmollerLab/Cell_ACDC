@@ -1145,6 +1145,49 @@ The last annotated frame is the maximum `frame_i` present in the "cell_cycle_sta
         self.close()
 
 
+class AnswerWaitCondition(QWaitCondition):
+    """Wait condition of a worker that asks the GUI and waits for the answer.
+
+    The worker asks with `mutex.lock()`, `<question signal>.emit(...)`,
+    `waitCond.wait(mutex)`, `mutex.unlock()` (`mutex` is a `QuestionMutex`
+    of this wait condition) and the slot answers with `waitCond.wakeAll()`.
+    A plain QWaitCondition loses an answer given before the worker reaches
+    `wait` (the slot can run as soon as the worker thread releases the GIL
+    after the emit, e.g. when the slot answers without asking the user), and
+    the worker then waits forever. Here `wakeAll` is remembered until the
+    worker asks again (`mutex.lock()`), and `wait` checks it at short
+    intervals, so it returns at the latest `POLL_MS` after an early answer.
+    A `wakeAll` before the question is still ignored.
+    """
+    POLL_MS = 100
+
+    def __init__(self):
+        super().__init__()
+        self._answered = False
+
+    def newQuestion(self):
+        self._answered = False
+
+    def wakeAll(self):
+        self._answered = True
+        super().wakeAll()
+
+    def wait(self, mutex):
+        while not self._answered:
+            super().wait(mutex, self.POLL_MS)
+        return True
+
+class QuestionMutex(QMutex):
+    """Mutex of a worker using `AnswerWaitCondition`: `lock()` starts a new
+    question (answers given before it are not taken)."""
+    def __init__(self, waitCond: AnswerWaitCondition):
+        super().__init__()
+        self._waitCond = waitCond
+
+    def lock(self):
+        super().lock()
+        self._waitCond.newQuestion()
+
 class BaseWorkerUtil(QObject):
     progressBar = Signal(int, int, float)
 
@@ -1154,8 +1197,10 @@ class BaseWorkerUtil(QObject):
         self.abort = False
         self.skipExp = False
         self.logger = workers_base.workerLogger(self.signals.progress)
-        self.mutex = QMutex()
-        self.waitCond = QWaitCondition()
+        # The GUI answers questions with `waitCond.wakeAll()`, possibly
+        # before the worker waits: see `AnswerWaitCondition`
+        self.waitCond = AnswerWaitCondition()
+        self.mutex = QuestionMutex(self.waitCond)
         self.mainWin = mainWin
 
     def emitSelectSegmFiles(self, exp_path, pos_foldernames):

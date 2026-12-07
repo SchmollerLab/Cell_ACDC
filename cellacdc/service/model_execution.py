@@ -226,6 +226,9 @@ class ModelExecution:
         Receives progress messages.
     use_model_env : bool, optional
         Defaults to the module-level `USE_MODEL_ENV`.
+    output_func : callable, optional
+        Receives each line the model worker prints, from another thread
+        (`LocalBackend`'s `output_func`).
     """
 
     def __init__(
@@ -236,9 +239,11 @@ class ModelExecution:
             log_func: Callable = print,
             use_model_env: Optional[bool] = None,
             model_kind: str = 'segmentation',
+            output_func: Optional[Callable[[str], None]] = None,
         ):
         self.model_name = model_name
         self.model_kind = model_kind
+        self.output_func = output_func
         self.run_in_background = run_in_background or _call_directly
         self.prompt_func = prompt_func
         self.log = log_func
@@ -461,6 +466,8 @@ class ModelExecution:
         )
         if self.model_kind != 'segmentation':
             backend_kwargs['model_kind'] = self.model_kind
+        if self.output_func is not None:
+            backend_kwargs['output_func'] = self.output_func
         return LocalBackend(**backend_kwargs)
 
     def _start_worker(self, init_kwargs, key, env_key) -> '_Worker':

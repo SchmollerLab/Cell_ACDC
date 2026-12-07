@@ -42,6 +42,7 @@ from cellacdc.myutils import (
     misc,
     model_installs,
     segm_models,
+    segm_progress,
 )
 from cellacdc.shared.dialogs import (
     file_selection as dialogs_file_selection,
@@ -49,6 +50,7 @@ from cellacdc.shared.dialogs import (
     model_selection as dialogs_model_selection,
 )
 from . import dialogs as segm_dialogs
+from . import widgets as segm_widgets
 from cellacdc.data_prep import main_window as dataPrep
 from cellacdc.shared.widgets import (
     basic_widgets as widgets_basic_widgets,
@@ -78,10 +80,35 @@ if os.name == 'nt':
 SEGM_ORPHAN_THREADS = []
 
 class QTerminal(QTextEdit):
+    """The log window. As the file of a tqdm bar, it redraws only the bar's
+    own line."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.barCursor = None
+
     def write(self, message):
-        message = message.replace('\r ', '')
-        if message:
-            self.setText(message)
+        # tqdm writes '\r<bar>' to draw the bar and '\n' to close it
+        text = message.replace('\r', '').rstrip()
+        if text and self.barCursor is None:
+            self.append(text)
+            self.barCursor = QtGui.QTextCursor(self.document().lastBlock())
+        elif text:
+            self.barCursor.movePosition(QtGui.QTextCursor.StartOfBlock)
+            self.barCursor.movePosition(
+                QtGui.QTextCursor.EndOfBlock, QtGui.QTextCursor.KeepAnchor
+            )
+            self.barCursor.insertText(text)
+        if '\n' in message:
+            self.barCursor = None
+
+    def appendLine(self, text):
+        """Append `text`, above the bar while a bar is drawn."""
+        if self.barCursor is None:
+            self.append(text)
+            return
+        cursor = QtGui.QTextCursor(self.barCursor.block())
+        cursor.insertText(text)
+        cursor.insertBlock()
 
 class SegmWorkerSignals(QObject):
     finished = Signal(object)
@@ -89,6 +116,9 @@ class SegmWorkerSignals(QObject):
     progressBar = Signal(int)
     innerProgressBar = Signal(int)
     resetInnerPbar = Signal(int)
+    # The step the kernel starts: 'load', 'segm', 'postprocess', 'track',
+    # 'save' or 'measurements'
+    sigStep = Signal(str)
     progress_tqdm = Signal(int)
     signal_close_tqdm = Signal()
     create_tqdm = Signal(int)
@@ -165,6 +195,7 @@ class SegmWorker(QObject):
                 return
             
             segm_endname = self.kernel.segm_endname.replace('.npz', '')
+            self.signals.sigStep.emit('measurements')
             self.mainWin._measurements_kernel.run(
                 img_path=self.img_path, 
                 stop_frame_n=self.stop_frame_n, 
@@ -194,6 +225,8 @@ class SegmWorker(QObject):
     
 class segmWin(QMainWindow):
     sigClosed = Signal()
+    # A line printed by the model worker, emitted from its reader thread
+    sigWorkerOutput = Signal(str)
 
     # Maximum time to wait for the thread of a finished segmentation worker
     # to stop (see `stopSegmWorkerThread`)
@@ -207,6 +240,7 @@ class segmWin(QMainWindow):
 
         self.allowExit = allowExit
         self.buttonToRestore = buttonToRestore
+        self.sigWorkerOutput.connect(self.appendWorkerOutput)
         self.mainWin = mainWin
         if mainWin is not None:
             self.app = mainWin.app
@@ -246,26 +280,12 @@ class segmWin(QMainWindow):
         label.setAlignment(Qt.AlignCenter)
         mainLayout.addWidget(label)
 
-        informativeText = QLabel("""
-        <p style="font-size:14px">
-            Follow the instructions in the pop-up windows.<br>
-            Keep an eye on the terminal/console, in case of any error.
-        </p>
-        <p style="font-size:12px">
-            <i>NOTE that pop-ups might be minimized or behind other open windows.</i>
-        </p>
-        """)
-
-        informativeText.setStyleSheet("padding:5px 0px 10px 0px;")
-        # informativeText.setWordWrap(True)
-        informativeText.setAlignment(Qt.AlignLeft)
-        font = QtGui.QFont()
-        font.setPointSize(9)
-        informativeText.setFont(font)
-        mainLayout.addWidget(informativeText)
-
         self.progressLabel = widgets_basic_widgets.Label(self, force_html=True)
         self.mainLayout.addWidget(self.progressLabel)
+        # Inserted under the bars in `main`
+        self.stepsWidget = segm_widgets.SegmStepsWidget()
+        # Set by `main`, which adds the inner bar for several Positions
+        self.innerPbar_available = False
 
         abortButton = widgets_push_buttons.cancelPushButton('Stop processs')
         abortButton.clicked.connect(self.close)
@@ -280,18 +300,19 @@ class segmWin(QMainWindow):
     def addPbar(self, add_inner=False):
         pBarLayout = QHBoxLayout()
         QPbar = widgets_basic_widgets.ProgressBar(self)
+        # A new QProgressBar holds -1, and the slots add each step to it
+        QPbar.setValue(0)
         pBarLayout.addWidget(QPbar)
         ETA_label = QLabel()
-        ETA_label.setText('ETA: NDh:NDm:NDs')
         pBarLayout.addWidget(ETA_label)
         if add_inner:
             self.innerQPbar = QPbar
             self.innerETA_label = ETA_label
-            self.mainLayout.insertLayout(4, pBarLayout)
+            self.mainLayout.insertLayout(3, pBarLayout)
         else:
             self.QPbar = QPbar
             self.ETA_label = ETA_label
-            self.mainLayout.insertLayout(3, pBarLayout)
+            self.mainLayout.insertLayout(2, pBarLayout)
         if not add_inner:
             screen = self.screen()
             screenHeight = screen.size().height()
@@ -387,6 +408,7 @@ class segmWin(QMainWindow):
 
         self.addPbar()
         self.addlogTerminal()
+        self.mainLayout.insertWidget(3, self.stepsWidget)
 
         self.log('Loading data...')
         self.progressLabel.setText('Loading data...')
@@ -582,6 +604,7 @@ class segmWin(QMainWindow):
             self.logger.info('Segmentation model was not initialized correctly!')
             self.processStopped()
             return
+        self.stepsWidget.setModelStart(self.model_name, self.modelStartTime)
         try:
             self.model.setupLogger(self.logger)
         except Exception as e:
@@ -867,33 +890,6 @@ class segmWin(QMainWindow):
 
         self.progressLabel.setText('Starting main worker...')
 
-        max = 0
-        for i, imgPath in enumerate(user_ch_file_paths):
-            self._posData = load.loadData(imgPath, user_ch_name)
-            self._posData.getBasenameAndChNames(qparent=self)
-            self._posData.loadOtherFiles(
-                load_segm_data=False,
-                load_metadata=True
-            )
-            if self.posData.SizeT > 1:
-                max += self.stopFrames[i]
-            else:
-                max += 1
-
-        # pBar will be updated two times per frame of each pos:
-        # 1. After segmentation
-        # 2. After tracking
-        if self.innerPbar_available:
-            self.QPbar.setMaximum(len(user_ch_file_paths))
-        else:
-            self.QPbar.setMaximum(max*2)
-
-        self.exec_time_per_iter = 0
-        self.exec_time_per_frame = 0
-        self.time_last_innerPbar_update = time.time()
-
-        self.total_exec_time = 0
-        self.time_last_pbar_update = time.time()
         self.exp_path = exp_path
         self.user_ch_file_paths = user_ch_file_paths
         self.user_ch_name = user_ch_name
@@ -911,6 +907,7 @@ class segmWin(QMainWindow):
             self.close()
             return
         
+        self.startRunProgress()
         t0 = time.perf_counter()
         status = self.runSegmWorkers()
         t1 = time.perf_counter()
@@ -943,6 +940,29 @@ class segmWin(QMainWindow):
         # 'finished' or 'error' (the error was already reported by
         # `workerCritical`)
         self.processFinished(total_exec_time)
+
+    def startRunProgress(self):
+        """Set the bars up for the run, show its steps under them and start
+        their clocks."""
+        if self.innerPbar_available:
+            # A step per Position, the inner bar counts the frames
+            self.QPbar.setMaximum(len(self.stopFrames))
+        else:
+            # Segmentation and tracking move the bar once per frame
+            stepsPerFrame = 2 if self.do_tracking else 1
+            self.QPbar.setMaximum(sum(self.stopFrames)*stepsPerFrame)
+        keys = segm_progress.step_keys(
+            postprocess=self.applyPostProcessing,
+            track=self.do_tracking,
+            save=self.save,
+            measurements=self._measurements_kernel is not None,
+        )
+        innerEtaLabel = self.innerETA_label if self.innerPbar_available else None
+        self.stepsWidget.startRun(
+            segm_progress.SegmRunClock(keys, self.stopFrames),
+            self.user_ch_file_paths, self.trackerName,
+            self.progressLabel, self.ETA_label, innerEtaLabel
+        )
 
     def runSegmWorkers(self):
         """Segment the positions in `self.user_ch_file_paths` one after the
@@ -1435,6 +1455,7 @@ class segmWin(QMainWindow):
             run_in_background=self.runInBackground,
             prompt_func=lambda p: service_prompts.QtHandler(self).ask(p),
             log_func=self.log,
+            output_func=self.sigWorkerOutput.emit,
         )
         spec = self.modelExecution.prepare()
         self._syncModelExecution()
@@ -1454,9 +1475,12 @@ class segmWin(QMainWindow):
             self.modelExecution.cancel_preparation()
             self.logger.info('Segmentation process cancelled.')
             return None
+        t0 = time.monotonic()
         model = self.modelExecution.init_model(
             init_kwargs, getattr(self, 'posData', None)
         )
+        # Shown in the step list by `main`
+        self.modelStartTime = time.monotonic() - t0
         self._syncModelExecution()
         return model
 
@@ -1492,28 +1516,44 @@ class segmWin(QMainWindow):
         except AttributeError:
             pass
 
+    def appendWorkerOutput(self, text):
+        # Not `self.log`: the worker's lines are already in the terminal
+        self.logTerminal.appendLine(text)
+        maxScrollbar = self.logTerminal.verticalScrollBar().maximum()
+        self.logTerminal.verticalScrollBar().setValue(maxScrollbar)
+
     def addlogTerminal(self):
         self.logTerminal = QTerminal()
         self.logTerminal.setReadOnly(True)
         font = QtGui.QFont()
         font.setPointSize(10)
         self.logTerminal.setFont(font)
-        self.mainLayout.insertWidget(4, self.logTerminal)
+        self.mainLayout.insertWidget(3, self.logTerminal)
 
     def reset_innerQPbar(self, num_frames):
         self.innerQPbar.setValue(0)
         self.innerQPbar.setMaximum(num_frames)
 
     def create_tqdm_pbar(self, num_frames):
-        self.tqdm_pbar = tqdm(
-            total=num_frames, unit=' frames', ncols=75, file=self.logTerminal
-        )
+        # One bar in the log window, one in the terminal. `position=0`:
+        # tqdm would draw the second open bar one line lower in the
+        # terminal, but the first one is not in the terminal. No fixed
+        # width in the terminal: a wrapped line leaves a copy per redraw
+        self.tqdm_pbars = [
+            tqdm(
+                total=num_frames, unit=' frames', ncols=75,
+                file=self.logTerminal
+            ),
+            tqdm(total=num_frames, unit='frame', position=0),
+        ]
 
     def update_tqdm_pbar(self, step):
-        self.tqdm_pbar.update(step)
+        for pbar in self.tqdm_pbars:
+            pbar.update(step)
 
     def close_tqdm(self):
-        self.tqdm_pbar.close()
+        for pbar in self.tqdm_pbars:
+            pbar.close()
 
     def setPredictBuddingModel(self):
         self.downloadYeastMate = dialogs_model_selection.downloadModel('YeastMate', parent=self)
@@ -1554,6 +1594,7 @@ class segmWin(QMainWindow):
         worker.signals.progressBar.connect(self.segmWorkerProgressBar)
         worker.signals.innerProgressBar.connect(self.segmWorkerInnerProgressBar)
         worker.signals.resetInnerPbar.connect(self.reset_innerQPbar)
+        worker.signals.sigStep.connect(self.stepsWidget.setStep)
         worker.signals.create_tqdm.connect(self.create_tqdm_pbar)
         worker.signals.progress_tqdm.connect(self.update_tqdm_pbar)
         worker.signals.signal_close_tqdm.connect(self.close_tqdm)
@@ -1570,48 +1611,30 @@ class segmWin(QMainWindow):
         worker.is_error = True
         worker.is_done = True
         worker.loop.exit()
+        # Not behind the error dialog
+        self.stepsWidget.endRun()
         raise error
 
     def segmWorkerProgress(self, text):
         print('-----------------------------------------')
         self.logger.info(text)
-        self.progressLabel.setText(text)
 
     def segmWorkerProgressBar(self, step):
         self.QPbar.setValue(self.QPbar.value()+step)
-        steps_left = self.QPbar.maximum()-self.QPbar.value()
-        # Update ETA every two calls of this function
-        if steps_left%2 == 0:
-            t = time.time()
-            self.exec_time_per_iter = t - self.time_last_pbar_update
-            groups_2steps_left = steps_left/2
-            seconds = round(self.exec_time_per_iter*groups_2steps_left)
-            ETA = misc.seconds_to_ETA(seconds)
-            self.ETA_label.setText(f'ETA: {ETA}')
-            self.exec_time_per_iter = 0
-            self.time_last_pbar_update = t
+        # With several Positions over time, this is a Position done
+        # segmenting, not a frame
+        if not self.innerPbar_available:
+            self.stepsWidget.addFrames(step)
 
     def segmWorkerInnerProgressBar(self, step):
-        self.innerQPbar.setValue(self.innerQPbar.value()+step)
-        t = time.time()
-        self.exec_time_per_frame = t - self.time_last_innerPbar_update
-        steps_left = self.QPbar.maximum()-self.QPbar.value()
-        seconds = round(self.exec_time_per_frame*steps_left)
-        ETA = misc.seconds_to_ETA(seconds)
-        self.innerETA_label.setText(f'ETA: {ETA}')
-        self.exec_time_per_frame = 0
-        self.time_last_innerPbar_update = t
-
-        # Estimate total ETA
-        current_numFrames = self.QPbar.maximum()
-        tot_seconds = round(self.exec_time_per_frame*current_numFrames)
-        numPos = self.QPbar.maximum()
-        allPos_seconds = tot_seconds*numPos
-        tot_seconds_left = allPos_seconds-tot_seconds
-        ETA = misc.seconds_to_ETA(round(tot_seconds_left))
-        total_ETA = self.ETA_label.setText(f'ETA: {ETA}')
+        self.stepsWidget.addFrames(step)
+        # Segmentation's frames, then tracking's from the first one on
+        self.innerQPbar.setValue(self.stepsWidget.clock.running.frames_done)
 
     def segmWorkerFinished(self, worker):
+        if self.innerPbar_available:
+            # Some trackers don't report every frame
+            self.innerQPbar.setValue(self.innerQPbar.maximum())
         worker.is_done = True
         worker.loop.exit()
     
@@ -1630,6 +1653,7 @@ class segmWin(QMainWindow):
             'Segmentation task ended.'
             f'{html_utils.to_list(items)}'
         )
+        self.stepsWidget.endRun()
         steps_left = self.QPbar.maximum()-self.QPbar.value()
         self.QPbar.setValue(self.QPbar.value()+steps_left)
         
@@ -1725,6 +1749,7 @@ class segmWin(QMainWindow):
             pass
         
         self.stopModelExecution()
+        self.stepsWidget.timer.stop()
         
         self.log('Segmentation module closed.')
         self.sigClosed.emit()

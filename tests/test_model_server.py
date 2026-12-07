@@ -9,6 +9,7 @@ import requests
 
 from cellacdc.service.schema import HealthResponse, InfoResponse, Capabilities, JobStatusResponse
 from cellacdc.service.client import LocalBackend, ModelClient, RemoteBackend
+from cellacdc.service import worker_output
 from cellacdc import cli
 from cellacdc.myutils import model_modules
 
@@ -26,6 +27,8 @@ def test_local_backend_forwards_worker_output(capsys):
         b'SAM: reusing loaded full-image embeddings; skipping image encoder.\n'
     ))
     backend._output = collections.deque(maxlen=200)
+    backend.signal_relay = worker_output.SignalRelay()
+    backend.output_func = None
 
     backend._read_output()
 
@@ -653,6 +656,21 @@ def _patch_model_execution(monkeypatch, use_model_env=True, **overrides):
         lambda posData, init_kwargs: None,
     )
     return mocks
+
+
+def test_model_execution_passes_worker_output_to_its_backends(monkeypatch):
+    from cellacdc.service import model_execution
+
+    mocks = _patch_model_execution(monkeypatch)
+    lines = []
+    execution = model_execution.ModelExecution(
+        'm', output_func=lines.append
+    )
+    execution.prepare()
+
+    assert mocks['LocalBackend'].call_args.kwargs['output_func'] == (
+        lines.append
+    )
 
 
 @pytest.mark.parametrize("use_model_env", [False, True])
