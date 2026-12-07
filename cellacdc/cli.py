@@ -25,6 +25,7 @@ from cellacdc.core import (
     tracking as core_tracking,
 )
 from . import features
+from . import _equations
 from . import measurements
 from . import io
 from . import favourite_func_metrics_csv_path
@@ -1884,7 +1885,11 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             if saveDataWorker is not None:
                 stop = saveDataWorker.checkAbort()
                 if stop:
-                    break
+                    # Saving the frames computed so far would delete the
+                    # rows of the other frames
+                    self._bkgr_archive_cache = None
+                    self._unselected_existing_cache = None
+                    return
                 
             lab = posData.segm_data[frame_i]            
             if not np.any(lab):
@@ -2019,7 +2024,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         all_frames_acdc_df = pd.concat(
             acdc_df_li, keys=keys, names=['frame_i', 'time_seconds', 'Cell_ID']
         )
-        
+        loaded_acdc_df = getattr(posData, 'acdc_df', None)
+        if loaded_acdc_df is not None:
+            # Loaded column order, new columns last: frames read without
+            # their all-NaN columns (`clean_loaded_frame_acdc_df`) would
+            # move them to the end
+            cols = all_frames_acdc_df.columns
+            all_frames_acdc_df = all_frames_acdc_df[list(dict.fromkeys([
+                *loaded_acdc_df.columns.intersection(cols, sort=False), *cols
+            ]))]
+
         if save_metrics:
             self._add_combined_metrics(
                 posData, all_frames_acdc_df, saveDataWorker=saveDataWorker
@@ -2038,6 +2052,10 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             all_frames_acdc_df
         )
         all_frames_acdc_df = load._fix_will_divide(all_frames_acdc_df)
+        if saveDataWorker is None and posData.acdc_df is not None:
+            all_frames_acdc_df = self._add_rows_after_stop_frame(
+                all_frames_acdc_df, posData, stop_frame_n, save_metrics
+            )
         custom_annot_columns = posData.getCustomAnnotColumnNames()
         self.log(
             f'Saving acdc_output to: "{posData.acdc_output_csv_path}"'
@@ -2066,6 +2084,27 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             f'"{df_count_endname}"'
         )
     
+    def _add_rows_after_stop_frame(
+            self, all_frames_acdc_df, posData, stop_frame_n, save_metrics
+        ):
+        """The Compute measurements utility and headless runs compute only
+        the frames before the stop frame: keep the later rows of the
+        loaded table, without the measurements the user chose to delete."""
+        frames = posData.acdc_df.index.get_level_values('frame_i')
+        later_rows = posData.acdc_df[frames >= stop_frame_n]
+        if later_rows.empty:
+            # concat would add back the deleted columns
+            return all_frames_acdc_df
+
+        if save_metrics:
+            later_rows = self._drop_unselected_existing_measurements(
+                later_rows, posData
+            )
+        later_rows = load.pd_bool_and_float_to_int_to_str(
+            later_rows, inplace=False, colsToCastInt=[]
+        )
+        return pd.concat([all_frames_acdc_df, later_rows])
+
     def _remove_deprecated_rows(self, df):
         v1_2_4_rc25_deprecated_cols = [
             'editIDclicked_x', 'editIDclicked_y',
@@ -2091,11 +2130,13 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             last_cca_frame_i=None
         ):
         try:
-            if saveDataWorker is not None:
-                load.store_copy_acdc_df(
-                    posData, posData.acdc_output_csv_path, 
-                    log_func=saveDataWorker.progress.emit
-                )
+            log_func = (
+                self.log if saveDataWorker is None
+                else saveDataWorker.progress.emit
+            )
+            load.store_copy_acdc_df(
+                posData, posData.acdc_output_csv_path, log_func=log_func
+            )
             load.save_acdc_df_file(
                 all_frames_acdc_df, posData.acdc_output_csv_path, 
                 custom_annot_columns=custom_annot_columns,
@@ -2104,23 +2145,34 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             posData.acdc_df = all_frames_acdc_df
         except PermissionError as error:
             traceback_str = traceback.format_exc()
+            if computeMetricsWorker is None and saveDataWorker is None:
+                # Headless run: nobody can close the file
+                raise
+
             if computeMetricsWorker is not None:
                 computeMetricsWorker.emitSigPermissionErrorAndSave(
-                    posData, traceback_str, all_frames_acdc_df, 
+                    posData, traceback_str, all_frames_acdc_df,
                     custom_annot_columns
                 )
-            
+
             if saveDataWorker is not None:
                 saveDataWorker.emitSigPermissionErrorAndSave(
                     all_frames_acdc_df, posData.acdc_output_csv_path,
                     custom_annot_columns
                 )
         except Exception as error:
-            if saveDataWorker is not None:
-                saveDataWorker.mutex.lock()
-                saveDataWorker.critical.emit(error)
-                saveDataWorker.waitCond.wait(saveDataWorker.mutex)
-                saveDataWorker.mutex.unlock()
+            if saveDataWorker is None:
+                raise
+            saveDataWorker.mutex.lock()
+            saveDataWorker.critical.emit(error)
+            saveDataWorker.waitCond.wait(saveDataWorker.mutex)
+            saveDataWorker.mutex.unlock()
+            return
+        
+        # The file was written (also by a successful "close the file"
+        # retry), so it no longer holds the removed data: the autosave
+        # may take its columns again (`AutoSaveWorker`)
+        posData.dataRemovedFromFrame = {}
         
     def _load_channel_data(self, channel_path):
         self.log(f'Loading fluorescence image data from "{channel_path}"...')
@@ -2757,15 +2809,31 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 if not all([col in df.columns for col in cols]):
                     continue
             self._df_eval_equation(
-                df, newColName, equation, saveDataWorker=saveDataWorker
+                df, newColName, equation, saveDataWorker=saveDataWorker,
+                source=getattr(posData, 'custom_combine_metrics_path', '')
             )
 
-    def _df_eval_equation(self, df, newColName, expr, saveDataWorker=None):
+    def _df_eval_equation(
+            self, df, newColName, expr, saveDataWorker=None, source=''
+        ):
         # Yes/no columns as bool, as in the dialog's test (`~` = logical not)
         evalDf = load.bool_cols_as_plain_bool(df)
         try:
+            _equations.check_equation(expr)
             df[newColName] = evalDf.eval(expr)
             return
+        except _equations.UnsafeEquationError as error:
+            # Equations come from files (e.g. a shared experiment folder)
+            warning = f'{error} File: "{source}"'
+            if saveDataWorker is not None:
+                saveDataWorker.sigCombinedMetricsMissingColumn.emit(
+                    warning, newColName
+                )
+            else:
+                self.log(
+                    f'[WARNING]: {warning}. Combined measurement '
+                    f'"{newColName}" was skipped.'
+                )
         except pd.errors.UndefinedVariableError as error:
             if saveDataWorker is not None:
                 saveDataWorker.sigCombinedMetricsMissingColumn.emit(

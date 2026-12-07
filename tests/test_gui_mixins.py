@@ -9,7 +9,7 @@ import pandas as pd
 import pyqtgraph as pg
 import pytest
 from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
-from qtpy.QtGui import QKeyEvent, QMouseEvent
+from qtpy.QtGui import QImage, QKeyEvent, QMouseEvent, QPainter
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import (
     QAbstractSlider, QAction, QApplication, QGridLayout, QGroupBox,
@@ -36,6 +36,7 @@ from cellacdc.shared.dialogs import (
     model_selection as dialogs_model_selection,
 )
 from cellacdc.gui.mixins import (
+    annotation_items as gui_mixin_annotation_items,
     dialogs as gui_mixin_dialogs,
     widgets as gui_mixin_widgets,
 )
@@ -867,3 +868,68 @@ def test_background_jobs_disable_the_gui_until_they_finish(
         assert host.isEnabled()
     finally:
         host.deleteLater()
+
+
+def _text_annot_plot(scaling):
+    win = pg.GraphicsLayoutWidget()
+    ax = win.addPlot()
+    ax.invertY(True)
+    ax.setAspectLocked(True)
+    item = gui_mixin_annotation_items.TextAnnotationsScatterItem(
+        size=13, scalingMode=scaling
+    )
+    item.setColors({'label': (255, 255, 255, 255)})
+    ax.addItem(item)
+    for ID, pos in enumerate(((10.0, 10.0), (40.0, 30.0)), start=1):
+        item.annotData.append(
+            {'pos': pos, 'text': str(ID), 'bold': False, 'color_name': 'label'}
+        )
+    win.resize(200, 300)
+    win.show()
+    QApplication.processEvents()
+    ax.vb.setRange(xRange=(0, 50), yRange=(0, 50), padding=0)
+    return win, ax, item
+
+
+def _draw_and_paint_text_annot(item, win):
+    # As the GUI's updateAllImages: rebuild the picture, then paint it
+    item.draw()
+    item.getViewBox().updateMatrix()  # pyqtgraph updates it lazily
+    transform = item.deviceTransform(win.viewportTransform())
+    image = QImage(200, 300, QImage.Format.Format_ARGB32_Premultiplied)
+    painter = QPainter(image)
+    painter.setWorldTransform(transform)
+    try:
+        item.paint(painter)
+    finally:
+        painter.end()
+
+
+@pytest.mark.parametrize('scaling', [False, True])
+def test_text_annotations_survive_degenerate_view_zoom(app, scaling):
+    win, ax, item = _text_annot_plot(scaling)
+    try:
+        _draw_and_paint_text_annot(item, win)
+        assert item.cached_picture is not None  # normal zoom keeps the cache
+
+        # View box without width (e.g. the hidden right image): pixel size 0
+        ax.vb.resize(0, ax.vb.height())
+        assert ax.vb.viewPixelSize()[0] == 0
+        item.clearData()  # ZeroDivisionError in _zoomBucketFor before the fix
+        item.annotData.append(
+            {'pos': (10.0, 10.0), 'text': '1', 'bold': False,
+             'color_name': 'label'}
+        )
+        _draw_and_paint_text_annot(item, win)
+        for zoom in (item.zoom, item._pictureTargetZoom):
+            assert zoom is None or zoom > 0
+
+        # Deep zoom on a label: the padded cache would overflow QImage sizes
+        ax.vb.resize(150, 260)
+        ax.vb.setRange(
+            xRange=(10, 10 + 1e-8), yRange=(10, 10 + 1e-8), padding=0
+        )
+        _draw_and_paint_text_annot(item, win)  # OverflowError before the fix
+        assert item.cached_picture is None  # painted from the picture instead
+    finally:
+        win.close()

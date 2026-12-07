@@ -102,11 +102,42 @@ def test_recursive_search_matches_flat_fuzzy_search_across_branches(app, datafra
         proxy.setFilterText(query)
         reference.setFilterText(query)
         actual = {index.data() for index in leaf_indexes(proxy)}
+        # Fuzzy matches only when no column contains the text (#1317)
         expected = {
+            name for name in dataframe
+            if query.casefold() in name.casefold()
+        } or {
             reference.index(row, 0).data()
             for row in range(reference.rowCount())
         }
         assert actual == expected
+
+
+def test_tree_search_hides_fuzzy_matches_when_a_column_contains_the_text(
+        app, dataframe):
+    model = viewer_widgets.MeasurementTreeModel()
+    model.populate(dataframe, ['GFP', 'RFP'])
+    proxy = widgets_search_widgets.MeasurementTreeSearchProxy()
+    proxy.setSourceModel(model)
+    proxy.setFilterText('RFP')
+    assert {index.data() for index in leaf_indexes(proxy)} == {'RFP_mean'}
+    # GFP_mean is a fuzzy match of RFP (similarity 0.67)
+    proxy.setFilterText('RFP_meen')
+    assert {'RFP_mean', 'GFP_mean'} <= {
+        index.data() for index in leaf_indexes(proxy)
+    }
+
+
+def test_viewer_fuzzy_threshold_spin_box_filters_and_is_saved(viewer):
+    viewer.columnsSearchLineEdit.setText('eccentricitty')
+    proxy = viewer.columnsSearchProxy
+    assert 'eccentricity' in {index.data() for index in leaf_indexes(proxy)}
+    viewer.columnsFuzzySpinBox.setValue(1.0)
+    assert proxy.FUZZY_THRESHOLD == 1.0
+    assert [i.data() for i in leaf_indexes(proxy)] == []
+    assert viewer._get_setting_value(
+        'columnsFuzzyThreshold', 0.5, cast=float
+    ) == 1.0
 
 
 def test_recipe_selects_only_measurement_leaves_across_groups(app, dataframe):

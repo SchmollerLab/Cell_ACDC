@@ -201,7 +201,7 @@ class ApplyTrackInfoWorker(utils_base.BaseWorkerUtil):
         acdc_df = None
         if not self.trackedSegmFilename:
             # Fix existing acdc_df
-            acdcEndname = self.endFilenameSegm.replace('_segm', '_acdc_output')
+            acdcEndname = self.endFilenameSegm.replace('segm', 'acdc_output')
             acdcFilename = [
                 f for f in filesystem.listdir(imagesPath) 
                 if f.endswith(f'{acdcEndname}.csv')
@@ -227,7 +227,10 @@ class ApplyTrackInfoWorker(utils_base.BaseWorkerUtil):
             
             acdc_df = pd.concat(acdc_dfs, keys=keys, names=['frame_i', 'Cell_ID'])
             segmFilename = os.path.basename(trackedSegmFilepath)
-            acdcFilename = re.sub(segm_re_pattern, '_acdc_output', segmFilename)
+            segmFilename = os.path.splitext(segmFilename)[0]
+            acdcFilename = re.sub(
+                segm_re_pattern, '_acdc_output', segmFilename
+            ) + '.csv'
             acdcFilePath = os.path.join(imagesPath, acdcFilename)
         
         self.signals.initProgressBar.emit(pbarMax)

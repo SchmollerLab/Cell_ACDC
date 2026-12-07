@@ -37,10 +37,10 @@ the order of a typical analysis:
 
 * Automatic: launch segmentation and tracking module...
     Using this module, you can perform **segmentation** and **tracking** tasks using common methods.
-* Correction: launch GUI...
+* Correct segmentation/tracking and annotate: launch GUI...
     Using the GUI the resulting data can be **inspected** and **corrected** for mistakes. Also, **cell cycle annotation** can be carried out.
 
-**Measurements visualisation**
+**Downstream analysis**
 
 * Launch measurements viewer...
     Lastly, the :doc:`measurements-viewer` **plots** the measurements of
@@ -269,7 +269,7 @@ to show an interaction menu through which you can **remove** it.
 
     The background ROIs are used to compute background values from those areas. 
     These values will be saved in the ``acdc_output`` CSV table that you can 
-    create with the GUI (``Correction: launch GUI...``). The background values specific 
+    create with the GUI (``Correct segmentation/tracking and annotate: launch GUI...``). The background values specific 
     to these ROIs will be called ``<ChannelName>_dataPrepBkgr_bkgrVal_<metric_name>``, where 
     ``<metric_name>`` will be the ``median``, ``mean``, etc. 
 
@@ -306,7 +306,7 @@ Next, you can **select a stop frame** if you don't want to segment and track the
 
 Correcting Tracking and Segmentation Mistakes, Cell Cycle Annotation
 --------------------------------------------------------------------
-**Correction: launch GUI…**
+**Correct segmentation/tracking and annotate: launch GUI…**
 
 .. |loadfolder| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/3dcf5611281c35e3cf8b7676ca7c00c9b17ee8e7/cellacdc/resources/icons/folder-open.svg
     :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/folder-open.svg

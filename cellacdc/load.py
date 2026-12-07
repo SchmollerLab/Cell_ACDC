@@ -452,38 +452,10 @@ def _add_will_divide_column(acdc_df):
     if 'will_divide' in acdc_df.columns:
         return acdc_df
 
-    acdc_df['will_divide'] = np.nan
+    # The values are set by `_fix_will_divide`, called right after
     last_index_cca_df = acdc_df[['cell_cycle_stage']].last_valid_index()
-
-    cca_df = acdc_df.loc[:last_index_cca_df, cca_df_colnames].reset_index()
-    cca_df['will_divide'] = 0.0
-
-    cca_df_buds = cca_df.query('relationship == "bud"')
-
-    for budID, bud_cca_df in cca_df_buds.groupby('Cell_ID'):
-        all_gen_nums = cca_df.query(f'Cell_ID == {budID}')['generation_num']
-        if not (all_gen_nums > 0).any():
-            # bud division is annotated in the future
-            continue        
-
-        cca_df.loc[bud_cca_df.index, 'will_divide'] = 1
-        
-        mothID = int(bud_cca_df['relative_ID'].iloc[0])
-        first_frame_bud = bud_cca_df['frame_i'].iloc[0]
-        gen_num_moth = cca_df.query(
-            f'(frame_i == {first_frame_bud}) & (Cell_ID == {mothID})'
-        )['generation_num'].iloc[0]
- 
-        mothMask = (
-            (cca_df['Cell_ID'] == mothID) 
-            & (cca_df['generation_num'] == gen_num_moth)
-        )
-
-        cca_df.loc[mothMask, 'will_divide'] = 1
-    
-    cca_df = cca_df.set_index(['frame_i', 'Cell_ID'])
-    acdc_df.loc[cca_df.index, cca_df.columns] = cca_df
-
+    acdc_df['will_divide'] = np.nan
+    acdc_df.loc[:last_index_cca_df, 'will_divide'] = 0.0
     return acdc_df
 
 def _fix_corrected_assignment_i(acdc_df: pd.DataFrame):
@@ -627,14 +599,6 @@ def read_acdc_df_csv(acdc_df_filepath, index_col=None):
     )
     return acdc_df
 
-def _lineage_tree_columns(df):
-    # Same as `CellACDC_normal_division_tracker.lineage_tree_columns`
-    # (not imported here to keep `load` free of tracker imports)
-    return [
-        col for col in df.columns
-        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
-    ]
-
 def _load_acdc_df_file(acdc_df_file_path):
     acdc_df = read_acdc_df_csv(acdc_df_file_path)
     acdc_df = _remove_redundant_columns(acdc_df)
@@ -647,7 +611,7 @@ def _load_acdc_df_file(acdc_df_file_path):
         # annotated or reset after a segmentation edit): 0 would make the
         # lineage tree treat them as annotated, so keep them NaN
         acdc_df_drop_cca = acdc_df_drop_cca.drop(
-            columns=_lineage_tree_columns(acdc_df_drop_cca)
+            columns=table_utils.lineage_tree_columns(acdc_df_drop_cca)
         ).fillna(0)
         acdc_df[acdc_df_drop_cca.columns] = acdc_df_drop_cca
     
@@ -720,11 +684,29 @@ def save_acdc_df_file(
     except Exception as err:
         printl(f'[WARNING]: Failed to set basename column for "{csv_path}": {err}')
     
+    # Errors must reach the caller (e.g. the "close the file" retry for a
+    # PermissionError). The old table stays intact until os.replace swaps
+    # the files, which fails while the file is open in another app.
+    temp_csv_path = f'{csv_path}.new'
     try:
-        acdc_df.to_csv(csv_path)
-    except Exception as err:
-        printl(f'[WARNING]: {err}')
-        return
+        acdc_df.to_csv(temp_csv_path)
+        os.replace(temp_csv_path, csv_path)
+    finally:
+        if os.path.exists(temp_csv_path):
+            os.remove(temp_csv_path)
+
+def acdc_df_file_stamp(filepath):
+    """(modification time, size) of an acdc_output file, None if missing.
+    Used by the main GUI and the measurements viewer to detect files
+    changed on disk (e.g., by the other window) since they were loaded or
+    saved."""
+    if not filepath:
+        return None
+    try:
+        stat = os.stat(filepath)
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
 
 def store_copy_acdc_df(posData, acdc_output_csv_path, log_func=printl):
     try:
@@ -773,28 +755,39 @@ def _copy_acdc_dfs_to_temp_archive(
             dst_zip.writestr(csv_name, csv_data)
 
 def _store_acdc_df_archive(zip_path, acdc_df_to_store):
-    csv_names = []
-    if os.path.exists(zip_path):
-        with zipfile.ZipFile(zip_path, mode='r') as zip:
-            csv_names = natsorted(set(zip.namelist()))
-    
     new_key = datetime.now().strftime(ISO_TIMESTAMP_FORMAT)
     csv_name = f'{new_key}.csv'
-    if csv_name in csv_names:
-        # Do not save duplicates within the same second
-        return
-    
-    if len(csv_names) >= 20:
-        csv_names.pop(0)
+    # Built next to the archive, so that os.replace swaps them in one step
+    # (a move from the system temp folder is a copy on Windows)
+    zip_root = os.path.splitext(zip_path)[0]
+    temp_zip_path = f'{zip_root}_temp.zip'
+    if os.path.exists(temp_zip_path):
+        # Left over by a killed save
+        os.remove(temp_zip_path)
 
-    zip_filename = os.path.basename(zip_path)
-    temp_zip_filename = zip_filename.replace('.csv', '_temp.csv')
-    temp_dirpath = tempfile.mkdtemp()
-    temp_zip_path = os.path.join(temp_dirpath, temp_zip_filename)
-    _copy_acdc_dfs_to_temp_archive(
-        zip_path, temp_zip_path, csv_names
-    )
-    
+    try:
+        csv_names = []
+        if os.path.exists(zip_path):
+            with zipfile.ZipFile(zip_path, mode='r') as zip:
+                csv_names = natsorted(set(zip.namelist()))
+
+        if csv_name in csv_names:
+            # Do not save duplicates within the same second
+            return
+
+        if len(csv_names) >= 20:
+            csv_names.pop(0)
+
+        _copy_acdc_dfs_to_temp_archive(
+            zip_path, temp_zip_path, csv_names
+        )
+    except zipfile.BadZipFile:
+        # A cut-off archive (app killed, full disk) would stop every later
+        # backup: keep it aside and start a new one
+        if os.path.exists(temp_zip_path):
+            os.remove(temp_zip_path)
+        os.replace(zip_path, f'{zip_root}_damaged_{new_key}.zip')
+
     acdc_df = pd_bool_and_float_to_int_to_str(acdc_df_to_store, inplace=False)
     with zipfile.ZipFile(
         temp_zip_path,
@@ -804,8 +797,7 @@ def _store_acdc_df_archive(zip_path, acdc_df_to_store):
         csv_data = acdc_df.to_csv().encode("utf-8")
         zip.writestr(csv_name, csv_data)
 
-    shutil.move(temp_zip_path, zip_path)
-    shutil.rmtree(temp_dirpath)
+    os.replace(temp_zip_path, zip_path)
 
 def store_unsaved_acdc_df(recovery_folderpath, df, log_func=printl):
     new_key = datetime.now().strftime(ISO_TIMESTAMP_FORMAT)
@@ -1694,6 +1686,8 @@ class loadData:
             pbar.close()
             
         self.acdc_df.to_csv(self.acdc_output_csv_path)
+        # Written while loading: not a change made by another program
+        self.acdcDfFileStamp = acdc_df_file_stamp(self.acdc_output_csv_path)
     
     def getBasenameAndChNames(self, useExt=None, qparent=None):
         ls = filesystem.listdir(self.images_path)
@@ -2006,9 +2000,9 @@ class loadData:
         if not saveToAcdcDf:
             return
 
+        # Raw: the loading normalization would write 0 into empty cells
         acdc_df = (
-            _load_acdc_df_file(self.acdc_output_csv_path)
-            .reset_index().set_index('frame_i')
+            read_acdc_df_csv(self.acdc_output_csv_path).set_index('frame_i')
         )
 
         df_num_objs_per_frame = pd.DataFrame.from_dict(
@@ -2270,7 +2264,7 @@ class loadData:
                 except Exception as err:
                     printl(filePath)
                     printl(traceback.format_exc())
-                df = pd.read_csv(filePath).dropna()
+                df = pd.read_csv(filePath)
                 # In some old versions, there was a bug that removed the 
                 # 'filename', and the 'frame_i' column names, so 
                 # we check if they are not present and rename the 
@@ -2284,6 +2278,9 @@ class loadData:
                     )
                 if 'filename' not in df.columns:
                     df['filename'] = self.filename
+                # Drop broken rows only: other columns may be empty, e.g.
+                # when they were written for some channels only
+                df = df.dropna(subset=['filename', 'frame_i'])
                 df = df.set_index(['filename', 'frame_i']).sort_index()
                 df = df[~df.index.duplicated()]
                 self.segmInfo_df = df.sort_index()
@@ -2416,6 +2413,11 @@ class loadData:
         )
     
     def loadAcdcDf(self, filePath, updatePaths=True, return_df=False):
+        if updatePaths:
+            # Saves ask before overwriting the file if it changes on disk
+            # after this (e.g., saved by the measurements viewer). Taken
+            # before reading, so that a change while reading also counts.
+            self.acdcDfFileStamp = acdc_df_file_stamp(filePath)
         acdc_df = _load_acdc_df_file(filePath)
         if acdc_df.empty:
             self.acdc_df_found = False
@@ -2930,6 +2932,10 @@ class loadData:
                     basename = f'{self.basename}_'
                 base_path = os.path.join(self.images_path, basename)
                 self.acdc_output_csv_path = f'{base_path}{self._acdc_df_end_fn}'
+            # None if missing: saves ask if another program creates it
+            self.acdcDfFileStamp = acdc_df_file_stamp(
+                getattr(self, 'acdc_output_csv_path', None)
+            )
         if self.shiftsFound is not None and not self.shiftsFound:
             self.loaded_shifts = None
         if self.segmInfoFound is not None and not self.segmInfoFound:
@@ -3787,7 +3793,9 @@ class loadData:
         
         with open(self.delROIs_info_path, 'r') as f:
             save_dict_info = json.load(f)
-        save_dict_masks = np.load(self.delROIs_cutout_path, allow_pickle=True)
+        # No pickle: saveROIInfo writes plain bool masks, and a pickled
+        # entry of a shared folder could run code on load.
+        save_dict_masks = np.load(self.delROIs_cutout_path, allow_pickle=False)
 
         ROI_key_frame_lookup = {}
         

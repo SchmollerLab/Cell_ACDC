@@ -186,6 +186,7 @@ WORKER_RUNTIME_DEPENDENCIES = [
     "requests",
     "sympy",
     "fastapi",
+    "opentelemetry-api<1.46",  # see the pin in pyproject.toml
     "uvicorn",
     "pydantic",
     "python-multipart",

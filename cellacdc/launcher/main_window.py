@@ -206,12 +206,15 @@ class mainWin(QMainWindow):
             self.launchSegm, font, iconSize, icon=QIcon(':segment.svg')
         )
         self.guiButton = self.addModuleButton(
-            layout, QPushButton('Correction: launch GUI...'),
+            layout,
+            QPushButton(
+                'Correct segmentation/tracking and annotate: launch GUI...'
+            ),
             self.launchGui, font, iconSize, icon=QIcon(':logo.svg')
         )
 
         self.measurementsGroupBox, layout = self.addModulesGroupBox(
-            mainLayout, 'Measurements visualisation'
+            mainLayout, 'Downstream analysis'
         )
         self.measurementsViewerButton = self.addModuleButton(
             layout, QPushButton('Launch measurements viewer...'),

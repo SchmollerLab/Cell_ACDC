@@ -3,6 +3,7 @@ guiWin (gui/main_window/window.py) only: the measurements viewer never
 composes them.
 """
 from functools import partial
+import numpy as np
 import pandas as pd
 from qtpy.QtCore import QEventLoop, QTimer, QThread
 from cellacdc import exception_handler, disableWindow
@@ -582,13 +583,20 @@ class MagicPromptsGuiElements:
         # labels and calling `get_data` would discard unsaved edits and
         # fail if the frame was never stored). `lab` is `posData.lab` or a
         # view of one of its z-slices
-        lab[..., zoom_slice[0], zoom_slice[1]][zoom_out_lab_mask] = (
+        zoom_lab = lab[..., zoom_slice[0], zoom_slice[1]]
+        changed = np.any(zoom_lab[zoom_out_lab_mask] != (
             zoom_out_lab[zoom_out_lab_mask]
-        )
+        ))
+        zoom_lab[zoom_out_lab_mask] = zoom_out_lab[zoom_out_lab_mask]
 
         self.update_rp()
         self.store_data(autosave=False)
-        self.updateAllImages()
+        if not changed:
+            # Nothing segmented or the same masks: nothing to ask
+            self.updateAllImages()
+        else:
+            # New or replaced objects in the current frame
+            self.warnEditingWithCca_df('Segment with magic prompts')
 
     def magicPromptsPromptTypeChanged(self, toolbar, prompt_type):
         self.applyMagicPromptsPromptType()
@@ -1238,17 +1246,16 @@ class MagicPromptsGuiElements:
         # last validated frame (incl. the first segmented one when starting
         # after the current frame) are then tracked when visited
         from_frame_i = min(startFrameNum-1, posData.frame_i)
-        cancel = self.warnReinitLastSegmFrame(frame_n=from_frame_i+1)
-        if cancel:
+        # One warning about the re-initialization and the data of the
+        # re-segmented frames
+        removeData = self.askReinitLastSegmFrameRemoveData(from_frame_i)
+        if removeData is None:
             self.logger.info('Segmentation of multiple frames cancelled.')
             return
 
         # Store current edits since `segmVideoWorkerFinished` calls get_data
         self.store_data(autosave=False)
-        self.extendSegmDataIfNeeded(stopFrameNum)
-        self.reInitLastSegmFrame(
-            from_frame_i=from_frame_i, updateImages=False, force=True
-        )
+        self.prepareResegmentingFrames(from_frame_i, stopFrameNum, removeData)
 
         # `segmVideoWorkerFinished` releases `self.segmVideoModel` --> make
         # sure it is not the promptable model (and release stale models)

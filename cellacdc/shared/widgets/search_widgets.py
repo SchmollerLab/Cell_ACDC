@@ -11,7 +11,7 @@ import re
 from difflib import SequenceMatcher
 import html
 import natsort
-from qtpy.QtCore import Signal, Qt, QEvent, QSortFilterProxyModel
+from qtpy.QtCore import Signal, Qt, QEvent, QModelIndex, QSortFilterProxyModel
 from qtpy.QtGui import (
     QPalette, QStandardItemModel, QStandardItem, QTextDocument
 )
@@ -140,7 +140,8 @@ class ButtonSearchCompleter(QSortFilterProxyModel):
 
 
 class MeasurementTreeSearchProxy(ButtonSearchCompleter):
-    """Keep ancestors of fuzzy-matched measurement leaves visible."""
+    """Keep ancestors of matched measurement leaves visible. Fuzzy matches
+    are shown only when no leaf contains the search text literally."""
 
     def __init__(self, parent=None):
         super().__init__(
@@ -161,7 +162,30 @@ class MeasurementTreeSearchProxy(ButtonSearchCompleter):
         index = self.sourceModel().index(source_row, 0, source_parent)
         if self._filterText and self.sourceModel().hasChildren(index):
             return False
-        return super().filterAcceptsRow(source_row, source_parent)
+        if not super().filterAcceptsRow(source_row, source_parent):
+            return False
+        # Scores below 3 are exact, prefix and substring matches
+        return (
+            not self._filterText or self._getScore(index)[0] < 3
+            or not self._hasLiteralMatch()
+        )
+
+    def _hasLiteralMatch(self):
+        key = ('literal', self._filterText)
+        if key not in self._scoreCache:
+            self._scoreCache[key] = any(
+                self._getScore(index)[0] < 3 for index in self._leaves()
+            )
+        return self._scoreCache[key]
+
+    def _leaves(self, parent=QModelIndex()):
+        model = self.sourceModel()
+        for row in range(model.rowCount(parent)):
+            index = model.index(row, 0, parent)
+            if model.hasChildren(index):
+                yield from self._leaves(index)
+            else:
+                yield index
 
     def lessThan(self, left, right):
         if self.sourceModel().hasChildren(left) or self.sourceModel().hasChildren(right):

@@ -30,6 +30,7 @@ if GUI_INSTALLED:
         push_buttons as widgets_push_buttons,
     )
 from . import installs
+from . import torch_utils
 
 
 def warn_installing_different_cellpose_version(
@@ -369,11 +370,18 @@ def _warn_install_gpu(model_name, ask_installs, qparent=None, python_exec=None):
         subprocess.list2cmdline(pip_args) if is_win
         else ' '.join(shlex.quote(arg) for arg in pip_args)
     )
-    cuda_commands = (
-        f'{pip_command} uninstall torch torchvision torchaudio',
-        f'{pip_command} install torch torchvision torchaudio '
-        '--index-url https://download.pytorch.org/whl/cu128',
-    )
+    # The CUDA builds the PyTorch install dialog offers for this environment
+    cuda_options = []
+    if 'cuda' in ask_installs:
+        options, preferred = torch_utils.get_torch_options_safe(exec_path=python_exec)
+        cuda_options = [opt for opt in options if opt[0].startswith('CUDA')]
+    cuda_commands = None
+    if cuda_options:
+        cuda_label, cuda_url = options[preferred] if preferred else cuda_options[-1]
+        cuda_commands = (
+            f'{pip_command} uninstall torch torchvision torchaudio',
+            f'{pip_command} install torch torchvision --index-url {cuda_url}',
+        )
 
     msg = widgets_message_box.myMessageBox(showCentered=False, wrapText=False)
     txt = html_utils.paragraph(f"""
@@ -387,40 +395,34 @@ def _warn_install_gpu(model_name, ask_installs, qparent=None, python_exec=None):
 
     txt_cuda = html_utils.paragraph(f"""
         Check out these instructions {cellpose_href}, and {torch_href}.<br>
-        Run the two copyable commands below in order: first uninstall the CPU
-        version of PyTorch, then install the CUDA version required by your GPU
-        (CUDA 12.8 in the second command).<br>
         """)
-    
-    add_info = html_utils.to_admonition(
-        f"""
-        Pleae use the following table to find the correct link for the command.
-        You can check the highest CUDA  <br> version supported on your system with the
-        command <code>nvidia-smi</code> in the terminal.<br>
 
-        {html_utils.table_style_header}
-            <tr>
-                <th>CUDA Version</th>
-                <th>PyTorch Installation Link</th>
-            </tr>
-            <tr>
-                <td>CUDA 11.8</td>
-                <td><code>https://download.pytorch.org/whl/cu118</code></td>
-            </tr>
-            <tr>
-                <td>CUDA 12.6</td>
-                <td><code>https://download.pytorch.org/whl/cu126</code></td>
-            </tr>
-            <tr>
-                <td>CUDA 12.8</td>
-                <td><code>https://download.pytorch.org/whl/cu128</code></td>
-            </tr>
-        </table>
-        """,
-        "info"
-    )
-    
-    txt_cuda = f'{txt_cuda}{add_info}'
+    if cuda_commands is not None:
+        txt_cuda += html_utils.paragraph(f"""
+            Run the two copyable commands below in order: first uninstall the CPU
+            version of PyTorch, then install the CUDA version required by your GPU
+            ({cuda_label.split(' (')[0]} in the second command).<br>
+            """)
+        rows = ''.join(
+            f'<tr><td>{label.split(" (")[0]}</td><td><code>{url}</code></td></tr>'
+            for label, url in cuda_options
+        )
+        txt_cuda += html_utils.to_admonition(
+            f"""
+            Please use the following table to find the correct link for the command.
+            You can check the highest CUDA  <br> version supported on your system with the
+            command <code>nvidia-smi</code> in the terminal.<br>
+
+            {html_utils.table_style_header}
+                <tr>
+                    <th>CUDA Version</th>
+                    <th>PyTorch Installation Link</th>
+                </tr>
+                {rows}
+            </table>
+            """,
+            "info"
+        )
     
     txt_directML_title = html_utils.paragraph(f"<b>DirectML</b>", font_size='18px')
     txt_directML = html_utils.paragraph(f"""
@@ -451,7 +453,7 @@ def _warn_install_gpu(model_name, ask_installs, qparent=None, python_exec=None):
     msg.warning(
         qparent, 'PyTorch GPU version not installed', txt, 
         buttonsTexts=buttons,
-        commands=cuda_commands if 'cuda' in ask_installs else None,
+        commands=cuda_commands,
     )
 
     if msg.cancel:

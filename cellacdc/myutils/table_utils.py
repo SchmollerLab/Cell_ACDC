@@ -5,15 +5,20 @@ table, natural sorting of acdc_df columns, converting Cell Tracking
 Challenge tracking output to an acdc_df, counting the objects of a
 Position (count_objects_and_init_rps) and checking that the files saved
 with a segmentation file belong to it (verify_acdc_df_segm,
-verify_add_data_segm_proximity). Plugin API: df_ctc_to_acdc_df,
-checked_reset_index, checked_reset_index_Cell_ID.
+verify_add_data_segm_proximity), and the column families of the data
+that segmentation edits make wrong (acdc_df_column_families,
+acdc_df_data_families, value_has_data, clean_loaded_frame_acdc_df,
+blank_data_families_from_frames, acdc_df_family_kwargs; used by the main
+GUI's guiWin.warnEditingWithCca_df and its autosave). Plugin API:
+df_ctc_to_acdc_df, checked_reset_index, checked_reset_index_Cell_ID.
 """
 from typing import TYPE_CHECKING, Iterable
+import functools
 import os
 import numpy as np
 from natsort import natsorted
 from tqdm import tqdm
-from cellacdc import default_index_cols
+from cellacdc import default_index_cols, lineage_tree_cols, cca_df_colnames
 from . import model_modules as myutils_models
 import pandas as pd
 import skimage
@@ -149,6 +154,618 @@ def checked_reset_index_Cell_ID(df):
         return df
     df = checked_reset_index(df)
     return df.set_index('Cell_ID')
+
+
+def lineage_tree_columns(df):
+    """Lineage tree columns of a table: `cellacdc.lineage_tree_cols` plus
+    the extra sister columns `sister_ID_tree_<i>` of divisions with more
+    than one sister.
+
+    `LINEAGE_TREE_SHARED_CCA_COLS` are not included (they are also cell
+    cycle columns).
+
+    Parameters
+    ----------
+    df : pd.DataFrame or None
+
+    Returns
+    -------
+    list of str
+        The columns present in `df`, in table order.
+    """
+    if df is None:
+        return []
+    return [
+        col for col in df.columns
+        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
+    ]
+
+
+# Columns of `cellacdc.cca_df_colnames` that the lineage tree also writes
+# (`normal_division_lineage_tree.add_new_frame`). In frames without
+# `cell_cycle_stage` they belong to the lineage tree annotations.
+LINEAGE_TREE_SHARED_CCA_COLS = (
+    'emerg_frame_i', 'division_frame_i', 'is_history_known'
+)
+
+# Data of an acdc_df after a segmentation edit (main GUI,
+# `guiWin.warnEditingWithCca_df` / `removeDataFromFrame`). Every column
+# belongs to one family (`acdc_df_column_families`):
+#
+# * 'basic': kept by every removal, never counted as data.
+# * 'ignored': bookkeeping written again by saving (from the segmentation or
+#   the metadata, plus the additional metadata keys passed by the caller):
+#   never removed and never counted, else every edit after a save would ask.
+# * 'cca': cell cycle annotations, counted only through `cell_cycle_stage`
+#   (the other columns hold defaults).
+# * 'lineage': lineage tree annotations (`lineage_tree_columns`, plus
+#   `LINEAGE_TREE_SHARED_CCA_COLS` in tables without `cell_cycle_stage`),
+#   counted only through `generation_num_tree` (not NaN and not 0, as
+#   `lineage_tree_values_mask` of the normal division tracker).
+# * 'custom_annotations': the main GUI's custom annotations (names passed
+#   by the caller) and other yes/no annotations stored as numbers 0/1
+#   (e.g. those of the measurements viewer), see `acdc_df_column_families`.
+# * 'measurements': every other column (measurements, combined and
+#   processed measurements, every measurements viewer output, unknown
+#   columns).
+BASIC_ACDC_DF_COLS = (
+    'frame_i', 'Cell_ID', 'time_seconds', 'time_minutes', 'time_hours',
+    'is_cell_dead', 'is_cell_excluded', 'was_manually_edited',
+    'x_centroid', 'y_centroid', 'z_centroid',
+)
+BOOKKEEPING_ACDC_DF_COLS = ('basename', 'disappears_before_end')
+BOOKKEEPING_ACDC_DF_PREFIXES = ('number_of_objects_',)
+# Cell cycle columns besides `cellacdc.cca_df_colnames`
+DERIVED_CCA_COLS = (
+    'is_single_mother_bud_annotation', 'end_of_cell_cycle_frame_i',
+    'generation_num_relID',
+)
+ACDC_DF_DATA_FAMILIES = (
+    'cca', 'lineage', 'custom_annotations', 'measurements'
+)
+ACDC_DF_DATA_FAMILY_NAMES = {
+    'cca': 'cell cycle annotations',
+    'lineage': 'lineage tree annotations',
+    'custom_annotations': 'custom annotations',
+    'measurements': (
+        'measurements and data derived from them (e.g. measurements viewer '
+        'time points and phases)'
+    ),
+}
+# Families that an edit makes wrong, by kind of edit: 'ids' (objects added,
+# deleted or relabelled), 'shape' (masks changed, IDs kept), 'annotations'
+# (annotations changed, e.g. "Annotate ID as dead")
+EDIT_SCOPE_FAMILIES = {
+    'ids': ACDC_DF_DATA_FAMILIES,
+    'shape': ('measurements',),
+    'annotations': ('cca', 'lineage'),
+}
+# Texts that are no data (`value_has_data`), compared stripped and lower case
+_EMPTY_TEXTS = frozenset(('', '0', '0.0', 'false', 'nan', 'none', '<na>'))
+
+
+def value_has_data(value):
+    """Whether one value of an acdc_df counts as data.
+
+    Fill values are no data: `store_data` reindexes with 0 for added IDs,
+    saving writes 0 into `is_single_mother_bud_annotation`, loading fills
+    NaN with 0 in tables with cell cycle columns and CSV reading mixes NaN,
+    0.0 and '0' in text columns.
+
+    * bool: True
+    * number: not NaN and not 0
+    * text: unless empty, '0', '0.0', 'false', 'nan', 'none' or '<na>'
+      (stripped, any case)
+    * None, NaN, pd.NA, NaT: no data; any other object is data.
+    """
+    if value is None or value is pd.NA or value is pd.NaT:
+        return False
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        # NaN is the only value not equal to itself
+        return bool(value == value and value != 0)
+    if isinstance(value, str):
+        return value.strip().lower() not in _EMPTY_TEXTS
+    try:
+        if pd.isna(value):
+            return False
+    except (TypeError, ValueError):
+        pass
+    return True
+
+
+def _dtype_group(dtype):
+    # numpy and pandas extension dtypes (nullable Int64, boolean, ...)
+    kind = getattr(dtype, 'kind', 'O')
+    return {'b': 'bool', 'i': 'int', 'u': 'int', 'f': 'float'}.get(
+        kind, 'object'
+    )
+
+
+def _object_values_have_data(values):
+    values = np.asarray(values, dtype=object)
+    try:
+        _, uniques = pd.factorize(values)
+    except TypeError:
+        # Unhashable values (e.g. arrays)
+        uniques = values
+    return any(value_has_data(value) for value in uniques)
+
+
+def _numeric_columns_info(arr, group):
+    # `arr`: rows x columns of one dtype group ('bool', 'int' or 'float')
+    if group == 'bool':
+        return arr.any(axis=0), np.zeros(arr.shape[1], dtype=bool)
+    if arr.dtype.kind != 'f':
+        arr = arr.astype(float)
+    valid = ~np.isnan(arr)
+    has = (valid & (arr != 0)).any(axis=0)
+    is_zero_one = (~valid | (arr == 0) | (arr == 1)).all(axis=0)
+    if group == 'float':
+        is_zero_one &= (arr == 1).any(axis=0)
+    return has, is_zero_one
+
+
+# Read the numpy blocks of the tables directly (`_columns_info`): the check
+# runs on every segmentation edit over every later frame, and selecting the
+# columns of each table costs more than the check itself. False uses only
+# the public pandas API (same results, `tests/test_acdc_df_column_families.py`)
+_USE_BLOCKS = True
+
+
+def _numpy_blocks(df):
+    if not _USE_BLOCKS:
+        return None
+    try:
+        return [
+            (block.values, block.mgr_locs.as_array)
+            for block in df._mgr.blocks
+        ]
+    except Exception:
+        return None
+
+
+@functools.lru_cache(maxsize=256)
+def _column_positions(columns):
+    # {column: position} of a table's columns (`tuple(df.columns)`)
+    return {col: pos for pos, col in enumerate(columns)}
+
+
+def _columns_info(df, cols, numbers_only=()):
+    """Per column of `cols` (unique names of `df`): whether it has data
+    (`value_has_data`) and whether it can be a yes/no annotation stored as
+    a number: an integer column (not bool) whose values are only 0 or 1
+    (NaN allowed for nullable integers), or a float column whose values
+    are only 0, 1 or NaN with at least one 1 (a float column of only 0 or
+    NaN holds no data, e.g. a measurement filled by `store_data`).
+    Vectorized per dtype group (the check runs on every edit).
+
+    The columns of `cols` that are also in `numbers_only` are checked only
+    if they hold numbers (int or float): bool and other columns among them
+    are left out of the results, without reading their values (for callers
+    that look only for yes/no annotations stored as numbers)."""
+    names = tuple(df.columns)
+    pos_of = _column_positions(names)
+    positions = [pos_of[col] for col in cols]
+    wanted = np.zeros(len(names), dtype=bool)
+    wanted[positions] = True
+    numbers_only_mask = None
+    if numbers_only:
+        numbers_only_mask = np.zeros(len(names), dtype=bool)
+        numbers_only_mask[[
+            pos_of[col] for col in numbers_only if col in pos_of
+        ]] = True
+    has_data = {}
+    zero_one = {}
+    other_positions = []
+    blocks = _numpy_blocks(df)
+    if blocks is None:
+        other_positions = positions
+    else:
+        for values, locs in blocks:
+            idx = np.flatnonzero(wanted[locs])
+            if not len(idx):
+                continue
+            is_numpy_2D = (
+                isinstance(values, np.ndarray) and values.ndim == 2
+                and values.dtype.kind in 'biufO'
+            )
+            if not is_numpy_2D:
+                other_positions.extend(locs[idx].tolist())
+                continue
+            kind = values.dtype.kind
+            if numbers_only_mask is not None and kind in 'bO':
+                idx = idx[~numbers_only_mask[locs[idx]]]
+                if not len(idx):
+                    continue
+            if kind == 'O':
+                for i, pos in zip(idx.tolist(), locs[idx].tolist()):
+                    has_data[names[pos]] = _object_values_have_data(values[i])
+                    zero_one[names[pos]] = False
+                continue
+            arr = values if len(idx) == len(locs) else values[idx]
+            has, is_zero_one = _numeric_columns_info(
+                arr.T, _dtype_group(values.dtype)
+            )
+            for pos, col_has, col_zero_one in zip(
+                    locs[idx].tolist(), has.tolist(), is_zero_one.tolist()
+                ):
+                has_data[names[pos]] = col_has
+                zero_one[names[pos]] = col_zero_one
+
+    if not other_positions:
+        return has_data, zero_one
+
+    dtypes = df.dtypes.to_numpy()
+    groups = {}
+    for pos in other_positions:
+        group = _dtype_group(dtypes[pos])
+        if (
+                numbers_only_mask is not None and numbers_only_mask[pos]
+                and group not in ('int', 'float')
+            ):
+            continue
+        groups.setdefault(group, []).append(pos)
+    for group, group_positions in groups.items():
+        if group == 'object':
+            for pos in group_positions:
+                values = df.iloc[:, pos].to_numpy()
+                has_data[names[pos]] = _object_values_have_data(values)
+                zero_one[names[pos]] = False
+            continue
+        sub_df = df.iloc[:, group_positions]
+        if group == 'bool':
+            arr = sub_df.to_numpy(dtype=bool, na_value=False)
+        else:
+            arr = sub_df.to_numpy(dtype=float, na_value=np.nan)
+        has, is_zero_one = _numeric_columns_info(arr, group)
+        for pos, col_has, col_zero_one in zip(
+                group_positions, has.tolist(), is_zero_one.tolist()
+            ):
+            has_data[names[pos]] = col_has
+            zero_one[names[pos]] = col_zero_one
+    return has_data, zero_one
+
+
+@functools.lru_cache(maxsize=256)
+def _standard_measurement_columns(cols, channels):
+    from cellacdc import measurements
+    return frozenset(measurements.unselected_measurement_columns(
+        cols, channels, selected_cols=[]
+    ))
+
+
+def _unique_columns(df):
+    if df.columns.has_duplicates:
+        return df.loc[:, ~df.columns.duplicated()]
+    return df
+
+
+def _sort_columns(columns, custom_annot_cols=None, ignored_cols=()):
+    """Families of `columns` decided by their names only: every family of
+    `acdc_df_column_families` except that 'custom_annotations' has only
+    the names in `custom_annot_cols`, and the key 'generic' holds the
+    other columns (custom annotations or measurements, see
+    `_split_generic_columns`)."""
+    families = _sort_columns_cached(
+        tuple(columns), frozenset(custom_annot_cols or ()),
+        frozenset(ignored_cols or ())
+    )
+    return {family: list(cols) for family, cols in families.items()}
+
+
+@functools.lru_cache(maxsize=256)
+def _sort_columns_cached(columns, custom_annot_cols, ignored_cols):
+    has_stage = 'cell_cycle_stage' in columns
+    basic_cols = set(BASIC_ACDC_DF_COLS)
+    cca_cols = set(cca_df_colnames).union(DERIVED_CCA_COLS)
+    shared_cols = set(LINEAGE_TREE_SHARED_CCA_COLS)
+    families = {
+        key: [] for key in (
+            'basic', 'ignored', 'cca', 'lineage', 'custom_annotations',
+            'generic'
+        )
+    }
+    for col in columns:
+        text = str(col)
+        if col in basic_cols:
+            family = 'basic'
+        elif (
+                col in ignored_cols or col in BOOKKEEPING_ACDC_DF_COLS
+                or text.startswith(BOOKKEEPING_ACDC_DF_PREFIXES)
+            ):
+            family = 'ignored'
+        elif col in shared_cols and not has_stage:
+            family = 'lineage'
+        elif col in cca_cols:
+            family = 'cca'
+        elif col in lineage_tree_cols or text.startswith('sister_ID_tree'):
+            family = 'lineage'
+        elif col in custom_annot_cols:
+            family = 'custom_annotations'
+        else:
+            family = 'generic'
+        families[family].append(col)
+    return {family: tuple(cols) for family, cols in families.items()}
+
+
+def _split_generic_columns(df, cols, channels=(), zero_one=None):
+    """Custom annotations and measurements among `cols`: integer or float
+    columns whose values are only 0, 1 or NaN are custom annotations,
+    unless they are standard measurements
+    (`measurements.unselected_measurement_columns`)."""
+    if not cols:
+        return [], []
+    if zero_one is None:
+        _, zero_one = _columns_info(df, cols)
+    candidates = [col for col in cols if zero_one[col]]
+    if candidates:
+        standard = _standard_measurement_columns(
+            tuple(candidates), tuple(ch for ch in channels or () if ch)
+        )
+        candidates = [col for col in candidates if col not in standard]
+    custom_cols = set(candidates)
+    return candidates, [col for col in cols if col not in custom_cols]
+
+
+def acdc_df_column_families(
+        df, custom_annot_cols=None, channels=(), ignored_cols=(),
+        by_values=True
+    ):
+    """Sort the columns of an acdc_df (one frame or several) into the
+    families of the data that segmentation edits make wrong.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The table (index columns are not considered).
+    custom_annot_cols : iterable of str, optional
+        The main GUI's custom annotations
+        (`loadData.getCustomAnnotColumnNames`): always 'custom_annotations'.
+    channels : iterable of str, optional
+        Channel names, to recognize standard measurements
+        (`measurements.unselected_measurement_columns`).
+    ignored_cols : iterable of str, optional
+        Further bookkeeping columns, e.g. the keys of
+        `loadData.additionalMetadataValues`.
+    by_values : bool, optional
+        If False, only the names decide (faster): the custom annotations
+        not in `custom_annot_cols` are in 'measurements'. For callers that
+        treat both families alike. Default is True.
+
+    Returns
+    -------
+    dict
+        {family: list of columns in table order} with the keys 'basic',
+        'ignored', 'cca', 'lineage', 'custom_annotations' and
+        'measurements'. Other custom annotations are integer columns (not
+        bool) whose values are only 0 or 1, or float columns whose values
+        are only 0, 1 or NaN with at least one 1, that are no standard
+        measurement: yes/no flags stored as bool or text (time points,
+        phases, boolean combined measurements) are measurements.
+    """
+    df = _unique_columns(df)
+    families = _sort_columns(df.columns, custom_annot_cols, ignored_cols)
+    generic = families.pop('generic')
+    if by_values:
+        custom_cols, measurement_cols = _split_generic_columns(
+            df, generic, channels
+        )
+    else:
+        custom_cols, measurement_cols = [], generic
+    all_custom_cols = set(families['custom_annotations']).union(custom_cols)
+    families['custom_annotations'] = [
+        col for col in df.columns if col in all_custom_cols
+    ]
+    families['measurements'] = measurement_cols
+    return families
+
+
+def acdc_df_data_families(
+        df, families=ACDC_DF_DATA_FAMILIES, custom_annot_cols=None,
+        channels=(), ignored_cols=()
+    ):
+    """Families of `families` (`ACDC_DF_DATA_FAMILIES`) with data in `df`.
+
+    Data are values that `value_has_data` accepts: cell cycle annotations
+    count only through `cell_cycle_stage`, lineage tree annotations only
+    through `generation_num_tree` (not NaN and not 0), 'basic' and
+    'ignored' columns never count. See `acdc_df_column_families` for the
+    families and the parameters.
+
+    Returns
+    -------
+    list of str
+        The families with data, in the order of `ACDC_DF_DATA_FAMILIES`.
+    """
+    wanted = [family for family in ACDC_DF_DATA_FAMILIES if family in families]
+    if df is None or not wanted or len(df) == 0:
+        return []
+
+    df = _unique_columns(df)
+    columns = df.columns
+    want_custom = 'custom_annotations' in wanted
+    want_measurements = 'measurements' in wanted
+    # Columns to check: the anchors of cell cycle and lineage tree
+    # annotations (a number in `generation_num_tree` is data when it is not
+    # NaN and not 0, as for every column), the main GUI's custom
+    # annotations and the other columns
+    anchors = []
+    if 'cca' in wanted and 'cell_cycle_stage' in columns:
+        anchors.append('cell_cycle_stage')
+    if 'lineage' in wanted and 'generation_num_tree' in columns:
+        anchors.append('generation_num_tree')
+    named_custom_cols = []
+    generic = []
+    numbers_only = ()
+    if want_custom or want_measurements:
+        sorted_cols = _sort_columns(columns, custom_annot_cols, ignored_cols)
+        if want_custom:
+            named_custom_cols = sorted_cols['custom_annotations']
+        generic = sorted_cols['generic']
+        if not want_measurements and generic:
+            # Only custom annotations among the other columns: standard
+            # measurements (most columns of real tables) and columns not
+            # holding numbers never are one (`_split_generic_columns`).
+            # Leave them out before checking the values (the check runs on
+            # every edit over every later frame)
+            standard = _standard_measurement_columns(
+                tuple(generic), tuple(ch for ch in channels or () if ch)
+            )
+            generic = [col for col in generic if col not in standard]
+            numbers_only = generic
+    has_data, zero_one = _columns_info(
+        df, anchors + named_custom_cols + generic, numbers_only=numbers_only
+    )
+
+    found = set()
+    if has_data.get('cell_cycle_stage', False) and 'cca' in wanted:
+        found.add('cca')
+    if has_data.get('generation_num_tree', False) and 'lineage' in wanted:
+        found.add('lineage')
+    if any(has_data[col] for col in named_custom_cols):
+        found.add('custom_annotations')
+    cols_with_data = [col for col in generic if has_data.get(col)]
+    if cols_with_data:
+        custom_cols, measurement_cols = _split_generic_columns(
+            df, cols_with_data, channels, zero_one=zero_one
+        )
+        if want_custom and custom_cols:
+            found.add('custom_annotations')
+        if want_measurements and measurement_cols:
+            found.add('measurements')
+    return [family for family in wanted if family in found]
+
+
+def clean_loaded_frame_acdc_df(df, custom_annot_cols=None):
+    """Clean the table of one frame copied from the table loaded from file
+    (`guiWin._get_data_unvisited`).
+
+    Columns that are all NaN in the frame are dropped (e.g. data removed
+    after a segmentation edit, `guiWin.removeDataFromFrame`), else adding
+    objects would fill them with 0 (`store_data`). Basic columns are never
+    dropped, cell cycle and lineage tree columns only as a whole family
+    (their readers expect all of them), the main GUI's custom annotations
+    are kept with NaN filled with 0. Finally the dtypes are inferred again:
+    blanking turned the bool columns of the whole loaded table into object.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The frame's rows of the loaded table.
+    custom_annot_cols : iterable of str, optional
+        The main GUI's custom annotations.
+
+    Returns
+    -------
+    pd.DataFrame
+    """
+    if df is None or len(df) == 0:
+        return df
+    df = _unique_columns(df)
+    families = _sort_columns(df.columns, custom_annot_cols)
+    all_nan = dict(zip(df.columns, df.isna().all(axis=0).to_numpy()))
+    to_drop = []
+    for family in ('cca', 'lineage'):
+        cols = families[family]
+        if cols and all(all_nan[col] for col in cols):
+            to_drop.extend(cols)
+    for col in families['ignored'] + families['generic']:
+        if all_nan[col]:
+            to_drop.append(col)
+    if to_drop:
+        df = df.drop(columns=to_drop)
+    for col in families['custom_annotations']:
+        if df[col].isna().any():
+            df[col] = df[col].fillna(0)
+    return df.infer_objects()
+
+
+def acdc_df_family_kwargs(posData):
+    """`custom_annot_cols`, `channels` and `ignored_cols` of the family
+    helpers for a Position (stub hosts may lack them)."""
+    custom_annot_cols = getattr(
+        posData, 'getCustomAnnotColumnNames', lambda: None
+    )()
+    try:
+        ignored_cols = tuple(posData.additionalMetadataValues())
+    except Exception:
+        # Fails without metadata_df
+        ignored_cols = ()
+    channels = getattr(posData, 'chNames', None) or ()
+    return {
+        'custom_annot_cols': tuple(custom_annot_cols or ()),
+        'channels': tuple(ch for ch in channels if isinstance(ch, str)),
+        'ignored_cols': ignored_cols,
+    }
+
+
+def blank_data_families_from_frames(
+        df, families_frames, custom_annot_cols=None, channels=(),
+        ignored_cols=()
+    ):
+    """Set the columns of data families to NaN from a frame on.
+
+    Used by `guiWin.removeDataFromFrame` for the table loaded from file and
+    by the main GUI's autosave (`AutoSaveWorker._save_acdc_df`): the
+    columns it takes from the saved table must not bring back the data
+    removed after a segmentation edit since the last save
+    (`posData.dataRemovedFromFrame`).
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Table of several frames (first index level: frame index).
+    families_frames : dict
+        {family: first frame} with families of `ACDC_DF_DATA_FAMILIES`:
+        the columns of each family (`acdc_df_column_families`) become NaN
+        (the main GUI's custom annotations 0) in the rows of the frames
+        from its first frame on.
+    custom_annot_cols, channels, ignored_cols : optional
+        See `acdc_df_column_families`.
+
+    Returns
+    -------
+    pd.DataFrame
+        `df` itself if nothing changed, else a changed copy (rows and
+        columns kept).
+    """
+    if df is None or len(df) == 0 or not families_frames:
+        return df
+    families = [
+        family for family in ACDC_DF_DATA_FAMILIES
+        if families_frames.get(family) is not None
+    ]
+    if not families:
+        return df
+    # Values decide between custom annotations and measurements only when
+    # one of the two is blanked
+    by_values = ('custom_annotations' in families) != (
+        'measurements' in families
+    )
+    df = _unique_columns(df)
+    column_families = acdc_df_column_families(
+        df, custom_annot_cols=custom_annot_cols, channels=channels,
+        ignored_cols=ignored_cols, by_values=by_values
+    )
+    # The main GUI's custom annotations: 0 = not annotated
+    named_custom_cols = set(custom_annot_cols or ())
+    frames = np.asarray(df.index.get_level_values(0))
+    blanked = None
+    for family in families:
+        cols = column_families[family]
+        rows = frames >= families_frames[family]
+        if not cols or not rows.any():
+            continue
+        if blanked is None:
+            # Shallow copy: the replaced columns do not change `df`
+            blanked = df.copy(deep=False)
+        for col in cols:
+            blanked[col] = blanked[col].mask(
+                rows, 0 if col in named_custom_cols else np.nan
+            )
+    return df if blanked is None else blanked
 
 
 def getBaseAcdcDf(rp):
