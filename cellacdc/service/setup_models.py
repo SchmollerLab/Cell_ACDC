@@ -1,7 +1,8 @@
 """Prepare preselected segmentation models in isolated environments."""
 
 import argparse
-from pathlib import Path
+
+from cellacdc import config
 
 from .environment import get_or_create_model_env
 from .prompts import AutoHandler, CliHandler
@@ -18,13 +19,9 @@ MODEL_ALIASES = {
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    models_path = Path(__file__).resolve().parents[1] / 'models'
-    models = {
-        path.parent.name for path in models_path.glob('*/acdcSegment.py')
-        if not path.parent.name.startswith('_')
-    }
     parser.add_argument(
-        'models', nargs='+', choices=sorted(models | MODEL_ALIASES.keys()),
+        'models', nargs='+',
+        choices=sorted({*config.segm_model_names, *MODEL_ALIASES}),
         help='Model folder names or pip extra names.',
     )
     parser.add_argument(

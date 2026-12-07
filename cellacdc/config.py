@@ -50,10 +50,22 @@ help_text = (
     'If you do not have one, use the GUI to set up the parameters.\n\n'
     'Enjoy!'
 )
+# Model folders (`models/<name>/acdcSegment.py`) offered by `acdc --<name>`
+# and `acdc-setup-models <name>`
+_models_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models')
+segm_model_names = sorted(
+    name for name in os.listdir(_models_path)
+    if not name.startswith('_')
+    and os.path.exists(os.path.join(_models_path, name, 'acdcSegment.py'))
+)
+
 try:
     ap = argparse.ArgumentParser(
         prog='acdc', description=help_text, 
         formatter_class=argparse.RawTextHelpFormatter,
+        # cellacdc parses sys.argv on import: an abbreviation could match
+        # (or be ambiguous with) an option of the importing program
+        allow_abbrev=False,
         add_help=not (
             'acdc-setup-models' in os.path.basename(sys.argv[0])
             or 'cellacdc.service.setup_models' in getattr(sys, 'orig_argv', [])
@@ -114,48 +126,54 @@ try:
         help=('Path of the "install_details.json" file')
     )
     
+    # Old flags: they set up the model environments and download the weights
     ap.add_argument(
         '--cpModelsDownload',
         action='store_true',
-        help=('Whether to download cellpose models'),
-        # metavar='CP_MODELS_DOWNLOAD_FLAG'
+        help=(
+            'Set up the cellpose_v3 and cellpose_v4 environments and '
+            'download their model weights'
+        ),
     )
 
     ap.add_argument(
         '--YeaZModelsDownload',
         action='store_true',
-        help=('Whether to download YeaZ models'),
-        # metavar='YEAZ_MODELS_DOWNLOAD_FLAG'
+        help=('Set up the YeaZ_v2 environment and download its model weights'),
     )
 
     ap.add_argument(
         '--DeepSeaModelsDownload',
         action='store_true',
-        help=('Whether to download DeepSea models'),
-        # metavar='DEEPSEA_MODELS_DOWNLOAD_FLAG'
+        help=('Set up the DeepSea environment and download its model weights'),
     )
 
     ap.add_argument(
         '--StarDistModelsDownload',
         action='store_true',
-        help=('Whether to download StarDist models'),
-        # metavar='STARDIST_MODELS_DOWNLOAD_FLAG'
+        help=('Set up the StarDist environment and download its model weights'),
     )
 
     ap.add_argument(
         '--TrackastraModelsDownload',
         action='store_true',
-        help=('Whether to download Trackastra models'),
-        # metavar='TRACKASTRA_MODELS_DOWNLOAD_FLAG'
-    )
-    
-    ap.add_argument(
-        '--AllModelsDownload',
-        action='store_true',
         help=(
-            'Whether to download models for Cellpose, YeaZ, DeepSea, StarDist, Trackastra.'
+            'Not available yet: Trackastra is installed the first time it '
+            'is selected'
         ),
     )
+
+    models_group = ap.add_argument_group(
+        'segmentation models',
+        'Set up the isolated environment of each given model first\n'
+        '(as `acdc-setup-models <model>`; with -y the detected defaults '
+        'are used).\nExample: `acdc -y --cellpose_v3 --StarDist`'
+    )
+    for model in segm_model_names:
+        models_group.add_argument(
+            f'--{model}', action='append_const', const=model,
+            dest='setup_models', default=[],
+        )
 
     # Add dummy argument for stupid Jupyter
     # ap.add_argument('-f')
