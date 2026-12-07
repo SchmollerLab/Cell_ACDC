@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pandas as pd
 import pytest
-from qtpy.QtCore import Qt, QPoint
+from qtpy.QtCore import Qt, QPoint, QPointF
 from qtpy.QtGui import QCloseEvent, QKeySequence
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QDialog
@@ -21,6 +21,7 @@ from cellacdc.measurements_viewer.main_window import (
     configuration as viewer_configuration,
     data_io as viewer_data_io,
     image_panel as viewer_image_panel,
+    timepoints as viewer_timepoints,
 )
 from cellacdc.shared.dialogs import combine_measurements as dialogs_combine_measurements
 from cellacdc.shared.widgets import message_box as widgets_message_box
@@ -1432,6 +1433,44 @@ def test_move_and_remove_timepoint_lines(viewer, app):
     app.processEvents()
     assert timepoints(viewer, identifier.uid) == {1: [3]}
     viewer.timepointLineRemoveRequested(viewer.timepointLines[0])
+    assert timepoints(viewer, identifier.uid) == {}
+    assert viewer.timepointLines == []
+
+
+@pytest.mark.slow
+def test_right_click_and_delete_key_near_line_remove_timepoint(
+        viewer, app, monkeypatch):
+    """A right-click or Delete near a thin time point line removes it,
+    not only exactly on it (#1317)."""
+    identifier = TimepointIdentifier('Bud', (255, 0, 0), 'Q')
+    viewer.addTimepointIdentifierItem(identifier)
+    assert viewer.addTimepoint(identifier.uid, 1)
+    assert viewer.addTimepoint(identifier.uid, 3)
+    viewer.show()
+    app.processEvents()
+    plot = viewer.measurementsPlot
+    viewBox = plot.getViewBox()
+    viewBox.updateAutoRange()
+    viewBox.updateMatrix()
+    y = sum(viewBox.viewRange()[1]) / 2
+    tolerance = viewer_timepoints.TIMEPOINT_LINE_TOLERANCE
+
+    def scene_pos(frame_n, dx):
+        return viewBox.mapViewToScene(QPointF(frame_n, y)) + QPointF(dx, 0)
+
+    # Too far from the line: the plot context menu opens instead
+    assert not viewer.removeTimepointLineNear(scene_pos(2, tolerance + 5))
+    event = SimpleNamespace(
+        button=lambda: Qt.MouseButton.RightButton, accept=Mock(),
+        scenePos=lambda: scene_pos(2, tolerance - 3)
+    )
+    viewBox.mouseClickEvent(event)
+    event.accept.assert_called_once()
+    assert timepoints(viewer, identifier.uid) == {1: [3]}
+    cursor = plot.mapToGlobal(plot.mapFromScene(scene_pos(4, 3 - tolerance)))
+    monkeypatch.setattr(QCursor, 'pos', lambda: cursor)
+    press_key(viewer, app, Qt.Key_Delete)
+    viewer.hide()
     assert timepoints(viewer, identifier.uid) == {}
     assert viewer.timepointLines == []
 

@@ -836,7 +836,11 @@ class guiWin(
         
         if canRepeat and ev.isAutoRepeat():
             return
-        
+
+        if ev.key() == Qt.Key_Up or ev.key() == Qt.Key_Down:
+            # End of an expansion/shrinking with the expand label tool
+            self.warnExpandLabelEdited()
+
         if ev.isAutoRepeat() and not ev.key() == Qt.Key_Z:
             if self.warnKeyPressedMsg is not None:
                 return

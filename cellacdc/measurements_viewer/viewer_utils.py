@@ -39,7 +39,7 @@ from cellacdc.myutils import filesystem
 from . import phase_translator
 from cellacdc import (
     cca_df_colnames, timepoint_predictors, measurement_processing,
-    background_values, settings_csv_path, qutils
+    background_values, settings_csv_path, qutils, _equations
 )
 from cellacdc.myutils import table_utils
 from cellacdc.shared.dialogs import combine_measurements as dialogs_combine_measurements
@@ -307,9 +307,6 @@ def load_position(images_path, channel, segm_endname='segm'):
     normalize_loaded_acdc_df(posData)
     update_last_analyzed_frame(posData)
     posData.savedAcdcDf = acdc_df_snapshot(getattr(posData, 'acdc_df', None))
-    posData.acdcDfFileStamp = viewer_position_data.acdc_df_file_stamp(
-        getattr(posData, 'acdc_output_csv_path', None)
-    )
     return posData
 
 
@@ -415,6 +412,41 @@ def blank_unanalyzed_outputs(df, columns, last_frame):
         df[column] = float_if_bool(df[column]).where(~later)
         changed.append(column)
     return changed
+
+
+def refused_configuration_equations(configuration):
+    """`'<where>: <reason>'` of every equation of `configuration` refused by
+    `_equations.check_equation`: predictor `equation`s, filter and
+    formatting `condition`s and the `equations` of combined measurement
+    steps, at any depth (list items are named by their `name`)."""
+    refused = []
+
+    def walk(obj, where):
+        if isinstance(obj, list):
+            for i, item in enumerate(obj):
+                name = item.get('name', i) if isinstance(item, dict) else i
+                walk(item, f'{where} > {name}')
+            return
+        if not isinstance(obj, dict):
+            return
+        for key, value in obj.items():
+            if key in ('equation', 'condition'):
+                texts = {key: value}
+            elif key == 'equations' and isinstance(value, dict):
+                texts = value
+            else:
+                walk(value, f'{where} > {key}' if where else str(key))
+                continue
+            for name, text in texts.items():
+                if not isinstance(text, str):
+                    continue
+                try:
+                    _equations.check_equation(text)
+                except _equations.UnsafeEquationError as err:
+                    refused.append(f'{where} > {name}: {err}')
+
+    walk(configuration, '')
+    return refused
 
 
 def evaluate_masked_cell_equation(df, expression, SizeT=None, last_frame=None):
@@ -1545,6 +1577,13 @@ class MeasurementsViewerUtils(
             else:
                 equationSource = result.copy()
                 for name, expression in step['equations'].items():
+                    try:
+                        _equations.check_equation(expression)
+                    except _equations.UnsafeEquationError:
+                        # Reported when the configuration is loaded
+                        # (`warnRefusedEquations`); the rest still loads
+                        result[name] = np.nan
+                        continue
                     result[name] = evaluate_masked_cell_equation(
                         equationSource, expression,
                         SizeT=getattr(posData, 'SizeT', None),

@@ -643,13 +643,7 @@ class dataPrepWin(QMainWindow):
     def showInExplorer(self):
         try:
             posData = self.data[self.pos_i]
-            systems = {
-                'nt': os.startfile,
-                'posix': lambda foldername: os.system('xdg-open "%s"' % foldername),
-                'os2': lambda foldername: os.system('open "%s"' % foldername)
-                 }
-
-            systems.get(os.name, os.startfile)(posData.images_path)
+            filesystem.showInExplorer(posData.images_path)
         except AttributeError:
             pass
     
