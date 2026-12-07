@@ -58,6 +58,8 @@ class Model(CellposeBaseModel):
         """ 
         self.init_successful = False
         self.initConstants()
+        # Cellpose 4 has no size model: diameter 0 means no rescaling
+        self._sizemodelnotfound = False
         self.batch_size = batch_size
         model_type, model_path, device = misc.translateStrNone(model_type, model_path, device)
 
@@ -113,7 +115,10 @@ class Model(CellposeBaseModel):
             niter = None
 
         prev_kwargs = self._filter_kwargs(**prev_kwargs)
-        
+        if not prev_kwargs['diameter']:
+            # None = no rescaling (cellpose 4.0.x divides by the diameter)
+            prev_kwargs['diameter'] = None
+
         additional_kwargs = {
             'max_size_fraction': max_size_fraction,
             'invert': invert,
@@ -219,8 +224,9 @@ class Model(CellposeBaseModel):
         image : (Y, X) or (Z, Y, X) numpy.ndarray
             2D or 3D image (z-stack). 
         diameter : float, optional
-            Diameter of expected objects. If 0.0, it uses 30.0 for "one-click" 
-            and 17.0 for "nuclei". Default is 0.0
+            Diameter of expected objects. If 0.0, the image is not rescaled
+            (Cellpose-SAM is trained on objects of about 30 pixels).
+            Default is 0.0
         flow_threshold : float, optional
             Flow error threshold (all cells with errors below threshold are 
             kept) (not used for 3D). Default is 0.4
