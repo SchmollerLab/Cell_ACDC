@@ -733,8 +733,10 @@ class ObjectEditingGuiElements:
                 areFutureIDs_affected = True
         
         if not last_tracked_i_found:
-            # All frames have been visited in segm&track mode
-            last_tracked_i = posData.SizeT - 1
+            # All segmented frames have been visited: stop at the last one,
+            # else applying to future frames visits (and stores empty masks
+            # of) the frames after the segmentation (#1111)
+            last_tracked_i = segmSizeT - 1
         
         if last_tracked_i == posData.frame_i and not includeUnvisited:
             # No future frames to propagate the change to

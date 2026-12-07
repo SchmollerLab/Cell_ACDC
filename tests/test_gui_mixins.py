@@ -718,6 +718,32 @@ _Segmentation = gui_segmentation.SegmentationGuiElements
 _ObjectEditing = gui_object_editing.ObjectEditingGuiElements
 
 
+@pytest.mark.parametrize('segmSizeT', [3, 5])
+def test_propagate_change_stops_at_the_last_segmented_frame(segmSizeT):
+    """With every segmented frame visited, applying a change (e.g. annotate
+    as dead) to future frames ends at the last segmented frame, not at
+    SizeT - 1: visiting the frames after the segmentation stored empty
+    masks and moved the last visited frame to the end (#1111)."""
+    SizeT = 5
+    visited = {'labels': np.ones((4, 4), dtype=np.uint32),
+               'regionprops': SimpleNamespace(IDs_set={1})}
+    unvisited = {'labels': None, 'regionprops': None}
+    posData = SimpleNamespace(
+        frame_i=0, SizeT=SizeT, includeUnvisitedInfo={},
+        segm_data=np.ones((segmSizeT, 4, 4), dtype=np.uint32),
+        allData_li=[visited]*segmSizeT + [unvisited]*(SizeT - segmSizeT),
+    )
+    host = SimpleNamespace(data=[posData], pos_i=0)
+
+    _, applyFutFrames, endFrame_i, _ = _ObjectEditing.propagateChange(
+        host, 1, 'Annotate cell as dead', doNotShow=True,
+        UndoFutFrames=False, applyFutFrames=True
+    )
+
+    assert applyFutFrames
+    assert endFrame_i == segmSizeT - 1
+
+
 class _BackgroundJobsHost(QWidget):
     """Runs the real start/finished methods of the background jobs, any
     other attribute is a mock."""
