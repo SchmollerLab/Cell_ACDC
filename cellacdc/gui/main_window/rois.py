@@ -220,12 +220,30 @@ class DeleteRoisGuiElements:
                 idx = delROIs_info['rois'].index(roi_to_del) 
             except ValueError:
                 continue
-            has_to_restore_frame_i = True
-            self.store_data(autosave=False)
-            posData.frame_i = i
-            self.get_data()
-            self.applyDelROI(roi_to_del, update_img=False, removing_roi=True)
-            idx = delROIs_info['rois'].index(roi_to_del)
+            delIDs = delROIs_info['delIDsROI'][idx]
+            if posData.allData_li[i]['labels'] is not None:
+                has_to_restore_frame_i = True
+                self.store_data(autosave=False)
+                posData.frame_i = i
+                self.get_data()
+                self.applyDelROI(
+                    roi_to_del, update_img=False, removing_roi=True
+                )
+            elif delIDs:
+                # Never visited (loading would mark it as visited) but with
+                # objects deleted by a saved ROI: restore them in the
+                # segmentation data as `applyDelROI` does
+                lab = posData.segm_data[i]
+                deleted = zip(
+                    delIDs, delROIs_info['delMasks'][idx],
+                    delROIs_info['delMasksCoords'][idx]
+                )
+                for delID, mask, coords in deleted:
+                    lab[coords][mask & (lab[coords] == 0)] = delID
+                # Regionprops cached at loading (else computed on the visit)
+                rp = posData.allData_li[i]['regionprops']
+                if rp is not None:
+                    rp.update_regionprops(lab)
             delROIs_info['rois'].pop(idx)
             delROIs_info['delMasks'].pop(idx)
             delROIs_info['delIDsROI'].pop(idx)
@@ -245,10 +263,8 @@ class DeleteRoisGuiElements:
         if not has_to_restore_frame_i:
             return
         
-        # Back to current frame
         self.store_data()
-        posData.frame_i = current_frame_i
-        self.get_data()
+        self.backToFrameAfterEditingOthers(current_frame_i)
         self.store_data()
 
     def updateDelROIinFutureFrames(self, roi: pg.ROI):
@@ -280,10 +296,7 @@ class DeleteRoisGuiElements:
         if not restore_current_frame:
             return
         
-        # Back to current frame
-        posData.frame_i = current_frame_i
-        posData.lab = posData.allData_li[posData.frame_i]['labels']                   
-        self.get_data()
+        self.backToFrameAfterEditingOthers(current_frame_i)
         self.store_data()
 
     def addDelROI(self, event):       
@@ -722,8 +735,7 @@ class DeleteRoisGuiElements:
         
         if changed_frame_i:
             self.store_data()
-            posData.frame_i = og_frame_i
-            self.get_data()
+            self.backToFrameAfterEditingOthers(og_frame_i)
 
         # IDs deleted by the ROI
         return delROIs_info['delIDsROI'][idx]
