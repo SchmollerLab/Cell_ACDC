@@ -19,6 +19,8 @@ Cell-ACDC (Cell segmentation, tracking and event annotation) is a PyQt (via `qtp
 
 Entry points (`pyproject.toml`): `cellacdc` / `acdc` / `Cell-ACDC` → `cellacdc.__main__:run` (GUI, or headless CLI when `--params <ini>` is given, see `cli.py` / `_run.py`); `acdc-setup-models` → `cellacdc.service.setup_models:main`.
 
+`acdc --<model folder>` flags (`config.segm_model_names`) and the old `--cpModelsDownload`/`--StarDistModelsDownload`/`--YeaZModelsDownload`/`--DeepSeaModelsDownload` (which also download the weights: `_run._MODELS_DOWNLOAD_FLAGS` / `_WEIGHTS_DOWNLOAD_CODE`, run with the environment's Python) set up model-server environments in `_run.download_model_params` (before `_exit_on_setup` on the installer's first `acdc -y` run). `config.ap` has `allow_abbrev=False` because cellacdc parses `sys.argv` on import: new `acdc` options must not rely on abbreviations; unknown `--` options are only warned about (`parse_known_args`).
+
 ## Architecture
 
 Read `CODEMAP.md` first to find where code lives: package tree (one line per module), where new code goes, task → location table, window classes, conventions, and where the names of the old single modules (`gui.py`, `apps.py`, `widgets.py`, `workers.py`, `myutils.py`, ...) went in the package-layout refactor. Some modules are still large (`load.py` ~4.9k lines, `timepoint_predictors.py`, `data_prep/main_window.py`): search with Grep rather than reading whole files.
