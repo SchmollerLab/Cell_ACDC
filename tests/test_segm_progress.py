@@ -184,12 +184,12 @@ def test_kernel_starts_the_model_before_the_first_position(
 def test_kernel_draws_its_frame_bars_only_while_the_clock_line_is_off(
         tmp_path, capsys
     ):
-    # A model without `segment3DT`, and post-processing
-    _run_kernel(tmp_path / 'off', '', postprocess=True)
-    assert capsys.readouterr().err.count('3/3') == 2
+    # A model without `segment3DT`, post-processing and a tracker's bar
+    _run_kernel(tmp_path / 'off', 'CellACDC', postprocess=True)
+    assert capsys.readouterr().err.count('3/3') == 3
 
     terminal_line.start(FakeTerminal())
-    _run_kernel(tmp_path / 'on', '', postprocess=True)
+    _run_kernel(tmp_path / 'on', 'CellACDC', postprocess=True)
     assert '3/3' not in capsys.readouterr().err
 
 
