@@ -259,6 +259,26 @@ def test_clock_line_after_a_steps_last_frame():
     ]
 
 
+def test_clock_line_shows_the_models_own_work():
+    # A model that preprocesses and labels the frames on a bar of its own,
+    # before and after the frames it reports
+    clock, now = _clock(frames=(40,))
+    _segmentation(clock, now)
+    now.t += 12
+    assert segm_progress.line_parts(clock, _NAMES, model_bar=(12, 40)) == [
+        'Position_1', 'Segmentation 0:12', '30% [###-------] 12/40'
+    ]
+
+    _frames(clock, now, *[2]*40)
+    assert segm_progress.line_parts(clock, _NAMES, model_bar=(5, 40)) == [
+        'Position_1', 'Segmentation 1:32', '12% [#---------] 5/40'
+    ]
+    # A model bar that counts the step's frames
+    assert segm_progress.line_parts(clock, _NAMES, model_bar=(40, 40)) == (
+        _line(clock)
+    )
+
+
 def test_clock_line_of_a_tracker_that_reports_no_frames():
     clock, now = _clock(keys=('load', 'segm', 'track', 'save'))
     _segmentation(clock, now)

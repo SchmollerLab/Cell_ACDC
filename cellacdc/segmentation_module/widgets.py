@@ -132,6 +132,7 @@ class SegmStepsWidget(QWidget):
         # Until `startRun`
         self.clock = None
         self.logTerminal = None
+        self.modelBar = None
         self.clockLineOn = False
         self.modelSeconds = None
         self.modelRow = StepRow()
@@ -166,7 +167,7 @@ class SegmStepsWidget(QWidget):
 
     def startRun(
             self, clock, imagePaths, trackerName, progressLabel, etaLabel,
-            logTerminal, innerEtaLabel=None
+            logTerminal, modelBar, innerEtaLabel=None
         ):
         """Show the steps of `clock`'s run and start the clocks.
 
@@ -183,6 +184,8 @@ class SegmStepsWidget(QWidget):
             bar.
         logTerminal : main_window.QTerminal
             The log window, whose last line is the clock line.
+        modelBar : cli.TerminalProgressBar
+            The model's own bar, whose count the clock line shows.
         innerEtaLabel : QLabel or None
             The label next to the inner bar (several Positions over time).
         """
@@ -195,6 +198,7 @@ class SegmStepsWidget(QWidget):
         self.etaLabel = etaLabel
         self.innerEtaLabel = innerEtaLabel
         self.logTerminal = logTerminal
+        self.modelBar = modelBar
         for key in clock.keys:
             self.rows[key] = StepRow()
             self._layout.addWidget(self.rows[key])
@@ -251,7 +255,9 @@ class SegmStepsWidget(QWidget):
     def drawClockLine(self):
         if not self.clockLineOn:
             return
-        parts = segm_progress.line_parts(self.clock, self.names)
+        parts = segm_progress.line_parts(
+            self.clock, self.names, self.modelBar.count()
+        )
         self.logTerminal.setLiveLine(segm_progress.SEPARATOR.join(parts))
         terminal_line.draw(segm_progress.fit(parts, terminal_line.width()))
 

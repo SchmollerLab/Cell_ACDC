@@ -606,6 +606,7 @@ class SegmClockLine:
         self.thread = None
         kernel.signals.sigStep = cli.CallbackCliSignal(self.set_step)
         kernel.signals.progressBar = cli.CallbackCliSignal(self.add_frames)
+        self.model_bar = kernel.signals.modelBar
 
     def start(self, stream):
         if not terminal_line.start(stream):
@@ -638,7 +639,9 @@ class SegmClockLine:
         with self.lock:
             if self.clock.running is None:
                 return
-            parts = segm_progress.line_parts(self.clock, self.names)
+            parts = segm_progress.line_parts(
+                self.clock, self.names, self.model_bar.count()
+            )
         terminal_line.draw(segm_progress.fit(parts, terminal_line.width()))
 
     def position_line(self, i):

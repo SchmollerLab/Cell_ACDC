@@ -163,3 +163,29 @@ def test_an_error_stops_the_line_with_no_record(run, monkeypatch):
     assert not terminal_line.is_on()
     names = [thread.name for thread in threading.enumerate()]
     assert 'acdc-segm-clock-line' not in names
+
+
+def test_the_clock_line_shows_the_models_own_work(monkeypatch):
+    # A model that preprocesses the frames on a bar of its own
+    monkeypatch.setenv('COLUMNS', '200')
+    monkeypatch.setattr(
+        segm_progress, 'SegmRunClock',
+        functools.partial(segm_progress.SegmRunClock, now=_Time())
+    )
+    kernel = _Kernel(None, None, is_cli=True)
+    kernel.init_args_from_params({}, print)
+    clock_line = _run.SegmClockLine(kernel, kernel.parse_paths({}), [3, 3])
+    terminal = FakeTerminal()
+    terminal_line.start(terminal)
+    signals = kernel.signals
+    signals.sigStep.emit('load')
+    signals.sigStep.emit('segm')
+
+    signals.create_tqdm.emit(3)
+    signals.progress_tqdm.emit(2)
+    clock_line.draw()
+
+    assert screen(terminal) == [
+        'Position_1 (1 of 2) | Segmentation 0:00 | 66% [######----] 2/3'
+    ]
+    clock_line.stop()

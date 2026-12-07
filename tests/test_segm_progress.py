@@ -257,12 +257,15 @@ def test_live_line_redraws_keep_no_undo_steps(app):
 
 
 def test_no_terminal_bar_while_the_clock_line_is_on(capsys):
-    # The clock line shows the frames
+    # The clock line shows the bar's count
     signals = cli.KernelCliSignals(print)
     terminal_line.start(FakeTerminal())
+    assert signals.modelBar.count() is None
     signals.create_tqdm.emit(3)
     signals.progress_tqdm.emit(1)
+    assert signals.modelBar.count() == (1, 3)
     signals.signal_close_tqdm.emit()
+    assert signals.modelBar.count() is None
     assert capsys.readouterr().err == ''
 
     terminal_line.stop()
@@ -830,6 +833,22 @@ def test_the_log_windows_last_line_is_the_clock_line(app):
         'Position_1 | Segmentation 1:47 | 33% [###-------] 1/3 | '
         'frame 2: 0:17 | 2:43 left',
     ]
+    win.close()
+
+
+def test_the_log_windows_clock_line_shows_the_models_own_work(app):
+    # A model that labels the frames on a bar of its own after segmenting
+    now = _Time()
+    win = _window(now)
+    _segment_frame_1(win, now)
+    win.segmWorkerProgressBar(2)
+    win.modelBar.create(3)
+    win.modelBar.update(1)
+    win.stepsWidget.timer.timeout.emit()
+
+    assert _lines(win.logTerminal)[-1] == (
+        'Position_1 | Segmentation 1:46 | 33% [###-------] 1/3'
+    )
     win.close()
 
 

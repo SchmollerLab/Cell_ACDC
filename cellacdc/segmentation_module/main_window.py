@@ -307,7 +307,8 @@ class segmWin(QMainWindow):
         self.mainLayout.addWidget(self.progressLabel)
         # Inserted under the bars in `main`
         self.stepsWidget = segm_widgets.SegmStepsWidget()
-        self.terminalBar = cli.TerminalProgressBar()
+        # The model's own bar: in the terminal or in the clock line
+        self.modelBar = cli.TerminalProgressBar()
         # Set by `main`, which adds the inner bar for several Positions
         self.innerPbar_available = False
 
@@ -986,7 +987,7 @@ class segmWin(QMainWindow):
             segm_progress.SegmRunClock(keys, self.stopFrames),
             self.user_ch_file_paths, self.trackerName,
             self.progressLabel, self.ETA_label, self.logTerminal,
-            innerEtaLabel
+            self.modelBar, innerEtaLabel
         )
 
     def runSegmWorkers(self):
@@ -1598,10 +1599,9 @@ class segmWin(QMainWindow):
         worker.signals.innerProgressBar.connect(self.segmWorkerInnerProgressBar)
         worker.signals.resetInnerPbar.connect(self.reset_innerQPbar)
         worker.signals.sigStep.connect(self.stepsWidget.setStep)
-        # The model's frames: a terminal bar when the clock line is off
-        worker.signals.create_tqdm.connect(self.terminalBar.create)
-        worker.signals.progress_tqdm.connect(self.terminalBar.update)
-        worker.signals.signal_close_tqdm.connect(self.terminalBar.close)
+        worker.signals.create_tqdm.connect(self.modelBar.create)
+        worker.signals.progress_tqdm.connect(self.modelBar.update)
+        worker.signals.signal_close_tqdm.connect(self.modelBar.close)
         worker.signals.critical.connect(self.workerCritical)
         
         thread.started.connect(worker.run)

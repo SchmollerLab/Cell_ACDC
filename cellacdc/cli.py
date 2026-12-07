@@ -55,14 +55,21 @@ class CallbackCliSignal:
         self.func(*args)
 
 class TerminalProgressBar:
-    """Draws the frames that a model's `segment3DT` reports with the
-    `create_tqdm`, `progress_tqdm` and `signal_close_tqdm` signals, unless
-    the step clock's line is on (`terminal_line`)."""
+    """The bar that a model's `segment3DT` opens with the `create_tqdm`,
+    `progress_tqdm` and `signal_close_tqdm` signals, for its frames or for
+    its own work before or after them (preprocessing, labelling). It is
+    drawn in the terminal unless the step clock's line is on
+    (`terminal_line`), which shows its `count`."""
     def __init__(self):
         self.pbar = None
+        self.n = 0
+        # 0 while no bar is open
+        self.total = 0
 
     def create(self, total):
         self.close()
+        self.n = 0
+        self.total = total
         if terminal_line.is_on():
             return
         # No fixed width: a line wider than the terminal wraps, and every
@@ -70,6 +77,7 @@ class TerminalProgressBar:
         self.pbar = tqdm(total=total, unit='frame')
 
     def update(self, step):
+        self.n += step
         if self.pbar is not None:
             self.pbar.update(step)
 
@@ -77,6 +85,13 @@ class TerminalProgressBar:
         if self.pbar is not None:
             self.pbar.close()
         self.pbar = None
+        self.total = 0
+
+    def count(self):
+        """`(done, total)` of the open bar, or None."""
+        if not self.total:
+            return None
+        return self.n, self.total
 
 class KernelCliSignals:
     def __init__(self, logger_func):
@@ -86,10 +101,10 @@ class KernelCliSignals:
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
         self.sigStep = HeadlessSignal(str)
-        pbar = TerminalProgressBar()
-        self.progress_tqdm = CallbackCliSignal(pbar.update)
-        self.signal_close_tqdm = CallbackCliSignal(pbar.close)
-        self.create_tqdm = CallbackCliSignal(pbar.create)
+        self.modelBar = TerminalProgressBar()
+        self.progress_tqdm = CallbackCliSignal(self.modelBar.update)
+        self.signal_close_tqdm = CallbackCliSignal(self.modelBar.close)
+        self.create_tqdm = CallbackCliSignal(self.modelBar.create)
         self.debug = HeadlessSignal(object)
         self.critical = HeadlessSignal(object)
 

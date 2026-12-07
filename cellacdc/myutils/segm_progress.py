@@ -292,7 +292,7 @@ def frames_done_text(clock, step):
     return f'{frames_text(step.frames)}, {rate_text(per_frame)} per frame'
 
 
-def line_parts(clock, names):
+def line_parts(clock, names, model_bar=None):
     """The parts of the clock line while a step of `clock` runs.
 
     Parameters
@@ -301,14 +301,20 @@ def line_parts(clock, names):
         The run, with a running step.
     names : list of str
         The name of each Position (`position_name`).
+    model_bar : tuple of int or None
+        `(done, total)` of a bar the model opened for its own work
+        (`cli.TerminalProgressBar.count`), such as preprocessing before its
+        frames or labelling after them. While its count differs from the
+        step's frames, the line shows it instead of them.
 
     Returns
     -------
     list of str
         The Position, the step and its time, then each only when it has a
-        value: the bar of the step's frames (for a step that counts them),
-        the running frame and its time, the time left in the step, the time
-        left in all Positions and `slower than usual`.
+        value: the bar of the step's frames (for a step that counts them)
+        or of the model's own work, the running frame and its time, the
+        time left in the step, the time left in all Positions and `slower
+        than usual`.
     """
     step = clock.running
     i = len(clock.positions) - 1
@@ -317,14 +323,18 @@ def line_parts(clock, names):
         position = f'{position} ({i + 1} of {len(clock.frames)})'
     word = STEP_WORDS[step.key].capitalize()
     parts = [position, f'{word} {clock_text(clock.elapsed(step))}']
-    if clock.shows_frames(step):
+    model_work = model_bar is not None and model_bar[0] != step.frames_done
+    if model_work:
+        # The step's running frame and time left don't cover this work
+        parts.append(bar_text(*model_bar))
+    elif clock.shows_frames(step):
         parts.append(bar_text(step.frames_done, step.frames))
         frame_elapsed = clock.frame_elapsed()
         if frame_elapsed is not None:
             parts.append(
                 f'frame {step.frames_done + 1}: {clock_text(frame_elapsed)}'
             )
-    left = clock.time_left()
+    left = None if model_work else clock.time_left()
     if left is not None:
         parts.append(f'{clock_text(left)} left')
     total = clock.total_left()
