@@ -48,9 +48,10 @@ class _Signals:
             setattr(self, name, _Signal(name, self.calls))
 
 
-def _model(cellpose_base, frames_seen, fail_at=None):
+def _model(cellpose_base, frames_seen, fail_at=None, cp_version=4):
     """A wrapper whose `_eval` labels every pixel with the frame number."""
     model = cellpose_base.Model.__new__(cellpose_base.Model)
+    model.cp_version = cp_version
     model.is_rgb = False
     model.img_shape = None
     model.z_axis = None
@@ -58,11 +59,13 @@ def _model(cellpose_base, frames_seen, fail_at=None):
 
     def _eval(image, **kwargs):
         frames_seen.append((image.shape, image.dtype))
+        model.eval_kwargs_seen.append(kwargs)
         if len(frames_seen) == fail_at:
             raise RuntimeError('cellpose failed')
         return np.full(image.shape, len(frames_seen), dtype=np.uint16)
 
     model._eval = _eval
+    model.eval_kwargs_seen = []
     return model
 
 
@@ -208,3 +211,50 @@ def test_in_process_cellpose_logs_are_not_printed(
     logging.getLogger('cellpose.core').info('>>>> using GPU (CUDA)')
 
     assert capsys.readouterr().out == ''
+
+
+@pytest.mark.parametrize('cp_version', [2, 3])
+def test_cellpose_2_keeps_the_weights_of_the_first_frame(
+        cellpose_base, cp_version
+    ):
+    model = _model(cellpose_base, [], cp_version=cp_version)
+    model.isZstack = False
+
+    model.segment3DT_eval(
+        _video(False), {'channels': [0, 0]}, segment_3D_volume=False,
+    )
+
+    loaded = [kwargs.get('model_loaded') for kwargs in model.eval_kwargs_seen]
+    if cp_version == 2:
+        assert loaded == [None, True, True]
+    else:
+        assert loaded == [None] * 3
+
+
+def test_worker_prints_cellpose_info_logs_of_the_first_frame_only(
+        cellpose_base, cellpose_logger, monkeypatch, capsys
+    ):
+    _init_wrapper(cellpose_base, monkeypatch, in_worker=True)
+    log = logging.getLogger('cellpose.models')
+    frames_seen = []
+    model = _model(cellpose_base, frames_seen)
+    model.isZstack = False
+    eval_frame = model._eval
+
+    def _eval(image, **kwargs):
+        log.info(f'>>>> TOTAL TIME of frame {len(frames_seen) + 1}')
+        if len(frames_seen) == 2:
+            log.warning('frame 3 looks odd')
+        return eval_frame(image, **kwargs)
+
+    model._eval = _eval
+    model.segment3DT_eval(
+        _video(False), {'channels': [0, 0]}, segment_3D_volume=False,
+    )
+    log.info('loading another model')
+
+    assert capsys.readouterr().out.splitlines() == [
+        'cellpose.models: >>>> TOTAL TIME of frame 1',
+        'cellpose.models: frame 3 looks odd',
+        'cellpose.models: loading another model',
+    ]
