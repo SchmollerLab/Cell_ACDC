@@ -3,7 +3,6 @@ frame through the signals `cli.SegmKernel` passes to `segment3DT`. In a
 model worker they also print cellpose's logs."""
 
 import importlib
-import importlib.util
 import logging
 import sys
 import types
@@ -20,15 +19,18 @@ pytestmark = pytest.mark.models
 
 @pytest.fixture
 def cellpose_base(monkeypatch):
-    """The module imports torch at the top, only to pick a device. The test
-    environment has no torch, so a stand-in is enough for the import."""
+    """The module imports torch at the top, only to pick a device, so a
+    stand-in is enough for the import. Also where torch is installed: on
+    Windows, a torch that can't load after Qt (WinError 1114) made every
+    test of the file fail."""
     name = 'cellacdc.models._cellpose_base.acdcSegment'
-    stub_torch = importlib.util.find_spec('torch') is None
-    if stub_torch:
-        monkeypatch.setitem(sys.modules, 'torch', types.ModuleType('torch'))
+    if name in sys.modules:
+        # Imported by another test with the real torch
+        yield sys.modules[name]
+        return
+    monkeypatch.setitem(sys.modules, 'torch', types.ModuleType('torch'))
     yield importlib.import_module(name)
-    if stub_torch:
-        del sys.modules[name]
+    del sys.modules[name]
 
 
 class _Signal:
