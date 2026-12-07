@@ -179,7 +179,7 @@ class _Host:
             lab=lab, rp=_rp(lab), frame_i=frame_i, SizeT=SizeT,
             segmSizeT=SizeT, ripIDs=set(), binnedIDs=set(), brushID=0,
             UndoFutFrames_RipID=False, applyFutFrames_RipID=False,
-            segmInfo_df=None, last_tracked_i=frame_i,
+            segmInfo_df=None, last_tracked_i=frame_i, cca_df=None,
         )
         posData.IDs = posData.rp.IDs
         posData.allData_li = [

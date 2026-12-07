@@ -96,7 +96,8 @@ REAL_METHODS = (
     'get_last_cca_frame_i',
     'get_last_lin_tree_frame_i', 'askRemoveAnnotationsRepeatTrackingVideo',
     'warnRepeatTrackingVideoWithAnnotations', 'segmWorkerFinished',
-    'mergeSelectedIDs',
+    'mergeSelectedIDs', 'fixCcaDfAfterEdit', 'update_cca_df_snapshots',
+    'update_cca_df_newIDs', 'addIDBaseCca_df',
 )
 # Decorated with `exception_handler`: unwrap so that errors surface
 UNWRAPPED_METHODS = ('store_data', 'repeatTrackingVideo')
@@ -1878,3 +1879,31 @@ def test_cell_cycle_table_of_the_current_frame_counts_as_data(app, prompts):
     host.store_data(autosave=False)
     assert not _has_cca(host, 3)
     assert len(_edit_prompts(prompts)) == 1
+
+
+@pytest.mark.parametrize(
+    'edit', ['Add new ID with magic-wand', 'Copy lost object']
+)
+def test_objects_added_in_snapshots_get_a_cell_cycle_row(app, edit):
+    """In snapshots an added object gets a base cell cycle row, also after
+    storing and reloading the frame: clicking it to assign a bud raised
+    KeyError (#1244). The magic wand calls `fixCcaDfAfterEdit`, the other
+    tools only `warnEditingWithCca_df`."""
+    host = _Host(with_lineage=False, with_cca=True)
+    host.isSnapshot = True
+    _go_to(host, 0)
+    posData = host.posData
+    posData.lab[_BOX_5[0]:_BOX_5[1], _BOX_5[2]:_BOX_5[3]] = 5
+    posData.rp = acdcRegionprops(posData.lab, precache_centroids=False)
+    posData.IDs = posData.rp.IDs
+    host.update_rp_metadata(draw=False)
+
+    if edit == 'Add new ID with magic-wand':
+        host.fixCcaDfAfterEdit(edit)
+    else:
+        host.warnEditingWithCca_df(edit)
+        host.store_data(autosave=False)
+
+    assert posData.cca_df.at[5, 'cell_cycle_stage'] == 'G1'
+    host.get_cca_df()
+    assert sorted(posData.cca_df.index) == [1, 2, 5]
