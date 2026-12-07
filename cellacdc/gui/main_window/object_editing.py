@@ -58,6 +58,10 @@ class ObjectEditingGuiElements:
         #     log_func=self.logger.info
         # )
         # if posData.SizeT > 1:
+        # A second job would replace the running QThread (crash): re-enabled in
+        # relabelWorkerFinished or workerCritical. Disabled before creating the
+        # progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Re-labelling sequential', parent=self,
             pbarDesc='Relabelling sequential...'
@@ -81,6 +85,7 @@ class ObjectEditingGuiElements:
         #     self.updateAllImages()
 
     def delObjsOutSegmMaskWorkerFinished(self, result):
+        self.setDisabled(False)
         posData = self.data[self.pos_i]
         worker, cleared_segm_data, delIDs = result
         if posData.SizeT == 1:
@@ -144,6 +149,7 @@ class ObjectEditingGuiElements:
         self.thread.start()
 
     def relabelWorkerFinished(self):
+        self.setDisabled(False)
         self.updateAllImages()
 
     # @exec_time
@@ -563,6 +569,10 @@ class ObjectEditingGuiElements:
         posData = self.data[self.pos_i]
         segm_data = np.squeeze(self.getStoredSegmData())
         
+        # A second job would replace the running QThread (crash): re-enabled in
+        # delObjsOutSegmMaskWorkerFinished or workerCritical. Disabled before
+        # creating the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Deleting objects outside of ROIs', parent=self,
             pbarDesc='Deleting objects outside of ROIs...'

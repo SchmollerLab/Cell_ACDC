@@ -60,6 +60,7 @@ class TrackingGuiElements:
 
     @exception_handler
     def trackingWorkerFinished(self):
+        self.setDisabled(False)
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
             self.progressWin.close()
@@ -250,6 +251,10 @@ class TrackingGuiElements:
         info_txt = f'Tracking from frame n. {start_n} to {stop_n}...'
         self.logger.info(info_txt)
 
+        # A second job would replace the running QThread (crash): re-enabled in
+        # trackingWorkerFinished or workerCritical. Disabled before creating
+        # the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Tracking', parent=self, pbarDesc=info_txt
         )
@@ -1237,6 +1242,10 @@ class LostObjectsGuiElements:
             self.ax1.setCenter(pos)
 
     def skipForwardToNewID(self):
+        # A second job would replace the running QThread (crash): re-enabled in
+        # findNextNewIdWorkerFinished or workerCritical. Disabled before
+        # creating the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Searching the next frame with a new object', parent=self,
             pbarDesc=f'Searching the next frame with a new object...'
@@ -1276,6 +1285,7 @@ class LostObjectsGuiElements:
         self._thread.start()
 
     def findNextNewIdWorkerFinished(self, next_frame_i):
+        self.setDisabled(False)
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
             self.progressWin.close()

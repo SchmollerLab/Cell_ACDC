@@ -796,6 +796,10 @@ class SegmentationGuiElements:
             self.logger.info('Post-processing segmentation cancelled.')
             return
 
+        # A second job would replace the running QThread (crash): re-enabled in
+        # postProcessSegmWorkerFinished or workerCritical. Disabled before
+        # creating the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Post-processing segmentation', parent=self,
             pbarDesc=f'Post-processing segmentation masks...'
@@ -814,6 +818,7 @@ class SegmentationGuiElements:
         self.updateAllImages()
 
     def postProcessSegmWorkerFinished(self):
+        self.setDisabled(False)
         self.progressWin.workerFinished = True
         self.progressWin.close()
         self.progressWin = None
@@ -1477,6 +1482,10 @@ class SegmentationGuiElements:
             '(check progress in terminal/console)', color=self.titleColor
         )
 
+        # A second job would replace the running QThread (crash): re-enabled in
+        # segmVideoWorkerFinished or workerCritical. Disabled before creating
+        # the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Segmenting video', parent=self,
             pbarDesc=f'Segmenting from frame n. {startFrameNum} to {stopFrameNum}...'
@@ -1504,6 +1513,7 @@ class SegmentationGuiElements:
         self.thread.start()
 
     def segmVideoWorkerFinished(self, exec_time, startFrameNum, stopFrameNum):
+        self.setDisabled(False)
         segmVideoModel = getattr(self, 'segmVideoModel', None)
         if segmVideoModel is not None:
             self.segmVideoModel = None
