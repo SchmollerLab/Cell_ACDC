@@ -661,6 +661,8 @@ def _make_apply_window(segm_data=None, isSnapshot=True, qt5Action=False):
     posData.doNotShowAgain_keepID = False
     posData.includeUnvisitedInfo = {'Keep ID': False}
     window.warnEditingWithCca_df = Mock(return_value=True)
+    # Cell cycle or lineage tree annotations in the frames of the edit
+    window.hasDataFromFrame = Mock(return_value=False)
     window.askHowFutureFramesActions = {'Keep ID': _unchecked()}
     window.propagateChange = Mock(return_value=(False, False, None, False))
     # Attributes read by `guiWin.keyPressEvent` before the Enter branch
@@ -833,7 +835,7 @@ def test_enter_in_line_edit_cancelled_apply_not_repeated(
     )
     window.warnEditingWithCca_df = Mock(
         side_effect=lambda *args, **kwargs: (
-            window.keptIDsLineEdit.clearFocus(), False
+            window.keptIDsLineEdit.clearFocus(), 'cancelled'
         )[1]
     )
 
@@ -865,6 +867,140 @@ def test_apply_keep_ids_timelapse_propagates_selection(app, slot_errors):
     window.warnEditingWithCca_df.assert_called_once()
     assert propagated == [([2], 'Keep ID')]
     assert list(window.keptObjectsIDs) == []
+    assert slot_errors == []
+
+
+class _PastFramesQuestion:
+    """Fake `widgets.myMessageBox` answering `answer` to the question about
+    the past frames of `applyKeepObjects`, recording the titles in `calls`
+    and the texts in `texts` (also of the warning without buttons that
+    the propagation was blocked)."""
+    answer = 'No'
+    calls = []
+    texts = []
+
+    def __init__(self, *args, **kwargs):
+        self.cancel = False
+        self.clickedButton = None
+
+    def question(self, parent, title, txt, buttonsTexts=None, **kwargs):
+        type(self).calls.append(title)
+        type(self).texts.append(txt)
+        if buttonsTexts is None:
+            return []
+        buttons = [SimpleNamespace(text=text) for text in buttonsTexts]
+        if type(self).answer == 'Cancel':
+            self.cancel = True
+        else:
+            self.clickedButton = buttons[{'No': 1, 'Yes': 2}[type(self).answer]]
+        return buttons
+
+    warning = question
+
+
+BLOCKED_TITLE = '"Keep IDs" applied only to current frame'
+
+
+def _past_frames_window(monkeypatch, answer):
+    """Window with 3 visited frames, "Keep IDs" applied on the last one,
+    `_PastFramesQuestion` answering `answer` to the past frames question."""
+    monkeypatch.setattr(_PastFramesQuestion, 'answer', answer)
+    monkeypatch.setattr(_PastFramesQuestion, 'calls', [])
+    monkeypatch.setattr(_PastFramesQuestion, 'texts', [])
+    monkeypatch.setattr(
+        widgets_message_box, 'myMessageBox', _PastFramesQuestion
+    )
+    window, posData = _make_apply_window(
+        np.array([_lab(), _lab(), _lab()]), isSnapshot=False
+    )
+    for frame_data in posData.allData_li:
+        frame_data['labels'] = _lab()
+        frame_data['regionprops'] = acdcRegionprops(
+            _lab(), precache_centroids=False
+        )
+    posData.frame_i = 2
+
+    def get_data(*args, **kwargs):
+        frame_data = posData.allData_li[posData.frame_i]
+        posData.lab = frame_data['labels'].copy()
+        posData.rp = acdcRegionprops(posData.lab, precache_centroids=False)
+        posData.IDs = posData.rp.IDs
+
+    window.get_data = Mock(side_effect=get_data)
+    return window, posData
+
+
+@pytest.mark.parametrize('annotations', [False, True])
+def test_past_frames_question_says_annotations_block_the_propagation(
+        app, slot_errors, monkeypatch, annotations
+    ):
+    """An explicit "Yes, apply to past frames" followed by "Do not remove"
+    used to be dropped silently when the frames have cell cycle or lineage
+    tree annotations: the question says so, and a warning tells it. Kept
+    measurements do not block the propagation (they stay valid for the
+    kept objects)."""
+    window, posData = _past_frames_window(monkeypatch, 'Yes')
+    # "Do not remove"
+    window.warnEditingWithCca_df = Mock(return_value=False)
+    window.hasDataFromFrame = Mock(return_value=annotations)
+
+    _press_enter_in_line_edit(window, '2')
+
+    question_txt = _PastFramesQuestion.texts[0]
+    assert ('can be applied to other frames only if' in question_txt) is (
+        annotations
+    )
+    expected_titles = ['Propagate to past frames?']
+    if annotations:
+        expected_titles.append(BLOCKED_TITLE)
+        assert 'n. 3' in _PastFramesQuestion.texts[-1]
+    assert _PastFramesQuestion.calls == expected_titles
+    past_IDs = [
+        set(np.unique(posData.allData_li[i]['labels'])) for i in (0, 1)
+    ]
+    if annotations:
+        assert past_IDs == [set(np.unique(_lab()))]*2
+    else:
+        assert past_IDs == [{0, 2}, {0, 2}]
+    assert window.propagateChange.called is not annotations
+    # The selection is kept when nothing is propagated
+    assert (list(window.keptObjectsIDs) == [2]) is annotations
+    assert slot_errors == []
+
+
+@pytest.mark.parametrize('answer', ['Cancel', 'No', 'Yes'])
+def test_apply_keep_ids_asks_about_past_frames_before_the_data(
+        app, slot_errors, monkeypatch, answer
+    ):
+    """The data prompt covers the past frames that the edit changes: the
+    question about them comes first and the prompt starts at frame 0."""
+    window, posData = _past_frames_window(monkeypatch, answer)
+    window.warnEditingWithCca_df = Mock(
+        side_effect=lambda *args, **kwargs: (
+            _PastFramesQuestion.calls.append('data prompt'), True
+        )[1]
+    )
+
+    _press_enter_in_line_edit(window, '2')
+
+    assert _PastFramesQuestion.calls == [
+        'Propagate to past frames?', 'data prompt'
+    ]
+    window.warnEditingWithCca_df.assert_called_once_with(
+        'Deleted non-selected objects', get_answer=True,
+        get_cancelled=True, from_frame_i=0 if answer == 'Yes' else 2
+    )
+    past_IDs = [
+        set(np.unique(posData.allData_li[i]['labels'])) for i in (0, 1)
+    ]
+    if answer == 'Yes':
+        assert past_IDs == [{0, 2}, {0, 2}]
+    else:
+        assert past_IDs == [set(np.unique(_lab()))]*2
+    # Cancel: only the current frame is edited
+    assert window.propagateChange.called is (answer != 'Cancel')
+    assert set(np.unique(posData.lab)) == {0, 2}
+    assert posData.frame_i == 2
     assert slot_errors == []
 
 

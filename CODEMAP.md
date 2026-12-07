@@ -194,7 +194,7 @@ cellacdc/                                    the package root; library modules (
       warning_boxes.py                 520   warning message boxes of the main GUI (warnTooManyItems, ...)
     main_window/                             guiWin (window.py) and its window-only <Topic>GuiElements mixins
       cca_annotation.py               2.2k   manual cell cycle annotation: clicks in Cell cycle analysis mode
-      cca_data.py                     2.1k   cca tables: auto annotation, integrity checker, annotations after segm edits
+      cca_data.py                     2.6k   cca tables: auto annotation, integrity checker, annotations after segm edits
       constants.py                      55   module constants of the main GUI (colors, sizes, _font: read/write as constants._font)
       drawing_tools.py                1.5k   brush, eraser, magic wand, curvature, expand/move label, manual background
       exports.py                       560   exports of the current view, videos and images
@@ -241,7 +241,7 @@ cellacdc/                                    the package root; library modules (
     workers/                                 workers of guiWin only (old gui.workers.X names forwarded for external code)
       annotation_checks.py             380   CcaIntegrityCheckerWorker
       image_processing.py              270   preprocessing and combine-channels workers of the GUI
-      loading_saving.py                650   loadDataWorker, LazyLoader, autosave/state workers, are_acdc_dfs_equal
+      loading_saving.py                660   loadDataWorker, LazyLoader, autosave/state workers, are_acdc_dfs_equal
       segmentation_tracking.py        1.4k   segmWorker, segmVideoWorker, trackingWorker, magic prompts workers
   help/                                      help windows
     about.py                           260   About dialog and the version commands it shows
@@ -302,7 +302,7 @@ cellacdc/                                    the package root; library modules (
     model_installs.py                  670   check_install_<model> functions, Cellpose versions, GPU checks
     model_modules.py                   290   Qt-free model module introspection (its own ArgSpec), import acdcSegment
     segm_models.py                     790   model/tracker registry and discovery, ArgSpec, import/init models and trackers
-    table_utils.py                     380   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df
+    table_utils.py                    1.0k   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df, data families that segmentation edits make wrong (acdc_df_data_families, blank_data_families_from_frames)
     torch_utils.py                     650   PyTorch install, wheel discovery, version checks, get_torch_device
   napari_utils/                              napari plugins integration
     arboretum.py                       130   napari-arboretum lineage tree viewer dialog
@@ -361,7 +361,7 @@ cellacdc/                                    the package root; library modules (
       window_stacking.py               280   keeps Cell-ACDC windows above their parents instead of above all apps
     workers/                                 shared worker infrastructure and workers
       base.py                          340   worker_exception_handler, workerLogger, signals, SimpleWorker, AutoPilotWorker
-      saving.py                        380   saveDataWorker (main GUI and Compute measurements utility)
+      saving.py                        400   saveDataWorker (main GUI and Compute measurements utility)
   trackers/                                  tracker plugins, one folder per tracker (<Name>/<Name>_tracker.py)
   utils/                                     PART batch utilities: one module per utility with its dialogs and worker
     acdcOutputToCtcTable.py            140   acdc_output -> Cell Tracking Challenge table

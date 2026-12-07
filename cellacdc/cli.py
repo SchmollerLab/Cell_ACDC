@@ -2024,7 +2024,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         all_frames_acdc_df = pd.concat(
             acdc_df_li, keys=keys, names=['frame_i', 'time_seconds', 'Cell_ID']
         )
-        
+        loaded_acdc_df = getattr(posData, 'acdc_df', None)
+        if loaded_acdc_df is not None:
+            # Loaded column order, new columns last: frames read without
+            # their all-NaN columns (`clean_loaded_frame_acdc_df`) would
+            # move them to the end
+            cols = all_frames_acdc_df.columns
+            all_frames_acdc_df = all_frames_acdc_df[list(dict.fromkeys([
+                *loaded_acdc_df.columns.intersection(cols, sort=False), *cols
+            ]))]
+
         if save_metrics:
             self._add_combined_metrics(
                 posData, all_frames_acdc_df, saveDataWorker=saveDataWorker
@@ -2158,6 +2167,12 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             saveDataWorker.critical.emit(error)
             saveDataWorker.waitCond.wait(saveDataWorker.mutex)
             saveDataWorker.mutex.unlock()
+            return
+        
+        # The file was written (also by a successful "close the file"
+        # retry), so it no longer holds the removed data: the autosave
+        # may take its columns again (`AutoSaveWorker`)
+        posData.dataRemovedFromFrame = {}
         
     def _load_channel_data(self, channel_path):
         self.log(f'Loading fluorescence image data from "{channel_path}"...')

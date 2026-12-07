@@ -740,6 +740,14 @@ class SaveDataGuiElements:
 
         self.askLineageTreeChanges()
 
+        # Unapplied post-processing preview: asked before it is stored
+        proceed = self.askPendingPostProcessData()
+        if not proceed:
+            self.cancelSavingInitialisation()
+            self.setDisabled(False, keepDisabled=False)
+            self.activateWindow()
+            return True
+
         self.store_data(autosave=False)
         self.store_data()
         self._isQuickSave = isQuickSave
