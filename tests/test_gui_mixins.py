@@ -718,20 +718,26 @@ _Segmentation = gui_segmentation.SegmentationGuiElements
 _ObjectEditing = gui_object_editing.ObjectEditingGuiElements
 
 
-@pytest.mark.parametrize('segmSizeT', [3, 5])
-def test_propagate_change_stops_at_the_last_segmented_frame(segmSizeT):
+@pytest.mark.parametrize('segmSizeT, last_visited_i', [(3, 2), (3, 4), (5, 4)])
+def test_propagate_change_stops_at_the_last_visited_frame(
+        segmSizeT, last_visited_i
+    ):
     """With every segmented frame visited, applying a change (e.g. annotate
-    as dead) to future frames ends at the last segmented frame, not at
-    SizeT - 1: visiting the frames after the segmentation stored empty
-    masks and moved the last visited frame to the end (#1111)."""
-    SizeT = 5
+    as dead) to future frames ends at the last visited frame, also when
+    frames after the segmentation were visited, not at SizeT - 1: visiting
+    the frames after the segmentation stored empty masks and moved the last
+    visited frame to the end (#1111)."""
+    SizeT = 6
     visited = {'labels': np.ones((4, 4), dtype=np.uint32),
                'regionprops': SimpleNamespace(IDs_set={1})}
     unvisited = {'labels': None, 'regionprops': None}
     posData = SimpleNamespace(
         frame_i=0, SizeT=SizeT, includeUnvisitedInfo={},
         segm_data=np.ones((segmSizeT, 4, 4), dtype=np.uint32),
-        allData_li=[visited]*segmSizeT + [unvisited]*(SizeT - segmSizeT),
+        allData_li=(
+            [visited]*(last_visited_i + 1)
+            + [unvisited]*(SizeT - last_visited_i - 1)
+        ),
     )
     host = SimpleNamespace(data=[posData], pos_i=0)
 
@@ -741,7 +747,7 @@ def test_propagate_change_stops_at_the_last_segmented_frame(segmSizeT):
     )
 
     assert applyFutFrames
-    assert endFrame_i == segmSizeT - 1
+    assert endFrame_i == last_visited_i
 
 
 class _BackgroundJobsHost(QWidget):
