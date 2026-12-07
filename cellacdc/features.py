@@ -33,23 +33,24 @@ def filter_acdc_df_by_features_range(features_range, acdc_df):
             keep &= acdc_df[feature_name] < _max
     return acdc_df[keep]
 
-def _eval_equation_df(df, new_col_name, expression):
-    try:
-        df[new_col_name] = df.eval(expression)
-    except Exception as error:
-        traceback.print_exc()
-
-def _add_combined_metrics_acdc_df(posData, df):
-    # Add channel specifc combined metrics (from equations and 
-    # from user_path_equations sections)
-    config = posData.combineMetricsConfig
-    for chName in posData.loadedChNames:
-        posDataEquations = config['equations']
-        userPathChEquations = config['user_path_equations']
-        for newColName, equation in posDataEquations.items():
-            _eval_equation_df(df, newColName, equation)
-        for newColName, equation in userPathChEquations.items():
-            _eval_equation_df(df, newColName, equation)
+# Unused (no caller left), commented out for now (#1350 item 19).
+# def _eval_equation_df(df, new_col_name, expression):
+#     try:
+#         df[new_col_name] = df.eval(expression)
+#     except Exception as error:
+#         traceback.print_exc()
+#
+# def _add_combined_metrics_acdc_df(posData, df):
+#     # Add channel specifc combined metrics (from equations and
+#     # from user_path_equations sections)
+#     config = posData.combineMetricsConfig
+#     for chName in posData.loadedChNames:
+#         posDataEquations = config['equations']
+#         userPathChEquations = config['user_path_equations']
+#         for newColName, equation in posDataEquations.items():
+#             _eval_equation_df(df, newColName, equation)
+#         for newColName, equation in userPathChEquations.items():
+#             _eval_equation_df(df, newColName, equation)
 
 def get_acdc_df_features(
         posData, grouped_features, lab, foregr_img, frame_i, filename,

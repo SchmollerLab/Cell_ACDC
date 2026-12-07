@@ -114,7 +114,7 @@ cellacdc/                                    the package root; library modules (
   _palettes.py                         250   light/dark color palettes and text/highlight colors of the Qt app
   _run.py                              720   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
   _types.py                            110   typed parameter markers of model/function signatures (Vector, FolderPath, NotGUIParam, ...)
-  acdc_regex.py                         95   regexes for floats, function names and alphanumeric names
+  acdc_regex.py                         96   regexes for floats, function names and alphanumeric names
   background_values.py                 410   SPEC (docstring): background intensity of channels and normalization constants
   cca_functions.py                    1.0k   cell cycle analysis of acdc_output tables (downstream data, relatives, per-phase)
   cli.py                              2.9k   headless kernels: SegmKernel, ComputeMeasurementsKernel (Set measurements -> saved columns)
@@ -135,10 +135,8 @@ cellacdc/                                    the package root; library modules (
   preprocess.py                        780   image preprocessing functions (steps of preprocessing recipes)
   prompts.py                           320   Qt prompt of library code: channel selection (select_channel_name)
   qutils.py                            620   Qt helpers: key event routing, QControlBlink, tool tip wrapping, setRetainSizePolicy, scoped Qt enums (PyQt5/PyQt6)
-  record.py                            280   screen recorder window
   regionprops.py                      1.3k   acdcRegionprops: lazy regionprops with 3D/projection extensions
   sam_embeddings.py                    240   persists SAM embeddings without PyTorch in the client
-  syntax.py                            190   Python syntax highlighter of code editors
   timepoint_predictors.py             3.7k   SPEC (docstring): time point identifiers and predictors (CellEquation, filters, ...)
   transformation.py                    400   label/image transformations: resize, crop, retracking, TrackMate XML
   urls.py                               37   URLs (docs pages, GitHub, forum)
@@ -309,7 +307,7 @@ cellacdc/                                    the package root; library modules (
   precompiled/                               prebuilt Cython extensions (precompiled_functions)
   promptable_models/                         promptable model plugins, one folder per model (<name>/acdcPromptSegment.py)
     micro_sam_base.py                  420   prompt handling shared by micro-sam_v1 and micro-sam_v2
-    saved_models.py                    410   registry of trained promptable models saved from the GUI
+    saved_models.py                    420   registry of trained promptable models saved from the GUI
     utils.py                           440   brush strokes, mask building and insertion of model outputs
   resources/                                 icons (<name>.svg + <name>_dark.svg), logos, fonts
   scripts/                                   standalone user scripts, not imported
