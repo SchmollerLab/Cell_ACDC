@@ -28,10 +28,11 @@ class _Kernel:
     """Emits the steps and frames of `SegmKernel.run` through the real
     `KernelCliSignals`, for two Positions of 3 frames: loading, 3 frames
     of segmentation, tracking with 2 frames (as the CellACDC tracker, which
-    doesn't report frame 1), saving. `fail` raises in Position_2's
-    segmentation."""
+    doesn't report frame 1), saving. The model starts in a minute, before
+    them (`started`). `fail` raises in Position_2's segmentation."""
     now = None
     fail = False
+    started = None
 
     def __init__(self, logger, log_path, is_cli):
         self.closed = False
@@ -50,6 +51,10 @@ class _Kernel:
 
     def parse_stop_frame_numbers(self, workflow_params):
         return [3, 3]
+
+    def start_model(self, img_path):
+        self.now.t += 60
+        self.started.append(img_path)
 
     def run(self, img_path, stop_frame_n):
         now, signals = self.now, self.signals
@@ -86,6 +91,7 @@ def run(monkeypatch):
     monkeypatch.setenv('COLUMNS', '200')
     now = _Time()
     monkeypatch.setattr(_Kernel, 'now', now)
+    monkeypatch.setattr(_Kernel, 'started', [])
     monkeypatch.setattr(cli, 'SegmKernel', _Kernel)
     monkeypatch.setattr(
         segm_progress, 'SegmRunClock',
@@ -120,6 +126,8 @@ def test_a_record_line_per_position_and_no_line_in_a_pipe(run, capsys):
     assert [line for line in lines if ' done in ' in line] == [
         f'Position_1 {_RECORD}', f'Position_2 {_RECORD}'
     ]
+    # Before the Positions, so no Position's loading counts its minute
+    assert _Kernel.started == ['/exp/Position_1/Images/s01_phase.tif']
     assert pipe.getvalue() == ''
     # The Positions bar, as before
     err = capsys.readouterr().err

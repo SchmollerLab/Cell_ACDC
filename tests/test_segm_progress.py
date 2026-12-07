@@ -100,8 +100,8 @@ class _Model:
         return lab
 
 
-def _run_kernel(tmp_path, tracker, postprocess):
-    """The step and bar events of `SegmKernel.run` on 3 frames."""
+def _position(tmp_path):
+    """The image file of a Position of 3 frames."""
     images_path = tmp_path / 'exp' / 'Position_1' / 'Images'
     images_path.mkdir(parents=True)
     img_path = images_path / 's01_phase.tif'
@@ -113,19 +113,30 @@ def _run_kernel(tmp_path, tracker, postprocess):
         'Description': ['SizeT', 'SizeZ', 'basename'],
         'values': [3, 1, 's01_'],
     }).to_csv(images_path / 's01_metadata.csv', index=False)
-    events = []
-    signals = cli.KernelCliSignals(lambda text: None)
-    for name in ('sigStep', 'progressBar', 'innerProgressBar'):
-        setattr(signals, name, _Recorder(events, name))
+    return img_path
+
+
+def _kernel(tracker='', postprocess=False, model=None, signals=None):
     kernel = cli.SegmKernel(None, None, is_cli=False)
     kernel.init_args(
         'phase', 'segm.npz', 'fake', bool(tracker), postprocess, True, None,
         {}, {}, {}, False, False, None, False, {}, {}, 3, 1,
-        tracker_name=tracker, model=_Model(), signals=signals,
+        tracker_name=tracker, model=model, signals=signals,
         logger_func=lambda text: None,
     )
+    return kernel
+
+
+def _run_kernel(tmp_path, tracker, postprocess):
+    """The step and bar events of `SegmKernel.run` on 3 frames."""
+    img_path = _position(tmp_path)
+    events = []
+    signals = cli.KernelCliSignals(lambda text: None)
+    for name in ('sigStep', 'progressBar', 'innerProgressBar'):
+        setattr(signals, name, _Recorder(events, name))
+    kernel = _kernel(tracker, postprocess, _Model(), signals)
     kernel.run(str(img_path), 3)
-    assert (images_path / 's01_segm.npz').exists()
+    assert (img_path.parent / 's01_segm.npz').exists()
     return events
 
 
@@ -149,6 +160,25 @@ def test_kernel_tells_its_steps_and_frames(
     ):
     # The step list counts every bar event as frames of the running step
     assert _run_kernel(tmp_path, tracker, postprocess) == expected
+
+
+def test_kernel_starts_the_model_before_the_first_position(
+        tmp_path, monkeypatch
+    ):
+    # As `segmWin` does; `acdc -p` calls it before the Positions
+    img_path = _position(tmp_path)
+    kernel = _kernel()
+    started = []
+
+    def init_segm_model(posData):
+        started.append(posData.images_path)
+        kernel.model = _Model()
+
+    monkeypatch.setattr(kernel, 'init_segm_model', init_segm_model)
+    kernel.start_model(str(img_path))
+    kernel.run(str(img_path), 3)
+
+    assert started == [str(img_path.parent)]
 
 
 def test_kernel_draws_its_frame_bars_only_while_the_clock_line_is_off(
@@ -296,6 +326,9 @@ class _FakeKernel:
         self.signals = cli.KernelCliSignals(print)
 
     def init_args_from_params(self, *args):
+        pass
+
+    def start_model(self, img_path):
         pass
 
     def set_metrics_from_workflow_config_params(self, *args):

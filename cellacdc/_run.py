@@ -666,6 +666,8 @@ def run_segm_workflow(workflow_params, logger, log_path):
         ch_filepaths = kernel.parse_paths(workflow_params)
         stop_frame_nums = kernel.parse_stop_frame_numbers(workflow_params)
         clock_line = SegmClockLine(kernel, ch_filepaths, stop_frame_nums)
+        if ch_filepaths:
+            kernel.start_model(ch_filepaths[0])
         clock_line.start(sys.__stderr__)
         # Off with the clock line, which names the Position. No fixed
         # width: a line wider than the terminal wraps, and every line

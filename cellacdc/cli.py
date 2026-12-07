@@ -609,6 +609,17 @@ class SegmKernel(_WorkflowKernel):
         )
     
     @exception_handler_cli
+    def start_model(self, img_path):
+        """Start the model before the first Position (`img_path`), as
+        `segmWin` does. Started in `run`, it counts as the first
+        Position's loading, and the time left in all charges it again to
+        every Position after it."""
+        posData = load.loadData(img_path, self.user_ch_name)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        self.init_segm_model(posData)
+
+    @exception_handler_cli
     def init_tracker(
             self, do_tracking, track_params, tracker_name='', tracker=None
         ):
