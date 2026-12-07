@@ -15,6 +15,7 @@ import queue
 from qtpy.QtCore import Signal, QObject
 from cellacdc import load, io
 from cellacdc import cca_df_colnames, lineage_tree_cols
+from cellacdc.myutils import table_utils
 from cellacdc.shared.workers import base as workers_base
 
 
@@ -105,8 +106,12 @@ class AutoSaveWorker(QObject):
         if self.debug:
             self.logger.log('Autosaving is idle.')
         self.mutex.lock()
-        self.isPaused = True
-        self.waitCond.wait(self.mutex)
+        # Re-check under the mutex: a hand-over (`_enqueue`, `_stop`) between
+        # the check in `run` and the `wait` below would otherwise be lost and
+        # the worker would sleep forever (the full queue never wakes it)
+        if not self.exit and len(self.dataQ) == 0:
+            self.isPaused = True
+            self.waitCond.wait(self.mutex)
         self.mutex.unlock()
         self.isPaused = False
     
@@ -119,21 +124,22 @@ class AutoSaveWorker(QObject):
     def _enqueue(self, posData):
         if self.debug:
             self.logger.log('Enqueing posData autosave...')
+        self.mutex.lock()
         self.dataQ.append(posData)
         if len(self.dataQ) == 1:
-            # Wake up worker upon inserting first element
             self.stopSaving = False
-            self.waitCond.wakeAll()
+        self.waitCond.wakeAll()
+        self.mutex.unlock()
     
     def _stop(self):
+        self.mutex.lock()
         self.exit = True
         self.waitCond.wakeAll()
+        self.mutex.unlock()
     
     def stop(self):
         self.stopSaving = True
-        while not len(self.dataQ) == 0:
-            data = self.dataQ.pop()
-            del data
+        self.dataQ.clear()
         self._stop()
     
     def cancelSaving(self):
@@ -148,7 +154,11 @@ class AutoSaveWorker(QObject):
             elif not len(self.dataQ) == 0:
                 if self.debug:
                     self.logger.log('Autosaving...')
-                data = self.dataQ.pop()
+                try:
+                    data = self.dataQ.pop()
+                except IndexError:
+                    # Queue cleared by `stop` in the meantime
+                    continue
                 self.isSaving = True
                 try:
                     self.saveData(data)
@@ -304,14 +314,26 @@ class AutoSaveWorker(QObject):
             # (e.g. after a segmentation edit from the first frame)
             df_left = recovery_acdc_df
             existing_cols = df_left.columns.intersection(saved_acdc_df.columns)
+            lineage_cols = table_utils.lineage_tree_columns(saved_acdc_df)
             annot_cols = [
                 col for col in saved_acdc_df.columns
-                if col in cca_df_colnames or col in lineage_tree_cols
-                or str(col).startswith('sister_ID_tree')
+                if col in cca_df_colnames or col in lineage_cols
             ]
             df_right = saved_acdc_df.drop(
                 columns=existing_cols.union(annot_cols)
             )
+            # Nor the data removed after a segmentation edit since the last
+            # save: the columns of each removed family from the frame it
+            # was removed from on (`guiWin.removeDataFromFrame`; the cell
+            # cycle family also covers the derived cell cycle columns)
+            removed_families = getattr(
+                posData, 'dataRemovedFromFrame', None
+            )
+            if removed_families:
+                df_right = table_utils.blank_data_families_from_frames(
+                    df_right, dict(removed_families),
+                    **table_utils.acdc_df_family_kwargs(posData)
+                )
             recovery_acdc_df = df_left.join(df_right, how='left')
         except Exception as error:
             self.logger.log(f'[WARNING]: {error}')

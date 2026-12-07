@@ -32,16 +32,7 @@ def _init_model(
         checkpoint_filename, DeepSeaClass, gpu=False
     ):
      # Initialize torch device
-    if gpu:
-        from cellacdc import is_mac
-        import platform
-        cpu = platform.processor()
-        if is_mac and cpu == 'arm':
-            device = 'cpu'
-        else:
-            device = 'cuda'
-    else:
-        device = 'cpu'
+    device = torch_utils.get_cuda_or_cpu_device(gpu)
     
     torch_device = torch.device(device)
 

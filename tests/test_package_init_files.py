@@ -23,6 +23,7 @@ NOT_PACKAGES = {
     'cellacdc/bioformats/tests',
     'cellacdc/docs/source/citations',
     'cellacdc/metrics',
+    'cellacdc/models/YeaZ/_deprecated',
     'cellacdc/resources',
     'cellacdc/scripts',
     'cellacdc/volume_renderer/_demos',

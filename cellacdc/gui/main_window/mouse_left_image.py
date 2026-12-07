@@ -375,8 +375,13 @@ class LeftImageMouseGuiElements:
             if self.isSnapshot:
                 self.fixCcaDfAfterEdit('Add new ID with magic-wand')
                 self.updateAllImages()
-            else:
+            elif self.isNewID:
                 self.warnEditingWithCca_df('Add new ID with magic-wand')
+            else:
+                # Wand on an existing object: only its shape changed
+                self.warnEditingWithCca_df(
+                    'Edit object shape with magic-wand', scope='shape'
+                )
         
         # Label ROI mouse release --> label the ROI with labelRoiWorker
         elif self.isMouseDragImg1 and self.labelRoiButton.isChecked():
@@ -450,8 +455,12 @@ class LeftImageMouseGuiElements:
             # Update data (rp, etc)
             self.update_rp(use_curr_view=True) # only visible stuff can be moved
 
-            # Repeat tracking
-            self.tracking(enforce=True, assign_unique_new_IDs=False)
+            # Repeat tracking (None if skipped)
+            assignments = self.tracking(
+                enforce=True, assign_unique_new_IDs=False,
+                return_assignments=True
+            ) or {}
+            self.warnMovedObject(assignments, update_images=False)
 
             if not self.moveLabelToolButton.findChild(QAction).isChecked():
                 self.moveLabelToolButton.setChecked(False)
@@ -1237,13 +1246,23 @@ class LeftImageMouseGuiElements:
                     self.startPointPolyLineItem.setData([], [])
                     self.addRoiToDelRoiInfo(self.polyLineRoi)
                     # Call roi moving on closing ROI
-                    self.applyDelROI(self.polyLineRoi)
+                    deletedIDs = self.applyDelROI(self.polyLineRoi)
                     QTimer.singleShot(
                         300, partial(self.updateDelROIinFutureFrames, self.polyLineRoi)
                     )
 
                     # reset polyline roi
                     self.polyLineRoi = None
+
+                    # Asked only if the closed ROI deleted objects (else
+                    # when it is moved onto objects, `delROImovingFinished`)
+                    if deletedIDs and self.isSnapshot:
+                        self.fixCcaDfAfterEdit('Delete IDs using ROI')
+                        self.updateAllImages()
+                    elif deletedIDs:
+                        self.warnEditingWithCca_df(
+                            'Delete IDs using ROI', update_images=False
+                        )
         
         elif left_click and canKeep:
             x, y = event.pos().x(), event.pos().y()
@@ -1329,7 +1348,7 @@ class LeftImageMouseGuiElements:
             hoverLostID = self.ax1_lostObjScatterItem.hoverLostID
             self.copyLostObjectMask(hoverLostID)
             self.update_rp(use_curr_view=True) # only visible
-            self.updateAllImages()
+            self.warnEditingWithCca_df('Copy lost object')
             self.store_data()
 
         elif right_click and canCurv:
@@ -1477,7 +1496,7 @@ class LeftImageMouseGuiElements:
             # only ID change, so use assignments
             # not 3D ready yet? Otherwise I must set assignments to None
             self.update_rp(assignments=assignments)
-            self.updateAllImages()
+            self.warnEditingWithCca_df('Manual tracking')
         
         elif right_click and manualBackgroundON:
             x, y = event.pos().x(), event.pos().y()

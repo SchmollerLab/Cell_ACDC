@@ -33,6 +33,7 @@ from cellacdc.timepoint_predictors import TIMEPOINT_PREFIX
 from cellacdc.measurements_viewer.annotation_data import VISITED_COLUMN
 from cellacdc.measurements_viewer.main_window.window import MeasurementsViewerWin
 from cellacdc.timepoint_predictors import TimepointIdentifier
+from cellacdc.myutils import filesystem
 
 # The configurations below use the test-only identity processor 'Dummy'
 pytestmark = [pytest.mark.viewer, pytest.mark.usefixtures('dummy_processor')]
@@ -745,6 +746,34 @@ def test_new_experiment_without_visible_overlays_shows_base_channel(
     viewer.configurationError.assert_not_called()
 
 
+@pytest.mark.slow
+def test_loaded_experiments_are_added_to_configuration_file(
+        viewer, tmp_path, monkeypatch
+    ):
+    """The next load lists a new experiment also without saving the
+    configuration (#1317), loaded with the configuration or as a folder."""
+    paths, path = load_clean_workflow(viewer, tmp_path / 'first', steps=False)
+    newPaths = make_experiment(tmp_path / 'second', positions=2)
+    monkeypatch.setattr(
+        viewer, 'selectConfigurationInput',
+        lambda config: input_option(newPaths[1])
+    )
+    assert viewer.saveAcdcDfs(viewer.data)
+    assert viewer.loadConfiguration(filepath=str(path))
+    assert viewer.saveAcdcDfs(viewer.data)
+    viewer.loadImagesPaths([newPaths[0]])
+    viewer.configurationError.assert_not_called()
+    stored = json.loads(path.read_text())
+    assert [option['images_paths'] for option in stored['input_options']] == [
+        paths, [newPaths[1]], [newPaths[0]]
+    ]
+    assert stored['images_paths'] == paths
+    assert not viewer.hasUnsavedConfiguration()
+    assert viewer.saveConfiguration()
+    stored = json.loads(path.read_text())
+    assert len(stored['input_options']) == 3
+
+
 def test_invalid_selected_input_is_reported(viewer, tmp_path, monkeypatch):
     paths = make_experiment(tmp_path, positions=1)
     configuration = config(paths[0])
@@ -1047,6 +1076,9 @@ def test_input_choices_include_new_experiment(viewer, tmp_path, monkeypatch):
     option = MeasurementsViewerWin.selectConfigurationInput(viewer, configuration)
     assert seen[0][-1] == 'Load a new experiment...'
     assert option == input_option(paths[0])
+    # The selected folder is a recent path (#1317)
+    recent, _ = filesystem.get_recent_paths()
+    assert recent[0] == str(tmp_path / 'new').replace('\\', '/')
     configuration['input_options'].append(option)
     monkeypatch.setattr(viewer, 'selectItem', lambda *args: args[-1][1])
     assert MeasurementsViewerWin.selectConfigurationInput(viewer, configuration) == option
@@ -2132,6 +2164,50 @@ def test_conditional_formatting_is_saved_and_loaded(viewer, tmp_path, monkeypatc
     assert viewer.loadConfiguration(filepath=str(path))
     assert viewer.conditionalFormatting == {'final': rules}
     assert not viewer.hasUnsavedConfiguration()
+
+
+def test_configuration_equations_that_could_run_code_are_not_evaluated(
+        viewer, tmp_path, monkeypatch):
+    """#1333 / #1350 item 1: pandas eval reaches Python through `@` names
+    and attributes, so a shared configuration could run programs (e.g. a
+    formatting rule, evaluated when the first cell is plotted). Refused
+    equations are listed when loading, with the file, and never evaluated;
+    the rest of the configuration loads."""
+    paths = make_experiment(tmp_path, positions=1)
+    configuration = config(paths[0])
+    attack = '@df.insert(0, "pwned", 1)'
+    configuration['combined_measurements'][0]['equations']['bad'] = attack
+    rules = [{'condition': attack, 'color': '#00ff00'}]
+    configuration['conditional_formatting'] = {'final': rules}
+    path = tmp_path / 'workflow.json'
+    path.write_text(json.dumps(configuration))
+    warnings = []
+    monkeypatch.setattr(
+        widgets_message_box.myMessageBox, 'warning',
+        lambda self, *args, **kwargs: warnings.append((args, kwargs))
+    )
+    assert viewer.loadConfiguration(filepath=str(path))
+    viewer.configurationError.assert_not_called()
+    (args, kwargs), = [
+        warning for warning in warnings
+        if warning[0][1] == 'Equations not allowed'
+    ]
+    assert str(path) in args[2]
+    reason = f'The equation "{attack}" is not allowed: "@" (Python variables)'
+    assert kwargs['detailsText'].splitlines() == [
+        f'combined_measurements > 0 > bad: {reason} is not allowed.',
+        f'conditional_formatting > final > 0 > condition: {reason} is not '
+        'allowed.',
+    ]
+    table = viewer.data[0].acdc_df
+    assert table['final'].tolist() == [25., 49.]
+    assert table['bad'].isna().all()
+    assert 'pwned' not in table
+    # The plot reports the refused formatting rule and draws no formatting
+    df_ID, ID = viewer.formattingTestCell()
+    assert (viewer.cellConditionalFormatting(df_ID, 'final', rules) == -1).all()
+    assert reason in viewer._lastFormattingError
+    assert 'pwned' not in df_ID
 
 
 @pytest.mark.slow
