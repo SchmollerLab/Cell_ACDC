@@ -245,10 +245,8 @@ class DeleteRoisGuiElements:
         if not has_to_restore_frame_i:
             return
         
-        # Back to current frame
         self.store_data()
-        posData.frame_i = current_frame_i
-        self.get_data()
+        self.backToFrameAfterEditingOthers(current_frame_i)
         self.store_data()
 
     def updateDelROIinFutureFrames(self, roi: pg.ROI):
@@ -280,11 +278,19 @@ class DeleteRoisGuiElements:
         if not restore_current_frame:
             return
         
-        # Back to current frame
-        posData.frame_i = current_frame_i
-        posData.lab = posData.allData_li[posData.frame_i]['labels']                   
-        self.get_data()
+        self.backToFrameAfterEditingOthers(current_frame_i)
         self.store_data()
+
+    def backToFrameAfterEditingOthers(self, frame_i):
+        """Load `frame_i` again after editing other frames: `update_rp`
+        on those (`posData.frame_i` set to them) pointed `currentLab2D` and
+        the overlay masks to their labels, so the next deletion ROI drag
+        previewed the objects of another frame"""
+        posData = self.data[self.pos_i]
+        posData.frame_i = frame_i
+        self.get_data()
+        self.currentLab2D = self.get_2Dlab(posData.lab, force_z=False)
+        self.setOverlaySegmMasks()
 
     def addDelROI(self, event):       
         roi, key = self.createDelROI()
@@ -463,6 +469,10 @@ class DeleteRoisGuiElements:
         hidden_IDs = self.delROIpreviewDelIDsObjDict.keys()
         lab = self.delROIoriginalLab
         to_hide_IDs, to_restore_IDs = self._getROIDelIDs(roi, lab, hidden_IDs)
+        rp = self.rpCurr2D()
+        # A z-projection shows the objects of every z-slice, the ROI deletes
+        # only those of the current one (`applyDelROI`)
+        to_hide_IDs = to_hide_IDs & rp.IDs_set
         
         if not to_hide_IDs and not to_restore_IDs:
             return
@@ -470,7 +480,6 @@ class DeleteRoisGuiElements:
         posData = self.data[self.pos_i]
         curr_lab_view = self.currentLab2D
         for ID in to_hide_IDs:
-            rp = self.rpCurr2D()
             obj = rp.get_obj_from_ID(ID)
             self.delROIpreviewDelIDsObjDict[ID] = obj
             curr_lab_view[obj.slice][obj.image] = 0
@@ -722,8 +731,7 @@ class DeleteRoisGuiElements:
         
         if changed_frame_i:
             self.store_data()
-            posData.frame_i = og_frame_i
-            self.get_data()
+            self.backToFrameAfterEditingOthers(og_frame_i)
 
         # IDs deleted by the ROI
         return delROIs_info['delIDsROI'][idx]
