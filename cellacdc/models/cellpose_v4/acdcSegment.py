@@ -225,7 +225,8 @@ class Model(CellposeBaseModel):
             2D or 3D image (z-stack). 
         diameter : float, optional
             Diameter of expected objects. If 0.0, the image is not rescaled
-            (Cellpose-SAM is trained on objects of about 30 pixels).
+            (cellpose 4's default); otherwise it is rescaled so that
+            objects are about 30 pixels wide.
             Default is 0.0
         flow_threshold : float, optional
             Flow error threshold (all cells with errors below threshold are 

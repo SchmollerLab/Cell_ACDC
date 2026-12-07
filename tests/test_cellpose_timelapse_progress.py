@@ -1,6 +1,7 @@
 """The cellpose wrappers segment a time-lapse frame by frame and report each
 frame through the signals `cli.SegmKernel` passes to `segment3DT`. In a
-model worker they also print cellpose's logs."""
+model worker they also print cellpose's logs. The Cellpose v4 wrapper passes a
+diameter of 0 to cellpose as None (no rescaling)."""
 
 import importlib
 import importlib.util
