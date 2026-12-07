@@ -123,6 +123,7 @@ class Loggers:
         self.monkeypatch = monkeypatch
         self.request = request
         self.original_stdout = sys.stdout
+        self.original_stderr = sys.stderr
         self.stream = FakeTerminal()
         monkeypatch.setattr(sys, 'stdout', self.stream)
         monkeypatch.setattr(sys, 'stderr', self.stream)
@@ -134,8 +135,10 @@ class Loggers:
 
         def close():
             logger.close()
-            # `Logger.__del__` sets `sys.stdout` back to it
+            # `Logger.__del__` sets `sys.stdout` and `sys.stderr` back to
+            # these, also in a later test
             logger._stdout = self.original_stdout
+            logger._stderr._sys_stderr = self.original_stderr
 
         self.request.addfinalizer(close)
         return logger
