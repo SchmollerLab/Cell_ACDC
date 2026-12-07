@@ -6,7 +6,7 @@ import pytest
 
 from cellacdc import _run
 
-pytestmark = pytest.mark.core
+pytestmark = pytest.mark.infra
 
 
 def test_no_warning_without_numba(monkeypatch, capsys):
