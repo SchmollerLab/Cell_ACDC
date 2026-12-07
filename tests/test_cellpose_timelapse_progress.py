@@ -1,7 +1,7 @@
 """The cellpose wrappers segment a time-lapse frame by frame and report each
 frame through the signals `cli.SegmKernel` passes to `segment3DT`. In a
-model worker they also print cellpose's logs. The Cellpose v4 wrapper passes a
-diameter of 0 to cellpose as None (no rescaling)."""
+model worker they also print cellpose's logs. The Cellpose v4 wrapper refuses
+a diameter of 0 (it has no size model to estimate it)."""
 
 import importlib
 import importlib.util
@@ -251,13 +251,16 @@ def cellpose_v4(cellpose_base, monkeypatch):
     del sys.modules[name]
 
 
-def test_cellpose_v4_diameter_0_is_not_rescaled(cellpose_v4):
-    # Cellpose 4 has no size model and cellpose 4.0.x divides by the
-    # diameter: 0 (the default) is passed as None = no rescaling (#1144)
+def test_cellpose_v4_requires_a_diameter(cellpose_v4):
+    # Cellpose 4 has no size model: the diameter (0 = not set, the default)
+    # must be set, with a message that says so (#1144). None (segmentation
+    # of lost IDs without previous objects) is passed on.
     model, eval_kwargs = cellpose_v4
     image = np.random.default_rng(0).random((5, 5)).astype(np.float32)
 
-    model.segment(image)
+    with pytest.raises(TypeError, match='set diameter to the typical diameter'):
+        model.segment(image)
     model.segment(image, diameter=17.0)
+    model.segment(image, diameter=None)
 
-    assert [kwargs['diameter'] for kwargs in eval_kwargs] == [None, 17.0]
+    assert [kwargs['diameter'] for kwargs in eval_kwargs] == [17.0, None]

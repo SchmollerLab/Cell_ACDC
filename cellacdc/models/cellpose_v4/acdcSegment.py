@@ -57,9 +57,9 @@ class Model(CellposeBaseModel):
 
         """ 
         self.init_successful = False
+        # Cellpose 4 has no size model (`_sizemodelnotfound` stays True), so a
+        # diameter of 0 is refused: it is the most important parameter (#1144)
         self.initConstants()
-        # Cellpose 4 has no size model: diameter 0 means no rescaling
-        self._sizemodelnotfound = False
         self.batch_size = batch_size
         model_type, model_path, device = misc.translateStrNone(model_type, model_path, device)
 
@@ -115,10 +115,7 @@ class Model(CellposeBaseModel):
             niter = None
 
         prev_kwargs = self._filter_kwargs(**prev_kwargs)
-        if not prev_kwargs['diameter']:
-            # None = no rescaling (cellpose 4.0.x divides by the diameter)
-            prev_kwargs['diameter'] = None
-
+        
         additional_kwargs = {
             'max_size_fraction': max_size_fraction,
             'invert': invert,
@@ -224,10 +221,11 @@ class Model(CellposeBaseModel):
         image : (Y, X) or (Z, Y, X) numpy.ndarray
             2D or 3D image (z-stack). 
         diameter : float, optional
-            Diameter of expected objects. If 0.0, the image is not rescaled
-            (cellpose 4's default); otherwise it is rescaled so that
-            objects are about 30 pixels wide.
-            Default is 0.0
+            Typical diameter of the objects in pixels, the most important
+            parameter: the image is rescaled so that objects are about 30
+            pixels wide. Cellpose 4 cannot estimate it, so it must be set
+            (measure a few objects, e.g. with the ruler of the GUI).
+            Default is 0.0 (not set)
         flow_threshold : float, optional
             Flow error threshold (all cells with errors below threshold are 
             kept) (not used for 3D). Default is 0.4
