@@ -1,6 +1,10 @@
-"""Preview of the deletion ROIs of the main GUI while they are dragged
-(`delROIstartedMoving` / `delROImoving` -> `updateROIpreview`): the objects
-the ROI would delete are hidden in the shown labels (`currentLab2D`).
+"""Edits of the main GUI applied to other frames (deletion ROIs, Edit ID
+in future frames) and the shown frame: they set `posData.frame_i` to each
+edited frame, where `update_rp` points `currentLab2D` and the overlay masks
+to that frame's labels, so they must load the shown frame back with
+`backToFrameAfterEditingOthers` (else e.g. the preview of the next deletion
+ROI drag, `delROIstartedMoving` / `delROImoving` -> `updateROIpreview`,
+hid the objects of another frame).
 
 The real `guiWin` methods run on a stub host (no main window); stored
 frames are kept by simple `store_data` / `get_data` fakes.
@@ -16,6 +20,7 @@ from qtpy.QtWidgets import QApplication
 from cellacdc import regionprops as acdc_regionprops
 from cellacdc.gui.main_window import (
     frame_data as gui_main_frame_data,
+    object_editing as gui_main_object_editing,
     rois as gui_main_rois,
     window as gui_window,
 )
@@ -23,17 +28,19 @@ from cellacdc.gui.main_window import (
 pytestmark = pytest.mark.gui
 
 # Modules of the tested methods (`tests/related_tests.py`)
-COVERED_MODULES = (gui_main_frame_data, gui_main_rois)
+COVERED_MODULES = (
+    gui_main_frame_data, gui_main_object_editing, gui_main_rois
+)
 
 G = gui_window.guiWin
 SHAPE = (20, 30)
 REAL_METHODS = (
     'addRoiToDelRoiInfo', 'updateDelROIinFutureFrames',
     'removeDelROIFromFutureFrames', 'backToFrameAfterEditingOthers',
-    'applyDelROI', 'update_rp',
+    'applyDelROI', 'update_rp', 'changeIDfutureFrames', '_changeIDhelper',
     'delROIstartedMoving', 'delROImoving', 'updateROIpreview',
     '_getROIDelIDs', 'getRoiCoords', 'getRoiPixelCoords', 'rpCurr2D',
-    'get_2Dlab', 'z_lab',
+    'get_2Dlab',
 )
 
 
@@ -42,22 +49,27 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def _lab(boxes, shape=SHAPE):
-    lab = np.zeros(shape, np.uint32)
+def _lab(boxes):
+    lab = np.zeros(SHAPE, np.uint32)
     for ID, box in boxes.items():
         lab[box] = ID
     return lab
 
 
 class _Host:
-    def __init__(self, labs, isSegm3D=False, zProj='single z-slice'):
+    """Stub `guiWin` showing frame 0 of one position (2D segmentation).
+    Frames not in `visited` have no stored labels (never visited)."""
+
+    def __init__(self, labs, visited=None):
         posData = SimpleNamespace(
-            frame_i=0, SizeT=len(labs), SizeZ=labs[0].shape[0],
+            frame_i=0, SizeT=len(labs), segm_data=np.array(labs),
             binnedIDs=set(), ripIDs=set(), allData_li=[],
         )
-        for lab in labs:
+        for i, lab in enumerate(labs):
+            isVisited = visited is None or i in visited
             posData.allData_li.append({
-                'labels': lab.copy(),
+                'labels': lab.copy() if isVisited else None,
+                # Cached at loading also for frames never visited
                 'regionprops': acdc_regionprops.acdcRegionprops(lab),
                 'delROIs_info': {
                     'rois': [], 'state': [], 'delMasks': [],
@@ -66,27 +78,25 @@ class _Host:
             })
         self.data = [posData]
         self.pos_i = 0
-        self.isSegm3D = isSegm3D
+        self.isSegm3D = False
         self.isSnapshot = False
+        self.onlyTracking = False
         self.whitelistOriginalIDs = None
         self.draggingDelROI = False
         self._acdc_regionprops = acdc_regionprops
         self._acdcRegionProps = acdc_regionprops.acdcRegionprops
-        self.zProjComboBox = SimpleNamespace(currentText=lambda: zProj)
-        self.zSliceScrollBar = SimpleNamespace(sliderPosition=lambda: 0)
-        self.switchPlaneCombobox = SimpleNamespace(
-            isEnabled=lambda: False, depthAxes=lambda: 'z'
-        )
         self.isContoursChecked = lambda ax: False
+        self.isOverlaySegmMaskChecked = lambda ax: False
         self.labelsGrad = SimpleNamespace(
             showLabelsImgAction=SimpleNamespace(isChecked=lambda: False)
         )
+        self.app = Mock()
         self.ax1 = Mock()
         self.ax2 = Mock()
-        self.isOverlaySegmMaskChecked = lambda ax: False
         self.update_rp_metadata = Mock()
         self.getTrackedLostIDs = Mock(return_value=set())
         self.whitelistPropagateIDs = Mock()
+        self.whitelistIDsUpdateText = Mock()
         # Labels shown by the segmentation masks overlay
         self.overlayLabs = []
         self.setOverlaySegmMasks = Mock(
@@ -113,19 +123,29 @@ class _Host:
         stored['regionprops'] = self.posData.rp
 
     def get_data(self, *args, **kwargs):
-        stored = self.posData.allData_li[self.posData.frame_i]
-        self.posData.lab = stored['labels'].copy()
-        self.posData.rp = stored['regionprops']
-        self.posData.IDs = self.posData.rp.IDs
+        posData = self.posData
+        stored = posData.allData_li[posData.frame_i]
+        if stored['labels'] is None:
+            posData.lab = posData.segm_data[posData.frame_i].copy()
+        else:
+            posData.lab = stored['labels'].copy()
+        posData.rp = stored['regionprops']
+        posData.IDs = posData.rp.IDs
 
     def drag(self, roi, x, y):
         self.delROIstartedMoving(roi)
         roi.setPos((x, y))
         self.delROImoving(roi)
 
+    def assertShowsFrame0(self):
+        frame0 = self.posData.allData_li[0]['labels']
+        np.testing.assert_array_equal(self.currentLab2D, frame0)
+        np.testing.assert_array_equal(self.overlayLabs[-1], frame0)
+        self.whitelistIDsUpdateText.assert_called()
 
-def _roi(app):
-    # Over an empty area of both frames
+
+def _roi():
+    # Over an empty area of every frame
     return pg.ROI((12, 0), (4, 4))
 
 
@@ -136,14 +156,12 @@ def _roi(app):
 def test_preview_after_updating_future_frames_shows_the_current_frame(
         app, updateFutureFrames
     ):
-    """Updating the ROI in the future frames runs `update_rp` on each
-    future frame, which pointed `currentLab2D` and the overlay to its
-    labels: the next drag previewed the IDs of the future frame and failed
-    on those missing from the current one (ID 7, PR #1357 review)."""
+    """The next drag previewed the IDs of the future frame and failed on
+    those missing from the current one (ID 7, PR #1357 review)."""
     frame0 = _lab({1: np.s_[2:8, 2:8], 2: np.s_[10:16, 20:26]})
     frame1 = _lab({1: np.s_[2:8, 2:8], 7: np.s_[10:16, 20:26]})
     host = _Host([frame0, frame1])
-    roi = _roi(app)
+    roi = _roi()
     host.addRoiToDelRoiInfo(roi)
 
     getattr(host, updateFutureFrames)(roi)
@@ -156,23 +174,45 @@ def test_preview_after_updating_future_frames_shows_the_current_frame(
     )
 
 
-def test_projection_preview_hides_only_objects_of_the_current_z_slice(app):
-    """A z-projection shows the objects of every z-slice, but the ROI
-    deletes only those of the current one (`applyDelROI`)."""
-    lab = _lab(
-        {1: np.s_[0, 2:8, 2:8], 2: np.s_[1, 10:16, 20:26]}, (2, *SHAPE)
-    )
-    host = _Host([lab], isSegm3D=True, zProj='max z-projection')
-    roi = _roi(app)
-    np.testing.assert_array_equal(host.currentLab2D, lab.max(axis=0))
+def test_edit_id_in_future_frames_shows_the_current_frame(app):
+    frame0 = _lab({1: np.s_[2:8, 2:8], 2: np.s_[10:16, 20:26]})
+    frame1 = _lab({1: np.s_[2:8, 12:18], 2: np.s_[10:16, 20:26]})
+    host = _Host([frame0, frame1])
+    # As `editID_cb`: the shown frame was edited before
+    host.posData.lab[host.posData.lab == 1] = 3
+    host.update_rp()
 
-    host.drag(roi, 20, 10)
+    host.changeIDfutureFrames(1, [(1, 3)], False)
 
-    assert not host.delROIpreviewDelIDsObjDict
-    np.testing.assert_array_equal(host.currentLab2D, lab.max(axis=0))
+    assert set(np.unique(host.posData.allData_li[1]['labels'])) == {0, 2, 3}
+    host.assertShowsFrame0()
+    np.testing.assert_array_equal(host.currentLab2D, frame0 + 2*(frame0 == 1))
 
-    roi.setPos((3, 3))
-    host.delROImoving(roi)
 
-    assert set(host.delROIpreviewDelIDsObjDict) == {1}
-    np.testing.assert_array_equal(host.currentLab2D, lab[1])
+def test_removing_a_roi_restores_unvisited_frames_without_visiting_them(app):
+    """Frames never visited keep the objects deleted by a saved ROI in the
+    segmentation data (`loadData.loadROIInfo`): restored there, without
+    loading them (they would count as visited, e.g. for saving)."""
+    deleted = np.s_[10:16, 20:26]
+    frames = [_lab({1: np.s_[2:8, 2:8]}) for _ in range(4)]
+    host = _Host(frames, visited={0, 1})
+    roi = _roi()
+    host.addRoiToDelRoiInfo(roi)
+    # Object 5 deleted by the ROI in frames 1 (visited) and 2 (unvisited)
+    for i in (1, 2):
+        info = host.posData.allData_li[i]['delROIs_info']
+        info['delIDsROI'][0] = [5]
+        info['delMasks'][0] = [np.ones((6, 6), bool)]
+        info['delMasksCoords'][0] = [deleted]
+
+    host.removeDelROIFromFutureFrames(roi)
+
+    restored = _lab({1: np.s_[2:8, 2:8], 5: deleted})
+    allData_li = host.posData.allData_li
+    np.testing.assert_array_equal(allData_li[1]['labels'], restored)
+    np.testing.assert_array_equal(host.posData.segm_data[2], restored)
+    assert allData_li[2]['labels'] is None
+    assert allData_li[3]['labels'] is None
+    assert allData_li[2]['regionprops'].IDs_set == {1, 5}
+    assert all(not frame['delROIs_info']['rois'] for frame in allData_li[1:])
+    host.assertShowsFrame0()

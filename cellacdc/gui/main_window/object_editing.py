@@ -105,9 +105,7 @@ class ObjectEditingGuiElements:
             self.update_rp(deletionIDs=delIDs)
             self.store_data(autosave=False)
         
-        # Back to current frame
-        posData.frame_i = current_frame_i
-        self.get_data()
+        self.backToFrameAfterEditingOthers(current_frame_i)
         
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
@@ -934,9 +932,7 @@ class ObjectEditingGuiElements:
                     posData.segm_data[i][self.z_lab()] = lab
                     rp.update_regionprops(lab)
         
-        # Back to current frame
-        posData.frame_i = self.current_frame_i
-        self.get_data()
+        self.backToFrameAfterEditingOthers(self.current_frame_i)
         self.app.restoreOverrideCursor()
 
     def instructHowDeleteID(self):
@@ -1475,9 +1471,7 @@ class KeepIDsGuiElements:
                 self.update_rp()
                 self.store_data(autosave=False)
 
-            # Back to current frame
-            posData.frame_i = self.current_frame_i
-            self.get_data()
+            self.backToFrameAfterEditingOthers(self.current_frame_i)
 
         # Ask to propagate change to all future visited frames
         key = 'Keep ID'
@@ -1539,10 +1533,8 @@ class KeepIDsGuiElements:
                 pbar.update()
             pbar.close()
         
-        # Back to current frame
         if applyFutFrames:
-            posData.frame_i = self.current_frame_i
-            self.get_data()
+            self.backToFrameAfterEditingOthers(self.current_frame_i)
 
         self.keptObjectsIDs = gui_widgets_edit_toolbars.KeptObjectIDsList(
             self.keptIDsLineEdit, self.keepIDsConfirmAction

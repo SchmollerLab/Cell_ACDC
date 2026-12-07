@@ -927,6 +927,10 @@ def _past_frames_window(monkeypatch, answer):
         posData.IDs = posData.rp.IDs
 
     window.get_data = Mock(side_effect=get_data)
+    # Back to the shown frame after the past frames
+    _bind(window, 'backToFrameAfterEditingOthers', 'get_2Dlab')
+    window.setOverlaySegmMasks = Mock()
+    window.whitelistIDsUpdateText = Mock()
     return window, posData
 
 

@@ -220,12 +220,30 @@ class DeleteRoisGuiElements:
                 idx = delROIs_info['rois'].index(roi_to_del) 
             except ValueError:
                 continue
-            has_to_restore_frame_i = True
-            self.store_data(autosave=False)
-            posData.frame_i = i
-            self.get_data()
-            self.applyDelROI(roi_to_del, update_img=False, removing_roi=True)
-            idx = delROIs_info['rois'].index(roi_to_del)
+            delIDs = delROIs_info['delIDsROI'][idx]
+            if posData.allData_li[i]['labels'] is not None:
+                has_to_restore_frame_i = True
+                self.store_data(autosave=False)
+                posData.frame_i = i
+                self.get_data()
+                self.applyDelROI(
+                    roi_to_del, update_img=False, removing_roi=True
+                )
+            elif delIDs:
+                # Never visited (loading would mark it as visited) but with
+                # objects deleted by a saved ROI: restore them in the
+                # segmentation data as `applyDelROI` does
+                lab = posData.segm_data[i]
+                deleted = zip(
+                    delIDs, delROIs_info['delMasks'][idx],
+                    delROIs_info['delMasksCoords'][idx]
+                )
+                for delID, mask, coords in deleted:
+                    lab[coords][mask & (lab[coords] == 0)] = delID
+                # Regionprops cached at loading (else computed on the visit)
+                rp = posData.allData_li[i]['regionprops']
+                if rp is not None:
+                    rp.update_regionprops(lab)
             delROIs_info['rois'].pop(idx)
             delROIs_info['delMasks'].pop(idx)
             delROIs_info['delIDsROI'].pop(idx)
@@ -280,17 +298,6 @@ class DeleteRoisGuiElements:
         
         self.backToFrameAfterEditingOthers(current_frame_i)
         self.store_data()
-
-    def backToFrameAfterEditingOthers(self, frame_i):
-        """Load `frame_i` again after editing other frames: `update_rp`
-        on those (`posData.frame_i` set to them) pointed `currentLab2D` and
-        the overlay masks to their labels, so the next deletion ROI drag
-        previewed the objects of another frame"""
-        posData = self.data[self.pos_i]
-        posData.frame_i = frame_i
-        self.get_data()
-        self.currentLab2D = self.get_2Dlab(posData.lab, force_z=False)
-        self.setOverlaySegmMasks()
 
     def addDelROI(self, event):       
         roi, key = self.createDelROI()
@@ -469,10 +476,6 @@ class DeleteRoisGuiElements:
         hidden_IDs = self.delROIpreviewDelIDsObjDict.keys()
         lab = self.delROIoriginalLab
         to_hide_IDs, to_restore_IDs = self._getROIDelIDs(roi, lab, hidden_IDs)
-        rp = self.rpCurr2D()
-        # A z-projection shows the objects of every z-slice, the ROI deletes
-        # only those of the current one (`applyDelROI`)
-        to_hide_IDs = to_hide_IDs & rp.IDs_set
         
         if not to_hide_IDs and not to_restore_IDs:
             return
@@ -480,6 +483,7 @@ class DeleteRoisGuiElements:
         posData = self.data[self.pos_i]
         curr_lab_view = self.currentLab2D
         for ID in to_hide_IDs:
+            rp = self.rpCurr2D()
             obj = rp.get_obj_from_ID(ID)
             self.delROIpreviewDelIDsObjDict[ID] = obj
             curr_lab_view[obj.slice][obj.image] = 0

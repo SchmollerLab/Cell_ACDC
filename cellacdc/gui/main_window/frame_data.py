@@ -1170,6 +1170,19 @@ class FrameDataGuiElements:
         self.pointsLayerDfsToData(posData)
         return proceed_cca, never_visited
 
+    def backToFrameAfterEditingOthers(self, frame_i):
+        """Load `frame_i` (the shown frame) again after editing other frames
+        with `posData.frame_i` set to them: `update_rp` on those pointed
+        `currentLab2D`, the overlay masks and the whitelist text to their
+        data, and `get_data` does not point them back (e.g., the next
+        deletion ROI drag previewed the objects of another frame)"""
+        posData = self.data[self.pos_i]
+        posData.frame_i = frame_i
+        self.get_data()
+        self.currentLab2D = self.get_2Dlab(posData.lab, force_z=False)
+        self.setOverlaySegmMasks()
+        self.whitelistIDsUpdateText()
+
     def updateLastVisitedFrame(self, last_visited_frame_i=None):
         if last_visited_frame_i is None:
             posData = self.data[self.pos_i]
