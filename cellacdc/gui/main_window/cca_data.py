@@ -1348,6 +1348,11 @@ class CcaDataGuiElements:
 
         if cca_df is not None:
             cca_df = cca_df.dropna()
+            if self.isSnapshot:
+                # Objects without valid values in the table (e.g. added
+                # after it was saved) need a row, else clicking them in
+                # cell cycle annotations raises KeyError (#1244)
+                cca_df = cca_df.combine_first(self.getBaseCca_df())
         
         if return_df:
             return cca_df
