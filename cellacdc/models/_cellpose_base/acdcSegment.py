@@ -90,13 +90,34 @@ def _show_cellpose_logs_in_worker():
         return
     logger = logging.getLogger('cellpose')
     logger.setLevel(logging.INFO)
-    for handler in logger.handlers:
-        if handler.get_name() == _WORKER_LOG_HANDLER_NAME:
-            return
+    if _worker_log_handler() is not None:
+        return
     handler = logging.StreamHandler(sys.stdout)
     handler.set_name(_WORKER_LOG_HANDLER_NAME)
     handler.setFormatter(logging.Formatter('%(name)s: %(message)s'))
     logger.addHandler(handler)
+
+
+def _worker_log_handler():
+    """The handler of `_show_cellpose_logs_in_worker`, or None outside a
+    model worker."""
+    for handler in logging.getLogger('cellpose').handlers:
+        if handler.get_name() == _WORKER_LOG_HANDLER_NAME:
+            return handler
+    return None
+
+
+class _OnlyWarningsAfterFirstFrame(logging.Filter):
+    """cellpose logs the same INFO lines (channels, diameter, time) on every
+    `eval` call, and a time-lapse makes one call per frame: after the first
+    frame, only warnings and errors are printed."""
+
+    def __init__(self):
+        super().__init__()
+        self.first_frame_done = False
+
+    def filter(self, record):
+        return not self.first_frame_done or record.levelno >= logging.WARNING
 
 class Model:
     def __init__(
@@ -414,16 +435,23 @@ class Model:
         """
         if signals is not None:
             signals[0].create_tqdm.emit(len(images))
+        log_handler = _worker_log_handler()
+        log_filter = _OnlyWarningsAfterFirstFrame()
+        if log_handler is not None:
+            log_handler.addFilter(log_filter)
         try:
             return self._segment3DT_eval(
-                images, eval_kwargs, init_imgs, signals, **kwargs
+                images, eval_kwargs, init_imgs, signals, log_filter, **kwargs
             )
         finally:
+            if log_handler is not None:
+                log_handler.removeFilter(log_filter)
             if signals is not None:
                 signals[0].signal_close_tqdm.emit()
 
     def _segment3DT_eval(
-            self, images, eval_kwargs, init_imgs, signals, **kwargs
+            self, images, eval_kwargs, init_imgs, signals, log_filter,
+            **kwargs
         ):
         if not kwargs['segment_3D_volume'] and self.isZstack:
             if init_imgs:
@@ -455,6 +483,7 @@ class Model:
                 )
                 labels[i] = lab
                 _emit_frame_done(signals)
+                log_filter.first_frame_done = True
         else:
             if init_imgs:
                 images, z_axis, channel_axis = _initialize_image(images, self.is_rgb,
@@ -476,6 +505,11 @@ class Model:
                     self._eval(image.astype(np.float32), **eval_kwargs)
                 )
                 _emit_frame_done(signals)
+                log_filter.first_frame_done = True
+                if self.cp_version == 2:
+                    # cellpose 2 loads the weights again on every call; its
+                    # own list loop loads them for the first image only
+                    eval_kwargs = {**eval_kwargs, 'model_loaded': True}
             labels = np.array(labels)
 
         return labels
