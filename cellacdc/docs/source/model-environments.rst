@@ -54,6 +54,42 @@ an isolated environment (recommended). Installed packages are detected from
 package metadata only (``model_installed_in_main_env``); the model's
 ``__init__.py`` is never imported for this check.
 
+Trackers
+~~~~~~~~
+
+Trackers (``cellacdc/trackers/<name>/``) run where ``TRACKER_ENVS`` of
+``cellacdc/models/_env_config.py`` says (``environment.tracker_env_name``):
+
+* ``MAIN_ENV``: in the Cell-ACDC process, never in a worker. This is for the
+  trackers without dependencies beyond Cell-ACDC (``CellACDC``,
+  ``CellACDC_2steps``, ``CellACDC_normal_division``, ``YeaZ``). Real-time
+  tracking in the GUI calls the tracker for every frame, so only these
+  trackers are offered as real-time trackers.
+* otherwise the ``MODEL_ENVS`` key of the environment where the tracker runs:
+  the BABY, DeepSea and delta trackers share the environment of the model
+  with the same dependencies (``_acdc_BABY``, ...); BayesianTracker, TAPIR,
+  Trackastra and trackpy have their own ``MODEL_ENVS`` entries.
+  Trackers without a ``TRACKER_ENVS`` entry (for example custom tracker
+  folders) get their own environment ``_acdc_<tracker folder name>``, like
+  models without an entry.
+
+A tracker that runs in a worker is created by a ``ModelExecution`` with
+``model_kind='tracker'`` (the same environment choice and worker reuse as
+models; executions of different kinds never share workers). Its worker
+(``--model-kind tracker``) imports ``<name>_tracker.py`` and creates its
+``tracker`` class at ``POST /init``. ``GET /spec`` returns the parameters of
+``__init__`` and ``track`` and whether ``track`` needs the intensity image,
+so the main environment never imports the tracker. The client is a
+``TrackerClient``: ``core.segmentation.tracker_track`` sends one
+``POST /track`` request, and the worker runs ``tracker_track`` with the
+tracker itself. The response holds the tracked video and the outputs that
+the tracker has (``cca_dfs``, ``cca_dfs_auto``, ``tracked_lost_centroids``,
+``protocol.TRACKER_*``), which the client sets as its own attributes for
+``loadData.fromTrackerToAcdcDf``. Track arguments are never uploaded:
+paths such as ``export_to`` are written by the worker, which always runs on
+the same computer (trackers never use a ``RemoteBackend``). Progress signals
+are relayed as for ``segment3DT`` (see ``service/worker_output.py``).
+
 Server mode
 ~~~~~~~~~~~
 
@@ -306,6 +342,10 @@ Client and worker must use the same ``PROTOCOL_VERSION``
    * - 2
      - Every argument in a binary attachment (see `Request format`_), files
        on the client's disk are uploaded automatically, ``GET /version``.
+   * - 3
+     - Tracker workers (``--model-kind tracker``, see `Trackers`_):
+       ``POST /track``, ``POST /validate_input``, ``requires_image`` in
+       ``GET /spec``.
 
 * The worker answers ``GET /version`` with ``{"protocol_version": ...,
   "cellacdc_version": ...}``.

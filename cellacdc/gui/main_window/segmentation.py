@@ -1088,9 +1088,12 @@ class SegmentationGuiElements:
             execution.stop()
         for execution in self.promptModelExecutions.values():
             execution.stop()
+        for execution in getattr(self, 'trackerExecutions', {}).values():
+            execution.stop()
         self.segForLostIDsModels = {}
         self.modelExecutions = {}
         self.promptModelExecutions = {}
+        self.trackerExecutions = {}
 
     def initSegmModelParams(
             self, model_name, url, init_params, segment_params, 

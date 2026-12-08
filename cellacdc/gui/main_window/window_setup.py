@@ -272,6 +272,9 @@ class WindowGuiElements:
         self.promptModelExecutions = getattr(
             self, 'promptModelExecutions', {}
         )
+        # tracker name -> ModelExecution of the trackers that run in a
+        # worker (`getTrackerExecution`), kept across data loads too
+        self.trackerExecutions = getattr(self, 'trackerExecutions', {})
         # model_idx -> (settings key, model_name, model) for lost IDs
         self.segForLostIDsModels = {}
         self.autoSegmDoNotAskAgain = False

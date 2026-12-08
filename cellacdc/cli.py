@@ -250,6 +250,11 @@ class _WorkflowKernel:
                 logger_func = getattr(self, 'logger_func', self.logger.info)
                 logger_func(f'Error stopping backend: {e}')
             self.backend = None
+        tracker_execution = getattr(self, 'tracker_execution', None)
+        if tracker_execution is not None:
+            # `ModelExecution.stop` logs its own errors
+            tracker_execution.stop()
+            self.tracker_execution = None
         for attr in ('model', 'tracker', 'client'):
             obj = getattr(self, attr, None)
             if obj is not None and hasattr(obj, 'close'):
@@ -596,10 +601,16 @@ class SegmKernel(_WorkflowKernel):
             return
         
         if tracker is None:
+            from cellacdc.service.model_execution import ModelExecution
+
             self.signals.progress.emit(f'Initializing {tracker_name} tracker...')
-            tracker_module = segm_models.import_tracker_module(tracker_name)
-            init_argspecs, track_argspecs = segm_models.getTrackerArgSpec(
-                tracker_module, realTime=False
+            # In a worker, unless it runs in the main environment (see
+            # `TRACKER_ENVS` of `cellacdc/models/_env_config.py`)
+            self.tracker_execution = ModelExecution(
+                tracker_name, model_kind='tracker', log_func=self.logger_func,
+            )
+            init_argspecs, track_argspecs = (
+                self.tracker_execution.prepare()[:2]
             )
             self.init_tracker_kwargs = segm_models.parse_model_params(
                 init_argspecs, self.init_tracker_kwargs
@@ -610,7 +621,14 @@ class SegmKernel(_WorkflowKernel):
             track_params = segm_models.parse_model_params(
                 track_argspecs, track_params
             )
-            tracker = tracker_module.tracker(**self.init_tracker_kwargs)
+            tracker = self.tracker_execution.init_model(
+                self.init_tracker_kwargs
+            )
+            if tracker is None:
+                raise RuntimeError(
+                    f'The {tracker_name} tracker could not be started (see '
+                    'the log above).'
+                )
             
         self.track_params = track_params
         self.tracker = tracker

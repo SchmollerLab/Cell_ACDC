@@ -798,13 +798,9 @@ def ensure_cellacdc_cli(
         return repair_cellacdc_runtime(python_exec, logger_func=logger_func)
 
 
-def load_model_env_config(model_name: str) -> dict:
-    """Return the entry of `cellacdc/models/_env_config.py` for the model.
-
-    The file is loaded by path so that the model package (whose `__init__`
-    may install dependencies) is never imported. Returns `{}` if the model
-    has no entry.
-    """
+def _load_env_config_module():
+    """`cellacdc/models/_env_config.py`, loaded by path so that the model
+    package (whose `__init__` may install dependencies) is never imported."""
     import importlib.util
 
     config_path = os.path.join(
@@ -816,7 +812,26 @@ def load_model_env_config(model_name: str) -> dict:
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    envs = module.MODEL_ENVS
+    return module
+
+
+def tracker_env_name(tracker_name: str) -> Optional[str]:
+    """The `MODEL_ENVS` key of the environment where the tracker runs
+    (`TRACKER_ENVS` of `cellacdc/models/_env_config.py`), or None if it runs
+    in the Cell-ACDC process. Unlisted trackers get their own environment."""
+    module = _load_env_config_module()
+    env_name = module.TRACKER_ENVS.get(tracker_name, tracker_name)
+    return None if env_name == module.MAIN_ENV else env_name
+
+
+def load_model_env_config(model_name: str) -> dict:
+    """Return the entry of `cellacdc/models/_env_config.py` for the model.
+
+    The file is loaded by path so that the model package (whose `__init__`
+    may install dependencies) is never imported. Returns `{}` if the model
+    has no entry.
+    """
+    envs = _load_env_config_module().MODEL_ENVS
     if model_name in envs:
         return dict(envs[model_name])
 

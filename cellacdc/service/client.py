@@ -166,12 +166,15 @@ def post_init(base_url: str, init_kwargs: Dict[str, Any], timeout=None):
 
 def get_model_arg_spec(base_url: str, timeout: float = 10.0):
     """Fetch and decode model argument specs from a worker."""
-    init_params, segment_params, _ = get_model_spec(base_url, timeout=timeout)
-    return init_params, segment_params
+    return get_model_spec(base_url, timeout=timeout)[:2]
 
 
 def get_model_spec(base_url: str, timeout: float = 10.0):
-    """Fetch model argument specs and help URL, including before initialization."""
+    """Fetch model argument specs and help URL, including before initialization.
+
+    Returns `(init_params, segment_params, url)`, for a tracker worker
+    `(init_params, track_params, url, requires_image)`.
+    """
     from cellacdc.myutils import segm_models
 
     res = requests.get(
@@ -193,11 +196,14 @@ def get_model_spec(base_url: str, timeout: float = 10.0):
             for name, default, param_type, desc, docstring in params
         ]
 
-    return (
+    spec = (
         decode_params(data['init_params']),
         decode_params(data['segment_params']),
         data.get('url'),
     )
+    if 'requires_image' in data:
+        spec += (data['requires_image'],)
+    return spec
 
 
 class ModelClient:
@@ -490,6 +496,87 @@ class ModelClient:
         self.session.close()
 
 
+class TrackerClient(ModelClient):
+    """HTTP client of a tracker worker (`--model-kind tracker`), in place of
+    the tracker instance (`cellacdc/trackers/<name>/<name>_tracker.py`).
+
+    After `track`, it has the output attributes that the worker's tracker
+    has (e.g. `cca_dfs`, read with `hasattr` by
+    `loadData.fromTrackerToAcdcDf`), and only those.
+    """
+    # `core.segmentation.tracker_track` sends one request: the worker tries
+    # the call variants with the tracker itself
+    is_worker_tracker = True
+
+    def track(
+            self, segm_video: np.ndarray, intensity_img=None, signals=None,
+            **kwargs
+        ) -> np.ndarray:
+        from cellacdc.service import payload, protocol
+
+        kwargs = {
+            key: value for key, value in kwargs.items()
+            if key not in _LOCAL_ONLY_KWARGS
+        }
+        if intensity_img is not None:
+            kwargs['intensity_img'] = intensity_img
+        relaying = contextlib.nullcontext()
+        if signals is not None and self.signal_relay is not None:
+            kwargs[worker_output.RELAY_KWARG] = (
+                worker_output.signal_values(signals)
+            )
+            relaying = self.signal_relay.relaying(signals)
+        buf = io.BytesIO()
+        np.save(buf, segm_video)
+        # Paths (e.g. `export_to`) as text, never uploaded: the local worker
+        # writes them on this computer
+        body = payload.encode(kwargs, upload_files=False)
+        with relaying:
+            res = self.session.post(
+                f"{self.base_url}/track",
+                files={
+                    "image": _attachment("image.npy", buf.getvalue()),
+                    "params": _attachment("params.bin", body),
+                },
+                timeout=self.timeout
+            )
+        self._raise_for_status(res)
+        result = payload.decode_value_body(res.content)
+        for name in (
+                *protocol.TRACKER_TABLE_OUTPUTS, protocol.TRACKER_CENTROIDS_OUTPUT
+            ):
+            self.__dict__.pop(name, None)
+        for name in protocol.TRACKER_TABLE_OUTPUTS:
+            if name in result:
+                setattr(self, name, [
+                    _read_table_json(table) for table in result[name]
+                ])
+        centroids = result.get(protocol.TRACKER_CENTROIDS_OUTPUT)
+        if centroids is not None:
+            setattr(self, protocol.TRACKER_CENTROIDS_OUTPUT, {
+                frame_i: set(frame_centroids)
+                for frame_i, frame_centroids in centroids.items()
+            })
+        return result['tracked_video']
+
+    def validate_input(self, segm_video: np.ndarray):
+        """The worker tracker's warning about the input, or None."""
+        buf = io.BytesIO()
+        np.save(buf, segm_video)
+        res = self.session.post(
+            f"{self.base_url}/validate_input",
+            files={"image": _attachment("image.npy", buf.getvalue())},
+            timeout=self.timeout
+        )
+        self._raise_for_status(res)
+        return res.json()['warning']
+
+
+def _read_table_json(text):
+    import pandas as pd
+    return pd.read_json(io.StringIO(text), orient='table')
+
+
 class LocalBackend:
     """Manages spawning, communication with, and lifecycle of a local model worker."""
     def __init__(
@@ -545,7 +632,11 @@ class LocalBackend:
             self._initialize(cmd, timeout - (time.monotonic() - t0))
         try:
             with startup_timer(f"{self.model_name}: client /info connection"):
-                self.client = ModelClient(self.base_url)
+                client_cls = (
+                    TrackerClient if self.model_kind == 'tracker'
+                    else ModelClient
+                )
+                self.client = client_cls(self.base_url)
         except Exception as err:
             message = self._describe_failure(
                 f"Connecting to the {self.model_name} worker "

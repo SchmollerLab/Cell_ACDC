@@ -211,8 +211,13 @@ class TrackingGuiElements:
         video_to_track = video_to_track[start_n-1:stop_n]        
         
         self.logger.info(f'Importing {trackerName} tracker...')
+        execution = self.getTrackerExecution(trackerName)
+        if execution is not None:
+            # Its worker can be reused (no-op for another tracker)
+            execution.release(getattr(self, 'tracker', None))
         self.tracker, self.track_params, init_params = segm_models.init_tracker(
-            posData, trackerName, qparent=self, return_init_params=True
+            posData, trackerName, qparent=self, return_init_params=True,
+            execution=execution
         )
         if self.track_params is None:
             self.logger.info('Tracking aborted.')
@@ -261,6 +266,24 @@ class TrackingGuiElements:
         self.progressWin.show(self.app)
         self.progressWin.mainPbar.setMaximum(stop_n-start_n)
         self.startTrackingWorker(posData, video_to_track)
+
+    def getTrackerExecution(self, trackerName):
+        """The `ModelExecution` of a tracker that runs in a worker (cached
+        per session, stopped with `stopModelExecutions`), or None for the
+        trackers of the main environment (`TRACKER_ENVS` of
+        `cellacdc/models/_env_config.py`), which run in-process."""
+        from cellacdc.service import environment, model_execution
+
+        if environment.tracker_env_name(trackerName) is None:
+            return None
+        execution = self.trackerExecutions.get(trackerName)
+        if execution is None:
+            execution = model_execution.ModelExecution.for_qt(
+                trackerName, self, log_func=self.logger.info,
+                model_kind='tracker',
+            )
+            self.trackerExecutions[trackerName] = execution
+        return execution
 
     def askRemoveAnnotationsRepeatTrackingVideo(self, start_n):
         """Before repeating tracking on the video from frame n. `start_n`,

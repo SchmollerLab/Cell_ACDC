@@ -22,9 +22,11 @@ History:
     1: arguments as JSON text in form fields.
     2: every argument in a binary attachment (see `payload.py`), files on the
        client's disk are uploaded automatically, `GET /version`.
+    3: tracker workers (`--model-kind tracker`): `POST /track`,
+       `POST /validate_input`, `requires_image` in `GET /spec`.
 """
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 PROTOCOL_HEADER = 'X-Cell-ACDC-Protocol'
 
@@ -39,3 +41,10 @@ EXIT_WITH_PARENT_ENV = 'CELLACDC_EXIT_WITH_PARENT'
 def headers():
     """HTTP headers that the client sends with every request."""
     return {PROTOCOL_HEADER: str(PROTOCOL_VERSION)}
+
+# Attributes set by a tracker's `track` that the client reads
+# (`loadData.fromTrackerToAcdcDf` uses `hasattr`), sent back by `POST /track`
+# when the worker's tracker has them: lists of cell cycle tables, and
+# {frame_i: set of centroid tuples}
+TRACKER_TABLE_OUTPUTS = ('cca_dfs', 'cca_dfs_auto')
+TRACKER_CENTROIDS_OUTPUT = 'tracked_lost_centroids'

@@ -201,6 +201,12 @@ def tracker_track(
         segm_data, tracker, track_params, intensity_img=None,
         logger_func=print
     ):
+    if getattr(tracker, 'is_worker_tracker', False):
+        # `service.client.TrackerClient`: its worker runs this function with
+        # the tracker itself
+        return tracker.track(
+            segm_data, intensity_img=intensity_img, **track_params
+        )
     if intensity_img is not None:
         args_to_try = (tuple(), (intensity_img,))
     else:

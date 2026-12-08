@@ -14,6 +14,12 @@ Execution modes (`ModelExecution.backend_type`):
   `ModelClient`, which has the same methods as `acdcSegment.Model`.
 * ``'in_process'``: the model is imported and run in the Cell-ACDC process.
 
+Trackers (``model_kind='tracker'``) run in the environment given by
+``TRACKER_ENVS`` of ``cellacdc/models/_env_config.py`` (``env_name``, e.g.
+the BABY tracker in the BABY model's environment): the returned tracker is
+a `TrackerClient`. Trackers of the main environment always run in-process.
+Executions of different kinds never share workers.
+
 Errors in the isolated mode are raised; there is no silent fallback to the
 in-process mode.
 
@@ -34,7 +40,7 @@ from cellacdc._model_startup import startup_timer
 from cellacdc.service.client import LocalBackend
 from cellacdc.service.environment import (
     ensure_required_env, get_or_create_model_env, load_model_env_config,
-    model_installed_in_main_env, required_env_fingerprint,
+    model_installed_in_main_env, required_env_fingerprint, tracker_env_name,
 )
 
 # False runs every model in-process (previous behaviour)
@@ -215,7 +221,8 @@ class ModelExecution:
     Parameters
     ----------
     model_name : str
-        Folder name in `cellacdc/models`.
+        Folder name in `cellacdc/models` (`cellacdc/promptable_models` or
+        `cellacdc/trackers` for the other `model_kind`s).
     run_in_background : callable, optional
         `run_in_background(func, *args)` used for slow steps (environment
         creation, worker startup). Default: call directly.
@@ -243,6 +250,12 @@ class ModelExecution:
         ):
         self.model_name = model_name
         self.model_kind = model_kind
+        # `MODEL_ENVS` key of the environment, None for a tracker that runs
+        # in the main environment
+        self.env_name = (
+            tracker_env_name(model_name) if model_kind == 'tracker'
+            else model_name
+        )
         self.output_func = output_func
         self.run_in_background = run_in_background or _call_directly
         self.prompt_func = prompt_func
@@ -260,7 +273,10 @@ class ModelExecution:
         self._prepared_env_key: Optional[str] = None
 
     @classmethod
-    def for_qt(cls, model_name: str, parent, log_func: Optional[Callable] = None):
+    def for_qt(
+            cls, model_name: str, parent, log_func: Optional[Callable] = None,
+            model_kind: str = 'segmentation',
+        ):
         """Create an execution that shows prompts and progress in `parent`."""
         if log_func is None:
             log_func = parent.logger.info
@@ -271,6 +287,7 @@ class ModelExecution:
             ),
             prompt_func=lambda prompt: prompts.QtHandler(parent).ask(prompt),
             log_func=log_func,
+            model_kind=model_kind,
         )
 
     @property
@@ -306,7 +323,8 @@ class ModelExecution:
         ))
 
     def prepare(self) -> Optional[Tuple[list, list, Any]]:
-        """Choose the environment and return `(init_params, segment_params, url)`.
+        """Choose the environment and return `(init_params, segment_params, url)`
+        (for a tracker `(init_params, track_params, url, requires_image)`).
 
         Returns None if the user cancelled (nothing is cached then, so the
         next call asks again).
@@ -314,10 +332,13 @@ class ModelExecution:
         if self.spec is not None:
             return self.spec
 
-        backend_type = 'local' if self.use_model_env else 'in_process'
+        backend_type = (
+            'local' if self.use_model_env and self.env_name is not None
+            else 'in_process'
+        )
         with startup_timer(f'{self.model_name}: main environment metadata', self.log):
-            installed_in_main = self.use_model_env and self.run_in_background(
-                model_installed_in_main_env, self.model_name
+            installed_in_main = backend_type == 'local' and self.run_in_background(
+                model_installed_in_main_env, self.env_name
             )
         if installed_in_main:
             answer = self._ask_environment()
@@ -330,7 +351,7 @@ class ModelExecution:
             self.log(f'Resolving environment for {self.model_name}...')
             with startup_timer(f'{self.model_name}: environment resolution', self.log):
                 env_python = self.run_in_background(
-                    get_or_create_model_env, self.model_name
+                    get_or_create_model_env, self.env_name
                 )
             if env_python is None:
                 raise RuntimeError(
@@ -338,7 +359,7 @@ class ModelExecution:
                 )
             self.env_python = env_python
             backend = self._new_backend({})
-            env_key = required_env_fingerprint(self.model_name)
+            env_key = required_env_fingerprint(self.env_name)
             try:
                 with startup_timer(
                     f'{self.model_name}: worker preparation and spec', self.log
@@ -351,17 +372,25 @@ class ModelExecution:
             self._prepared_env_key = env_key
         else:
             self.log(f'Importing {self.model_name}...')
-            importer = (
-                segm_models.import_promptable_segment_module
-                if self.model_kind == 'promptable'
-                else segm_models.import_segment_module
-            )
+            importer = {
+                'promptable': segm_models.import_promptable_segment_module,
+                'tracker': segm_models.import_tracker_module,
+            }.get(self.model_kind, segm_models.import_segment_module)
             self.acdcSegment = importer(self.model_name)
-            init_params, segment_params = segm_models.getModelArgSpec(
-                self.acdcSegment
-            )
+            if self.model_kind == 'tracker':
+                init_params, segment_params = segm_models.getTrackerArgSpec(
+                    self.acdcSegment
+                )
+            else:
+                init_params, segment_params = segm_models.getModelArgSpec(
+                    self.acdcSegment
+                )
             url = getattr(self.acdcSegment, 'url_help', lambda: None)()
             spec = (init_params, segment_params, url)
+            if self.model_kind == 'tracker':
+                spec += (segm_models.isIntensityImgRequiredForTracker(
+                    self.acdcSegment
+                ),)
 
         self.backend_type = backend_type
         self.spec = tuple(spec)
@@ -407,8 +436,8 @@ class ModelExecution:
         init_kwargs = dict(init_kwargs)
         if is_rgb is not None:
             init_kwargs['is_rgb'] = is_rgb
-        if not ensure_required_env(
-            self.model_name, init_kwargs, prompt_func=self.prompt_func
+        if self.env_name is not None and not ensure_required_env(
+            self.env_name, init_kwargs, prompt_func=self.prompt_func
         ):
             self.log(
                 f'{self.model_name} cannot start without the required '
@@ -418,6 +447,8 @@ class ModelExecution:
             return None
 
         if self.backend_type == 'in_process':
+            if self.model_kind == 'tracker':
+                return self.acdcSegment.tracker(**init_kwargs)
             if self.model_kind == 'promptable':
                 return segm_models.init_prompt_segm_model(
                     self.acdcSegment, posData, init_kwargs
@@ -431,7 +462,7 @@ class ModelExecution:
             if segm_data is not None:
                 init_kwargs['segm_data'] = segm_data
         key = _kwargs_key(init_kwargs)
-        env_key = required_env_fingerprint(self.model_name)
+        env_key = required_env_fingerprint(self.env_name)
         if self._prepared_backend is not None and (
             self._prepared_env_key != env_key
             or not self._prepared_backend.is_running()
@@ -487,7 +518,7 @@ class ModelExecution:
         # micro-sam) can allow more time (`init_timeout` in
         # `cellacdc/models/_env_config.py`)
         start_args = ()
-        init_timeout = load_model_env_config(self.model_name).get(
+        init_timeout = load_model_env_config(self.env_name).get(
             'init_timeout'
         )
         if init_timeout is not None:

@@ -8,7 +8,9 @@ worker gives the model `WorkerSignals`, whose `emit` prints one marker line
 per call. `LocalBackend._read_output` passes those lines to
 `SignalRelay.handle`, which emits the same signal on the caller's signals
 object. After the model returns, the worker prints `END_MARKER`, so the
-client knows that every signal of the call is emitted.
+client knows that every signal of the call is emitted. A tracker's `track`
+(`TrackerClient.track`) is relayed the same way; its `RELAY_KWARG` carries
+the caller's `SIGNAL_VALUES` (e.g. `innerPbar_available`).
 
 A new signal name needs nothing here. A `RemoteBackend` reads no worker
 output, so it relays nothing.
@@ -63,13 +65,31 @@ class _MarkerSignal:
         )
 
 
+# Attributes of the caller's signals that are values, not signals (read by
+# trackers with `hasattr`/`getattr`): sent with `RELAY_KWARG` by
+# `TrackerClient.track`, never turned into marker signals
+SIGNAL_VALUES = ('innerPbar_available',)
+
+
 class WorkerSignals:
-    """Stands in for the caller's signals inside the worker."""
+    """Stands in for the caller's signals inside the worker. `values` are
+    the caller's `SIGNAL_VALUES` (a missing one is missing here too)."""
+
+    def __init__(self, **values):
+        self.__dict__.update(values)
 
     def __getattr__(self, name):
-        if name.startswith('_'):
+        if name.startswith('_') or name in SIGNAL_VALUES:
             raise AttributeError(name)
         return _MarkerSignal(name)
+
+
+def signal_values(signals):
+    """The `SIGNAL_VALUES` that the caller's `signals` has."""
+    return {
+        name: getattr(signals, name) for name in SIGNAL_VALUES
+        if hasattr(signals, name)
+    }
 
 
 def print_end_marker():

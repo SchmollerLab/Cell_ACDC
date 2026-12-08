@@ -104,6 +104,34 @@ def getModelArgSpec(acdcSegment):
     
     return init_params, segment_params
 
+def import_tracker_module(tracker_name):
+    return import_module(
+        f'cellacdc.trackers.{tracker_name}.{tracker_name}_tracker'
+    )
+
+def getTrackerArgSpec(trackerModule, realTime=False):
+    tracker_cls = trackerModule.tracker
+    init_params = params_to_ArgSpec(
+        inspect.getfullargspec(tracker_cls.__init__),
+        typing.get_type_hints(tracker_cls.__init__),
+        tracker_cls.__init__.__doc__
+    )
+    track_method = tracker_cls.track_frame if realTime else tracker_cls.track
+    track_params = params_to_ArgSpec(
+        inspect.getfullargspec(track_method),
+        typing.get_type_hints(track_method),
+        track_method.__doc__,
+        args_to_skip={'signals', 'export_to'}
+    )
+    return init_params, track_params
+
+def isIntensityImgRequiredForTracker(trackerModule):
+    track_ArgSpec = inspect.getfullargspec(trackerModule.tracker.track)
+    num_args = len(track_ArgSpec.args) - len(track_ArgSpec.defaults or ())
+    # If the number of args is 3 then we have `self, labels, image` as args
+    # which means the tracker requires the image
+    return num_args == 3
+
 def model_init_requires_segm_data(acdcSegment):
     argspec = inspect.getfullargspec(acdcSegment.Model.__init__)
     num_kwargs = len(argspec.defaults or ())

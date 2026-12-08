@@ -11,7 +11,6 @@ import os
 import typing
 from typing import List, Dict
 import subprocess
-from importlib import import_module
 from collections import namedtuple
 import json
 import numpy as np
@@ -307,39 +306,10 @@ def getClassArgSpecs(classModule, runMethodName='run'):
     return init_params, run_params
 
 def getTrackerArgSpec(trackerModule, realTime=False):
-    init_ArgSpec = inspect.getfullargspec(trackerModule.tracker.__init__)
-    init_kwargs_type_hints = typing.get_type_hints(
-        trackerModule.tracker.__init__
-    )
-    init_doc = trackerModule.tracker.__init__.__doc__
-    init_params = params_to_ArgSpec(
-        init_ArgSpec, init_kwargs_type_hints, init_doc
-    )
-    if realTime:
-        track_ArgSpec = inspect.getfullargspec(trackerModule.tracker.track_frame)
-        track_kwargs_type_hints = typing.get_type_hints(
-            trackerModule.tracker.track_frame
-        )
-        track_doc = trackerModule.tracker.track_frame.__doc__
-    else:
-        track_ArgSpec = inspect.getfullargspec(trackerModule.tracker.track)
-        track_kwargs_type_hints = typing.get_type_hints(
-            trackerModule.tracker.track
-        )
-        track_doc = trackerModule.tracker.track.__doc__
-
-    track_params = params_to_ArgSpec(
-        track_ArgSpec, track_kwargs_type_hints, track_doc,
-        args_to_skip={'signals', 'export_to'}
-    )
-    return init_params, track_params
+    return myutils_models.getTrackerArgSpec(trackerModule, realTime=realTime)
 
 def isIntensityImgRequiredForTracker(trackerModule):
-    track_ArgSpec = inspect.getfullargspec(trackerModule.tracker.track)
-    num_args = len(track_ArgSpec.args) - len(track_ArgSpec.defaults)
-    # If the number of args is 3 then we have `self, labels, image` as args 
-    # which means the tracker requires the image 
-    return num_args == 3                          
+    return myutils_models.isIntensityImgRequiredForTracker(trackerModule)
 
 
 def aliases_real_time_trackers(reverse=False):
@@ -358,6 +328,8 @@ def aliases_real_time_trackers(reverse=False):
     return aliases
 
 def get_list_of_real_time_trackers():
+    from cellacdc.service import environment
+
     trackers = get_list_of_trackers()
     rt_trackers = []
     aliases = aliases_real_time_trackers()
@@ -365,6 +337,9 @@ def get_list_of_real_time_trackers():
         if tracker == 'CellACDC':
             continue
         if tracker == 'YeaZ':
+            continue
+        # Real-time tracking runs for every frame: never through a worker
+        if environment.tracker_env_name(tracker) is not None:
             continue
         tracker_filename = f'{tracker}_tracker.py'
         tracker_path = os.path.join(
@@ -465,9 +440,7 @@ def get_list_of_promptable_models():
 
 
 def import_tracker_module(tracker_name):
-    module_name =  f'cellacdc.trackers.{tracker_name}.{tracker_name}_tracker'
-    tracker_module = import_module(module_name)
-    return tracker_module
+    return myutils_models.import_tracker_module(tracker_name)
 
 
 def import_promptable_segment_module(model_name):
@@ -476,8 +449,17 @@ def import_promptable_segment_module(model_name):
 
 def init_tracker(
         posData, trackerName, realTime=False, qparent=None, 
-        return_init_params=False
+        return_init_params=False, execution=None
     ):
+    """Ask the tracker's parameters and create it.
+
+    With `execution` (a `ModelExecution` of kind 'tracker', for trackers
+    that do not run in the main environment, see `TRACKER_ENVS` of
+    `cellacdc/models/_env_config.py`), the parameters come from the
+    tracker's worker and the tracker is a `service.client.TrackerClient`:
+    the tracker module is never imported here. Returns `track_params=None`
+    if cancelled.
+    """
     from cellacdc.shared.dialogs import (
         model_params as dialogs_model_params,
         model_selection as dialogs_model_selection,
@@ -486,7 +468,32 @@ def init_tracker(
     downloadWin = dialogs_model_selection.downloadModel(trackerName, parent=qparent)
     downloadWin.download()
 
-    trackerModule = import_tracker_module(trackerName)
+    if execution is None:
+        trackerModule = import_tracker_module(trackerName)
+        create_tracker = trackerModule.tracker
+
+        def get_tracker_spec():
+            init_argspecs, track_argspecs = getTrackerArgSpec(
+                trackerModule, realTime=realTime
+            )
+            try:
+                url = trackerModule.url_help()
+            except AttributeError:
+                url = None
+            return (
+                init_argspecs, track_argspecs, url,
+                isIntensityImgRequiredForTracker(trackerModule)
+            )
+    else:
+        spec = execution.prepare()
+        if spec is None:
+            return (None, None, None) if return_init_params else (None, None)
+
+        def create_tracker(**init_params):
+            return execution.init_model(init_params)
+
+        def get_tracker_spec():
+            return spec
     init_params = {}
     track_params = {}
     paramsWin = None
@@ -519,17 +526,10 @@ def init_tracker(
         if not paramsWin.cancel:
             init_params = paramsWin.params
     else:
-        init_argspecs, track_argspecs = getTrackerArgSpec(
-            trackerModule, realTime=realTime
-        )
-        intensityImgRequiredForTracker = isIntensityImgRequiredForTracker(
-            trackerModule
-        )
+        (
+            init_argspecs, track_argspecs, url, intensityImgRequiredForTracker
+        ) = get_tracker_spec()
         if init_argspecs or track_argspecs:
-            try:
-                url = trackerModule.url_help()
-            except AttributeError:
-                url = None
             try:
                 channels = posData.chNames
             except Exception as e:
@@ -574,7 +574,11 @@ def init_tracker(
         track_params = None
         init_params = None
     else:
-        tracker = trackerModule.tracker(**init_params)
+        tracker = create_tracker(**init_params)
+        if tracker is None:
+            # The worker was not started (e.g., a required variable is missing)
+            track_params = None
+            init_params = None
         
     if return_init_params:
         return tracker, track_params, init_params

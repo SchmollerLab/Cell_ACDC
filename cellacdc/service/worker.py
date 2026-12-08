@@ -66,6 +66,8 @@ Typical sequence of requests (what `LocalBackend.start` + `ModelClient` do)
    prompts with `POST /add_prompt`; models that learn from the prompts
    (e.g. ConvPaint brush strokes) are then trained with `POST /train`, and
    can be saved and loaded with `POST /save_model` and `POST /load_model`.
+   Trackers (`--model-kind tracker`, `cellacdc/trackers/<name>/`) are
+   called with `POST /track` (and `POST /validate_input`) instead.
 5. `POST /shutdown` when done.
 """
 
@@ -89,7 +91,10 @@ from cellacdc.service.schema import (
     HealthResponse, InfoResponse, Capabilities, JobStatusResponse,
     VersionResponse,
 )
-from cellacdc.service.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
+from cellacdc.service.protocol import (
+    PROTOCOL_HEADER, PROTOCOL_VERSION, TRACKER_CENTROIDS_OUTPUT,
+    TRACKER_TABLE_OUTPUTS,
+)
 from cellacdc.service import worker_output
 from cellacdc._model_startup import startup_timer
 from cellacdc.service.protocol import EXIT_WITH_PARENT_ENV
@@ -370,6 +375,40 @@ def instantiate_model(acdcSegment, init_kwargs: Dict[str, Any]):
             )
         return model
 
+def instantiate_tracker(tracker_module, init_kwargs: Dict[str, Any]):
+    """Create `tracker_module.tracker` from decoded init kwargs. Uploaded
+    files are passed as paths of temporary copies, kept until the tracker
+    is released (as in `instantiate_model`)."""
+    from contextlib import ExitStack
+    import weakref
+
+    with ExitStack() as files:
+        tracker = tracker_module.tracker(
+            **_materialize_files(init_kwargs, files)
+        )
+        tracker._acdc_uploaded_files_cleanup = weakref.finalize(
+            tracker, files.pop_all().close
+        )
+        return tracker
+
+
+def _tracker_outputs(tracker) -> Dict[str, Any]:
+    """The outputs of the tracker's last `track` call, JSON-ready (decoded
+    by `client.TrackerClient`)."""
+    outputs = {
+        name: [df.to_json(orient='table') for df in getattr(tracker, name)]
+        for name in TRACKER_TABLE_OUTPUTS if hasattr(tracker, name)
+    }
+    if hasattr(tracker, TRACKER_CENTROIDS_OUTPUT):
+        outputs[TRACKER_CENTROIDS_OUTPUT] = {
+            frame_i: [tuple(centroid) for centroid in centroids]
+            for frame_i, centroids in getattr(
+                tracker, TRACKER_CENTROIDS_OUTPUT
+            ).items()
+        }
+    return outputs
+
+
 def create_app(
         model_name: str,
         init_kwargs: Optional[Dict[str, Any]] = None,
@@ -386,21 +425,27 @@ def create_app(
     Parameters
     ----------
     model_name : str
-        Folder name in `cellacdc/models`.
+        Folder name in `cellacdc/models` (`cellacdc/promptable_models` with
+        `model_kind='promptable'`, `cellacdc/trackers` with
+        `model_kind='tracker'`).
     init_kwargs : dict, optional
         Keyword arguments for `acdcSegment.Model` (JSON values only).
     defer_init : bool
         If True, do not create the model now: the client sends the init
         kwargs (possibly including arrays or model files) with `POST /init`.
+    model_kind : {'segmentation', 'promptable', 'tracker'}
+        A tracker module's `tracker` class takes the place of
+        `acdcSegment.Model`, and `/track` that of `/segment`.
     """
     with startup_timer(f"{model_name}: worker runtime imports"):
         from cellacdc.myutils import model_modules
         from cellacdc.service import payload
 
-    importer = (
-        model_modules.import_promptable_segment_module
-        if model_kind == 'promptable' else model_modules.import_segment_module
-    )
+    is_tracker = model_kind == 'tracker'
+    importer = {
+        'promptable': model_modules.import_promptable_segment_module,
+        'tracker': model_modules.import_tracker_module,
+    }.get(model_kind, model_modules.import_segment_module)
     with startup_timer(f"{model_name}: worker model module import"):
         acdcSegment = importer(model_name)
     # Mutable holder, so `/init` can replace the model for all endpoints
@@ -408,15 +453,23 @@ def create_app(
     model_lock = threading.Lock()
 
     def initialize_model(kwargs):
+        instantiate = instantiate_tracker if is_tracker else instantiate_model
         with model_lock:
             with startup_timer(f"{model_name}: worker model construction"):
-                state['model'] = instantiate_model(acdcSegment, kwargs)
+                state['model'] = instantiate(acdcSegment, kwargs)
 
     if not defer_init:
         initialize_model(init_kwargs or {})
 
     with startup_timer(f"{model_name}: worker model argument inspection"):
-        init_params, segment_params = model_modules.getModelArgSpec(acdcSegment)
+        if is_tracker:
+            init_params, segment_params = model_modules.getTrackerArgSpec(
+                acdcSegment
+            )
+        else:
+            init_params, segment_params = model_modules.getModelArgSpec(
+                acdcSegment
+            )
 
     def serialize_params(params):
         return [
@@ -557,12 +610,22 @@ def create_app(
 
     @app.get("/spec")
     def spec():
-        """Return model argument specs without requiring model initialization."""
-        return {
+        """Return model argument specs without requiring model initialization.
+
+        For a tracker, `segment_params` are the parameters of its `track`
+        method and `requires_image` tells whether `track` needs the
+        intensity image.
+        """
+        data = {
             "init_params": serialize_params(init_params),
             "segment_params": serialize_params(segment_params),
             "url": getattr(acdcSegment, "url_help", lambda: None)(),
         }
+        if is_tracker:
+            data["requires_image"] = (
+                model_modules.isIntensityImgRequiredForTracker(acdcSegment)
+            )
+        return data
 
     @app.get("/info", response_model=InfoResponse)
     def info():
@@ -863,6 +926,88 @@ def create_app(
             import traceback
             raise HTTPException(status_code=500, detail=traceback.format_exc())
 
+    # -------------------------------------------------------------- trackers
+
+    def call_tracker(segm_video, kwargs, intensity_img):
+        from cellacdc.core import segmentation as core_segmentation
+
+        with model_lock:
+            tracker = state['model']
+            if tracker is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail='Model is not initialized yet. POST /init first.'
+                )
+            # Tries the call variants (with/without the intensity image and
+            # `signals`) as for an in-process tracker
+            tracked_video = core_segmentation.tracker_track(
+                segm_video, tracker, kwargs, intensity_img=intensity_img
+            )
+            return tracked_video, _tracker_outputs(tracker)
+
+    @app.post("/track")
+    async def track(
+            image: UploadFile = File(...), params: UploadFile = File(...),
+        ):
+        """Run the tracker's `track` on a segmentation video (trackers only).
+
+        Request (multipart form, see `TrackerClient.track`):
+            image:  the segmentation video as `.npy` bytes.
+            params: the track kwargs encoded by `payload.encode` (paths,
+                    e.g. `export_to`, as text: the local worker writes them),
+                    with the intensity image as `intensity_img` (optional) and
+                    `worker_output.RELAY_KWARG` (the caller's signal values,
+                    see `worker_output.WorkerSignals`) to relay the progress.
+        Response: `payload.encode_value_body` of `{"tracked_video": array,
+        <name>: <output>}` with the outputs of `_tracker_outputs`. HTTP 400
+        for a model that is not a tracker, 500 with the traceback on errors.
+        """
+        if not is_tracker:
+            raise HTTPException(
+                status_code=400, detail=f"{model_name} is not a tracker"
+            )
+        try:
+            p = await _read_kwargs(params)
+            segm_video = np.load(io.BytesIO(await image.read()))
+            intensity_img = p.pop('intensity_img', None)
+            signal_values = p.pop(worker_output.RELAY_KWARG, None)
+            if signal_values is not None:
+                p['signals'] = worker_output.WorkerSignals(**signal_values)
+            try:
+                tracked_video, outputs = await run_in_threadpool(
+                    call_tracker, segm_video, p, intensity_img
+                )
+            finally:
+                if signal_values is not None:
+                    worker_output.print_end_marker()
+            return _ChunkedResponse(content=payload.encode_value_body(
+                {'tracked_video': tracked_video, **outputs}
+            ))
+        except Exception:
+            import traceback
+            raise HTTPException(status_code=500, detail=traceback.format_exc())
+
+    @app.post("/validate_input")
+    async def validate_input(image: UploadFile = File(...)):
+        """Run the tracker's `validate_input` on a segmentation video (`.npy`
+        bytes). Response (JSON): `{"warning": <text or None>}`, None also for
+        trackers without `validate_input`."""
+        if not is_tracker:
+            raise HTTPException(
+                status_code=400, detail=f"{model_name} is not a tracker"
+            )
+        if not hasattr(model, 'validate_input'):
+            return {'warning': None}
+        try:
+            segm_video = np.load(io.BytesIO(await image.read()))
+            warning = await run_in_threadpool(
+                call_model_method, 'validate_input', segm_video
+            )
+            return {'warning': warning}
+        except Exception:
+            import traceback
+            raise HTTPException(status_code=500, detail=traceback.format_exc())
+
     # ------------------------------------------------------- background jobs
     # Alternative to `/segment` for long runs: submit the image, get a job id
     # immediately, then poll the status and fetch the result when completed.
@@ -1049,7 +1194,7 @@ def main():
         )
     parser.add_argument("--model", required=True, help="Segmentation model name")
     parser.add_argument(
-        '--model-kind', choices=('segmentation', 'promptable'),
+        '--model-kind', choices=('segmentation', 'promptable', 'tracker'),
         default='segmentation',
     )
     parser.add_argument("--port", type=int, default=8520, help="Port to listen on")

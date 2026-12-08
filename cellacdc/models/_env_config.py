@@ -1,9 +1,16 @@
-"""Isolated environment configuration of the models.
+"""Isolated environment configuration of the models and trackers.
 
 When a model runs in its own environment (``_acdc_<model folder name>``),
 this file defines how that environment is built. To add a model, add an
 entry to ``MODEL_ENVS`` using the model folder name as key. Models without
 an entry get the defaults (host Python version, no extra packages).
+Segmentation models, promptable models and trackers with the same name
+share the entry, and so the environment.
+
+Trackers (``cellacdc/trackers/<name>/``) run where ``TRACKER_ENVS`` says:
+``MAIN_ENV`` (in the Cell-ACDC process, never in a worker) or the
+``MODEL_ENVS`` key of their environment. Trackers without an entry run in
+their own environment (``_acdc_<tracker folder name>``), like models.
 
 Entry fields (all optional):
     python: Python version of the environment, e.g. "3.11". Default is the
@@ -351,4 +358,47 @@ MODEL_ENVS = {
         'packages': [{'pkg_name': 'pombseen', 'pypi_name': 'pomBseen'}],
         'setup_steps': [_POMBSEEN_GIT_STEP],
     },
+    # Trackers with their own environment (see `TRACKER_ENVS`)
+    'BayesianTracker': {
+        'packages': [
+            {'pkg_name': 'btrack', 'min_version': '0.5',
+             'include_lower_version': True},
+        ],
+    },
+    'TAPIR': {
+        'packages': [
+            {'pkg_name': 'tapnet',
+             'pypi_name': 'git+https://github.com/ElpadoCan/TAPIR.git'},
+        ],
+    },
+    'Trackastra': {
+        'torch': True,
+        'packages': ['trackastra'],
+    },
+    'trackpy': {
+        'packages': ['trackpy'],
+    },
+}
+
+MAIN_ENV = 'main'
+
+# Where each tracker runs: `MAIN_ENV` (in the Cell-ACDC process, never in a
+# worker: real-time tracking calls the tracker for every frame) for trackers
+# without dependencies beyond Cell-ACDC, else the `MODEL_ENVS` key of its
+# environment
+TRACKER_ENVS = {
+    'CellACDC': MAIN_ENV,
+    'CellACDC_2steps': MAIN_ENV,
+    'CellACDC_normal_division': MAIN_ENV,
+    # Only main dependencies (`munkres` is optional): not the environment of
+    # the YeaZ model, which installs TensorFlow
+    'YeaZ': MAIN_ENV,
+    # The environment of the model with the same dependencies
+    'BABY': 'BABY',
+    'DeepSea': 'DeepSea',
+    'delta': 'delta',
+    'BayesianTracker': 'BayesianTracker',
+    'TAPIR': 'TAPIR',
+    'Trackastra': 'Trackastra',
+    'trackpy': 'trackpy',
 }

@@ -2374,7 +2374,7 @@ def _recording_worker_app(requested, worker_protocol=None):
     return app
 
 
-@pytest.mark.parametrize('worker_protocol', [None, 1, 3])
+@pytest.mark.parametrize('worker_protocol', [None, 1, 4])
 def test_model_client_checks_worker_version_before_use(worker_protocol):
     from cellacdc.service import protocol
     from cellacdc.service.client import WorkerVersionError
@@ -2432,7 +2432,7 @@ def test_post_init_sends_arguments_as_one_attachment(tmp_path):
     np.testing.assert_array_equal(kwargs['segm_data'], np.ones((2, 2)))
 
 
-@pytest.mark.parametrize('worker_protocol', [None, 1, 3])
+@pytest.mark.parametrize('worker_protocol', [None, 1, 4])
 def test_remote_backend_checks_worker_version_before_init(worker_protocol):
     from cellacdc.service import protocol
     from cellacdc.service.client import WorkerVersionError
