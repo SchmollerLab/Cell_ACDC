@@ -8,12 +8,12 @@ an entry get the defaults (host Python version, no extra packages).
 Segmentation models, promptable models and trackers with the same name
 share the entry, and so the environment.
 
-Segmentation models (``cellacdc/models/<name>/``) and trackers
-(``cellacdc/trackers/<name>/``) run where ``SEGMENTATION_MODEL_ENVS`` and
-``TRACKER_ENVS`` say: ``MAIN_ENV`` (in the Cell-ACDC process, never in a
-worker, nothing to set up) or the ``MODEL_ENVS`` key of their environment.
-Unlisted ones run in their own environment (``_acdc_<folder name>``), as
-every promptable model does.
+Segmentation models (``cellacdc/models/<name>/``) listed in
+``SEGMENTATION_MODEL_ENVS`` (only ``MAIN_ENV``) run in the Cell-ACDC
+process: never in a worker, nothing to set up. Trackers
+(``cellacdc/trackers/<name>/``) run where ``TRACKER_ENVS`` says: ``MAIN_ENV``
+or the ``MODEL_ENVS`` key of their environment. Unlisted ones run in their
+own environment (``_acdc_<folder name>``), as every promptable model does.
 
 Entry fields (all optional):
     python: Python version of the environment, e.g. "3.11". Default is the
@@ -384,7 +384,9 @@ MODEL_ENVS = {
 MAIN_ENV = 'main'
 
 # Segmentation models without dependencies beyond Cell-ACDC: they run in the
-# Cell-ACDC process (`MAIN_ENV`). The others run in their own environment
+# Cell-ACDC process. Only `MAIN_ENV` is supported here (`acdc --<name>` and
+# `acdc-setup-models` set up a model's own environment). The others run in
+# their own environment
 SEGMENTATION_MODEL_ENVS = {
     'thresholding': MAIN_ENV,
     'skip_segmentation': MAIN_ENV,

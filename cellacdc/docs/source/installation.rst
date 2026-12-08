@@ -36,8 +36,10 @@ names of promptable models (for example ``micro-sam_v2`` or ``ConvPaint``)
 and of trackers with extra dependencies (``Trackastra``, ``trackpy``,
 ``BayesianTracker``, ``TAPIR``). Promptable models and trackers named like a
 segmentation model (``sam2``, ``segment_anything``, ``BABY``, ``DeepSea``,
-``delta``) share its environment. The Cell-ACDC trackers and the YeaZ tracker
-run in the Cell-ACDC environment and need no setup. From a source checkout,
+``delta``) share its environment. The Cell-ACDC trackers, the YeaZ tracker
+and the segmentation models Automatic thresholding (``thresholding``) and
+``skip_segmentation`` run in the Cell-ACDC environment and need no setup (they
+are not offered). From a source checkout,
 run ``python -m cellacdc.service.setup_models`` with the same arguments.
 
 You can also prepare models when starting Cell-ACDC by passing their folder
@@ -45,8 +47,9 @@ names as flags, for example ``acdc -y --cellpose_v3 --StarDist --Trackastra``
 (``-y`` accepts the detected defaults; ``acdc --help`` lists the names).
 
 Workflows run from the command line (``acdc -p <workflow file>``) use the
-isolated environments too, also for models whose packages are installed in
-the main environment, unless you chose the main environment with **Do not ask
+isolated environments too (except for the models and trackers that run in the
+Cell-ACDC environment), also for models whose packages are installed in the
+main environment, unless you chose the main environment with **Do not ask
 again** in the GUI. A missing environment is created by the first run.
 
 Pip cannot create these environments. Alternatively, the GUI

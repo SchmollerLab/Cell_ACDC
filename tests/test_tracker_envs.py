@@ -179,6 +179,10 @@ def test_main_environment_segmentation_models_never_start_a_worker(
     }
     # Only the models that need nothing beyond Cell-ACDC
     assert in_main == {'thresholding', 'skip_segmentation'}
+    # Only the main environment: the setup flags set up a model's own
+    assert set(model_environments.SEGMENTATION_MODEL_ENVS.values()) == {
+        model_environments.MAIN_ENV
+    }
     for name in in_main:
         assert os.path.isfile(
             os.path.join(segm_models.models_path, name, 'acdcSegment.py')

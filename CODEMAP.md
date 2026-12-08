@@ -130,7 +130,7 @@ cellacdc/                                    the package root; library modules (
   load.py                             4.9k   loadData (= posData, the per-Position container), paths, images, segm, acdc_output I/O
   measure.py                           160   rotational volume (rotational_volume, _calc_rotational_vol) and label separation
   measurements.py                     2.9k   measurement names and functions, custom and combined metrics, unselected_measurement_columns
-  model_environments.py                410   where segmentation models and trackers run (SEGMENTATION_MODEL_ENVS, TRACKER_ENVS: MAIN_ENV or an env) and how envs are built (MODEL_ENVS)
+  model_environments.py                410   where segmentation models and trackers run (SEGMENTATION_MODEL_ENVS: MAIN_ENV; TRACKER_ENVS: MAIN_ENV or an env) and how envs are built (MODEL_ENVS)
   path.py                              170   path helpers: listdir, Position folder walks, show in file manager
   plot.py                              820   plotting helpers: imshow (preview window), heatmaps, matplotlib LUTs
   preprocess.py                        780   image preprocessing functions (steps of preprocessing recipes)
