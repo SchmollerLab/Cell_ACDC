@@ -626,7 +626,7 @@ def run_cli(ini_filepath):
     
     
 def _setup_numpy(caller_name='Cell-ACDC'):
-    from importlib.metadata import requires
+    from importlib.metadata import requires, PackageNotFoundError
     import json
     import re
     
@@ -640,8 +640,11 @@ def _setup_numpy(caller_name='Cell-ACDC'):
         numpy_versions = [
             req for req in reqs if req.lower().startswith("numpy")
         ]
+    except PackageNotFoundError:
+        # Numba is optional (not a Cell-ACDC dependency): nothing to align
+        return
     except Exception:
-        reqs = []    
+        reqs = []
     
     if not numpy_versions:
         print(
