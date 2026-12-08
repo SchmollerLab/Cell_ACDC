@@ -869,6 +869,10 @@ class QDialogModelParams(QDialog):
         mainLayout.addSpacing(20)
         mainLayout.addLayout(buttonsLayout)
 
+        self.isSegment3DVolumeForcedOff = self.tieSegment3DVolumeToMasks(
+            posData
+        )
+
         self.configPars = self.readLastSelection()
         if self.configPars is None:
             initLoadLastSelButton.setDisabled(True)
@@ -1543,6 +1547,41 @@ class QDialogModelParams(QDialog):
                 widget, valueSetter, defaultVal
             )
 
+    def tieSegment3DVolumeToMasks(self, posData):
+        """Tie the `segment_3D_volume` parameter of the models (e.g.,
+        cellpose) to the segmentation masks (#1361): on by default with 3D
+        masks, off and disabled with 2D masks (the model gets a 2D image).
+        Returns True if it is forced off."""
+        isSegm3D = getattr(posData, 'isSegm3D', None)
+        if isSegm3D is None or self.skipSegmentation:
+            return False
+
+        for argWidget in self.argsWidgets:
+            if argWidget.name == 'segment_3D_volume' and argWidget.type == bool:
+                break
+        else:
+            return False
+
+        setter = argWidget.valueSetter
+        argWidget.defaultVal = isSegm3D
+        setter(argWidget.widget, isSegm3D)
+        if isSegm3D:
+            return False
+
+        # Last parameters, recipes and "Restore default" cannot turn it on
+        argWidget.valueSetter = lambda widget, value: setter(widget, False)
+        argWidget.widget.setDisabled(True)
+        if posData.SizeZ > 1:
+            tooltip = (
+                'The model gets a 2D image with 2D segmentation masks.\n'
+                'Please, load the data with "Work with 3D segmentation\n'
+                'masks (z-stack)" activated to segment the entire z-stack.'
+            )
+        else:
+            tooltip = 'The data is not a z-stack.'
+        argWidget.widget.setToolTip(tooltip)
+        return True
+
     def restoreDefaultExtra(self):
         for argWidget in self.extraArgsWidgets:
             defaultVal = argWidget.defaultVal
@@ -1871,6 +1910,9 @@ class QDialogModelParams(QDialog):
         
         for key, val in init_kwargs.items():
             configPars[f'{self.model_name}.init'][key] = str(val)
+        if self.isSegment3DVolumeForcedOff:
+            # Not chosen by the user: 3D masks then get the default (on)
+            model_kwargs.pop('segment_3D_volume')
         for key, val in model_kwargs.items():
             configPars[f'{self.model_name}.segment'][key] = str(val)
         if self.extraArgsWidgets:
