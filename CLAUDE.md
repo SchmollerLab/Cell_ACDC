@@ -157,6 +157,11 @@ Every save also writes a snapshot to `Images/recovery/<basename>acdc_output.zip`
 - pyqtgraph `ViewBox.viewPixelSize()` returns 0 or NaN for a view box without width (e.g. the hidden right image `ax2`) or with an overflowed range, and tiny values at deep zoom: never divide by it or size images with it unchecked (`TextAnnotationsScatterItem._currentViewZoom`, `MAX_TEXT_CACHE_PIXELS` in `gui/mixins/annotation_items.py`).
 - Main branch for PRs: `main`.
 
+## Code review
+
+- Before opening a PR or pushing a larger change (not for WIP or local commits), run the repository skill `/acdc-review` (`.claude/skills/acdc-review/SKILL.md`) on the branch and fix or answer its findings. `tests/test_claude_skills.py` checks that the files and the CLAUDE.md/CODEMAP.md section names the skill cites exist: when you rename a cited section, update the skill.
+- The ponytail plugin is recommended to contributors but stays opt-in (user decision #1348: no checked-in `.claude/settings.json` with `enabledPlugins`). When preparing a PR in a session without `ponytail:*` skills, tell the user once that `contributing.rst` "Using Claude Code" recommends it.
+
 ## GitHub
 
 - The required `build (3.x)` checks run only the push tier of the tests: before merging a PR, add the `full tests` label (`gh pr edit <pr> --add-label "full tests"`) and wait for the "Full test suite" checks (`full-tests.yml`, only for PRs into `main`, as the `build-*.yml` checks).
