@@ -49,24 +49,54 @@ def test_acdc_without_model_flags_sets_up_nothing(monkeypatch):
 def test_acdc_model_flag_failures_and_unknown_options_are_reported(
         monkeypatch, capsys
     ):
-    setup = Mock(side_effect=[RuntimeError('no internet'), 'model-python'])
+    setup = Mock(side_effect=[
+        RuntimeError('no internet'), 'model-python', 'model-python',
+    ])
+    weights = Mock()
     monkeypatch.setattr(environment, 'get_or_create_model_env', setup)
+    monkeypatch.setattr(_run, '_download_model_weights', weights)
     # No abbreviations: --cellpose is ambiguous, --AllModelsDownload removed
     _parse_acdc_args(monkeypatch, [
         '--cellpose', '--AllModelsDownload', '--TrackastraModelsDownload',
         '--YeaZ', '--DeepSea',
     ])
     _run.download_model_params()
+    # The old Trackastra flag sets up its environment (no weights)
     assert [call.args[0] for call in setup.call_args_list] == [
-        'YeaZ', 'DeepSea',
+        'YeaZ', 'DeepSea', 'Trackastra',
     ]
+    weights.assert_not_called()
     handler = setup.call_args.kwargs['prompt_func'].__self__
     assert handler.__class__.__name__ == 'CliHandler'
     out = capsys.readouterr().out
     assert 'Unknown option "--cellpose"' in out
     assert 'Unknown option "--AllModelsDownload"' in out
-    assert 'Trackastra cannot be installed in advance' in out
     assert 'Failed to set up YeaZ: no internet' in out
+
+
+def test_acdc_flags_set_up_promptable_models_and_trackers(monkeypatch, capsys):
+    setup = Mock(return_value='model-python')
+    monkeypatch.setattr(environment, 'get_or_create_model_env', setup)
+    _parse_acdc_args(monkeypatch, [
+        '-y', '--Trackastra', '--ConvPaint', '--micro-sam_v1', '--trackpy',
+        # Shared with the segmentation model of the same name
+        '--sam2', '--BABY',
+        # Runs in the Cell-ACDC environment: nothing to set up
+        '--CellACDC',
+    ])
+    _run.download_model_params()
+    assert [call.args[0] for call in setup.call_args_list] == [
+        'Trackastra', 'ConvPaint', 'micro-sam_v1', 'trackpy', 'sam2', 'BABY',
+    ]
+    assert 'Unknown option "--CellACDC"' in capsys.readouterr().out
+    # Every tracker that runs in a worker has a flag
+    assert set(config.tracker_env_names) == {
+        'BABY', 'BayesianTracker', 'DeepSea', 'TAPIR', 'Trackastra', 'delta',
+        'trackpy',
+    }
+    assert set(config.promptable_model_names) <= set(config.ap.parse_known_args(
+        [f'--{name}' for name in config.promptable_model_names]
+    )[0].setup_models)
 
 
 @pytest.mark.parametrize('model, fake_modules, expected', [
@@ -142,6 +172,18 @@ def test_preselected_models_use_isolated_setup(monkeypatch):
     for call in setup.call_args_list:
         assert call.kwargs['auto_install'] is True
         assert call.kwargs['prompt_func'].__self__.__class__.__name__ == 'AutoHandler'
+
+
+def test_setup_command_offers_promptable_models_and_trackers(monkeypatch):
+    setup = Mock(return_value='model-python')
+    monkeypatch.setattr(setup_models, 'get_or_create_model_env', setup)
+    setup_models.main(['Trackastra', 'micro-sam_v2', 'BABY', '--yes'])
+    assert [call.args[0] for call in setup.call_args_list] == [
+        'Trackastra', 'micro-sam_v2', 'BABY',
+    ]
+    with pytest.raises(SystemExit):
+        # Runs in the Cell-ACDC environment
+        setup_models.main(['CellACDC'])
 
 
 def test_setup_errors_propagate(monkeypatch):

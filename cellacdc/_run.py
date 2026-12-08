@@ -384,8 +384,10 @@ def _download_model_weights(model, python_exec):
 
 def download_model_params():
     """Set up the model environments given as `acdc` flags: one flag per
-    model folder (e.g. `--cellpose_v3`) and the old `--<name>ModelsDownload`
-    flags, which also download the weights. With `-y` the setup prompts take
+    model, promptable model or tracker folder (e.g. `--cellpose_v3`,
+    `--Trackastra`, see `config.tracker_env_names`) and the old
+    `--<name>ModelsDownload` flags, which also download the weights (except
+    `--TrackastraModelsDownload`). With `-y` the setup prompts take
     the detected defaults, else they are asked in the terminal. A failed
     model is reported and Cell-ACDC starts anyway.
     """
@@ -397,16 +399,16 @@ def download_model_params():
                 f'[WARNING]: Unknown option "{arg}" ignored '
                 '(`acdc --help` lists the options).'
             )
-    if parser_args['TrackastraModelsDownload']:
-        print(
-            '[WARNING]: Trackastra cannot be installed in advance yet: '
-            'Cell-ACDC installs it the first time you select it.'
-        )
     weights_models = [
         model for flag, models in _MODELS_DOWNLOAD_FLAGS.items()
         if parser_args[flag] for model in models
     ]
-    models = dict.fromkeys(parser_args['setup_models'] + weights_models)
+    # Only the environment: Trackastra downloads a pretrained model when it
+    # is first used
+    trackastra = ['Trackastra'] if parser_args['TrackastraModelsDownload'] else []
+    models = dict.fromkeys(
+        parser_args['setup_models'] + weights_models + trackastra
+    )
     if not models:
         return
 
