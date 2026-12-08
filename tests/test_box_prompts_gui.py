@@ -1,5 +1,6 @@
 """GUI pieces of the box prompts of promptable models (e.g., micro-sam)."""
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -14,6 +15,8 @@ from cellacdc.gui.mixins import widgets as gui_mixin_widgets
 from cellacdc.gui.widgets import points_layer_widgets as gui_widgets_points_layer_widgets
 from cellacdc.gui.workers import segmentation_tracking as gui_workers_segmentation_tracking
 from cellacdc.shared.widgets import plot_items as widgets_plot_items
+from cellacdc.shared.workers import base as workers_base
+from cellacdc.gui.main_window import magic_prompts as gui_main_magic_prompts
 from cellacdc.gui.main_window.window import guiWin
 from cellacdc.service.client import ModelClient
 
@@ -241,3 +244,145 @@ def test_worker_sends_the_image_with_the_prompts_only_if_needed(
             assert prompt['image'] is None
         else:
             assert prompt['image'] is image
+
+
+class _Window(SimpleNamespace):
+    """Fake `guiWin` (PyQt connects slots of weak-referenceable objects)"""
+
+
+class _ZsliceModel(_Model):
+    """SAM-like: segments every z-slice of a z-stack and ignores `lab`"""
+    def segment(self, image, lab=None, **kwargs):
+        self.segmented = image
+        return np.zeros(image.shape, np.uint32)
+
+
+class _FailingModel(_Model):
+    def segment(self, image, lab=None, **kwargs):
+        raise ValueError('segmentation failed')
+
+
+@pytest.fixture
+def prompts_window(app, monkeypatch):
+    """Factory of fake windows running the real magic prompts methods and
+    worker (in its thread) on z-stack data with a point and a box prompt"""
+    monkeypatch.setattr(
+        gui_main_magic_prompts.dialogs_generic, 'QDialogWorkerProgress', Mock()
+    )
+    # Slow (see CLAUDE.md), called on worker errors
+    monkeypatch.setattr(workers_base, 'printl', Mock())
+    windows = []
+
+    def make(model, masks3D=False):
+        img_data = np.random.default_rng(0).random((1, 4, 20, 30))
+        lab = np.zeros(img_data.shape[1:] if masks3D else (20, 30), np.uint32)
+        df_points = pd.DataFrame(
+            [(0, 0, 2, 7.0, 12.0, 1)],
+            columns=['frame_i', 'Cell_ID', 'z', 'y', 'x', 'id']
+        )
+        df_boxes = pd.DataFrame(
+            [(0, 2, 2, 6, 11, 12, 18)],
+            columns=['frame_i', 'id', 'z', 'ymin', 'xmin', 'ymax', 'xmax']
+        )
+        window = _Window(
+            data=[SimpleNamespace(
+                img_data=img_data, SizeZ=4, frame_i=0, lab=lab
+            )],
+            pos_i=0, isSegm3D=masks3D, logger=Mock(), app=None,
+            # Displayed image: a projection (no z-slice of the z-stack)
+            img1=SimpleNamespace(image=img_data[0].max(axis=0)),
+            magicPromptsToolbar=SimpleNamespace(
+                viewModelParamsAction=Mock(isEnabled=Mock(return_value=True))
+            ),
+            promptSegmentPointsLayerToolbar=SimpleNamespace(
+                isPointsLayerInit=True,
+                pointsLayerDf=Mock(return_value=df_points)
+            ),
+            getMagicPromptsBoxesDf=Mock(return_value=df_boxes),
+            clipMagicPromptsBoxesToZoom=guiWin.clipMagicPromptsBoxesToZoom,
+            ax1=Mock(viewRange=Mock(return_value=((10, 20), (5, 15)))),
+            workerInitProgressbar=lambda *args: None,
+            workerUpdateProgressbar=lambda *args: None,
+            workerProgress=lambda *args: None,
+            toolbar=SimpleNamespace(
+                model=model, model_name='SAM', model_segment_kwargs={},
+                promptType=lambda: 'point'
+            ),
+            results=[], errors=[],
+        )
+        window.workerCritical = window.errors.append
+
+        def finished(output, **kwargs):
+            window.results.append((output, kwargs))
+            window.magicPromptsWorkerLoop.exit()
+
+        window.magicPromptsWorkerFinished = finished
+        for name in (
+                'magicPromptsComputeOnImageTriggered',
+                'magicPromptsComputeOnZoomTriggered', 'getMagicPromptsInputs',
+                'getMagicPromptsImage', 'isMagicPrompts2DmasksOfZstack',
+                'getDisplayedImg1', 'getDisplayedZstack',
+                'startMagicPromptsWorkerAndWait', 'magicPromptsWorkerCritical'
+            ):
+            func = getattr(guiWin, name)
+            func = getattr(func, '__wrapped__', func)
+            setattr(window, name, MethodType(func, window))
+        windows.append(window)
+        return window
+
+    yield make
+
+    for window in windows:
+        thread = getattr(window, 'magicPromptsThread', None)
+        try:
+            thread.quit()
+            thread.wait(5000)
+        except (AttributeError, RuntimeError):
+            # Never started or already deleted after finishing
+            pass
+
+
+@pytest.mark.parametrize('masks3D, zoom', [
+    (False, False), (False, True), (True, False)
+])
+def test_prompts_on_zstack_data_segment_the_masks_dimensions(
+        prompts_window, masks3D, zoom
+    ):
+    """Issue #1361: with 2D masks of z-stack data the model segments the
+    displayed z-slice or projection with 2D prompts (as "Segment image"
+    does), not the z-stack (output shape error with SAM-like models)."""
+    model = _ZsliceModel()
+    window = prompts_window(model, masks3D=masks3D)
+    if zoom:
+        window.magicPromptsComputeOnZoomTriggered(window.toolbar)
+    else:
+        window.magicPromptsComputeOnImageTriggered(window.toolbar)
+
+    assert not window.errors, window.errors
+    (lab_new, _, _), kwargs = window.results[0]
+    posData = window.data[0]
+    assert lab_new.shape == posData.lab.shape
+    displayed = window.img1.image
+    image = posData.img_data[0] if masks3D else displayed
+    assert np.array_equal(model.segmented, image)
+    assert np.array_equal(kwargs['image'], image)
+    point, box = model.prompts
+    if masks3D:
+        assert point['prompt'][0] == 2 and box['prompt'][0] == 2
+    else:
+        # 2D prompts, as with 2D data
+        assert np.isnan(point['prompt'][0]) and box['prompt'][0] is None
+    if zoom:
+        assert np.array_equal(point['image'], displayed[5:15, 10:20])
+        assert point['prompt'][1:] == (2.0, 2.0)
+
+
+def test_prompts_worker_error_stops_its_thread(prompts_window):
+    """After an error (e.g., the shape error of issue #1361) the worker
+    thread stops: the next run replaces it, which aborts if it is still
+    running."""
+    window = prompts_window(_FailingModel())
+    window.magicPromptsComputeOnImageTriggered(window.toolbar)
+
+    assert len(window.errors) == 1 and not window.results
+    assert window.magicPromptsThread.wait(5000)
