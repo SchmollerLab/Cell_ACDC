@@ -96,7 +96,8 @@ REAL_METHODS = (
     'get_last_cca_frame_i',
     'get_last_lin_tree_frame_i', 'askRemoveAnnotationsRepeatTrackingVideo',
     'warnRepeatTrackingVideoWithAnnotations', 'segmWorkerFinished',
-    'mergeSelectedIDs',
+    'mergeSelectedIDs', 'fixCcaDfAfterEdit', 'update_cca_df_snapshots',
+    'update_cca_df_newIDs', 'addIDBaseCca_df',
 )
 # Decorated with `exception_handler`: unwrap so that errors surface
 UNWRAPPED_METHODS = ('store_data', 'repeatTrackingVideo')
@@ -1878,3 +1879,54 @@ def test_cell_cycle_table_of_the_current_frame_counts_as_data(app, prompts):
     host.store_data(autosave=False)
     assert not _has_cca(host, 3)
     assert len(_edit_prompts(prompts)) == 1
+
+
+@pytest.mark.parametrize(
+    'edit', ['Add new ID with magic-wand', 'Add new IDs with magic labeller']
+)
+def test_objects_added_in_snapshots_get_a_cell_cycle_row(app, edit):
+    """In snapshots an added object gets a base cell cycle row, also after
+    storing and reloading the frame: clicking it to assign a bud raised
+    KeyError (#1244). The magic wand calls `fixCcaDfAfterEdit`, the magic
+    labeller only `warnEditingWithCca_df`."""
+    host = _Host(with_lineage=False, with_cca=True)
+    host.isSnapshot = True
+    _go_to(host, 0)
+    posData = host.posData
+    posData.lab[_BOX_5[0]:_BOX_5[1], _BOX_5[2]:_BOX_5[3]] = 5
+    posData.rp = acdcRegionprops(posData.lab, precache_centroids=False)
+    posData.IDs = posData.rp.IDs
+    host.update_rp_metadata(draw=False)
+
+    if edit == 'Add new ID with magic-wand':
+        host.fixCcaDfAfterEdit(edit)
+    else:
+        host.warnEditingWithCca_df(edit, from_frame_i=0, update_images=False)
+        host.store_data(autosave=False)
+
+    assert posData.cca_df.at[5, 'cell_cycle_stage'] == 'G1'
+    host.get_cca_df()
+    assert sorted(posData.cca_df.index) == [1, 2, 5]
+
+
+def test_snapshot_objects_without_saved_cell_cycle_values_get_a_row(app):
+    """Loading a snapshot gives a base cell cycle row to objects whose
+    saved row has no cell cycle values (NaN, ID 2) or that have no saved row
+    (segmentation changed after saving, ID 5): clicking them raised
+    KeyError (#1244)."""
+    host = _Host(with_lineage=False, with_cca=True)
+    host.isSnapshot = True
+    posData = host.posData
+    posData.allData_li[0] = table_utils.get_empty_stored_data_dict()
+    posData.segm_data[0][_BOX_5[0]:_BOX_5[1], _BOX_5[2]:_BOX_5[3]] = 5
+    posData.acdc_df.loc[(0, 1), 'generation_num'] = 3
+    posData.acdc_df.loc[(0, 2), 'cell_cycle_stage'] = np.nan
+
+    host._get_data_unvisited(posData, lin_tree_init=False)
+
+    cca_df = posData.cca_df
+    assert sorted(cca_df.index) == [1, 2, 5]
+    assert cca_df.at[1, 'generation_num'] == 3
+    for ID in (2, 5):
+        assert cca_df.at[ID, 'cell_cycle_stage'] == 'G1'
+        assert cca_df.at[ID, 'relative_ID'] == -1
