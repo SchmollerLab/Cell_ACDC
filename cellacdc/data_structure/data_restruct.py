@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from qtpy.QtCore import QThread
 
-from cellacdc.myutils import image_utils
 from cellacdc.shared.workers import base as workers_base
 from .dialogs import setup as data_structure_dialogs_setup
 from cellacdc import exception_handler
@@ -25,8 +24,9 @@ from cellacdc.acdc_datastruct.restructure import (  # noqa: F401
 if TYPE_CHECKING:
     from cellacdc.launcher import main_window as _main
 
-def _log(mainWin, text):
-    mainWin.log(text)
+# Unused (#1350 item 25): commented out, delete later
+# def _log(mainWin, text):
+#     mainWin.log(text)
 
 @exception_handler
 def run(mainWin: '_main.mainWin'):
@@ -78,7 +78,8 @@ def run(mainWin: '_main.mainWin'):
 
     return True
 
-def saveTiff(filePath, data, waitCond):
-    image_utils.to_tiff(filePath, data)
-    waitCond.wakeAll()
-    del data
+# Unused (#1350 item 25): commented out, delete later
+# def saveTiff(filePath, data, waitCond):
+#     image_utils.to_tiff(filePath, data)
+#     waitCond.wakeAll()
+#     del data

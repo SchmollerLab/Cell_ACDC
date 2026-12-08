@@ -95,6 +95,7 @@ from .phases import ViewerPhasesGuiElements
 from .timepoints import ViewerTimepointsGuiElements
 from .timepoints import ViewerPredictorEvaluationGuiElements
 from .custom_annotations import ViewerCustomAnnotationsGuiElements
+from .undo import ViewerUndoGuiElements
 
 
 pg.setConfigOption('imageAxisOrder', 'row-major')
@@ -113,6 +114,7 @@ class MeasurementsViewerWin(
         ViewerTimepointsGuiElements,
         ViewerPredictorEvaluationGuiElements,
         ViewerCustomAnnotationsGuiElements,
+        ViewerUndoGuiElements,
         MeasurementsViewerUtils,
         gui_navigation.FramesNavigationGuiElements,
         gui_navigation.ZsliceNavigationGuiElements,
@@ -260,6 +262,7 @@ class MeasurementsViewerWin(
         self.initAnnotationsAttributes()
         self.initViewerToolsAttributes()
         self.initCustomAnnotationsAttributes()
+        self.initUndoAttributes()
         if sys.platform.startswith('win'):
             self.openFolderText = 'Show in Explorer...'
         else:
@@ -420,16 +423,34 @@ class MeasurementsViewerWin(
                 'Load data to add custom annotations.', 5000
             )
             return
-        return super().addCustomAnnotation()
-    
+        return self.runUndoStep(
+            'add custom annotation', super().addCustomAnnotation
+        )
+
     def loadCustomAnnotations(self):
         if not self.data:
             self.statusBar().showMessage(
                 'Load data to load custom annotations.', 5000
             )
             return
-        with self.deferPredictorPredictions():
-            return super().loadCustomAnnotations()
+        with self.recordUndoStep('load custom annotations', configuration=True):
+            with self.deferPredictorPredictions():
+                return super().loadCustomAnnotations()
+
+    def customAnnotModify(self, button):
+        name = self.customAnnotDict[button]['state']['name']
+        return self.runUndoStep(
+            f'edit custom annotation "{name}"', super().customAnnotModify,
+            button
+        )
+
+    def removeCustomAnnotButton(self, button, askHow=True, save=True):
+        name = self.customAnnotDict[button]['state']['name']
+        return self.runUndoStep(
+            # Only user actions (with the question)
+            f'remove custom annotation "{name}"' if askHow else None,
+            super().removeCustomAnnotButton, button, askHow=askHow, save=save
+        )
 
     def reinitCustomAnnot(self):
         with self.bulkSettingCustomAnnotations():
@@ -547,12 +568,12 @@ class MeasurementsViewerWin(
             
             if not self.img1.isUnderMouse():
                 return
-            # Over the image: press --> zoom to objects,
-            # double press --> zoom out
-            if not doubleKeyPress:
-                self.zoomToCells(enforce=True)
-            else:
+            # Over the image: press --> zoom to the selected cell (to all
+            # objects without it in the frame), double press --> zoom out
+            if doubleKeyPress:
                 self.ax1.autoRange()
+            elif not self.zoomToSelectedID(force=True):
+                self.zoomToCells(enforce=True)
                 
         elif key == Qt.Key_Space and isNoModifier:
             # Same as guiWin: double press --> toggle "Do not annotate"
@@ -574,8 +595,6 @@ class MeasurementsViewerWin(
                 self.tempSegmentON = False
                 self.ax1_rulerPlotItem.setData([], [])
                 self.ax1_rulerAnchorsItem.setData([], [])
-            elif self.customAnnotButton is not None:
-                self.setUncheckedAllCustomAnnotButtons()
             else:
                 self.uncheckLeftClickButtons(None)
         elif key == Qt.Key_Z:

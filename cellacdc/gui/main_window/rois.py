@@ -220,12 +220,30 @@ class DeleteRoisGuiElements:
                 idx = delROIs_info['rois'].index(roi_to_del) 
             except ValueError:
                 continue
-            has_to_restore_frame_i = True
-            self.store_data(autosave=False)
-            posData.frame_i = i
-            self.get_data()
-            self.applyDelROI(roi_to_del, update_img=False, removing_roi=True)
-            idx = delROIs_info['rois'].index(roi_to_del)
+            delIDs = delROIs_info['delIDsROI'][idx]
+            if posData.allData_li[i]['labels'] is not None:
+                has_to_restore_frame_i = True
+                self.store_data(autosave=False)
+                posData.frame_i = i
+                self.get_data()
+                self.applyDelROI(
+                    roi_to_del, update_img=False, removing_roi=True
+                )
+            elif delIDs:
+                # Never visited (loading would mark it as visited) but with
+                # objects deleted by a saved ROI: restore them in the
+                # segmentation data as `applyDelROI` does
+                lab = posData.segm_data[i]
+                deleted = zip(
+                    delIDs, delROIs_info['delMasks'][idx],
+                    delROIs_info['delMasksCoords'][idx]
+                )
+                for delID, mask, coords in deleted:
+                    lab[coords][mask & (lab[coords] == 0)] = delID
+                # Regionprops cached at loading (else computed on the visit)
+                rp = posData.allData_li[i]['regionprops']
+                if rp is not None:
+                    rp.update_regionprops(lab)
             delROIs_info['rois'].pop(idx)
             delROIs_info['delMasks'].pop(idx)
             delROIs_info['delIDsROI'].pop(idx)
@@ -245,10 +263,8 @@ class DeleteRoisGuiElements:
         if not has_to_restore_frame_i:
             return
         
-        # Back to current frame
         self.store_data()
-        posData.frame_i = current_frame_i
-        self.get_data()
+        self.backToFrameAfterEditingOthers(current_frame_i)
         self.store_data()
 
     def updateDelROIinFutureFrames(self, roi: pg.ROI):
@@ -280,10 +296,7 @@ class DeleteRoisGuiElements:
         if not restore_current_frame:
             return
         
-        # Back to current frame
-        posData.frame_i = current_frame_i
-        posData.lab = posData.allData_li[posData.frame_i]['labels']                   
-        self.get_data()
+        self.backToFrameAfterEditingOthers(current_frame_i)
         self.store_data()
 
     def addDelROI(self, event):       
@@ -294,11 +307,17 @@ class DeleteRoisGuiElements:
         else:
             self.ax2.addDelRoiItem(roi, key)
             
-        self.applyDelROI(roi, update_img=False)
-        
+        delIDs = self.applyDelROI(roi, update_img=False)
+
         QTimer.singleShot(
             300, partial(self.updateDelROIinFutureFrames, roi)
         )
+
+        if not delIDs:
+            # Nothing deleted yet: asked when the moved ROI deletes objects
+            # (`delROImovingFinished`)
+            self.updateAllImages()
+            return
 
         if self.isSnapshot:
             self.fixCcaDfAfterEdit('Delete IDs using ROI')
@@ -340,14 +359,12 @@ class DeleteRoisGuiElements:
 
     def addDelPolyLineRoi_cb(self, checked):
         if checked:
+            # The annotations are checked when the closed polyline deletes
+            # objects (`gui_mousePressEventImg1`), not when the tool is
+            # toggled on
             self.disconnectLeftClickButtons()
             self.uncheckLeftClickButtons(self.addDelPolyLineRoiButton)
             self.connectLeftClickButtons()
-            if self.isSnapshot:
-                self.fixCcaDfAfterEdit('Delete IDs using ROI')
-                self.updateAllImages()
-            else:
-                self.warnEditingWithCca_df('Delete IDs using ROI')
         else:
             self.tempSegmentON = False
             self.ax1_rulerPlotItem.setData([], [])
@@ -630,12 +647,25 @@ class DeleteRoisGuiElements:
             curr_delROIs_info = posData.allData_li[posData.frame_i]['delROIs_info']
             curr_idx = curr_delROIs_info['rois'].index(roi)
 
+        prevDelIDs = set(curr_delROIs_info['delIDsROI'][curr_idx])
         self.applyDelROI(roi)
         curr_delROIs_info['state'][curr_idx] = curr_state
-        
+
         QTimer.singleShot(
             300, partial(self.updateDelROIinFutureFrames, roi)
         )
+
+        # The moved ROI deleted other objects (or restored some)
+        delIDs = set(curr_delROIs_info['delIDsROI'][curr_idx])
+        if delIDs == prevDelIDs:
+            return
+        if self.isSnapshot:
+            self.fixCcaDfAfterEdit('Delete IDs using ROI')
+            self.updateAllImages()
+        else:
+            self.warnEditingWithCca_df(
+                'Delete IDs using ROI', update_images=False
+            )
 
     def applyDelROI(self, roi, frame_i=None, update_img=True, removing_roi=False):
         posData = self.data[self.pos_i]
@@ -705,8 +735,10 @@ class DeleteRoisGuiElements:
         
         if changed_frame_i:
             self.store_data()
-            posData.frame_i = og_frame_i
-            self.get_data()
+            self.backToFrameAfterEditingOthers(og_frame_i)
+
+        # IDs deleted by the ROI
+        return delROIs_info['delIDsROI'][idx]
 
     def applyAllDelROI(self):
         posData = self.data[self.pos_i]
@@ -1200,9 +1232,13 @@ class LabelRoiGuiElements:
         if targetID == 0:
             self.deleteIDmiddleClick(sourceIDs, False, False)
             self.update_cca_df_deletedIDs(posData, sourceIDs)
+            self.warnEditingWithCca_df(
+                'Delete IDs in freehand region', update_images=False
+            )
         else:
+            # Asks about the annotations itself ('Merge IDs')
             self.mergeSelectedIDs(sourceIDs, target_id=targetID)
-            
+
         self.freeRoiItem.clear()
             
         if updateImages:
@@ -1250,6 +1286,10 @@ class LabelRoiGuiElements:
         worker = self.labelRoiActiveWorkers.pop(-1)
 
     def indexRoiLab(self, roiLab, roiLabSlice, lab, brushID):
+        """Write the objects segmented by the magic labeller in the ROI
+        (`roiLab`) into `lab`. Returns `lab` and whether any object was
+        written (not if nothing was segmented or every object was cleared
+        because it touches the border)."""
         # Delete only objects touching borders in X and Y not in Z
         if self.labelRoiAutoClearBorderCheckbox.isChecked():
             mask = np.zeros(roiLab.shape, dtype=bool)
@@ -1262,9 +1302,9 @@ class LabelRoiGuiElements:
             IDs_touched_by_new_objects = np.unique(lab[roiLabSlice][roiLabMask])
             for ID in IDs_touched_by_new_objects:
                 lab[lab==ID] = 0
-        
+
         lab[roiLabSlice][roiLabMask] = roiLab[roiLabMask]
-        return lab
+        return lab, bool(roiLabMask.any())
 
     @exception_handler
     def labelRoiDone(self, roiSegmData, isTimeLapse):
@@ -1273,6 +1313,10 @@ class LabelRoiGuiElements:
         posData = self.data[self.pos_i]
         self.setBrushID()
 
+        # Frames where objects were added (the labels of the others do not
+        # change: e.g. nothing segmented, or every object cleared because
+        # it touches the border)
+        changed_frames = []
         if isTimeLapse:
             self.progressWin.mainPbar.setMaximum(0)
             self.progressWin.mainPbar.setValue(0)
@@ -1292,9 +1336,11 @@ class LabelRoiGuiElements:
                         lab = posData.segm_data[frame_i]
                     store = False
                 roiLabSlice = self.labelRoiSlice[1:]
-                lab = self.indexRoiLab(
+                lab, changed = self.indexRoiLab(
                     roiLab, roiLabSlice, lab, posData.brushID
                 )
+                if changed:
+                    changed_frames.append(frame_i)
                 if store:
                     posData.frame_i = frame_i
                     posData.allData_li[frame_i]['labels'] = lab.copy()
@@ -1307,19 +1353,21 @@ class LabelRoiGuiElements:
             self.get_data()
         else:
             roiLab = roiSegmData
-            posData.lab = self.indexRoiLab(
+            posData.lab, changed = self.indexRoiLab(
                 roiLab, self.labelRoiSlice, posData.lab, posData.brushID
             )
+            if changed:
+                changed_frames.append(posData.frame_i)
 
         self.update_rp() # get roi and set as bbox
         
         # Repeat tracking
         if self.autoIDcheckbox.isChecked():
             self.tracking(enforce=True, assign_unique_new_IDs=False)
-        
+
         self.store_data()
         self.updateAllImages()
-        
+
         self.labelRoiItem.setPos((0,0))
         self.labelRoiItem.setSize((0,0))
         self.freeRoiItem.clear()
@@ -1338,6 +1386,15 @@ class LabelRoiGuiElements:
         )
         if uncheckLabelRoiTRange:
             self.labelRoiTrangeCheckbox.setChecked(False)
+
+        # Asked once the progress window is closed, from the first frame
+        # with new objects (the tracking of the current frame changes its
+        # IDs only if it or the frame before it has new objects)
+        if changed_frames:
+            self.warnEditingWithCca_df(
+                'Add new IDs with magic labeller',
+                from_frame_i=min(changed_frames), update_images=False
+            )
 
     def storeLabelRoiParams(self, value=None, checked=True):
         checkedRoiType = self.labelRoiTypesGroup.checkedButton().text()

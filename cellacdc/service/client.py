@@ -17,6 +17,7 @@ from tqdm import tqdm
 
 from cellacdc.service import worker_output
 from cellacdc.service.protocol import PROTOCOL_VERSION, headers as _protocol_headers
+from cellacdc.service.protocol import EXIT_WITH_PARENT_ENV
 from cellacdc.service.schema import InfoResponse, VersionResponse, parse_response
 from cellacdc._model_startup import startup_timer
 
@@ -649,10 +650,13 @@ class LocalBackend:
         ]
         cmd.append("--debug" if parser_args["debug"] else "--no-debug")
         env = dict(os.environ, PYTHONUNBUFFERED="1")
+        # The worker exits when this process closes its stdin (`stop` or exit)
+        env[EXIT_WITH_PARENT_ENV] = "1"
         self._output = collections.deque(maxlen=200)
         with startup_timer(f"{self.model_name}: worker process launch"):
             self.proc = subprocess.Popen(
                 cmd,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 env=env,

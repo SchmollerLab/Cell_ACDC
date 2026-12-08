@@ -68,8 +68,7 @@ def test_datarestruct_reexports_the_moved_core():
 def test_datarestruct_keeps_its_gui_names():
     from cellacdc.data_structure import data_restruct
 
-    for name in ('run', '_log', 'saveTiff'):
-        assert callable(getattr(data_restruct, name)), name
+    assert callable(data_restruct.run)
 
 
 def test_harness_uses_the_qt_free_core():

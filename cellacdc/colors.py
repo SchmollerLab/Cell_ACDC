@@ -25,7 +25,6 @@ if GUI_INSTALLED:
     import matplotlib
     import colorsys
     import matplotlib.pyplot as plt
-    from matplotlib.colors import LinearSegmentedColormap
     import seaborn as sns
 
 try:
@@ -299,12 +298,13 @@ def rgba_str_to_values(rgbaString, errorRgb=(255,255,255,255)):
             r, g, b, a = errorRgb
     return r, g, b, a
 
-def get_lut_from_colors(colors, name='mycmap', N=256, to_uint8=False):
-    cmap = LinearSegmentedColormap.from_list(name, colors, N=256)
-    lut = np.array([cmap(i)[:3] for i in np.linspace(0,1,256)])
-    if to_uint8:
-        lut = (lut*255).astype(np.uint8)
-    return lut
+# Unused (#1350 item 25): commented out, delete later
+# def get_lut_from_colors(colors, name='mycmap', N=256, to_uint8=False):
+#     cmap = LinearSegmentedColormap.from_list(name, colors, N=256)
+#     lut = np.array([cmap(i)[:3] for i in np.linspace(0,1,256)])
+#     if to_uint8:
+#         lut = (lut*255).astype(np.uint8)
+#     return lut
 
 def plt_colormap_to_pg_lut(name: str, ncolors=256):
     cmap = plt.get_cmap(name)
@@ -313,24 +313,26 @@ def plt_colormap_to_pg_lut(name: str, ncolors=256):
     lut = np.round(lut_float * 255).astype(np.uint8)
     return lut
 
-def invertRGB(rgb_img, max_val=1.0):
-    # see https://forum.image.sc/t/invert-rgb-image-without-changing-colors/33571
-    R = rgb_img[:, :, 0]
-    G = rgb_img[:, :, 1]
-    B = rgb_img[:, :, 2]
-    GB_mean = np.mean([G, B], axis=0)
-    RB_mean = np.mean([R, B], axis=0)
-    RG_mean = np.mean([R, G], axis=0)
-    rgb_img[:, :, 0] = max_val-GB_mean
-    rgb_img[:, :, 1] = max_val-RB_mean
-    rgb_img[:, :, 2] = max_val-RG_mean
-    return rgb_img
+# Unused (#1350 item 25): commented out, delete later
+# def invertRGB(rgb_img, max_val=1.0):
+#     # see https://forum.image.sc/t/invert-rgb-image-without-changing-colors/33571
+#     R = rgb_img[:, :, 0]
+#     G = rgb_img[:, :, 1]
+#     B = rgb_img[:, :, 2]
+#     GB_mean = np.mean([G, B], axis=0)
+#     RB_mean = np.mean([R, B], axis=0)
+#     RG_mean = np.mean([R, G], axis=0)
+#     rgb_img[:, :, 0] = max_val-GB_mean
+#     rgb_img[:, :, 1] = max_val-RB_mean
+#     rgb_img[:, :, 2] = max_val-RG_mean
+#     return rgb_img
 
-def rescale_RGB(rgb_img, saturation_val=1.0):
-    rescaled_rgb = rgb_img-rgb_img.min()
-    max_val = rescaled_rgb.max()
-    brightness = saturation_val/max_val
-    return rescaled_rgb*brightness
+# Unused (#1350 item 25): commented out, delete later
+# def rescale_RGB(rgb_img, saturation_val=1.0):
+#     rescaled_rgb = rgb_img-rgb_img.min()
+#     max_val = rescaled_rgb.max()
+#     brightness = saturation_val/max_val
+#     return rescaled_rgb*brightness
     
 
 def get_greedy_lut(lab, lut, ids=None):    
@@ -415,33 +417,34 @@ def hierarchical_blend(images, weights):
     stacked = np.stack(images, axis=0)  # shape: (N, H, W)
     return np.tensordot(weights, stacked, axes=(0, 0))
 
-def merge_two_grayscale_imgs(
-        img1, img2, rgb1, rgb2, alpha=0.5,
-        brightness1=1.0, brightness2=1.0, dtype=np.uint8, 
-        inverted=False
-    ):
-    if img1.max() > 1.0:
-        img1 = skimage.exposure.rescale_intensity(img1, out_range=(0, 1.0))
-        
-    if img2.max() > 1.0:
-        img2 = skimage.exposure.rescale_intensity(img2, out_range=(0, 1.0))
-        
-    img1_bright = np.clip(img1*brightness1, 0, 1.0) 
-    img2_bright = np.clip(img2*brightness1, 0, 1.0)     
-    
-    img1_rgb = (skimage.color.gray2rgb(img1_bright)*rgb1).astype(dtype)
-    img2_rgb = (skimage.color.gray2rgb(img2_bright)*rgb2).astype(dtype)
-    
-    merge = (alpha*img1_rgb + (1-alpha)*img2_rgb).astype(dtype)
-    
-    if inverted:
-        merge_inverted = merge.copy()
-        merge_inverted[..., 0] = 255-((merge[..., 1]+merge[..., 2])/2)
-        merge_inverted[..., 1] = 255-((merge[..., 0]+merge[..., 2])/2)
-        merge_inverted[..., 2] = 255-((merge[..., 1]+merge[..., 0])/2)
-        merge = merge_inverted
-
-    return merge
+# Unused (#1350 item 25): commented out, delete later
+# def merge_two_grayscale_imgs(
+#         img1, img2, rgb1, rgb2, alpha=0.5,
+#         brightness1=1.0, brightness2=1.0, dtype=np.uint8,
+#         inverted=False
+#     ):
+#     if img1.max() > 1.0:
+#         img1 = skimage.exposure.rescale_intensity(img1, out_range=(0, 1.0))
+#
+#     if img2.max() > 1.0:
+#         img2 = skimage.exposure.rescale_intensity(img2, out_range=(0, 1.0))
+#
+#     img1_bright = np.clip(img1*brightness1, 0, 1.0)
+#     img2_bright = np.clip(img2*brightness1, 0, 1.0)
+#
+#     img1_rgb = (skimage.color.gray2rgb(img1_bright)*rgb1).astype(dtype)
+#     img2_rgb = (skimage.color.gray2rgb(img2_bright)*rgb2).astype(dtype)
+#
+#     merge = (alpha*img1_rgb + (1-alpha)*img2_rgb).astype(dtype)
+#
+#     if inverted:
+#         merge_inverted = merge.copy()
+#         merge_inverted[..., 0] = 255-((merge[..., 1]+merge[..., 2])/2)
+#         merge_inverted[..., 1] = 255-((merge[..., 0]+merge[..., 2])/2)
+#         merge_inverted[..., 2] = 255-((merge[..., 1]+merge[..., 0])/2)
+#         merge = merge_inverted
+#
+#     return merge
 
 def pg_ticks_to_colormap(ticks):
     positions = []
@@ -525,20 +528,22 @@ def grayscale_apply_lut(image, lut, input_range=None):
 #     image = (image - min_val) / (max_val - min_val)
 #     return image
 
-def _rgb_to_uint8_float(rgb_img):
-    rgb_img = np.asarray(rgb_img)
-    rgb_img *= 255.0
-    return rgb_img.astype(np.uint8)
-    # return rgb_img.astype(np.uint8)
-    max_val, min_val = rgb_img.max(), rgb_img.min()
-    rgb_img = (rgb_img - min_val) / (max_val - min_val) * 255.0
-    return rgb_img.astype(np.uint8)
+# Unused (#1350 item 25): commented out, delete later
+# def _rgb_to_uint8_float(rgb_img):
+#     rgb_img = np.asarray(rgb_img)
+#     rgb_img *= 255.0
+#     return rgb_img.astype(np.uint8)
+#     # return rgb_img.astype(np.uint8)
+#     max_val, min_val = rgb_img.max(), rgb_img.min()
+#     rgb_img = (rgb_img - min_val) / (max_val - min_val) * 255.0
+#     return rgb_img.astype(np.uint8)
 
-def _norm_alphas(alphas):
-    total = len(alphas)
-    for i, a in enumerate(alphas):
-        alphas[i] = a / total
-    return alphas
+# Unused (#1350 item 25): commented out, delete later
+# def _norm_alphas(alphas):
+#     total = len(alphas)
+#     for i, a in enumerate(alphas):
+#         alphas[i] = a / total
+#     return alphas
 
 def _norm_hsv_style(rgb, alpha_scale=1.0, calc_alpha=True):
     max_val = np.max(rgb, axis=2, keepdims=True)
@@ -644,9 +649,10 @@ def combine_grayscale_images_with_alpha(
 
     return result
 
-def get_complementary_color(rgba_str: str) -> str:
-    r, g, b, a = rgba_str_to_values(rgba_str)
-    return f'rgba({255 - r}, {255 - g}, {255 - b}, {a})'
+# Unused (#1350 item 25): commented out, delete later
+# def get_complementary_color(rgba_str: str) -> str:
+#     r, g, b, a = rgba_str_to_values(rgba_str)
+#     return f'rgba({255 - r}, {255 - g}, {255 - b}, {a})'
 
 def pg_to_vispy_cmap(
         pg_cmap, n=256, debug=False, transparent_zero=False, shuffle=False

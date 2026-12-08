@@ -25,7 +25,6 @@ from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc import issues_url
 from ..dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc import printl
-from cellacdc.trackers.CellACDC_normal_division.CellACDC_normal_division_tracker import has_lineage_tree_values
 from . import constants as gui_main_constants
 
 
@@ -450,9 +449,8 @@ class CcaDataGuiElements:
                 (posData.cca_df == self.editCcaWidget.cca_df).all(axis=None)
             )
             if not is_cca_same_as_stored:
-                reinit_cca = self.warnEditingWithCca_df(
-                    'Re-initialize cell cyle annotations first frame',
-                    return_answer=True
+                reinit_cca = self.askRemoveCcaFirstFrame(
+                    'Re-initialize cell cycle annotations first frame'
                 )
                 if reinit_cca:
                     self.resetCcaFuture(0)
@@ -1577,9 +1575,26 @@ class CcaDataGuiElements:
 
 
 class AnnotationsAfterEditsGuiElements:
-    """Annotations after segmentation edits: warnEditingWithCca_df, the
-    remembered answer and the updates of the cell cycle table after
-    edits.
+    """Data after segmentation edits and the updates of the cell cycle
+    table after edits.
+
+    An edit of frame k makes data of the frames k..end wrong: which data
+    depends on the kind of edit (scope, `table_utils.EDIT_SCOPE_FAMILIES`):
+    'ids' (objects added, deleted or relabelled) all data except the basic
+    columns (cell cycle, lineage tree and custom annotations,
+    measurements and everything derived from them, e.g. the time points
+    and phases of the measurements viewer), 'shape' (masks changed, IDs
+    kept) the measurements and their derived data, 'annotations'
+    ("Annotate ID as dead") the cell cycle and lineage tree annotations.
+    `warnEditingWithCca_df` asks once whether to remove them from frame k
+    to the end (`dataFamiliesFromFrame` / `hasDataFromFrame` look for them
+    in the effective table of each frame, `removeDataFromFrame` removes
+    them everywhere they could come back from). "Do not remove" is
+    remembered per position for the session (`isDataKeptFromFrame`), the
+    answer to "Remember my choice" per edit (`warnEditingWithAnnotActions`).
+    Automatic changes of frames never visited (real-time tracking, tools
+    applied on new frames) do not ask. `askRemoveCcaFirstFrame` asks only
+    about cell cycle annotations (first frame re-initialized).
     """
 
     def addMissingIDs_cca_df(self, posData):
@@ -1820,102 +1835,143 @@ class AnnotationsAfterEditsGuiElements:
         return last_cca_frame_i, self.get_last_lin_tree_frame_i()
 
     def warnEditingWithCca_df(
-            self, editTxt, return_answer=False, get_answer=False,
-            get_cancelled=False, update_images=True
+            self, editTxt, get_answer=False, get_cancelled=False,
+            update_images=True, from_frame_i=None, scope='ids'
         ):
-        """Warn that the segmentation of the current frame was edited while
-        the frame has annotations that the edit most likely makes wrong,
-        and ask whether to remove them from the current frame to the end.
+        """Warn that the segmentation was edited while the frames from
+        `from_frame_i` to the end hold data that the edit most likely makes
+        wrong, and ask whether to remove them from that frame to the end.
 
-        Cell cycle annotations are recognized by the `cell_cycle_stage`
-        column, lineage tree annotations by their values
-        (`has_lineage_tree_values`): tables loaded from file have the
-        lineage tree columns on every frame, all NaN where nothing is
-        annotated.
-
+        Which data depends on `scope` (see the class docstring and
+        `dataFamiliesFromFrame`); nothing is asked when no frame from
+        `from_frame_i` on has such data. "Remove" removes them
+        (`removeDataFromFrame`), "Do not remove" is remembered for the
+        position until the end of the session (`isDataKeptFromFrame`).
         If the user ticked "Remember my choice and do not ask again" for
         this edit (edits of `warnEditingWithAnnotActions`), the remembered
-        answer is applied without asking. Both prompted and remembered
-        answers are applied by `_applyEditingWithAnnotAnswer`.
+        answer is applied without asking. Kept cell cycle annotations of
+        the current frame are updated to the edited objects (deleted IDs
+        dropped for "Delete" edits); frames without cell cycle annotations
+        never get a cell cycle table.
 
         Parameters
         ----------
         editTxt : str
             The edit, shown in the warning.
-        return_answer : bool, optional
-            If True, only return whether the user chose to remove the
-            annotations, without removing or updating anything: the caller
-            handles the answer. Only cell cycle annotations are considered
-            (the caller re-initializes those of the first frame). Default
-            is False.
         get_answer : bool, optional
-            If True, return whether the annotations were removed. Default
-            is False.
+            If True, return whether the data were removed (False when
+            "Do not remove" was remembered for these frames). Default is
+            False.
         get_cancelled : bool, optional
             If True, return 'cancelled' when the user cancels. Default is
             False.
         update_images : bool, optional
-            If True, update the images also when there is nothing to ask.
-            Default is True.
+            If True, update the images also when there is nothing to ask
+            or the user cancels (the edit stays applied). Default is True.
+        from_frame_i : int, optional
+            First frame changed by the edit. Default is the current frame.
+        scope : {'ids', 'shape', 'annotations'}, optional
+            Kind of edit. Default is 'ids'.
 
         Returns
         -------
         bool or str
             False (or 'cancelled' with `get_cancelled`) if the user
-            cancelled, the answer with `return_answer` or `get_answer`,
-            otherwise True.
+            cancelled, the answer with `get_answer`, otherwise True.
         """
         if self.isSnapshot:
-            return True
-
-        posData = self.data[self.pos_i]
-        acdc_df = posData.allData_li[posData.frame_i]['acdc_df']
-
-        cell_cycle_stage_present = (
-            acdc_df is not None and 'cell_cycle_stage' in acdc_df.columns
-        )
-        lineage_tree_present = (
-            not return_answer and has_lineage_tree_values(acdc_df)
-        )
-        if not cell_cycle_stage_present and not lineage_tree_present:
             if update_images:
                 self.updateAllImages()
             return True
 
-        dropDelIDsNoteText = (
-            '' if editTxt.find('Delete') == -1 else ' (drop removed IDs)'
-        )
-        action = self.warnEditingWithAnnotActions.get(editTxt, None)
-        if action is not None and not action.isChecked():
-            # The user ticked "Remember my choice and do not ask again"
-            # --> apply the remembered answer without asking
-            removeAnnot = action.removeAnnot
-            if return_answer:
-                return removeAnnot
+        posData = self.data[self.pos_i]
+        if from_frame_i is None:
+            from_frame_i = posData.frame_i
+        dropDelIDs = editTxt.find('Delete') != -1
+        isKept = self.isDataKeptFromFrame(from_frame_i, scope)
+        if isKept:
+            # "Do not remove" answered for these frames in this session:
+            # nothing asked and the frames are not checked (the check
+            # reads every later frame on every edit), only the cell cycle
+            # table of the current frame is updated
+            removeAnnot = False
+            families = table_utils.EDIT_SCOPE_FAMILIES[scope]
+        else:
+            families = self.dataFamiliesFromFrame(from_frame_i, scope=scope)
+            if not families:
+                if update_images:
+                    self.updateAllImages()
+                return True
 
-            self._applyEditingWithAnnotAnswer(
-                removeAnnot, cell_cycle_stage_present, lineage_tree_present,
-                bool(dropDelIDsNoteText)
+            action = self.warnEditingWithAnnotActions.get(editTxt, None)
+            if action is not None and not action.isChecked():
+                # The user ticked "Remember my choice and do not ask again"
+                # --> apply the remembered answer without asking
+                removeAnnot = action.removeAnnot
+            else:
+                removeAnnot = self._askRemoveDataFromFrame(
+                    editTxt, families, from_frame_i, dropDelIDs, action
+                )
+                if removeAnnot is None:
+                    # The edit stays applied: show it
+                    if update_images:
+                        self.updateAllImages()
+                    return 'cancelled' if get_cancelled else False
+                if not removeAnnot:
+                    kept = getattr(posData, 'dataKeptFromFrame', None) or {}
+                    kept[scope] = min(
+                        kept.get(scope, from_frame_i), from_frame_i
+                    )
+                    posData.dataKeptFromFrame = kept
+
+        if removeAnnot:
+            self.removeDataFromFrame(
+                from_frame_i, scope=scope, families=families
             )
-            if get_answer:
-                return removeAnnot
+            self.updateAllImages()
             return True
 
-        annot_names = []
-        if cell_cycle_stage_present:
-            annot_names.append('cell cycle')
-        if lineage_tree_present:
-            annot_names.append('lineage tree')
-        warn_type = f'{" and ".join(annot_names)} annotations'
+        if 'cca' in families and posData.cca_df is not None:
+            if dropDelIDs:
+                delIDs = [
+                    ID for ID in posData.cca_df.index if ID not in posData.IDs
+                ]
+                self.update_cca_df_deletedIDs(
+                    posData, delIDs, dropInPast=False
+                )
+            self.addMissingIDs_cca_df(posData)
+        # Answers asked or remembered with "Remember my choice" always redraw
+        if update_images or not isKept:
+            self.updateAllImages()
+        self.store_data()
+        return False if get_answer else True
 
+    def _askRemoveDataFromFrame(
+            self, editTxt, families, from_frame_i, dropDelIDs, action
+        ):
+        """Prompt of `warnEditingWithCca_df`: True to remove, False to
+        keep, None if cancelled. Stores the "Remember my choice" answer in
+        `action` (None: the edit has no Settings > Warnings item)."""
+        names = [
+            table_utils.ACDC_DF_DATA_FAMILY_NAMES[family]
+            for family in families
+        ]
+        if all(family == 'measurements' for family in families):
+            short_name = 'measurements'
+        elif 'measurements' in families:
+            short_name = 'annotations and measurements'
+        else:
+            short_name = 'annotations'
+        frame_n = from_frame_i + 1
         msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(
-            f'You modified a frame that <b>has {warn_type}</b>.<br><br>'
-            f'The change <b>"{editTxt}"</b> most likely makes the '
-            '<b>annotations wrong</b>.<br><br>'
-            'If you really want to apply this change we recommend to remove '
-            f'ALL {warn_type}<br>'
-            'from current frame to the end.<br><br>'
+            f'You applied the change <b>"{editTxt}"</b> to the '
+            f'segmentation, but from frame n. {frame_n} on there are:'
+            f'{html_utils.to_list(names)}'
+            'The change most likely makes them <b>wrong</b>.<br><br>'
+            'If you really want to apply this change we recommend to '
+            f'<b>remove them from frame n. {frame_n} to the end</b> '
+            '(annotate or calculate them again afterwards).<br><br>'
             'What do you want to do?'
         )
         if action is not None:
@@ -1923,49 +1979,82 @@ class AnnotationsAfterEditsGuiElements:
         else:
             checkBox = None
 
+        dropDelIDsNoteText = ' (drop removed IDs)' if dropDelIDs else ''
         _, removeAnnotButton, _ = msg.warning(
             self, 'Edited segmentation with annotations!', txt,
             buttonsTexts=(
                 'Cancel',
-                'Remove annotations from future frames (RECOMMENDED)',
-                f'Do not remove annotations{dropDelIDsNoteText}'
+                f'Remove {short_name} from frame n. {frame_n} to the end '
+                '(RECOMMENDED)',
+                f'Do not remove {short_name}{dropDelIDsNoteText}'
             ), widgets=checkBox
-            )
+        )
         if msg.cancel:
-            if get_cancelled:
-                return 'cancelled'
-            removeAnnotations = False
-            return removeAnnotations
+            return None
 
         removeAnnot = msg.clickedButton == removeAnnotButton
         if action is not None:
             remember = checkBox.isChecked()
             action.setChecked(not remember)
             # Replay only a remembered answer: a warning turned off from
-            # the Settings menu keeps the annotations (see
+            # the Settings menu keeps the data (see
             # `warnEditingWithAnnotActionTriggered`)
             action.removeAnnot = removeAnnot if remember else False
+        return removeAnnot
 
-        if return_answer:
-            return removeAnnot
+    def askRemoveCcaFirstFrame(self, editTxt):
+        """Ask whether to remove the cell cycle annotations from the
+        current frame to the end after the cell cycle annotations of the
+        first frame were changed (`askInitCcaFirstFrame`). Only cell cycle
+        annotations are considered and nothing is removed: the caller
+        handles the answer.
 
-        self._applyEditingWithAnnotAnswer(
-            removeAnnot, cell_cycle_stage_present, lineage_tree_present,
-            bool(dropDelIDsNoteText)
-        )
+        Parameters
+        ----------
+        editTxt : str
+            The change, shown in the warning.
 
-        if get_answer:
-            return removeAnnot
-        else:
+        Returns
+        -------
+        bool
+            True if the user chose to remove the annotations (also when
+            the current frame has none: nothing to ask), False if not or
+            cancelled.
+        """
+        posData = self.data[self.pos_i]
+        acdc_df = posData.allData_li[posData.frame_i]['acdc_df']
+        if acdc_df is None or 'cell_cycle_stage' not in acdc_df.columns:
             return True
+
+        msg = widgets_message_box.myMessageBox()
+        txt = html_utils.paragraph(
+            f'The change <b>"{editTxt}"</b> most likely makes the '
+            '<b>cell cycle annotations</b> of the next frames '
+            '<b>wrong</b>.<br><br>'
+            'We recommend to remove ALL cell cycle annotations<br>'
+            'from current frame to the end.<br><br>'
+            'What do you want to do?'
+        )
+        _, removeButton, _ = msg.warning(
+            self, 'Edited cell cycle annotations!', txt,
+            buttonsTexts=(
+                'Cancel',
+                'Remove cell cycle annotations from future frames '
+                '(RECOMMENDED)',
+                'Do not remove cell cycle annotations'
+            )
+        )
+        if msg.cancel:
+            return False
+        return msg.clickedButton == removeButton
 
     def warnEditingWithAnnotActionTriggered(self, action, checked=False):
         """The user toggled one of the "Show warning when ..." items of
         Settings > Warnings and pop-ups (`warnEditingWithAnnotActions`).
 
         Forget the answer remembered with "Remember my choice": a warning
-        turned off from the menu means "do not ask" and keeps the
-        annotations, it must not replay an earlier "Remove".
+        turned off from the menu means "do not ask" and keeps the data,
+        it must not replay an earlier "Remove".
 
         Parameters
         ----------
@@ -1976,46 +2065,344 @@ class AnnotationsAfterEditsGuiElements:
         """
         action.removeAnnot = False
 
-    def _applyEditingWithAnnotAnswer(
-            self, removeAnnot, cell_cycle_stage_present, lineage_tree_present,
-            dropDelIDs
+    def dataFamiliesFromFrame(
+            self, from_frame_i, scope='ids', stop_at_first=False
         ):
-        """Apply the answer to `warnEditingWithCca_df`, prompted or
-        remembered.
+        """Families of data (`table_utils.ACDC_DF_DATA_FAMILIES`) that an
+        edit of kind `scope` makes wrong and that have data in the frames
+        from `from_frame_i` to the end.
+
+        The data of a frame are in its "effective" table: the visited
+        frames' tables (`allData_li[i]['acdc_df']`, None = no data;
+        frames with labels) and, for the other frames, their rows of the
+        table loaded from file (`posData.acdc_df`, read when they are
+        visited; it is never read for visited frames: after a save it
+        holds values that their tables do not have). Also counted: the
+        single mother-bud pair annotations (`moth_bud_pairs_cca`, cell
+        cycle), the IDs of the custom annotations
+        (`customAnnotDict[button]['annotatedIDs']`) and the cell cycle
+        table of the current frame (`posData.cca_df`) if it is one of
+        these frames. Values decide, not columns
+        (`table_utils.acdc_df_data_families`).
 
         Parameters
         ----------
-        removeAnnot : bool
-            True to remove the annotations of the types present from the
-            current frame to the end, False to keep them. Kept cell cycle
-            annotations are updated to the edited objects (with
-            `dropDelIDs` the deleted IDs are dropped from them); frames
-            without cell cycle annotations never get a cell cycle table.
-        cell_cycle_stage_present : bool
-            Whether the current frame has cell cycle annotations.
-        lineage_tree_present : bool
-            Whether the current frame has lineage tree annotations.
-        dropDelIDs : bool
-            Whether the edit deleted objects.
+        from_frame_i : int
+            First frame to check.
+        scope : {'ids', 'shape', 'annotations'}, optional
+            Kind of edit (`table_utils.EDIT_SCOPE_FAMILIES`). Default is
+            'ids'.
+        stop_at_first : bool, optional
+            If True, stop at the first family found (`hasDataFromFrame`).
+            Default is False.
+
+        Returns
+        -------
+        list of str
+            Families with data, ordered as
+            `table_utils.ACDC_DF_DATA_FAMILIES`.
         """
         posData = self.data[self.pos_i]
-        if removeAnnot:
-            if cell_cycle_stage_present:
-                self.resetFutureCcaColCurrentFrame()
-                self.resetCcaFuture(posData.frame_i)
-            if lineage_tree_present:
-                self.resetLin_tree_future()
-            self.updateAllImages()
-            return
+        wanted = table_utils.EDIT_SCOPE_FAMILIES[scope]
+        from_frame_i = max(int(from_frame_i), 0)
+        allData_li = posData.allData_li
+        num_frames = len(allData_li)
+        found = set()
 
-        if cell_cycle_stage_present:
-            if dropDelIDs and posData.cca_df is not None:
-                delIDs = [
-                    ID for ID in posData.cca_df.index if ID not in posData.IDs
-                ]
-                self.update_cca_df_deletedIDs(
-                    posData, delIDs, dropInPast=False
+        def done():
+            if stop_at_first and found:
+                return True
+            return found.issuperset(wanted)
+
+        def remaining():
+            return [family for family in wanted if family not in found]
+
+        kwargs = table_utils.acdc_df_family_kwargs(posData)
+
+        # Data outside the frames' tables
+        if 'cca' in wanted:
+            cca_df = getattr(posData, 'cca_df', None)
+            frame_i = getattr(posData, 'frame_i', -1)
+            if cca_df is not None and frame_i >= from_frame_i:
+                found.update(table_utils.acdc_df_data_families(
+                    cca_df, families=('cca',)
+                ))
+            for data_dict in allData_li[from_frame_i:]:
+                moth_bud_pairs_cca = data_dict.get('moth_bud_pairs_cca')
+                if moth_bud_pairs_cca is not None and len(moth_bud_pairs_cca):
+                    found.add('cca')
+                    break
+        if 'custom_annotations' in wanted and not done():
+            for annot in self.customAnnotDict.values():
+                frames_IDs = annot['annotatedIDs'][self.pos_i]
+                hasIDs = any(
+                    frame_i >= from_frame_i and len(IDs) > 0
+                    for frame_i, IDs in frames_IDs.items()
                 )
-            self.addMissingIDs_cca_df(posData)
-        self.updateAllImages()
-        self.store_data()
+                if hasIDs:
+                    found.add('custom_annotations')
+                    break
+
+        # Visited frames: their tables
+        visited = [data_dict['labels'] is not None for data_dict in allData_li]
+        for frame_i in range(from_frame_i, num_frames):
+            if done():
+                break
+            if not visited[frame_i]:
+                continue
+            acdc_df = allData_li[frame_i]['acdc_df']
+            if acdc_df is None:
+                continue
+            found.update(table_utils.acdc_df_data_families(
+                acdc_df, families=remaining(), **kwargs
+            ))
+
+        # Other frames: their rows of the table loaded from file
+        loaded_acdc_df = getattr(posData, 'acdc_df', None)
+        if not done() and loaded_acdc_df is not None and len(loaded_acdc_df):
+            frames = np.asarray(
+                loaded_acdc_df.index.get_level_values(0), dtype=int
+            )
+            rows = (frames >= from_frame_i) & (frames < num_frames)
+            rows[rows] = ~np.asarray(visited, dtype=bool)[frames[rows]]
+            if rows.any():
+                idx = np.flatnonzero(rows)
+                if idx[-1] - idx[0] + 1 == len(idx):
+                    rows_df = loaded_acdc_df.iloc[idx[0]:idx[-1]+1]
+                else:
+                    rows_df = loaded_acdc_df.iloc[idx]
+                found.update(table_utils.acdc_df_data_families(
+                    rows_df, families=remaining(), **kwargs
+                ))
+
+        return [family for family in wanted if family in found]
+
+    def hasDataFromFrame(self, from_frame_i, scope='ids'):
+        """Whether any data that an edit of kind `scope` makes wrong is in
+        the frames from `from_frame_i` to the end (see
+        `dataFamiliesFromFrame`, stops at the first data found)."""
+        return bool(self.dataFamiliesFromFrame(
+            from_frame_i, scope=scope, stop_at_first=True
+        ))
+
+    def isDataKeptFromFrame(self, frame_i, scope):
+        """Whether the user answered "Do not remove" in this session to
+        an edit of the frames from `frame_i` on (or from an earlier frame)
+        whose scope covers `scope` (`warnEditingWithCca_df`): a kept 'ids'
+        scope covers every scope, the others only themselves.
+
+        The answers are stored per position in `posData.dataKeptFromFrame`
+        ({scope: first frame}); a removal of the same frames forgets them
+        (`removeDataFromFrame`).
+        """
+        posData = self.data[self.pos_i]
+        kept = getattr(posData, 'dataKeptFromFrame', None) or {}
+        for kept_scope, kept_frame_i in kept.items():
+            if frame_i < kept_frame_i:
+                continue
+            if kept_scope == 'ids' or kept_scope == scope:
+                return True
+        return False
+
+    def _forgetKeptData(self, posData, from_frame_i, scope):
+        # The data that "Do not remove" kept from these frames are gone
+        kept = getattr(posData, 'dataKeptFromFrame', None)
+        if not kept:
+            return
+        for kept_scope in list(kept):
+            if kept[kept_scope] < from_frame_i:
+                continue
+            if scope == 'ids' or kept_scope == scope:
+                del kept[kept_scope]
+
+    def removeDataFromFrame(self, from_frame_i, scope='ids', families=None):
+        """Remove the data that an edit of kind `scope` makes wrong from
+        the frames from `from_frame_i` to the end, from everywhere they
+        could come back from. No prompt and no redraw.
+
+        Every family of the scope (`table_utils.EDIT_SCOPE_FAMILIES`) is
+        removed, also columns without data ('ids': only the basic and the
+        bookkeeping columns are left, `table_utils.BASIC_ACDC_DF_COLS`):
+
+        * Visited frames: the families' columns are dropped from their
+          tables (tables are replaced, never set to None), except the main
+          GUI's custom annotations, kept with 0.
+        * Table loaded from file (`posData.acdc_df`, read for frames not
+          visited yet): rows and basic columns are kept (no truncation),
+          the families' columns are NaN in the rows of these frames, the
+          main GUI's custom annotations 0 (`_get_data_unvisited` drops
+          the empty columns, `table_utils.clean_loaded_frame_acdc_df`).
+        * Cell cycle annotations: the stored cell cycle tables of these
+          frames and their single mother-bud pair annotations, the cell
+          cycle table of the current frame (`posData.cca_df`) if it is one
+          of them, the cell cycle table of every undo state of these
+          frames (undo restores only the masks); if there were annotations
+          the last annotated frame, the integrity checker, will divide and
+          the frames scrollbar are updated as by `resetCcaFuture` (without
+          its truncation of the loaded table).
+        * Lineage tree annotations: the whole family is dropped and
+          blanked as above, then (current position) `resetLin_tree_future`
+          resets the live tree, the lineage tree mode backup and the
+          frames scrollbar. Other code removes lineage tree annotations
+          only through this method or `resetLin_tree_future`, never by
+          dropping columns by hand.
+        * Custom annotations: the annotated IDs of these frames
+          (`customAnnotDict`, `posData.customAnnotIDs`), else the next
+          redraw writes them again.
+
+        The removed families are recorded with the frame in
+        `posData.dataRemovedFromFrame` ({family: lowest frame since the
+        last save, cleared by a written save}) so that the autosave does
+        not restore their values from the saved table
+        (`AutoSaveWorker._save_acdc_df`), and the answers "Do not remove"
+        of these frames are forgotten (`isDataKeptFromFrame`).
+
+        Parameters
+        ----------
+        from_frame_i : int
+            First frame to clear.
+        scope : {'ids', 'shape', 'annotations'}, optional
+            Kind of edit. Default is 'ids'.
+        families : list of str, optional
+            Families with data to remove (`dataFamiliesFromFrame`, which
+            is called if None).
+        """
+        posData = self.data[self.pos_i]
+        remove_families = table_utils.EDIT_SCOPE_FAMILIES[scope]
+        from_frame_i = max(int(from_frame_i), 0)
+        if families is None:
+            families = self.dataFamiliesFromFrame(from_frame_i, scope=scope)
+        kwargs = table_utils.acdc_df_family_kwargs(posData)
+
+        if 'cca' in remove_families:
+            self._removeCcaFromFrame(posData, from_frame_i, 'cca' in families)
+
+        # Visited frames: the columns are dropped (tables are replaced),
+        # the main GUI's custom annotations are kept with 0
+        split = ('custom_annotations' in remove_families) != (
+            'measurements' in remove_families
+        )
+        custom_cols = []
+        if 'custom_annotations' in remove_families:
+            custom_cols = kwargs['custom_annot_cols']
+        for data_dict in posData.allData_li[from_frame_i:]:
+            acdc_df = data_dict['acdc_df']
+            if acdc_df is None:
+                continue
+            column_families = table_utils.acdc_df_column_families(
+                acdc_df, by_values=split, **kwargs
+            )
+            named_custom_cols = [
+                col for col in custom_cols if col in acdc_df.columns
+            ]
+            cols = [
+                col for family in remove_families
+                for col in column_families[family]
+                if col not in named_custom_cols
+            ]
+            if not cols and not named_custom_cols:
+                continue
+            acdc_df = acdc_df.drop(columns=cols)
+            for col in named_custom_cols:
+                acdc_df[col] = 0
+            data_dict['acdc_df'] = acdc_df
+        posData.acdc_df = table_utils.blank_data_families_from_frames(
+            getattr(posData, 'acdc_df', None),
+            dict.fromkeys(remove_families, from_frame_i), **kwargs
+        )
+        if 'lineage' in families:
+            # After the columns are dropped: a reset of frame 0 in lineage
+            # tree mode annotates frame 0 again (new tree)
+            self.resetLin_tree_future(from_frame_i=from_frame_i)
+
+        if 'custom_annotations' in remove_families:
+            # Their annotated IDs, else the next redraw writes them again
+            # (`doCustomAnnotation`)
+            frames_IDs_dicts = [
+                annot['annotatedIDs'][self.pos_i]
+                for annot in self.customAnnotDict.values()
+            ]
+            frames_IDs_dicts.extend(
+                getattr(posData, 'customAnnotIDs', {}).values()
+            )
+            for frames_IDs in frames_IDs_dicts:
+                for frame_i in [i for i in frames_IDs if i >= from_frame_i]:
+                    del frames_IDs[frame_i]
+        if 'cca' in remove_families:
+            self._clearUndoCcaFromFrame(posData, from_frame_i)
+        if 'cca' in families:
+            # `will_divide` of the kept frames from the kept annotations.
+            # The "disappears before division" flags of the kept frames
+            # are left as they are: resetting them on one frame (e.g. the
+            # current one with `resetFutureCcaColCurrentFrame`) made them
+            # differ between the frames of a cell cycle
+            self.resetWillDivideInfo()
+            self.setNavigateScrollBarMaximum(
+                last_cca_frame_i=self.last_cca_frame_i
+            )
+
+        # {family: lowest frame removed from since the last save}: the
+        # autosave leaves these columns of the saved table out
+        # (`AutoSaveWorker._save_acdc_df`), cleared by a written save
+        # (`cli.ComputeMeasurementsKernel._save_acdc_df`)
+        removed = getattr(posData, 'dataRemovedFromFrame', None) or {}
+        for family in remove_families:
+            removed[family] = min(
+                removed.get(family, from_frame_i), from_frame_i
+            )
+        posData.dataRemovedFromFrame = removed
+        self._forgetKeptData(posData, from_frame_i, scope)
+
+        if not families:
+            return
+        names = [
+            table_utils.ACDC_DF_DATA_FAMILY_NAMES[family]
+            for family in families
+        ]
+        txt = (
+            f'Removed {"; ".join(names)} from frame n. '
+            f'{from_frame_i+1} to the end'
+        )
+        relPath = getattr(posData, 'relPath', None)
+        if relPath:
+            txt = f'{txt} ({relPath})'
+        self.logger.info(f'{txt}.')
+        statusbar = getattr(self, 'statusbar', None)
+        if statusbar is not None:
+            statusbar.showMessage(f'{txt}.', 10000)
+
+    def _removeCcaFromFrame(self, posData, from_frame_i, hadAnnotations):
+        # Cell cycle state of `removeDataFromFrame`, before the columns
+        # are dropped. `posData.cca_df` first: storing data or drawing the
+        # text annotations would join it back into the frame's table
+        if posData.frame_i >= from_frame_i:
+            posData.cca_df = None
+        allData_li = posData.allData_li
+        hasMothBudPairs = any(
+            data_dict.get('moth_bud_pairs_cca') is not None
+            for data_dict in allData_li[from_frame_i:]
+        )
+        for data_dict in allData_li[from_frame_i:]:
+            data_dict.pop('cca_df', None)
+            data_dict.pop('cca_df_checker', None)
+        if hadAnnotations:
+            last_cca_frame_i = getattr(self, 'last_cca_frame_i', None)
+            if last_cca_frame_i is None:
+                last_cca_frame_i = from_frame_i - 1
+            self.last_cca_frame_i = min(last_cca_frame_i, from_frame_i - 1)
+            self.ccaCheckerStopChecking()
+        if hasMothBudPairs:
+            # Also pops them from these frames
+            self.resetSingleMotherBudPairsCcaInfo(from_frame_i)
+
+    def _clearUndoCcaFromFrame(self, posData, from_frame_i):
+        # Undo restores the masks of these frames, not the removed cell
+        # cycle annotations (`getCurrentState`, `UndoCca`)
+        undoStates = getattr(posData, 'UndoRedoStates', None) or []
+        for states in undoStates[from_frame_i:]:
+            for state in states:
+                state['cca_df'] = None
+        undoCcaStates = getattr(posData, 'UndoRedoCcaStates', None)
+        if undoCcaStates is not None:
+            for frame_i in range(from_frame_i, len(undoCcaStates)):
+                undoCcaStates[frame_i] = []
