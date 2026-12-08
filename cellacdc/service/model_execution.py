@@ -38,6 +38,7 @@ from cellacdc.myutils import segm_models
 from cellacdc.service import prompts
 from cellacdc._model_startup import startup_timer
 from cellacdc.service.client import LocalBackend
+from cellacdc.service import environment
 from cellacdc.service.environment import (
     ensure_required_env, get_or_create_model_env, load_model_env_config,
     model_installed_in_main_env, required_env_fingerprint, tracker_env_name,
@@ -304,10 +305,25 @@ class ModelExecution:
         return backend.url if backend is not None else None
 
     def _ask_environment(self) -> Optional[str]:
+        """Where to run a model whose packages are in the main environment.
+
+        The choice remembered with "Do not ask again" (per environment, see
+        `environment.env_choices_path`) is used without asking. Without
+        `prompt_func` (e.g. `acdc -p`), the isolated environment is used.
+        """
+        remembered = environment.remembered_env_choice(self.env_name)
+        if remembered is not None:
+            is_main = remembered == environment.MAIN_ENV
+            self.log(
+                f'{self.model_name}: using the '
+                f'{"main" if is_main else "isolated"} environment (choice '
+                f'remembered in "{environment.env_choices_path()}").'
+            )
+            return MAIN_ENV_CHOICE if is_main else ISOLATED_ENV_CHOICE
         if self.prompt_func is None:
             return ISOLATED_ENV_CHOICE
         import sys
-        return self.prompt_func(prompts.choice(
+        prompt = prompts.choice(
             'Choose model environment',
             f'Compatible packages for {self.model_name} were found in the '
             f'main Cell-ACDC environment:\n{sys.executable}\n\n'
@@ -317,10 +333,23 @@ class ModelExecution:
             'Using the main environment avoids a separate installation, '
             'but model dependencies share versions with Cell-ACDC. '
             'Package metadata was checked; runtime compatibility is not '
-            'guaranteed.',
+            'guaranteed.\n\n'
+            'Please, choose where to run it. With "Do not ask again", the '
+            'choice is also used by `acdc -p` and saved in '
+            f'"{environment.env_choices_path()}" (delete it there to be '
+            'asked again).\n\nThank you for your patience!',
             [ISOLATED_ENV_CHOICE, MAIN_ENV_CHOICE],
             default=ISOLATED_ENV_CHOICE,
-        ))
+            extra={prompts.REMEMBER: True},
+        )
+        answer = self.prompt_func(prompt)
+        if answer is not None and prompt.extra.get(prompts.REMEMBERED):
+            environment.remember_env_choice(
+                self.env_name,
+                environment.MAIN_ENV if answer == MAIN_ENV_CHOICE
+                else environment.ISOLATED_ENV
+            )
+        return answer
 
     def prepare(self) -> Optional[Tuple[list, list, Any]]:
         """Choose the environment and return `(init_params, segment_params, url)`

@@ -52,7 +52,20 @@ If the packages of a model are already installed in the main environment,
 Cell-ACDC asks (once per model and session) whether to use them or to set up
 an isolated environment (recommended). Installed packages are detected from
 package metadata only (``model_installed_in_main_env``); the model's
-``__init__.py`` is never imported for this check.
+``__init__.py`` is never imported for this check. With **Do not ask again**,
+the choice is saved per environment in ``model_environment_choices.json`` in
+the settings folder (``environment.env_choices_path``, for example
+``~/acdc-appdata/.acdc-settings/model_environment_choices.json``) and used
+without asking from then on. To be asked again, delete the model's entry or
+the whole file.
+
+The command line (``acdc -p``) chooses in the same way, without asking: the
+remembered choice, otherwise the isolated environment, which is created if it
+is missing (setup prompts such as the PyTorch build take their default
+answer, so batch jobs without a terminal never wait for input). Workflow files
+run models that are installed in the main environment in a new isolated
+environment unless the main environment was remembered with **Do not ask
+again**.
 
 Trackers
 ~~~~~~~~
@@ -202,10 +215,15 @@ Code structure
        Each ``ModelExecution`` is cached per model for the whole GUI session,
        and all workers are stopped when the window closes.
    * - ``cellacdc/cli.py``
-     - Workflow kernel. The ``backend`` section of a workflow file (``type``
-       = ``in_process``, ``local`` or ``remote``; ``url``; ``env_python``)
-       selects the backend. With an ``env_python``, the Cell-ACDC build of
-       that environment is checked before the worker starts.
+     - Workflow kernel. Models and trackers run as in the GUI
+       (``SegmKernel.new_model_execution``, see `Execution modes`_), unless
+       the ``backend`` section of the workflow file names the worker: a
+       remote one (``type = remote``, ``url``) or an environment that
+       Cell-ACDC does not manage (``env_python``). ``type = in_process`` or
+       ``local`` and the Python of a Cell-ACDC model environment, written by
+       older segmentation modules, are ignored. With an ``env_python``, the
+       Cell-ACDC build of that environment is checked before the worker
+       starts. Trackers always run on this computer.
 
 In isolated GUI execution, opening the parameter dialog imports the model
 module but does not construct the model or load its weights. After confirmation

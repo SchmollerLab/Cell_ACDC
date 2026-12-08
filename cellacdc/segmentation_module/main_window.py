@@ -1145,13 +1145,8 @@ class segmWin(QMainWindow):
             'second_channel_name': self.secondChannelName,
             'use3DdataFor2Dsegm': self.use3DdataFor2Dsegm,
             'reduce_memory_usage': self.reduce_memory_usage,
-            'backend_type': getattr(self, 'backend_type', 'in_process'),
-            'backend_url': (
-                getattr(self, 'backend_url', None)
-                if getattr(self, 'backend_type', 'in_process') == 'remote'
-                else None
-            ),
-            'env_python': getattr(self, 'env_python', None),
+            # No backend: `acdc -p` chooses the environment of the model and
+            # the tracker as the GUI does (`SegmKernel.new_model_execution`)
         }
         metadata_params = {
             'SizeT': self.SizeT,

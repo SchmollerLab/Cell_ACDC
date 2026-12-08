@@ -844,6 +844,43 @@ def load_model_env_config(model_name: str) -> dict:
     return {}
 
 
+ENV_CHOICES_FILENAME = "model_environment_choices.json"
+ISOLATED_ENV, MAIN_ENV = "isolated", "main"
+
+
+def env_choices_path() -> str:
+    """The file of the environment choices remembered with "Do not ask
+    again" (`{environment name: "isolated" | "main"}`, in the settings
+    folder). Delete an entry, or the file, to be asked again."""
+    import cellacdc
+    return os.path.join(cellacdc.settings_folderpath, ENV_CHOICES_FILENAME)
+
+
+def _read_env_choices() -> dict:
+    try:
+        with open(env_choices_path(), encoding="utf-8") as file:
+            choices = json.load(file)
+    except (OSError, ValueError):
+        return {}
+    return choices if isinstance(choices, dict) else {}
+
+
+def remembered_env_choice(env_name: str) -> Optional[str]:
+    """`ISOLATED_ENV` or `MAIN_ENV` if the user chose where the models of
+    environment `env_name` run with "Do not ask again", else None."""
+    choice = _read_env_choices().get(env_name)
+    return choice if choice in (ISOLATED_ENV, MAIN_ENV) else None
+
+
+def remember_env_choice(env_name: str, choice: str):
+    choices = _read_env_choices()
+    choices[env_name] = choice
+    path = env_choices_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(choices, file, indent=2)
+
+
 def model_installed_in_main_env(model_name: str) -> bool:
     """Check distribution versions without importing model or dependency modules."""
     from importlib.metadata import PackageNotFoundError, version
