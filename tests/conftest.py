@@ -97,6 +97,7 @@
 """
 import gc
 import itertools
+import ntpath
 import os
 import subprocess
 import sys
@@ -133,8 +134,9 @@ def is_package_install_command(args):
     ``'conda install -y -c conda-forge numpy'``."""
     if isinstance(args, (str, bytes, os.PathLike)):
         args = os.fsdecode(args).split()
+    # ntpath splits at both / and \ on every OS (posixpath only at /)
     names = [
-        os.path.splitext(os.path.basename(
+        ntpath.splitext(ntpath.basename(
             os.fsdecode(arg).strip('"\'')
         ))[0].lower()
         for arg in args
