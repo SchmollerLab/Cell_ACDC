@@ -6,6 +6,7 @@ import traceback
 from tqdm import tqdm
 from . import config
 from cellacdc.myutils import installs
+from cellacdc.models import STARDIST_MODELS
 
 def _install_tables(parent_software='Cell-ACDC'):
     from . import try_input_install_package, is_conda_env
@@ -320,122 +321,109 @@ def _exit_on_setup(caller_name='Cell-ACDC'):
         
     exit()
     
+# Old `acdc --<name>ModelsDownload` flags: the model environments they set up
+# (their weights are downloaded too)
+_MODELS_DOWNLOAD_FLAGS = {
+    'cpModelsDownload': ('cellpose_v3', 'cellpose_v4'),
+    'StarDistModelsDownload': ('StarDist',),
+    'YeaZModelsDownload': ('YeaZ_v2',),
+    'DeepSeaModelsDownload': ('DeepSea',),
+}
+
+# Run with the Python of the model environment: defines `names` and
+# `download(name)`, which saves the weights where the model reads them
+_WEIGHTS_DOWNLOAD_CODE = {
+    'cellpose_v3': (
+        'from cellpose import models, denoise\n'
+        'names = ["cyto", "cyto2", "cyto3", "nuclei", *(\n'
+        '    name for name in denoise.MODEL_NAMES\n'
+        # cellpose has no files for these
+        '    if not name.startswith(("oneclick_per_", "oneclick_seg_", '
+        '"oneclick_rec_"))\n'
+        ')]\n'
+        'def download(name):\n'
+        '    models.model_path(name)\n'
+        '    if name in ("cyto", "cyto2", "cyto3", "nuclei"):\n'
+        '        models.size_model_path(name)\n'
+    ),
+    'cellpose_v4': (
+        'from cellpose import models\n'
+        'names = models.MODEL_NAMES\n'
+        # cellpose 4.0 has only `model_path`, 4.2 only `cache_model_path`
+        'download = getattr(models, "cache_model_path", None) '
+        'or models.model_path\n'
+    ),
+    'StarDist': (
+        'from stardist.models import StarDist2D\n'
+        f'names = {STARDIST_MODELS!r}\n'
+        'download = StarDist2D.from_pretrained\n'
+    ),
+}
+
+_DOWNLOAD_EACH_WEIGHT_CODE = (
+    'for name in names:\n'
+    '    print(f"[INFO]: Downloading {name} model weights...", flush=True)\n'
+    '    try:\n'
+    '        download(name)\n'
+    '    except Exception as err:\n'
+    '        print(f"[WARNING]: Failed to download {name} model weights: '
+    '{err}", flush=True)\n'
+)
+
+def _download_model_weights(model, python_exec):
+    from cellacdc.myutils import downloads
+    print(f'[INFO]: Downloading {model} model weights...')
+    if model == 'YeaZ_v2':
+        downloads._download_yeaz_models()
+    elif model == 'DeepSea':
+        downloads._download_deepsea_models()
+    else:
+        from cellacdc.service.environment import run_streaming
+        code = _WEIGHTS_DOWNLOAD_CODE[model] + _DOWNLOAD_EACH_WEIGHT_CODE
+        run_streaming([python_exec, '-c', code], check=True)
+
 def download_model_params():
-    print("Downloading specified models...")
-    from .config import parser_args
-    if parser_args['cpModelsDownload'] or parser_args['AllModelsDownload']:
-        print('[INFO]: Downloading Cellpose models...')
-        from cellpose import models
-        model_names = ["cyto", "cyto2", "cyto3", "nuclei"]
+    """Set up the model environments given as `acdc` flags: one flag per
+    model folder (e.g. `--cellpose_v3`) and the old `--<name>ModelsDownload`
+    flags, which also download the weights. With `-y` the setup prompts take
+    the detected defaults, else they are asked in the terminal. A failed
+    model is reported and Cell-ACDC starts anyway.
+    """
+    from .config import parser_args, unknown
+    for arg in unknown:
+        # E.g. the removed --AllModelsDownload, or --cellpose (no abbreviations)
+        if arg.startswith('--'):
+            print(
+                f'[WARNING]: Unknown option "{arg}" ignored '
+                '(`acdc --help` lists the options).'
+            )
+    if parser_args['TrackastraModelsDownload']:
+        print(
+            '[WARNING]: Trackastra cannot be installed in advance yet: '
+            'Cell-ACDC installs it the first time you select it.'
+        )
+    weights_models = [
+        model for flag, models in _MODELS_DOWNLOAD_FLAGS.items()
+        if parser_args[flag] for model in models
+    ]
+    models = dict.fromkeys(parser_args['setup_models'] + weights_models)
+    if not models:
+        return
 
+    from cellacdc.service.environment import get_or_create_model_env
+    from cellacdc.service.prompts import AutoHandler, CliHandler
+    handler = AutoHandler() if parser_args['yes'] else CliHandler()
+    for model in models:
+        print(f'Preparing isolated environment for {model}...', flush=True)
         try:
-            # download size model weights
-
-            from cellpose.models import size_model_path, model_path
-            for model_name in model_names:
-                print(f'[INFO]: Downloading {model_name} model weights...')
-                try:
-                    size_model_path(model_name)
-                    model_path(model_name)
-                except Exception as e:
-                    print(
-                        f'[WARNING]: Failed to download {model_name} model weights. '
-                    )
-                    print(e)
-                    pass
-            
-            from cellpose.denoise import MODEL_NAMES
-            for model_name in MODEL_NAMES:
-                print(f'[INFO]: Downloading {model_name} model weights...')
-                try:
-                    model_path(model_name)
-                except Exception as e:
-                    print(
-                        f'[WARNING]: Failed to download {model_name} model weights. '
-                    )
-                    if model_name in ["oneclick_per_cyto2", 
-                                      "oneclick_seg_cyto2", 
-                                      "oneclick_rec_cyto2",
-                                      "oneclick_per_nuclei",
-                                      "oneclick_seg_nuclei",
-                                      "oneclick_rec_nuclei"]:
-                        print(f' This model is not available for download. ')
-                    print(e)
-                    pass
-        except Exception as e:
-            print(
-                '[WARNING]: Failed to download Cellpose model weights. '
+            python_exec = get_or_create_model_env(
+                model, auto_install=True, prompt_func=handler.ask,
             )
-            print(e)
-            pass
-    if parser_args['StarDistModelsDownload'] or parser_args['AllModelsDownload']:
-        print('[INFO]: Downloading StarDist models...')
-        try:
-            from cellacdc.models import STARDIST_MODELS
-            from stardist.models import StarDist2D, StarDist3D
-            for model_type in [StarDist2D, StarDist3D]:
-                for model_name in STARDIST_MODELS:
-                    print(f'[INFO]: Downloading {model_name} model weights...')
-                    try:
-                        model_type.from_pretrained(model_name)
-                    except Exception as e:
-                        print(
-                            f'[WARNING]: Failed to download {model_name} model weights. '
-                        )
-                        print(e)
-                        pass
-        except Exception as e:
-            print(
-                '[WARNING]: Failed to download StarDist model weights. '
-            )
-            print(e)
-            pass
-    if parser_args['YeaZModelsDownload'] or parser_args['AllModelsDownload']:
-        print('[INFO]: Downloading YeaZ models...')
-        from cellacdc.myutils.downloads import _download_yeaz_models
-        try:
-            _download_yeaz_models()
-        except Exception as e:
-            print(
-                '[WARNING]: Failed to download YeaZ model weights. '
-            )
-            print(e)
-            pass
-    if parser_args['DeepSeaModelsDownload'] or parser_args['AllModelsDownload']:
-        print('[INFO]: Downloading DeepSea models...')
-        from cellacdc.myutils.downloads import _download_deepsea_models
-        try:
-            _download_deepsea_models()
-        except Exception as e:
-            print(
-                '[WARNING]: Failed to download DeepSea model weights. '
-            )
-            print(e)
-            pass
-
-    if parser_args['TrackastraModelsDownload'] or parser_args['AllModelsDownload']:
-        print('[INFO]: Downloading TrackAstra models...')
-        # from cellacdc.myutils import _download_trackastra_models
-        from trackastra.model import Trackastra
-        try:
-            from cellacdc.trackers.Trackastra import get_pretrained_model_names
-            model_names = get_pretrained_model_names()
-            for model_name in model_names:
-                print(f'[INFO]: Downloading {model_name} model weights...')
-                try:
-                    Trackastra.from_pretrained(model_name)
-                except Exception as e:
-                    print(
-                        f'[WARNING]: Failed to download {model_name} model weights. '
-                    )
-                    print(e)
-                    pass
-        except Exception as e:
-            print(
-                '[WARNING]: Failed to download TrackAstra model weights. '
-            )
-            print(e)
-            pass
+            if model in weights_models:
+                _download_model_weights(model, python_exec)
+        except Exception as err:
+            traceback.print_exc()
+            print(f'[WARNING]: Failed to set up {model}: {err}')
                 
 def _setup_app(splashscreen=False, icon_path=None, logo_path=None, scheme=None):
     from qtpy import QtCore
