@@ -55,9 +55,10 @@ in `cellacdc/measurements_viewer/CLAUDE.md` and `cellacdc/gui/CLAUDE.md`):
 - A bug fix comes with a test that fails without the fix; a feature with tests
   of its behaviour, not of its implementation. They go in the existing test
   file of the feature (tests/CLAUDE.md "Writing and marking tests").
-- Markers: one area marker per file, in its only `pytestmark`; `slow` as
-  measured with `--durations=0` over the whole file; `flaky` only with CI run
-  ids.
+- Markers: one area marker per file, in its only `pytestmark`; `slow` on
+  every test that the section "tests without @pytest.mark.slow over the
+  limit" lists at the end of a run of the whole file; `flaky` only with CI
+  run ids.
 - Tests are fast (small synthetic data, no long `qWait`), pass alone (`-k`),
   run offscreen and never block.
 - Run the related tests with the interpreter of `CLAUDE.local.md`:

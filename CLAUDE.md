@@ -73,7 +73,7 @@ Every save also writes a snapshot to `Images/recovery/<basename>acdc_output.zip`
 Tests live in `tests/` (pytest). How to pick, run, write and mark tests, what CI runs, and the pitfalls of the conftest and of Qt tests: `tests/CLAUDE.md` (Claude Code loads it when it reads a file in `tests/`; read it before running or writing tests if it is not loaded yet). The rules every change needs, summed up from there:
 
 - Run one test file at a time while working (`python -m pytest tests/<file>`, see "Python environment"); before committing, run the related tests with `python tests/related_tests.py --run` (never `pytest $(python tests/related_tests.py)`: an empty selection runs the whole suite), runs over many files with `run_in_background` (see "Long-running work").
-- Every test file has exactly one area marker, in its only `pytestmark`; mark `@pytest.mark.slow` each test that takes 0.5 s or more, measured within its whole file (`--durations=0`).
+- Every test file has exactly one area marker, in its only `pytestmark`; mark `@pytest.mark.slow` each test that takes 0.5 s or more, measured within its whole file (a run of one test file ends with a section listing unmarked tests over the limit).
 - Scratch Qt tests and scripts outside `tests/` do not load `tests/conftest.py`: their windows pop up and they overwrite the real user settings, so put them in `tests/` temporarily or run them with `-p tests.conftest`, and tell subagents the same.
 
 ## Code style notes
