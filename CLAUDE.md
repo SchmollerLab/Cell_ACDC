@@ -144,6 +144,7 @@ Every save also writes a snapshot to `Images/recovery/<basename>acdc_output.zip`
 ## Code style notes
 
 - Use `qtpy` imports (not `PyQt6` directly) so PyQt5/PyQt6/PySide all work.
+- Menus built once and shown later (e.g. `PointsLayerToolButton.initContextMenu`): give every `QAction`/submenu a parent (`QAction(text, menu)`). `QMenu.addAction(action)` does not take ownership, so PyQt deletes actions kept only in locals when the method returns; Qt then refuses to show the empty menu ("Not setting mouse grab for invisible window", #1324). Menus `exec`'d in the same method are safe.
 - `toolbar.addAction(action)` returns None (PyQt5 and PyQt6): get the button with `toolbar.widgetForAction(action)` (as `ToolBar.addButton` of `shared/widgets/toolbars.py`), e.g. for `widgetsForActions` (a None there broke launching the main GUI; `tests/test_gui_launch.py` runs the real `guiWin.run()`).
 - GUI code uses Qt-style camelCase method names; newer non-GUI modules (predictors, phase translator) use snake_case functions and class-based APIs with thorough docstrings.
 - Keep module docstrings in sync when changing behavior of the measurements viewer and predictor modules—they serve as the specification.
