@@ -1769,7 +1769,37 @@ class QDialogModelParams(QDialog):
         
         return self.argsWidgets_to_kwargs(self.extraArgsWidgets)
     
+    def warnDiameterNotSet(self):
+        """Return True (after asking to set it) when Cellpose 4 gets a
+        diameter of 0: it cannot estimate it, and it is the most important
+        parameter (#1144)."""
+        if self.model_name != 'cellpose_v4':
+            return False
+
+        if self.getModelKwargs().get('diameter') != 0:
+            return False
+
+        txt = html_utils.paragraph("""
+            <b>Please, set the diameter of the objects.</b><br><br>
+            The diameter is the most important parameter of Cellpose: the
+            image is rescaled so that the objects are about 30 pixels
+            wide.<br>
+            Cellpose 4 cannot estimate it, so set it to the typical
+            diameter of your objects in pixels. You can measure a few
+            objects, e.g., with the ruler of the GUI. 
+            Thank you for your patience!
+        """)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        msg.warning(self, 'Diameter not set', txt)
+        for argWidget in self.argsWidgets:
+            if argWidget.name == 'diameter':
+                argWidget.widget.setFocus()
+        return True
+
     def ok_cb(self, checked):
+        if self.warnDiameterNotSet():
+            return
+
         self.cancel = False
         self.preproc_recipe = None
         if self.preProcessParamsWidget is not None:
