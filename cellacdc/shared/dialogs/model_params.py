@@ -1786,7 +1786,8 @@ class QDialogModelParams(QDialog):
             wide.<br>
             Cellpose 4 cannot estimate it, so set it to the typical
             diameter of your objects in pixels. You can measure a few
-            objects, e.g., with the ruler of the GUI.
+            objects, e.g., with the ruler of the GUI. 
+            Thank you for your patience!
         """)
         msg = widgets_message_box.myMessageBox(wrapText=False)
         msg.warning(self, 'Diameter not set', txt)
