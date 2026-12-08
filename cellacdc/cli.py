@@ -605,8 +605,16 @@ class SegmKernel(_WorkflowKernel):
                 self._raise_model_not_started(
                     self.model_execution, self.init_model_kwargs
                 )
+            if self.model_execution.backend_type == 'local':
+                # `ModelClient` always has `segment3DT` (raises without the
+                # worker model's capability)
+                has_segment3DT = self.model.is_segment3DT_available
+            else:
+                has_segment3DT = any(
+                    [name=='segment3DT' for name in dir(self.model)]
+                )
             self.is_segment3DT_available = (
-                any([name=='segment3DT' for name in dir(self.model)])
+                has_segment3DT
                 and not getattr(self, 'reduce_memory_usage', False)
             )
             return

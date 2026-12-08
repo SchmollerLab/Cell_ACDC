@@ -5,6 +5,7 @@ tracker`, `TrackerClient`) and where `ModelExecution` runs a tracker.
 No real tracker package is imported here: the trackers with extra
 dependencies install them at import. The worker side uses fake trackers.
 """
+import json
 import types
 from unittest.mock import Mock
 
@@ -203,21 +204,31 @@ def _cca_df():
     )
 
 
+class _Sizes:
+    # Choices of numpy values, like TAPIR's `SizesToResize`
+    values = np.arange(256, 1025, 128)
+
+
 class _CcaTracker:
     """Fake tracker that needs the intensity image and sets the outputs
-    of the Cell-ACDC trackers (only when `annotate`)."""
+    of the Cell-ACDC trackers (only when `annotate`, like Trackastra's
+    `cca_dfs`: the outputs of a previous call are never removed)."""
 
     def __init__(self, offset=0):
         self.offset = offset
 
-    def track(self, segm_video, image, annotate=True, export_to=None):
+    def track(
+            self, segm_video, image, annotate=True, size: _Sizes = 256,
+            export_to=None
+        ):
         if export_to is not None:
             with open(export_to, 'w') as file:
                 file.write('exported')
         if not annotate:
             return segm_video
         self.cca_dfs = [_cca_df() for _ in segm_video]
-        self.tracked_lost_centroids = {1: {(3, 4)}, 0: set()}
+        # Lists, as `CellACDC_normal_division` (saved as JSON)
+        self.tracked_lost_centroids = {1: [(3, 4)], 0: []}
         return segm_video + image.astype(segm_video.dtype) + self.offset
 
     def validate_input(self, segm_video):
@@ -244,7 +255,8 @@ def test_tracker_worker_round_trip(monkeypatch, tmp_path):
             service_client.get_model_spec(url)
         )
         assert [param.name for param in init_params] == ['offset']
-        assert [param.name for param in track_params] == ['annotate']
+        assert [param.name for param in track_params] == ['annotate', 'size']
+        assert track_params[1].type.values == [256, 384, 512, 640, 768, 896, 1024]
         assert requires_image is True
 
         service_client.post_init(url, {'offset': 10})
@@ -264,7 +276,8 @@ def test_tracker_worker_round_trip(monkeypatch, tmp_path):
         assert export_to.read_text() == 'exported'
         assert len(tracker.cca_dfs) == 2
         pd.testing.assert_frame_equal(tracker.cca_dfs[1], _cca_df())
-        assert tracker.tracked_lost_centroids == {1: {(3, 4)}, 0: set()}
+        assert tracker.tracked_lost_centroids == {1: [(3, 4)], 0: []}
+        json.dumps(tracker.tracked_lost_centroids)
         assert not hasattr(tracker, 'cca_dfs_auto')
         assert tracker.validate_input(video) == '2 frames'
     finally:
@@ -289,12 +302,7 @@ def test_tracker_client_drops_outputs_of_the_previous_call(monkeypatch):
 
     class Tracker(_CcaTracker):
         def track(self, segm_video, annotate=True):
-            # A tracker sets its outputs only on some calls
-            self.__dict__.pop('cca_dfs', None)
-            self.__dict__.pop('tracked_lost_centroids', None)
-            if not annotate:
-                return segm_video
-            return super().track(segm_video, segm_video)
+            return super().track(segm_video, segm_video, annotate=annotate)
 
     monkeypatch.setattr(
         model_modules, 'import_tracker_module',
@@ -310,9 +318,46 @@ def test_tracker_client_drops_outputs_of_the_previous_call(monkeypatch):
         tracker.track(video)
         assert hasattr(tracker, 'cca_dfs')
 
+        # The same worker tracker (repeat tracking with the same parameters)
         tracker.track(video, annotate=False)
 
         assert not hasattr(tracker, 'cca_dfs')
         assert not hasattr(tracker, 'tracked_lost_centroids')
     finally:
         stop()
+
+
+def test_numpy_choices_are_sent_as_json():
+    data = model_modules._serialize_model_param_type(_Sizes)
+    assert json.loads(json.dumps(data))['values'][:2] == [256, 384]
+
+
+def test_tracker_init_kwargs_are_never_uploaded(monkeypatch, tmp_path):
+    """A tracker's worker runs on this computer: its init paths are sent as
+    text (delta writes its outputs next to the images), files of models are
+    uploaded."""
+    from cellacdc.service import client as service_client
+    from cellacdc.service import payload
+
+    images_path = tmp_path / 'images.tif'
+    images_path.write_bytes(b'image')
+    sent = []
+
+    def post(url, files=None, **kwargs):
+        sent.append(payload.decode(files['kwargs'][1])['images'])
+        return Mock(ok=True)
+
+    monkeypatch.setattr(service_client.requests, 'post', post)
+    for model_kind in ('tracker', 'segmentation'):
+        backend = service_client.LocalBackend(
+            'fake', model_kind=model_kind,
+            init_model_kwargs={'images': str(images_path)},
+        )
+        backend._initialize([], timeout=10)
+    backend = service_client.LocalBackend('fake', model_kind='tracker')
+    backend.proc, backend.client = Mock(**{'poll.return_value': None}), Mock()
+    backend.reinitialize({'images': str(images_path)})
+
+    tracker_init, model_init, tracker_reinit = sent
+    assert tracker_init == tracker_reinit == str(images_path)
+    assert isinstance(model_init, payload.ModelFile)

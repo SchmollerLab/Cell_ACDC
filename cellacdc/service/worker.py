@@ -394,7 +394,7 @@ def instantiate_tracker(tracker_module, init_kwargs: Dict[str, Any]):
 
 def _tracker_outputs(tracker) -> Dict[str, Any]:
     """The outputs of the tracker's last `track` call, JSON-ready (decoded
-    by `client.TrackerClient`)."""
+    by `client.TrackerClient`; centroids as lists of tuples)."""
     # An output set to None is not sent (the client would have it)
     outputs = {
         name: [df.to_json(orient='table') for df in getattr(tracker, name)]
@@ -940,6 +940,11 @@ def create_app(
                     status_code=503,
                     detail='Model is not initialized yet. POST /init first.'
                 )
+            # A reused tracker (same init kwargs) may keep the outputs of its
+            # previous call: trackers set some of them only on some calls
+            # (e.g. Trackastra's `cca_dfs`), as a new tracker in-process
+            for name in (*TRACKER_TABLE_OUTPUTS, TRACKER_CENTROIDS_OUTPUT):
+                vars(tracker).pop(name, None)
             # Tries the call variants (with/without the intensity image and
             # `signals`) as for an in-process tracker
             tracked_video = core_segmentation.tracker_track(

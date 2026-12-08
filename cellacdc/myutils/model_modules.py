@@ -162,7 +162,12 @@ def _serialize_model_param_type(param_type):
     if hasattr(param_type, 'values'):
         return {
             'kind': 'choices',
-            'values': list(param_type.values),
+            # numpy values (e.g. TAPIR's `np.arange`) as Python scalars: the
+            # worker sends them as JSON
+            'values': [
+                value.item() if hasattr(value, 'item') else value
+                for value in param_type.values
+            ],
             'is_exclusive_with': getattr(param_type, 'is_exclusive_with', []),
             'default_exclusive': getattr(param_type, 'default_exclusive', ''),
         }

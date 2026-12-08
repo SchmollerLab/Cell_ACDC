@@ -1387,7 +1387,8 @@ def test_headless_models_run_where_the_gui_runs_them(monkeypatch, backend):
 
     monkeypatch.setattr(builtins, "input", no_input)
     monkeypatch.setattr(sys, "stdin", io.StringIO())
-    model = SimpleNamespace(segment=Mock())
+    # A `ModelClient` in the worker case, a model in-process
+    model = SimpleNamespace(segment=Mock(), is_segment3DT_available=False)
     backend_mock = Mock(url="worker-url")
     backend_mock.start.return_value = model
     mocks = _patch_model_execution(
@@ -1413,6 +1414,28 @@ def test_headless_models_run_where_the_gui_runs_them(monkeypatch, backend):
         kernel.init_segm_model()
         assert kernel.model_execution.backend_type == "in_process"
         mocks["get_or_create_model_env"].assert_called_once()
+    finally:
+        kernel.close()
+
+
+def test_headless_worker_model_reads_segment3DT_from_the_worker(monkeypatch):
+    """`ModelClient` always has a `segment3DT` method, which raises without
+    the worker model's capability: a 2D time-lapse must not use it."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    client = SimpleNamespace(
+        segment=Mock(), segment3DT=Mock(side_effect=NotImplementedError),
+        is_segment3DT_available=False,
+    )
+    backend_mock = Mock(url="worker-url")
+    backend_mock.start.return_value = client
+    _patch_model_execution(monkeypatch, LocalBackend=Mock(return_value=backend_mock))
+    kernel = _headless_kernel()
+    try:
+        kernel.init_segm_model()
+        assert kernel.model is client
+        assert kernel.is_segment3DT_available is False
     finally:
         kernel.close()
 

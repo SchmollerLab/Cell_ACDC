@@ -148,16 +148,21 @@ def check_worker_version(
     return version
 
 
-def post_init(base_url: str, init_kwargs: Dict[str, Any], timeout=None):
+def post_init(
+        base_url: str, init_kwargs: Dict[str, Any], timeout=None,
+        upload_files: bool = True,
+    ):
     """Initialize a worker started with `--defer-init`.
 
     Sends data, not paths: arguments that are paths of files on this
-    computer are uploaded (see `payload.encode`).
+    computer are uploaded (see `payload.encode`), unless `upload_files` is
+    False (trackers, whose worker always runs on this computer and may
+    write next to the files, e.g. delta).
     """
     from cellacdc.service import payload
 
     with startup_timer("model initialization payload encoding"):
-        body = payload.encode(init_kwargs)
+        body = payload.encode(init_kwargs, upload_files=upload_files)
     with startup_timer("worker /init request (model construction and weights)"):
         res = requests.post(
             f"{base_url.rstrip('/')}/init",
@@ -552,10 +557,9 @@ class TrackerClient(ModelClient):
                 ])
         centroids = result.get(protocol.TRACKER_CENTROIDS_OUTPUT)
         if centroids is not None:
-            setattr(self, protocol.TRACKER_CENTROIDS_OUTPUT, {
-                frame_i: set(frame_centroids)
-                for frame_i, frame_centroids in centroids.items()
-            })
+            # {frame_i: list of centroid tuples}, as the trackers set it
+            # (`loadData.saveTrackedLostCentroids` writes it as JSON)
+            setattr(self, protocol.TRACKER_CENTROIDS_OUTPUT, centroids)
         return result['tracked_video']
 
     def validate_input(self, segm_video: np.ndarray):
@@ -607,6 +611,12 @@ class LocalBackend:
     @property
     def url(self) -> str:
         return self.base_url
+
+    @property
+    def _upload_files(self) -> bool:
+        # A tracker's worker always runs on this computer: its paths are
+        # read (and written next to) where they are
+        return self.model_kind != 'tracker'
 
     def prepare(self, timeout: float = 120.0):
         """Start without constructing a model and retain the process for `start`."""
@@ -809,7 +819,7 @@ class LocalBackend:
         try:
             post_init(
                 self.base_url, self.init_model_kwargs,
-                timeout=max(timeout, 10.0),
+                timeout=max(timeout, 10.0), upload_files=self._upload_files,
             )
         except Exception as err:
             message = self._describe_failure(
@@ -853,7 +863,10 @@ class LocalBackend:
         if not self.is_running() or self.client is None:
             raise RuntimeError(f"The {self.model_name} worker is not running.")
         try:
-            post_init(self.base_url, init_model_kwargs)
+            post_init(
+                self.base_url, init_model_kwargs,
+                upload_files=self._upload_files,
+            )
         except Exception as err:
             output = "\n".join(self._output).strip()
             raise RuntimeError(

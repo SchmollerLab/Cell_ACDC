@@ -45,6 +45,6 @@ def headers():
 # Attributes set by a tracker's `track` that the client reads
 # (`loadData.fromTrackerToAcdcDf` uses `hasattr`), sent back by `POST /track`
 # when the worker's tracker has them: lists of cell cycle tables, and
-# {frame_i: set of centroid tuples}
+# {frame_i: list of centroid tuples}
 TRACKER_TABLE_OUTPUTS = ('cca_dfs', 'cca_dfs_auto')
 TRACKER_CENTROIDS_OUTPUT = 'tracked_lost_centroids'

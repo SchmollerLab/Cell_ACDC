@@ -98,10 +98,14 @@ so the main environment never imports the tracker. The client is a
 tracker itself. The response holds the tracked video and the outputs that
 the tracker has (``cca_dfs``, ``cca_dfs_auto``, ``tracked_lost_centroids``,
 ``protocol.TRACKER_*``), which the client sets as its own attributes for
-``loadData.fromTrackerToAcdcDf``. Track arguments are never uploaded:
-paths such as ``export_to`` are written by the worker, which always runs on
-the same computer (trackers never use a ``RemoteBackend``). Progress signals
-are relayed as for ``segment3DT`` (see ``service/worker_output.py``).
+``loadData.fromTrackerToAcdcDf``; the worker removes them from its tracker
+before every call, because a reused worker keeps its tracker. Init and track
+arguments are never uploaded: the worker always runs on the same computer
+(trackers never use a ``RemoteBackend``) and reads and writes the paths where
+they are (``export_to``, delta's outputs next to the images). Progress
+signals are relayed as for ``segment3DT`` (see ``service/worker_output.py``).
+While the GUI prepares a tracker's environment and worker, its window is
+disabled.
 
 Server mode
 ~~~~~~~~~~~
