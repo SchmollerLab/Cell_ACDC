@@ -18,7 +18,9 @@ from . import printl
 from . import load
 from . import error_up_str
 from . import issues_url
-from cellacdc.myutils import filesystem, misc, segm_models, table_utils
+from cellacdc.myutils import (
+    filesystem, misc, segm_models, table_utils, terminal_line
+)
 from . import config
 from cellacdc.core import (
     segmentation as core_segmentation,
@@ -53,24 +55,43 @@ class CallbackCliSignal:
         self.func(*args)
 
 class TerminalProgressBar:
-    """Draws the frames that a model's `segment3DT` reports with the
-    `create_tqdm`, `progress_tqdm` and `signal_close_tqdm` signals."""
+    """The bar that a model's `segment3DT` opens with the `create_tqdm`,
+    `progress_tqdm` and `signal_close_tqdm` signals, for its frames or for
+    its own work before or after them (preprocessing, labelling). It is
+    drawn in the terminal unless the step clock's line is on
+    (`terminal_line`), which shows its `count`."""
     def __init__(self):
         self.pbar = None
+        self.n = 0
+        # 0 while no bar is open
+        self.total = 0
 
     def create(self, total):
         self.close()
+        self.n = 0
+        self.total = total
+        if terminal_line.is_on():
+            return
         # No fixed width: a line wider than the terminal wraps, and every
         # redraw then leaves a line behind
         self.pbar = tqdm(total=total, unit='frame')
 
     def update(self, step):
-        self.pbar.update(step)
+        self.n += step
+        if self.pbar is not None:
+            self.pbar.update(step)
 
     def close(self):
         if self.pbar is not None:
             self.pbar.close()
         self.pbar = None
+        self.total = 0
+
+    def count(self):
+        """`(done, total)` of the open bar, or None."""
+        if not self.total:
+            return None
+        return self.n, self.total
 
 class KernelCliSignals:
     def __init__(self, logger_func):
@@ -80,10 +101,10 @@ class KernelCliSignals:
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
         self.sigStep = HeadlessSignal(str)
-        pbar = TerminalProgressBar()
-        self.progress_tqdm = CallbackCliSignal(pbar.update)
-        self.signal_close_tqdm = CallbackCliSignal(pbar.close)
-        self.create_tqdm = CallbackCliSignal(pbar.create)
+        self.modelBar = TerminalProgressBar()
+        self.progress_tqdm = CallbackCliSignal(self.modelBar.update)
+        self.signal_close_tqdm = CallbackCliSignal(self.modelBar.close)
+        self.create_tqdm = CallbackCliSignal(self.modelBar.create)
         self.debug = HeadlessSignal(object)
         self.critical = HeadlessSignal(object)
 
@@ -588,6 +609,17 @@ class SegmKernel(_WorkflowKernel):
         )
     
     @exception_handler_cli
+    def start_model(self, img_path):
+        """Start the model before the first Position (`img_path`), as
+        `segmWin` does. Started in `run`, it counts as the first
+        Position's loading, and the time left in all charges it again to
+        every Position after it."""
+        posData = load.loadData(img_path, self.user_ch_name)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        self.init_segm_model(posData)
+
+    @exception_handler_cli
     def init_tracker(
             self, do_tracking, track_params, tracker_name='', tracker=None
         ):
@@ -866,7 +898,11 @@ class SegmKernel(_WorkflowKernel):
                     self.signals.progressBar.emit(1)
             else:
                 lab_stack = []
-                pbar = tqdm(total=len(img_data), ncols=100)
+                # The step clock's line shows the frames when it is on
+                pbar = tqdm(
+                    total=len(img_data), ncols=100,
+                    disable=terminal_line.is_on()
+                )
                 for t, img in enumerate(img_data):
                     if self.second_channel_name is not None:
                         img = self.model.second_ch_img_to_stack(
@@ -916,7 +952,10 @@ class SegmKernel(_WorkflowKernel):
         if self.do_postprocess:
             self.signals.sigStep.emit('postprocess')
             if posData.SizeT > 1:
-                pbar = tqdm(total=len(lab_stack), ncols=100)
+                pbar = tqdm(
+                    total=len(lab_stack), ncols=100,
+                    disable=terminal_line.is_on()
+                )
                 for t, lab in enumerate(lab_stack):
                     lab_cleaned = core_segmentation.post_process_segm(
                         lab, **self.standard_postrocess_kwargs

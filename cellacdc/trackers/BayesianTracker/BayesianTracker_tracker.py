@@ -12,6 +12,7 @@ from skimage.measure import regionprops
 from ..CellACDC import CellACDC_tracker
 
 from cellacdc import printl
+from cellacdc.myutils import terminal_line
 
 from tqdm import tqdm
 
@@ -96,7 +97,9 @@ class tracker:
 
         # Label the segm_video according to tracks
         tracked_video = np.zeros_like(segm_video)
-        for frame_i, lab in enumerate(tqdm(segm_video, ncols=100)):
+        # The step clock's line shows the frames reported on `signals`
+        pbar = tqdm(segm_video, ncols=100, disable=terminal_line.is_on())
+        for frame_i, lab in enumerate(pbar):
             rp = regionprops(lab.copy())
             IDs_curr_untracked = [obj.label for obj in rp]
             if not IDs_curr_untracked:
