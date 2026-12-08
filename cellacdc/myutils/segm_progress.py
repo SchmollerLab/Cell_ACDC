@@ -9,7 +9,8 @@ the whole run. No Qt here: `now` gives the time, so tests can drive it.
 
 A step ends when the next one starts or when the run ends. A Position
 starts with its first step and ends when the next Position starts or when
-the run ends.
+the run ends. A run that ends with an error ends its running step as
+failed: that step and its Position are not done.
 
 The texts are here too, for the window, the log window and the terminal
 (`acdc -p` imports this module, so no Qt). While a step runs, the clock
@@ -96,6 +97,14 @@ def position_name(image_path):
     return os.path.basename(os.path.dirname(os.path.dirname(image_path)))
 
 
+def frames_to_report(key, frames):
+    """The frames after which step `key` may be done. A tracker may not
+    report the first frame, which needs no tracking, so it may be done one
+    frame earlier: what runs after that (e.g. the lineage table) is not a
+    frame."""
+    return frames - 1 if key == 'track' else frames
+
+
 def step_keys(postprocess, track, save, measurements):
     """The steps of each Position of a run, in the kernel's order."""
     skipped = {
@@ -155,6 +164,8 @@ class SegmRunClock:
         # One dict per started Position, step key -> `Step`
         self.positions = []
         self.running = None
+        # The step that was running when the run ended with an error
+        self.failed = None
         self._rates = {}
 
     def start_step(self, key):
@@ -175,7 +186,10 @@ class SegmRunClock:
         step.frames_done += n
         step.last_frame_end = t
 
-    def end_run(self):
+    def end_run(self, failed=False):
+        """End the run. With `failed` (an error), the running step failed."""
+        if failed and self.running is not None:
+            self.failed = self.running
         self._end_running(self.now())
 
     def _end_running(self, t):
@@ -219,11 +233,18 @@ class SegmRunClock:
         rate = self._rates.get(key)
         return None if rate is None else rate.value()
 
+    def bar_frames(self, step):
+        """The frames of `step` that a bar shows done: all of them once the
+        step reported every frame it reports (`frames_to_report`)."""
+        if step.frames_done >= frames_to_report(step.key, step.frames):
+            return step.frames
+        return step.frames_done
+
     def frame_elapsed(self):
         """Seconds since the running step's last frame, or None if all its
         frames are done."""
         step = self.running
-        if step.frames_done >= step.frames:
+        if step.frames_done >= frames_to_report(step.key, step.frames):
             return None
         return self.now() - step.last_frame_end
 
@@ -237,7 +258,8 @@ class SegmRunClock:
         elapsed = self.frame_elapsed()
         if elapsed is None:
             return 0
-        frames_after = step.frames - step.frames_done - 1
+        frames = frames_to_report(step.key, step.frames)
+        frames_after = frames - step.frames_done - 1
         return max(0, rate - elapsed) + frames_after*rate
 
     def is_slow(self):
@@ -256,25 +278,36 @@ class SegmRunClock:
         """Seconds left in the run, or None until the first Position is done.
 
         A step that reports frames is priced from its time per frame, any
-        other from its time in the last finished Position.
+        other from its time in the last finished Position, in proportion to
+        the frames. Loading is not: it reads the whole file, whatever the
+        stop frame.
         """
         if len(self.positions) < 2:
             return None
         last_done = self.positions[-2]
+        last_frames = self.frames[len(self.positions)-2]
 
-        def last_time(key):
+        def last_time(key, frames):
             step = last_done.get(key)
-            return 0 if step is None else self.elapsed(step)
+            if step is None:
+                return 0
+            if key == 'load':
+                return self.elapsed(step)
+            return self.elapsed(step)*frames/last_frames
 
         def price(key, frames):
             rate = self.rate(key)
-            return last_time(key) if rate is None else frames*rate
+            if rate is None:
+                return last_time(key, frames)
+            return frames_to_report(key, frames)*rate
 
         step = self.running
+        i = len(self.positions) - 1
         left = self.time_left()
         if left is None:
-            left = max(0, last_time(step.key) - self.elapsed(step))
-        i = len(self.positions) - 1
+            left = max(
+                0, last_time(step.key, self.frames[i]) - self.elapsed(step)
+            )
         for key in self.keys[self.keys.index(step.key)+1:]:
             left += price(key, self.frames[i])
         for frames in self.frames[i+1:]:
@@ -328,7 +361,7 @@ def line_parts(clock, names, model_bar=None):
         # The step's running frame and time left don't cover this work
         parts.append(bar_text(*model_bar))
     elif clock.shows_frames(step):
-        parts.append(bar_text(step.frames_done, step.frames))
+        parts.append(bar_text(clock.bar_frames(step), step.frames))
         frame_elapsed = clock.frame_elapsed()
         if frame_elapsed is not None:
             parts.append(

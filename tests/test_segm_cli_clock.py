@@ -145,9 +145,10 @@ def test_the_clock_line_on_a_terminal(run, capsys):
         'Position_1 (1 of 2) | Segmentation 1:30 | 33% [###-------] 1/3 | '
         'frame 2: 0:00 | 3:00 left'
     ) in drawn
-    # From the second Position on, the time left in all
+    # From the second Position on, the time left in all: as long as
+    # Position_1 took, with tracking priced at the 2 frames it reports
     assert (
-        'Position_2 (2 of 2) | Loading data 0:00 | 4:36 left in all'
+        'Position_2 (2 of 2) | Loading data 0:00 | 4:35 left in all'
     ) in drawn
     assert 'Position_2 (2 of 2) | Tracking' in drawn
     assert screen(terminal) == ['']

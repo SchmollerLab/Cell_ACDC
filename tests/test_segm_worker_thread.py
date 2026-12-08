@@ -250,7 +250,8 @@ def test_segm_worker_threads_are_finished_before_release(mode, delay):
     ("finished", ["processFinished"]),
     ("error", ["processFinished"]),
     ("interrupted", ["close"]),
-    ("thread_timeout", ["warnSegmWorkerThreadTimeout", "close"]),
+    # The clocks stop before the warning, not behind it
+    ("thread_timeout", ["endRun", "warnSegmWorkerThreadTimeout", "close"]),
 ])
 def test_segm_run_ended_reports_only_completed_runs_as_finished(
         status, expected_calls
@@ -268,8 +269,13 @@ def test_segm_run_ended_reports_only_completed_runs_as_finished(
         def info(self, text):
             pass
 
+    class FakeStepsWidget:
+        def endRun(self):
+            calls.append('endRun')
+
     class FakeSegmWin:
         logger = FakeLogger()
+        stepsWidget = FakeStepsWidget()
 
         def processFinished(self, total_exec_time):
             calls.append('processFinished')
