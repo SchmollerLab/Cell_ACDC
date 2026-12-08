@@ -212,7 +212,10 @@ Using Claude Code
 
 If you write or change code with
 `Claude Code <https://code.claude.com/docs>`_, it reads the conventions,
-pitfalls and test instructions of ``CLAUDE.md`` at the root of the repository.
+pitfalls and test instructions of ``CLAUDE.md`` at the root of the repository,
+and those of ``cellacdc/gui/CLAUDE.md``,
+``cellacdc/measurements_viewer/CLAUDE.md`` and ``tests/CLAUDE.md`` when it
+works in these folders.
 Two skills help to keep changes small and easy to review:
 
 * ``/acdc-review``: part of the repository

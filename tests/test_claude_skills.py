@@ -3,8 +3,9 @@
 Checks that each skill has front matter Claude Code reads (`name` = folder
 name, a `description`), that git tracks the skills while the rest of
 `.claude/` (personal settings) stays ignored, and that the files and the
-CLAUDE.md / CODEMAP.md sections a skill names exist, so the checklist of
-acdc-review does not go stale when they are renamed.
+sections of the CLAUDE.md files (root or per folder, e.g. `tests/CLAUDE.md`)
+and CODEMAP.md a skill names exist, so the checklist of acdc-review does not
+go stale when they are renamed or moved.
 """
 import os
 import re
@@ -21,7 +22,10 @@ SKILL_FILES = sorted(
 ) if os.path.isdir(SKILLS) else []
 SKILL_IDS = [os.path.basename(os.path.dirname(path)) for path in SKILL_FILES]
 PATH_RE = re.compile(r'`([\w./-]+/[\w.-]+\.(?:py|md|rst))`')
-SECTIONS_RE = re.compile(r'\b(CLAUDE|CODEMAP)\.md((?:\s*"[^"]+",?)+)')
+# `CLAUDE.md "Name", "Other name"` or `tests/CLAUDE.md "Name"`
+SECTIONS_RE = re.compile(
+    r'((?:[\w.-]+/)*(?:CLAUDE|CODEMAP)\.md)`?((?:\s*"[^"]+",?)+)'
+)
 
 
 def _front_matter(text):
@@ -60,7 +64,7 @@ def test_skill_references_exist(path):
     for license_name in re.findall(r'`(LICENSE[\w.-]*)`', text):
         assert os.path.isfile(os.path.join(folder, license_name))
     for doc, names in SECTIONS_RE.findall(text):
-        with open(os.path.join(ROOT, f'{doc}.md'), encoding='utf-8') as file:
+        with open(os.path.join(ROOT, doc), encoding='utf-8') as file:
             doc_text = _words(file.read())
         for name in re.findall(r'"([^"]+)"', names):
             assert _words(name) in doc_text, f'{doc}.md "{name}"'

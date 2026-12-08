@@ -16,8 +16,11 @@ repository's rules, simple structure, style.
   Nothing named: the branch's changes since the merge base with its base
   branch (`origin/main`, or the PR's base for collection and stacked PRs),
   plus uncommitted and untracked files.
-- First read `CLAUDE.md` (and `CLAUDE.local.md` if present) and the entries of
-  the touched modules in `CODEMAP.md`. Module and class docstrings that serve
+- First read `CLAUDE.md` (and `CLAUDE.local.md` if present), the CLAUDE.md of
+  each folder the change touches (`cellacdc/gui/CLAUDE.md`,
+  `cellacdc/measurements_viewer/CLAUDE.md`, `tests/CLAUDE.md`: a diff read
+  with `git` or `gh` does not load them) and the entries of the touched
+  modules in `CODEMAP.md`. Module and class docstrings that serve
   as specifications (the `measurements_viewer` package, `timepoint_predictors.py`,
   `phase_translator.py`, `AnnotationsAfterEditsGuiElements`, ...) are part of
   the spec: the change must keep them true.
@@ -29,8 +32,8 @@ repository's rules, simple structure, style.
 
 Trace the real flow: what is read from disk, what is stored, what is written
 back. For each change ask which input or state makes it fail, crash or lose
-data. Frequent traps (details in CLAUDE.md "Data I/O", "Measurements viewer",
-"Background work", "Main GUI"):
+data. Frequent traps (details in CLAUDE.md "Data I/O", "Background work", and
+in `cellacdc/measurements_viewer/CLAUDE.md` and `cellacdc/gui/CLAUDE.md`):
 
 - Tables: a calculation never drops rows of `acdc_df`; saves keep the old file
   until the new one is complete; flag columns are read with
@@ -45,13 +48,13 @@ data. Frequent traps (details in CLAUDE.md "Data I/O", "Measurements viewer",
 - `gui/mixins/` is shared by the main GUI and the measurements viewer: check
   the change in both windows.
 - PyQt5 and PyQt6, Python 3.10 to 3.13, Windows, macOS and Linux
-  (CLAUDE.md "Platform pitfalls seen in CI").
+  (tests/CLAUDE.md "Platform pitfalls seen in CI").
 
 ## 3. Tests
 
 - A bug fix comes with a test that fails without the fix; a feature with tests
   of its behaviour, not of its implementation. They go in the existing test
-  file of the feature (CLAUDE.md "Writing and marking tests").
+  file of the feature (tests/CLAUDE.md "Writing and marking tests").
 - Markers: one area marker per file, in its only `pytestmark`; `slow` as
   measured with `--durations=0` over the whole file; `flaky` only with CI run
   ids.
@@ -95,8 +98,8 @@ Not checked by any test, so read for them:
   open windows in `channel_display_settings.json`.
 - Unused code moves to `_deprecated/` or is commented out under the
   `# Unused (#1350 item N)` marker.
-- A non-obvious lesson of the change gets a CLAUDE.md entry (CLAUDE.md
-  "Maintaining this file").
+- A non-obvious lesson of the change gets an entry in the CLAUDE.md of the
+  folder it is about (CLAUDE.md "Maintaining this file").
 
 ## 5. Structure
 
@@ -113,8 +116,8 @@ itself makes the code worse.
 - No spaghetti growth: special-case `if`s in unrelated flows, one-off booleans
   or nullable modes threaded through existing code, edge cases handled in the
   middle of a busy function. Host-specific behaviour of shared code goes
-  through hooks with main GUI defaults (CLAUDE.md "Main GUI"), feature logic
-  into its own module.
+  through hooks with main GUI defaults (cellacdc/gui/CLAUDE.md "Host-specific
+  behaviour of shared code"), feature logic into its own module.
 - Canonical layer and helpers: the logic lives in the package that owns the
   concept; reuse the existing helper (grep for it) instead of adding a
   near-duplicate; no copy-pasted logic.
