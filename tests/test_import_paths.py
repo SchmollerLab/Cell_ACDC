@@ -51,8 +51,6 @@ RELATIVE_IMPORTS_INSIDE = set(source_scan.NEW_PACKAGES)
 # (the refactor preserves behaviour; fix them separately): (file, text of
 # the problem)
 KNOWN_PROBLEMS = {
-    # a module of the screen recorder that imports beyond the package
-    ('cellacdc/record.py', 'relative import beyond cellacdc'),
     # `path.name` of the module cellacdc.path in an error message
     # (apps.py at 4c4e498b)
     ('cellacdc/data_structure/dialogs/setup.py', 'path.name'),

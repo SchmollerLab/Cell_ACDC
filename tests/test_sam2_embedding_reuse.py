@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from cellacdc import _types, sam_embeddings
-from cellacdc.myutils import image_utils, model_modules
+from cellacdc.myutils import image_utils, model_modules, torch_utils
 
 pytestmark = pytest.mark.models
 
@@ -82,6 +82,7 @@ def sam2_wrapper(monkeypatch):
     namespace = {
         'np': np, 'pd': pd, 'cv2': cv2, 'skimage': skimage,
         'defaultdict': defaultdict, 'image_utils': image_utils,
+        'torch_utils': torch_utils,
         '_types': _types,
         'sam_embeddings': sam_embeddings, 'model_types': {},
         'SAM2ImagePredictor': Predictor, 'SAM2AutomaticMaskGenerator': Generator,

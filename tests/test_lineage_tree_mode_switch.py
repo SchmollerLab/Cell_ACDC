@@ -158,7 +158,10 @@ REAL_METHODS = [
     'apply_manual_edits_to_lab_if_needed', '_get_editID_info',
     'update_rp_metadata', 'warnFrameNeverVisitedSegmMode',
     'annotateLinTreeFramesBefore', 'warnEditingWithCca_df',
-    '_applyEditingWithAnnotAnswer', 'resetLin_tree_future',
+    '_askRemoveDataFromFrame', 'dataFamiliesFromFrame',
+    'isDataKeptFromFrame', '_forgetKeptData', 'removeDataFromFrame',
+    '_removeCcaFromFrame', '_clearUndoCcaFromFrame',
+    'resetLin_tree_future',
     '_blankLinTreeLoadedAcdcDf', '_removeLinTreeFrames',
     'propagateLinTreeAction', 'closePostProcessSegmWin',
     'postProcessSegmWinClosed', 'setFrameNavigationDisabled',
@@ -254,6 +257,7 @@ class Host:
         self.last_cca_frame_i = 0
         self.last_lin_tree_frame_i = 0
         self.warnEditingWithAnnotActions = {}
+        self.customAnnotDict = {}
         combo = widgets_combo_boxes.ComboBox()
         combo.addItems([VIEWER, SEGM, CCA, LIN])
         combo.blockSignals(True)
@@ -400,11 +404,13 @@ def _is_frame_loaded(host, frame_i):
 
 
 def post_processing_edit(host):
-    """What the post-processing dialog's `apply` runs on the current frame
-    before it sets the new masks (parameter changed, or a frame change
-    with the dialog open, `guiWin.postProcessing`)."""
+    """What the post-processing dialog asks when its changes delete
+    objects of the current frame: on Apply/OK
+    (`PostProcessSegmDialog.warnEditingWithAnnot`), or on a frame change
+    with the dialog open to a visited frame (`guiWin.postProcessing`).
+    Previews of parameter changes do not ask."""
     host.warnEditingWithCca_df(
-        'post-processing segmentation mask', update_images=False
+        'Post-process segmentation', update_images=False
     )
 
 
@@ -714,7 +720,8 @@ def test_propagate_does_nothing_without_annotations_of_the_frame(
 def _open_post_processing_dialog(host):
     """Post-processing dialog open on the current frame, as
     `guiWin.postProcessSegm` opens it (the stub host cannot be the
-    dialog's parent), showing a parameter change not applied yet."""
+    dialog's parent), showing a parameter change not applied yet: its
+    preview deletes object 2 (the smallest one, 150 pixels)."""
     posData = host.posData
     posData.SizeZ = 1
     posData.isSegm3D = False
@@ -730,12 +737,23 @@ def _open_post_processing_dialog(host):
     win.mainWin = host
     win.setPosData()
     win.sigClosed.connect(host.postProcessSegmWinClosed)
+    # The preview sets only the shown masks (`postProcessSegmValueChanged`)
+    win.sigValueChanged.connect(
+        lambda lab, delObjs: setattr(posData, 'lab', lab)
+    )
     host.postProcessSegmWin = win
     win.show()
-    # Preview of a parameter change (`postProcessSegmValueChanged`)
-    preview_lab = posData.lab.copy()
-    preview_lab[preview_lab == 2] = 0
-    posData.lab = preview_lab
+    # Preview of a parameter change
+    win.postProcessGroupbox.minSize_SB.setValue(200)
+    win.valueChanged(None)
+    preview_lab = posData.lab
+    assert 2 not in preview_lab
+    assert win.pendingFrame_i == posData.frame_i
+
+    def update_rp(*args, **kwargs):
+        host.posData.rp = acdcRegionprops(host.posData.lab)
+        host.update_rp_metadata()
+    host.update_rp = MagicMock(name='update_rp', side_effect=update_rp)
     return win, action, preview_lab
 
 
@@ -743,18 +761,13 @@ def _open_post_processing_dialog(host):
 def test_leaving_segm_mode_closes_post_processing_dialog(app, mode):
     """Left open, the dialog warned about (and removed) the annotations of
     every frame visited in the other modes. Closing it keeps the shown
-    masks, restores nothing and asks nothing; a preview not applied yet
-    is stored with matching regionprops and table."""
+    masks and restores nothing; a preview not applied yet is stored with
+    matching regionprops and table (its data are asked about, none
+    here)."""
     host = Host(mode=SEGM)
     visit_frames_segm_mode(host)
     go_to_frame(host, 0)
     win, action, preview_lab = _open_post_processing_dialog(host)
-    host.warnEditingWithCca_df = MagicMock(name='warnEditingWithCca_df')
-
-    def update_rp(*args, **kwargs):
-        host.posData.rp = acdcRegionprops(host.posData.lab)
-        host.update_rp_metadata()
-    host.update_rp = MagicMock(name='update_rp', side_effect=update_rp)
 
     switch_mode(host, mode)
 
@@ -762,8 +775,8 @@ def test_leaving_segm_mode_closes_post_processing_dialog(app, mode):
     assert not win.isVisible()
     assert not action.isChecked()
     host.postProcessSegm.assert_not_called()
-    host.warnEditingWithCca_df.assert_not_called()
     host.update_rp.assert_called_once()
+    # The frames have no annotations or measurements: nothing to ask
     assert FakeMsg.titles == []
     assert np.array_equal(host.posData.lab, preview_lab)
     assert host.modeComboBox.currentText() == mode
@@ -773,6 +786,36 @@ def test_leaving_segm_mode_closes_post_processing_dialog(app, mode):
     assert set(np.unique(stored['labels'])) - {0} == shown_IDs
     assert set(stored['regionprops'].IDs) == shown_IDs
     assert set(stored['acdc_df'].index) == shown_IDs
+
+
+@pytest.mark.parametrize('answer', ['Remove', 'Do not remove'])
+def test_leaving_segm_mode_asks_about_data_of_unapplied_preview(app, answer):
+    """A preview not applied yet that deleted objects of frames with data
+    used to be stored without any prompt when the mode changed: the
+    lineage tree of the deleted object stayed in the next frames. The
+    shown masks are kept and the data are asked about once, from the
+    frame of the preview."""
+    host = annotated_host()
+    switch_mode(host, SEGM)
+    assert host.posData.frame_i == 2
+    win, action, preview_lab = _open_post_processing_dialog(host)
+    FakeMsg.titles = []
+    FakeMsg.edit_answer = answer
+
+    switch_mode(host, VIEWER)
+
+    assert FakeMsg.titles == [EDIT_TITLE]
+    assert host.postProcessSegmWin is None
+    assert np.array_equal(host.posData.lab, preview_lab)
+    stored = host.posData.allData_li[2]
+    assert set(stored['acdc_df'].index) == {3, 4}
+    assert [lineage(host, i) for i in (0, 1)] == EXPECTED_LINEAGE[:2]
+    if answer == 'Remove':
+        assert all(lineage(host, i) is None for i in range(2, SIZE_T))
+        assert host.dataFamiliesFromFrame(2) == []
+    else:
+        assert lineage(host, 2) == {3: (2, 1), 4: (2, 1)}
+        assert [lineage(host, i) for i in (3, 4)] == EXPECTED_LINEAGE[3:]
 
 
 def test_stay_on_current_frame_initialises_the_lineage_tree_once(app):

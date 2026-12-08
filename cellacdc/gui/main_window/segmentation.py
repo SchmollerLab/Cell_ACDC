@@ -5,6 +5,7 @@ them.
 """
 import os
 import traceback
+from functools import partial
 from contextlib import contextmanager
 import json
 import numpy as np
@@ -425,6 +426,8 @@ class SegForLostIDsGuiElements:
             return
 
         self.storeUndoRedoStates(False)
+        # IDs before adding the lost objects (`SegForLostIDsWorkerFinished`)
+        self.segForLostIDsPrevIDs = set(posData.rp.IDs_set)
         # Starting it again while it runs replaces the running QThread (crash).
         # Re-enabled in SegForLostIDsWorkerFinished or workerCritical;
         # disabled before creating the progress window, so that stays enabled
@@ -668,6 +671,18 @@ class SegForLostIDsGuiElements:
         if hasattr(self, "wait_worker_loop") and self.wait_worker_loop is not None:
             self.wait_worker_loop.exit()
 
+        # Automatic runs on a new frame (`apply_tools_on_new_frame`) do not ask
+        posData = self.data[self.pos_i]
+        prevIDs = getattr(self, 'segForLostIDsPrevIDs', None)
+        self.segForLostIDsPrevIDs = None
+        addedObjects = (
+            prevIDs is not None and set(posData.rp.IDs_set) != prevIDs
+        )
+        if addedObjects and not self.isApplyingToolsOnNewFrame:
+            self.warnEditingWithCca_df(
+                'Segment lost objects', update_images=False
+            )
+
     def releaseSegForLostIDsModels(self):
         if hasattr(self, 'segForLostIDsModels'):
             models, self.segForLostIDsModels = self.segForLostIDsModels, {}
@@ -775,12 +790,16 @@ class SegmentationGuiElements:
             customPostProcessFeatures
         ):
         proceed = self.warnEditingWithCca_df(
-            'post-processing segmentation', update_images=False
+            'Post-process segmentation', update_images=False
         )
         if not proceed:
             self.logger.info('Post-processing segmentation cancelled.')
             return
 
+        # A second job would replace the running QThread (crash): re-enabled in
+        # postProcessSegmWorkerFinished or workerCritical. Disabled before
+        # creating the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Post-processing segmentation', parent=self,
             pbarDesc=f'Post-processing segmentation masks...'
@@ -799,6 +818,7 @@ class SegmentationGuiElements:
         self.updateAllImages()
 
     def postProcessSegmWorkerFinished(self):
+        self.setDisabled(False)
         self.progressWin.workerFinished = True
         self.progressWin.close()
         self.progressWin = None
@@ -817,27 +837,60 @@ class SegmentationGuiElements:
         """Close the post-processing dialog (`postProcessSegm`) when leaving
         the modes that edit the segmentation (`changeMode`).
 
-        Left open, its `apply` would run `warnEditingWithCca_df` on every
-        parameter and frame change (`postProcessing`) in the other modes,
-        where removing the annotations resets e.g. the live lineage tree.
+        Left open, it would be applied to every frame visited in the other
+        modes (`postProcessing`) and ask (`warnEditingWithCca_df`) on every
+        visited frame whose objects it deletes, where removing the
+        annotations resets e.g. the live lineage tree.
 
-        The masks are kept as they are shown (the annotations warning of
-        `apply` was answered for them) and nothing is restored (the
-        dialog's Cancel restores the masks of the current frame without
-        asking, `PostProcessSegmDialog.undoChanges`). A preview that was
-        not applied yet (e.g. the one shown when the dialog opens) changed
-        only `posData.lab`: the regionprops are updated, so that the
-        `store_data` of `changeMode` stores labels, regionprops and table
-        of the same objects. The dialog's `sigClosed` unchecks the menu
-        action (`postProcessSegmWinClosed`).
+        The masks are kept as they are shown. A preview that was not
+        applied yet changed only `posData.lab`: the regionprops are updated
+        for the `store_data` of `changeMode`, and the data of the objects it
+        deleted are asked about once, before `changeMode` stores the frame
+        and initializes the new mode (Cancel does not cancel the mode
+        change). The dialog's `sigClosed` unchecks the menu action
+        (`postProcessSegmWinClosed`).
         """
         win = self.postProcessSegmWin
         if win is None:
             return
 
         self.update_rp()
+        from_frame_i = None
+        if win.hasPendingPreview(self.data[self.pos_i]):
+            from_frame_i = win.pendingFrame_i
         win.cancel = False
         win.close()
+        if from_frame_i is not None:
+            self.warnEditingWithCca_df(
+                'Post-process segmentation', update_images=False,
+                from_frame_i=from_frame_i
+            )
+
+    def askPendingPostProcessData(self):
+        """Before the current frame is stored (frame/position change,
+        save): ask once about the data of the objects deleted by an
+        unapplied post-processing preview (`PostProcessSegmDialog`), from
+        the frame of the preview (not the current one after a frame change
+        with the scroll bar, `framesScrollBarMoved`). False if cancelled:
+        the caller does not store the frame."""
+        win = getattr(self, 'postProcessSegmWin', None)
+        posData = self.data[self.pos_i]
+        if win is None or not win.hasPendingPreview(posData):
+            return True
+
+        from_frame_i = win.pendingFrame_i
+        if from_frame_i == posData.frame_i:
+            # The preview changed only `posData.lab`: store matching rp
+            self.update_rp()
+        answer = self.warnEditingWithCca_df(
+            'Post-process segmentation', update_images=False,
+            get_cancelled=True, from_frame_i=from_frame_i
+        )
+        if answer == 'cancelled':
+            return False
+
+        win.pendingFrame_i = None
+        return True
 
     def postProcessSegmValueChanged(self, lab, delObjs: dict):
         for delObj in delObjs.values():
@@ -1080,8 +1133,15 @@ class SegmentationGuiElements:
 
     @exception_handler
     def repeatSegm(
-            self, model_name='', askSegmParams=False, is_label_roi=False
+            self, model_name='', askSegmParams=False, is_label_roi=False,
+            isAutoOnNewFrame=False
         ):
+        """Segment the current frame with `model_name`.
+
+        `isAutoOnNewFrame`: automatic segmentation (`computeSegm`) of a
+        frame visited for the first time, whose new objects do not ask
+        about the annotations (`segmWorkerFinished`).
+        """
         if model_name == 'thresholding':
             # thresholding model is stored as 'Automatic thresholding'
             # at line of code `models.append('Automatic thresholding')`
@@ -1298,7 +1358,9 @@ class SegmentationGuiElements:
 
         # Custom signals
         self.worker.critical.connect(self.workerCritical)
-        self.worker.finished.connect(self.segmWorkerFinished)
+        self.worker.finished.connect(partial(
+            self.segmWorkerFinished, isAutoOnNewFrame=isAutoOnNewFrame
+        ))
 
         self.thread.started.connect(self.worker.run)
         self.thread.start()
@@ -1368,7 +1430,18 @@ class SegmentationGuiElements:
             standard_postprocess_kwargs=self.standardPostProcessKwargs, 
             custom_postprocess_features=self.customPostProcessFeatures
         )
-        
+
+        # One warning about the re-initialization and the data of the
+        # re-segmented frames (removed only once the segmentation starts).
+        # Cancel stops the segmentation (it used to go on anyway)
+        from_frame_i = startFrameNum - 1
+        removeData = self.askReinitLastSegmFrameRemoveData(from_frame_i)
+        if removeData is None:
+            self.getModelExecution(model_name).cancel_preparation()
+            self.logger.info('Segmentation process cancelled.')
+            self.titleLabel.setText('Segmentation process cancelled.')
+            return
+
         secondChannelData = None
         if win.secondChannelName is not None:
             secondChannelData = self.getSecondChannelData()
@@ -1402,16 +1475,17 @@ class SegmentationGuiElements:
             self.releaseSegmModel(*previous)
         self.segmVideoModel = (model_name, model)
         
-        self.extendSegmDataIfNeeded(stopFrameNum)
-        self.reInitLastSegmFrame(
-            from_frame_i=startFrameNum-1, updateImages=False
-        )
+        self.prepareResegmentingFrames(from_frame_i, stopFrameNum, removeData)
 
         self.titleLabel.setText(
             f'{model_name} is thinking... '
             '(check progress in terminal/console)', color=self.titleColor
         )
 
+        # A second job would replace the running QThread (crash): re-enabled in
+        # segmVideoWorkerFinished or workerCritical. Disabled before creating
+        # the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Segmenting video', parent=self,
             pbarDesc=f'Segmenting from frame n. {startFrameNum} to {stopFrameNum}...'
@@ -1439,6 +1513,7 @@ class SegmentationGuiElements:
         self.thread.start()
 
     def segmVideoWorkerFinished(self, exec_time, startFrameNum, stopFrameNum):
+        self.setDisabled(False)
         segmVideoModel = getattr(self, 'segmVideoModel', None)
         if segmVideoModel is not None:
             self.segmVideoModel = None
@@ -1470,7 +1545,7 @@ class SegmentationGuiElements:
         self.logger.info('=================')
         self.titleLabel.setText(txt, color='g')
 
-    def segmWorkerFinished(self, lab, exec_time):
+    def segmWorkerFinished(self, lab, exec_time, isAutoOnNewFrame=False):
         self.setDisabled(False)
         posData = self.data[self.pos_i]
 
@@ -1493,6 +1568,10 @@ class SegmentationGuiElements:
             if self.isSnapshot:
                 self.fixCcaDfAfterEdit('Repeat segmentation')
                 self.updateAllImages()
+            elif isAutoOnNewFrame:
+                # Automatic segmentation of a frame visited for the first
+                # time: not asked (as for real-time tracking)
+                self.updateAllImages()
             else:
                 self.warnEditingWithCca_df('Repeat segmentation')
 
@@ -1512,14 +1591,21 @@ class SegmentationGuiElements:
         
         self.postProcessSegmWin.setPosData()
         posData = self.data[self.pos_i]
-        lab, delIDs = self.postProcessSegmWin.apply()
+        lab, delObjs = self.postProcessSegmWin.apply()
         if posData.allData_li[posData.frame_i]['labels'] is None:
+            # Frame visited for the first time: automatic edit, the
+            # annotations are not asked about (as for real-time tracking),
+            # also not when a later preview deletes the same objects
+            self.postProcessSegmWin.autoDelIDs = set(delObjs)
             posData.lab = lab.copy()
             self.update_rp()
         else:
             posData.allData_li[posData.frame_i]['labels'] = lab
             self.get_data()
             self.update_rp()
+            # The post-processing deleted objects of a visited frame (the
+            # callers update the images)
+            self.postProcessSegmWin.warnEditingWithAnnot(delObjs)
 
     def checkIfAutoSegm(self):
         """
@@ -1581,7 +1667,10 @@ class SegmentationGuiElements:
         if not self.autoSegmAction.isChecked():
             return
 
-        self.repeatSegm(model_name=self.segmModelName)
+        isNewFrame = posData.allData_li[posData.frame_i]['labels'] is None
+        self.repeatSegm(
+            model_name=self.segmModelName, isAutoOnNewFrame=isNewFrame
+        )
 
     def showInstructionsCustomModel(self):
         modelFilePath = dialogs_model_selection.addCustomModelMessages(self)
@@ -1599,16 +1688,28 @@ class SegmentationGuiElements:
         self.models.append(None)
         self.sender().callback(customModelAction)
 
-    def warnReinitLastSegmFrame(self, frame_n=None):
+    def warnReinitLastSegmFrame(self, frame_n=None, hasData=False):
+        """Ask to confirm re-initializing the last validated frame to frame
+        n. `frame_n` (default: the current one), saying that the data of the
+        later frames will be removed if `hasData`. True if cancelled."""
         if frame_n is None:
             current_frame_n = self.navigateScrollBar.value()
         else:
             current_frame_n = frame_n
+        dataTxt = ''
+        if hasData:
+            dataTxt = (
+                f'The frames from number {current_frame_n} to the end have '
+                '<b>annotations, measurements or data derived from them</b> '
+                '(e.g., measurements viewer time points and phases), which '
+                'the new segmentation makes wrong: they <b>will be '
+                'removed</b>.<br><br>'
+            )
         msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(f"""
             Are you sure you want to <b>re-initialize the last visited and 
             validated</b> frame to number {current_frame_n}?<br><br>
-            WARNING: If you save, <b>all annotations after frame number 
+            {dataTxt}WARNING: If you save, <b>all annotations after frame number 
             {current_frame_n} will be lost!</b> 
         """)
         msg.warning(
@@ -1616,6 +1717,32 @@ class SegmentationGuiElements:
             buttonsTexts=('Cancel', 'Yes, I am sure')
         )
         return msg.cancel
+
+    def askReinitLastSegmFrameRemoveData(self, from_frame_i):
+        """One warning before segmenting the frames from index
+        `from_frame_i` on again (`repeatSegmVideo`, magic prompts on a range
+        of frames) about the re-initialization and the data of these frames
+        (scope 'ids'). None if cancelled, else whether to remove the data
+        (`prepareResegmentingFrames`)."""
+        hasData = self.hasDataFromFrame(from_frame_i, scope='ids')
+        cancel = self.warnReinitLastSegmFrame(
+            frame_n=from_frame_i+1, hasData=hasData
+        )
+        if cancel:
+            return None
+        return hasData
+
+    def prepareResegmentingFrames(self, from_frame_i, stopFrameNum, removeData):
+        """Before segmenting the frames from index `from_frame_i` to n.
+        `stopFrameNum` again: extend the segmentation data, remove the data
+        if `removeData` (answer of `askReinitLastSegmFrameRemoveData`) and
+        re-initialize the last validated frame without asking again."""
+        self.extendSegmDataIfNeeded(stopFrameNum)
+        if removeData:
+            self.removeDataFromFrame(from_frame_i, scope='ids')
+        self.reInitLastSegmFrame(
+            from_frame_i=from_frame_i, updateImages=False, force=True
+        )
 
     def extendSegmDataIfNeeded(self, stopFrameNum):
         posData = self.data[self.pos_i]

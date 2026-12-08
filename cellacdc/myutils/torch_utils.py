@@ -351,6 +351,20 @@ def get_min_compute_cap():
     return min(_get_compute_caps(), default=None)
 
 
+def get_cuda_or_cpu_device(gpu=False):
+    """Return 'cuda' if `gpu` is requested and torch can use CUDA, else 'cpu'.
+
+    Unlike `get_torch_device`, never 'mps' (SAM, SAM2 and DeepSea run on the
+    CPU on Apple silicon). A GPU request without CUDA (e.g. CPU-only torch)
+    falls back to the CPU instead of failing with "Torch not compiled with
+    CUDA enabled".
+    """
+    if not gpu:
+        return 'cpu'
+    import torch
+    return 'cuda' if torch.cuda.is_available() else 'cpu'
+
+
 def get_torch_device(gpu=False):
     import torch
     if torch.cuda.is_available() and gpu:

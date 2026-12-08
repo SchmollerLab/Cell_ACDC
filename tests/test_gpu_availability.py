@@ -370,3 +370,17 @@ def test_segmentation_module_checks_gpu_before_init(
         assert events == ['check']
         execution.init_model.assert_not_called()
         window._syncModelExecution.assert_not_called()
+
+
+@pytest.mark.parametrize("gpu,cuda,expected", [
+    (False, True, "cpu"), (True, False, "cpu"), (True, True, "cuda"),
+])
+def test_sam_models_fall_back_to_cpu_without_cuda(
+        monkeypatch, gpu, cuda, expected
+    ):
+    # SAM/SAM2 (also promptable) and DeepSea asked for "cuda" whenever gpu
+    # was requested: "Torch not compiled with CUDA enabled" on CPU-only torch
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: cuda),
+    ))
+    assert torch_utils.get_cuda_or_cpu_device(gpu) == expected
