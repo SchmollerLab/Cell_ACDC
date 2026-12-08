@@ -19,6 +19,7 @@ import skimage.exposure
 import skimage.transform
 import skimage.segmentation
 from qtpy.QtCore import QTimer
+from qtpy.QtGui import QKeySequence
 from qtpy.QtWidgets import QLabel
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
@@ -787,7 +788,9 @@ class PointsLayersGuiElements:
         if self.addPointsWin.keySequence is not None:
             toolButton.setShortcut(self.addPointsWin.keySequence)
         toolButton.toggled.connect(self.pointLayerToolbuttonToggled)
-        toolButton.sigEditAppearance.connect(self.editPointsLayerAppearance)
+        toolButton.sigEditAppearance.connect(
+            partial(self.editPointsLayerAppearance, toolbar=toolbar)
+        )
         toolButton.sigShowIdsToggled.connect(self.showPointsLayerIdsToggled)
         toolButton.sigRemove.connect(
             partial(self.removePointsLayer, toolbar=toolbar)
@@ -797,18 +800,7 @@ class PointsLayersGuiElements:
         action.state = self.addPointsWin.state()
 
         toolButton.action = action
-        action.brushColor = (r,g,b,100)
-        action.brushColorId0 = (
-            *colors.hex_to_rgb(
-                colors.lighten_color(
-                    np.array(action.brushColor)/255, 0.3
-                )
-            ), 100
-        )
-        action.penColor = (r,g,b)
-        action.penColorId0 = colors.lighten_color(
-            np.array(action.penColor)/255, 0.3
-        )
+        self.setPointsLayerColors(action, color)
         action.pointSize = pointSize
         action.symbol = symbol
         action.zRadius = zRadius
@@ -1080,32 +1072,71 @@ class PointsLayersGuiElements:
         if toolbar == self.promptSegmentPointsLayerToolbar:
             self.promptSegmentPointsLayerToolbar.isPointsLayerInit = False
 
-    def editPointsLayerAppearance(self, button):
-        win = dialogs_image_tools.EditPointsLayerAppearanceDialog(parent=self)
+    def setPointsLayerColors(self, action, color):
+        """Colors of the points of a layer (`drawPointsLayers`), lighter for
+        points with id 0 (added with middle-click)."""
+        r,g,b,a = color.getRgb()
+        action.brushColor = (r,g,b,100)
+        action.brushColorId0 = (
+            *colors.hex_to_rgb(
+                colors.lighten_color(
+                    np.array(action.brushColor)/255, 0.3
+                )
+            ), 100
+        )
+        action.penColor = (r,g,b)
+        action.penColorId0 = colors.lighten_color(
+            np.array(action.penColor)/255, 0.3
+        )
+
+    def editPointsLayerAppearance(self, button, toolbar=None):
+        win = dialogs_image_tools.EditPointsLayerAppearanceDialog(
+            parent=self,
+            # Called on OK (the dialog does not block the window), without
+            # the key of the edited layer
+            reservedShortcuts=partial(self.reservedShortcuts, button),
+        )
         win.restoreState(button.action.state)
         win.exec_()
         if win.cancel:
             return
         
+        action = button.action
         symbol = win.symbol
         color = win.color
         pointSize = win.pointSize
         zRadius = int((win.zHeight-1)/2)
         r,g,b,a = color.getRgb()
 
-        scatterItem = button.action.scatterItem
+        scatterItem = action.scatterItem
         scatterItem.opts['hoverBrush'] = pg.mkBrush((r,g,b,200))
         scatterItem.setSymbol(symbol, update=False)
         scatterItem.setBrush(pg.mkBrush(color=(r,g,b,100)), update=False)
         scatterItem.setPen(pg.mkPen(width=2, color=(r,g,b)), update=False)
         scatterItem.setSize(pointSize, update=True)
         
-        button.action.brushColor = (r,g,b,100)
-        button.action.penColor = (r,g,b)
-        button.action.pointSize = pointSize
-        button.action.zRadius = zRadius
+        self.setPointsLayerColors(action, color)
+        action.pointSize = pointSize
+        action.symbol = symbol
+        action.zRadius = zRadius
+        action.state = win.state()
 
-        button.action.state = win.state()
+        button.updateIcon(symbol, color)
+        keySequence = win.keySequence
+        button.setShortcut(
+            QKeySequence() if keySequence is None else keySequence
+        )
+        if hasattr(toolbar, 'updateOverflowShortcuts'):
+            toolbar.updateOverflowShortcuts()
+
+        self.logger.info(
+            f'Points layer appearance edited (symbol "{symbol}", '
+            f'color {(r,g,b)}, size {pointSize}, '
+            f'shortcut "{win.shortcut}").'
+        )
+
+        # Per-point colors (lighter for id 0) and the new z-depth
+        self.drawPointsLayers(computePointsLayers=False)
 
     def loadPointsLayerWeighingData(self, action, weighingChannel):
         if not weighingChannel:

@@ -1,25 +1,27 @@
 """The frames a model's `segment3DT` reports (`create_tqdm`,
-`progress_tqdm`, `signal_close_tqdm`) are drawn as a terminal bar in
-`acdc -p`, and in the GUI in the log window of the segmentation module and
-in the terminal. The segmentation module's bars and step list
-(`segmentation_module/widgets.py`) follow the kernel's steps and frames."""
+`progress_tqdm`, `signal_close_tqdm`) are drawn as a terminal bar while
+the step clock's line is off. The segmentation module's bars, step list
+(`segmentation_module/widgets.py`) and clock line follow the kernel's
+steps and frames."""
 
 import re
+import sys
 import types
 
 import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
+from qtpy import QtGui
 from qtpy.QtCore import QEventLoop
 from qtpy.QtWidgets import QApplication
-from tqdm import tqdm
 
 import cellacdc
 from cellacdc import _run, cli
-from cellacdc.myutils import app_info
+from cellacdc.myutils import app_info, segm_progress, terminal_line
 from cellacdc.segmentation_module import main_window as segm_window
 from cellacdc.segmentation_module import widgets as segm_widgets
+from tests.utils.terminal import FakeTerminal, screen, terminal_env
 
 pytestmark = pytest.mark.models
 
@@ -27,6 +29,13 @@ pytestmark = pytest.mark.models
 @pytest.fixture(scope='module')
 def app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _terminal(monkeypatch):
+    terminal_env(monkeypatch)
+    yield
+    terminal_line.stop()
 
 
 @pytest.fixture(autouse=True)
@@ -42,8 +51,22 @@ def _lines(terminal):
     return terminal.toPlainText().splitlines()
 
 
+def _family(terminal, i):
+    """Font family of the text of line `i` of `terminal`."""
+    cursor = QtGui.QTextCursor(terminal.document().findBlockByNumber(i))
+    cursor.movePosition(QtGui.QTextCursor.NextCharacter)
+    return cursor.charFormat().font().family()
+
+
 def _widest_line(err):
     return max(len(line) for line in re.split('[\r\n]', err))
+
+
+def test_every_step_has_its_texts():
+    # The step list's name and the clock line's words
+    keys = set(segm_progress.STEP_KEYS)
+    assert set(segm_widgets.STEP_NAMES) == keys
+    assert set(segm_progress.STEP_WORDS) == keys
 
 
 def test_cli_signals_draw_a_terminal_bar(capsys):
@@ -84,8 +107,8 @@ class _Model:
         return lab
 
 
-def _run_kernel(tmp_path, tracker, postprocess):
-    """The step and bar events of `SegmKernel.run` on 3 frames."""
+def _position(tmp_path):
+    """The image file of a Position of 3 frames."""
     images_path = tmp_path / 'exp' / 'Position_1' / 'Images'
     images_path.mkdir(parents=True)
     img_path = images_path / 's01_phase.tif'
@@ -97,19 +120,30 @@ def _run_kernel(tmp_path, tracker, postprocess):
         'Description': ['SizeT', 'SizeZ', 'basename'],
         'values': [3, 1, 's01_'],
     }).to_csv(images_path / 's01_metadata.csv', index=False)
-    events = []
-    signals = cli.KernelCliSignals(lambda text: None)
-    for name in ('sigStep', 'progressBar', 'innerProgressBar'):
-        setattr(signals, name, _Recorder(events, name))
+    return img_path
+
+
+def _kernel(tracker='', postprocess=False, model=None, signals=None):
     kernel = cli.SegmKernel(None, None, is_cli=False)
     kernel.init_args(
         'phase', 'segm.npz', 'fake', bool(tracker), postprocess, True, None,
         {}, {}, {}, False, False, None, False, {}, {}, 3, 1,
-        tracker_name=tracker, model=_Model(), signals=signals,
+        tracker_name=tracker, model=model, signals=signals,
         logger_func=lambda text: None,
     )
+    return kernel
+
+
+def _run_kernel(tmp_path, tracker, postprocess):
+    """The step and bar events of `SegmKernel.run` on 3 frames."""
+    img_path = _position(tmp_path)
+    events = []
+    signals = cli.KernelCliSignals(lambda text: None)
+    for name in ('sigStep', 'progressBar', 'innerProgressBar'):
+        setattr(signals, name, _Recorder(events, name))
+    kernel = _kernel(tracker, postprocess, _Model(), signals)
     kernel.run(str(img_path), 3)
-    assert (images_path / 's01_segm.npz').exists()
+    assert (img_path.parent / 's01_segm.npz').exists()
     return events
 
 
@@ -135,87 +169,173 @@ def test_kernel_tells_its_steps_and_frames(
     assert _run_kernel(tmp_path, tracker, postprocess) == expected
 
 
-def test_bar_redraws_only_its_own_line_in_the_log_window(app):
+def test_kernel_starts_the_model_before_the_first_position(
+        tmp_path, monkeypatch
+    ):
+    # As `segmWin` does; `acdc -p` calls it before the Positions
+    img_path = _position(tmp_path)
+    kernel = _kernel()
+    started = []
+
+    def init_segm_model(posData):
+        started.append(posData.images_path)
+        kernel.model = _Model()
+
+    monkeypatch.setattr(kernel, 'init_segm_model', init_segm_model)
+    kernel.start_model(str(img_path))
+    kernel.run(str(img_path), 3)
+
+    assert started == [str(img_path.parent)]
+
+
+def test_kernel_draws_its_frame_bars_only_while_the_clock_line_is_off(
+        tmp_path, capsys
+    ):
+    # A model without `segment3DT`, post-processing and a tracker's bar
+    _run_kernel(tmp_path / 'off', 'CellACDC', postprocess=True)
+    assert capsys.readouterr().err.count('3/3') == 3
+
+    terminal_line.start(FakeTerminal())
+    _run_kernel(tmp_path / 'on', 'CellACDC', postprocess=True)
+    assert '3/3' not in capsys.readouterr().err
+
+
+def test_the_live_line_is_redrawn_in_place(app):
     terminal = segm_window.QTerminal()
     terminal.append('Loading data...')
 
-    pbar = tqdm(total=3, unit=' frames', ncols=75, file=terminal)
-    for _ in range(3):
-        pbar.update(1)
-    pbar.close()
-    terminal.append('Saving...')
+    terminal.setLiveLine('Position_1 | Segmentation 0:01')
+    terminal.setLiveLine('Position_1 | Segmentation 0:02')
 
-    lines = _lines(terminal)
-    assert len(lines) == 3
-    assert lines[0] == 'Loading data...'
-    assert '3/3' in lines[1]
-    assert lines[2] == 'Saving...'
+    assert _lines(terminal) == [
+        'Loading data...', 'Position_1 | Segmentation 0:02'
+    ]
 
 
-def test_lines_go_above_the_bar_while_it_is_drawn(app):
+def test_lines_go_above_the_live_line_and_stay_after_it(app):
     terminal = segm_window.QTerminal()
     terminal.append('Loading data...')
 
-    pbar = tqdm(total=2, file=terminal, mininterval=0)
+    terminal.setLiveLine('Position_1 | Segmentation 0:01')
     terminal.appendLine('Image min: 0.0, max: 255.0')
-    pbar.update(1)
+    terminal.setLiveLine('Position_1 | Segmentation 0:02')
     terminal.appendLine('cellpose.models: >>>> loading model')
-    pbar.update(1)
-    pbar.close()
-    terminal.appendLine('Done')
-
-    lines = _lines(terminal)
-    assert lines[:3] == [
+    assert _lines(terminal) == [
         'Loading data...', 'Image min: 0.0, max: 255.0',
         'cellpose.models: >>>> loading model',
+        'Position_1 | Segmentation 0:02',
     ]
-    assert '2/2' in lines[3]
-    assert lines[4:] == ['Done']
+
+    # The live line in a fixed-width font, so its bar keeps its width; the
+    # lines above it in the log's own
+    fixed = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+    assert _family(terminal, 3) == fixed.family()
+    assert _family(terminal, 2) == terminal.font().family()
+
+    terminal.clearLiveLine()
+    terminal.appendLine('Done')
+    assert _lines(terminal) == [
+        'Loading data...', 'Image min: 0.0, max: 255.0',
+        'cellpose.models: >>>> loading model', 'Done',
+    ]
 
 
-def test_segm_window_draws_the_bar_in_the_log_window_and_the_terminal(
-        app, capsys
-    ):
-    host = types.SimpleNamespace(logTerminal=segm_window.QTerminal())
+def test_the_log_window_follows_its_last_line(app):
+    terminal = segm_window.QTerminal()
+    terminal.resize(300, 120)
+    terminal.show()
+    bar = terminal.verticalScrollBar()
+    for i in range(20):
+        terminal.appendLine(f'line {i}')
+    terminal.setLiveLine('Position_1 | Segmentation 0:01')
+    assert bar.value() == bar.maximum() > 0
 
-    segm_window.segmWin.create_tqdm_pbar(host, 2)
-    segm_window.segmWin.appendWorkerOutput(host, 'cellpose.core: >>>> using CPU')
-    segm_window.segmWin.update_tqdm_pbar(host, 1)
-    segm_window.segmWin.update_tqdm_pbar(host, 1)
-    segm_window.segmWin.close_tqdm(host)
+    # A longer line wraps; a shorter window has more to scroll
+    terminal.setLiveLine(
+        'Position_13 (13 of 40) | Segmentation 2:11 | 33% [###-------] 1/3 | '
+        'frame 2: 0:41 | 2:21 left | 2:08:58 left in all'
+    )
+    terminal.resize(300, 80)
+    QApplication.processEvents()
+    assert bar.value() == bar.maximum()
 
-    lines = _lines(host.logTerminal)
-    assert lines[0] == 'cellpose.core: >>>> using CPU'
-    assert '2/2' in lines[1]
-    err = capsys.readouterr().err
-    assert '2/2' in err
-    # Drawn on the terminal's current line, not one line lower
-    assert '\x1b[A' not in err
+    # Where the user scrolled to stays
+    bar.setValue(0)
+    terminal.appendLine('line 20')
+    terminal.setLiveLine('Position_1 | Segmentation 0:02')
+    assert bar.value() == 0
+    terminal.close()
 
 
-def test_terminal_bars_fit_in_an_80_column_terminal(app, capsys, monkeypatch):
+def test_the_windows_log_lines_leave_a_scrolled_up_log_there(app):
+    win = _window(_Time())
+    win.show()
+    bar = win.logTerminal.verticalScrollBar()
+    for i in range(40):
+        win.log(f'line {i}')
+    assert bar.value() == bar.maximum() > 0
+
+    bar.setValue(0)
+    win.log('Saving...')
+    win.appendWorkerOutput('[cellpose_v4 worker] >>>> using CPU')
+
+    assert bar.value() == 0
+    win.close()
+
+
+def test_live_line_redraws_keep_no_undo_steps(app):
+    terminal = segm_window.QTerminal()
+    terminal.setReadOnly(True)
+    for i in range(10):
+        terminal.setLiveLine(f'Position_1 | Segmentation 0:{i:02}')
+        terminal.appendLine(f'line {i}')
+
+    assert terminal.document().availableUndoSteps() == 0
+
+
+def test_no_terminal_bar_while_the_clock_line_is_on(capsys):
+    # The clock line shows the bar's count
+    signals = cli.KernelCliSignals(print)
+    terminal_line.start(FakeTerminal())
+    assert signals.modelBar.count() is None
+    signals.create_tqdm.emit(3)
+    signals.progress_tqdm.emit(1)
+    assert signals.modelBar.count() == (1, 3)
+    signals.signal_close_tqdm.emit()
+    assert signals.modelBar.count() is None
+    assert capsys.readouterr().err == ''
+
+    terminal_line.stop()
+    signals.create_tqdm.emit(3)
+    signals.progress_tqdm.emit(1)
+    signals.signal_close_tqdm.emit()
+    assert '1/3' in capsys.readouterr().err
+
+
+def test_terminal_bar_fits_in_an_80_column_terminal(capsys, monkeypatch):
     # A wider line wraps, and every redraw then leaves a line behind
     monkeypatch.delenv('COLUMNS', raising=False)
     signals = cli.KernelCliSignals(print)
     signals.create_tqdm.emit(3)
     signals.progress_tqdm.emit(1)
     signals.signal_close_tqdm.emit()
-    host = types.SimpleNamespace(logTerminal=segm_window.QTerminal())
-    segm_window.segmWin.create_tqdm_pbar(host, 3)
-    segm_window.segmWin.update_tqdm_pbar(host, 1)
-    segm_window.segmWin.close_tqdm(host)
 
     err = capsys.readouterr().err
-    assert err.count('1/3') == 2
+    assert err.count('1/3') == 1
     assert _widest_line(err) <= 80
 
 
 class _FakeKernel:
     """Two Positions of one frame, nothing loaded or segmented."""
     def __init__(self, *args, **kwargs):
-        pass
+        self.do_postprocess = self.do_tracking = self.do_save = False
+        self.SizeT = 1
+        self.signals = cli.KernelCliSignals(print)
 
     def init_args_from_params(self, *args):
+        pass
+
+    def start_model(self, img_path):
         pass
 
     def set_metrics_from_workflow_config_params(self, *args):
@@ -228,7 +348,7 @@ class _FakeKernel:
         return [1, 1]
 
     def run(self, *args, **kwargs):
-        pass
+        self.signals.sigStep.emit('load')
 
     def close(self):
         pass
@@ -243,6 +363,8 @@ def test_position_bars_of_acdc_p_fit_in_an_80_column_terminal(
     ):
     # The frame bar is drawn under this one, so both must fit
     monkeypatch.delenv('COLUMNS', raising=False)
+    # No clock line in place of the bar
+    monkeypatch.setattr(sys, '__stderr__', FakeTerminal(tty=False))
     monkeypatch.setattr(cli, kernel_name, _FakeKernel)
     logger = types.SimpleNamespace(info=print)
     workflow_params = {'measurements': {'end_filename_segm': 'segm.npz'}}
@@ -266,6 +388,7 @@ def _window(now, frames=(3,), tracker=''):
     """A window as `segmWin.main` leaves it before the run."""
     win = segm_window.segmWin()
     win.addPbar()
+    win.addlogTerminal()
     win.innerPbar_available = len(frames) > 1
     if win.innerPbar_available:
         win.addPbar(add_inner=True)
@@ -462,7 +585,7 @@ def test_a_single_image_is_one_frame(app):
 
 def test_times_per_frame_read_as_seconds_or_a_clock():
     texts = [
-        segm_widgets.rate_text(seconds)
+        segm_progress.rate_text(seconds)
         for seconds in (0.00001, 0.05, 0.123, 8.44, 90.4)
     ]
     assert texts == ['< 0.01 s', '0.05 s', '0.12 s', '8.4 s', '1:30']
@@ -712,4 +835,160 @@ def test_the_window_shows_the_bars_then_the_steps_then_the_log(app):
     assert order[3].indexOf(win.innerQPbar) == 0
     assert order[4] is win.stepsWidget
     assert order[5] is win.logTerminal
+    win.close()
+
+
+# The clock line and the record line
+
+def _segment_frame_1(win, now):
+    """Loading, and segmentation 16 s into frame 2 of 3, frames of 90 s."""
+    steps = win.stepsWidget
+    steps.setStep('load')
+    now.t += 2
+    steps.setStep('segm')
+    now.t += 90
+    win.segmWorkerProgressBar(1)
+    now.t += 16
+    steps.timer.timeout.emit()
+
+
+def test_the_log_windows_last_line_is_the_clock_line(app):
+    now = _Time()
+    win = _window(now)
+    _segment_frame_1(win, now)
+    lines = _lines(win.logTerminal)
+    assert lines[-1] == (
+        'Position_1 | Segmentation 1:46 | 33% [###-------] 1/3 | '
+        'frame 2: 0:16 | 2:44 left'
+    )
+
+    now.t += 1
+    win.stepsWidget.timer.timeout.emit()
+    win.log('Saving NON-tracked masks...')
+    win.appendWorkerOutput('[cellpose_v4 worker] >>>> using CPU')
+
+    assert _lines(win.logTerminal)[len(lines)-1:] == [
+        'Saving NON-tracked masks...', '-'*30,
+        '[cellpose_v4 worker] >>>> using CPU',
+        'Position_1 | Segmentation 1:47 | 33% [###-------] 1/3 | '
+        'frame 2: 0:17 | 2:43 left',
+    ]
+    win.close()
+
+
+def test_the_log_windows_clock_line_shows_the_models_own_work(app):
+    # A model that labels the frames on a bar of its own after segmenting
+    now = _Time()
+    win = _window(now)
+    _segment_frame_1(win, now)
+    win.segmWorkerProgressBar(2)
+    win.modelBar.create(3)
+    win.modelBar.update(1)
+    win.stepsWidget.timer.timeout.emit()
+
+    assert _lines(win.logTerminal)[-1] == (
+        'Position_1 | Segmentation 1:46 | 33% [###-------] 1/3'
+    )
+    win.close()
+
+
+def test_the_clock_line_goes_at_the_end_of_the_run(app):
+    now = _Time()
+    win = _window(now)
+    _segment_frame_1(win, now)
+    win.log('Saving...')
+
+    win.stepsWidget.endRun()
+
+    lines = _lines(win.logTerminal)
+    assert lines[-2:] == ['Saving...', '-'*30]
+    assert not any(line.startswith('Position_1 |') for line in lines)
+    win.close()
+
+
+def test_the_clock_line_goes_when_the_window_closes(app, monkeypatch):
+    stream = FakeTerminal()
+    monkeypatch.setattr(sys, '__stderr__', stream)
+    now = _Time()
+    win = _window(now)
+    steps = win.stepsWidget
+    steps.setStep('load')
+    assert terminal_line.is_on()
+
+    win.close()
+    # The worker may still send steps
+    steps.setStep('segm')
+    now.t += 5
+    steps.redraw()
+
+    assert not terminal_line.is_on()
+    assert screen(stream) == ['']
+    assert not any(
+        line.startswith('Position_1 |') for line in _lines(win.logTerminal)
+    )
+
+
+def test_the_terminal_gets_the_clock_line(app, monkeypatch):
+    monkeypatch.setenv('COLUMNS', '200')
+    stream = FakeTerminal()
+    monkeypatch.setattr(sys, '__stderr__', stream)
+    now = _Time()
+    win = _window(now, frames=(3, 3))
+    steps = win.stepsWidget
+    steps.setStep('load')
+    now.t += 5
+    steps.timer.timeout.emit()
+    assert screen(stream) == ['Position_1 (1 of 2) | Loading data 0:05']
+
+    # Narrower than the line: parts go, then the text is cut
+    monkeypatch.setenv('COLUMNS', '30')
+    now.t += 1
+    steps.timer.timeout.emit()
+    assert screen(stream) == ['Position_1 (1 of 2) | Loading']
+
+    steps.endRun()
+    assert screen(stream) == ['']
+    assert not terminal_line.is_on()
+    win.close()
+
+
+def test_a_record_after_each_finished_position_none_after_an_error(
+        app, monkeypatch
+    ):
+    now = _Time()
+    win = _window(now, frames=(3, 3, 3))
+    steps = win.stepsWidget
+
+    def startSegmWorker(img_path, stop_frame_n):
+        """A worker that ran the Position's steps, the second one with an
+        error."""
+        steps.setStep('load')
+        now.t += 2
+        steps.setStep('segm')
+        win.reset_innerQPbar(3)
+        for _ in range(3):
+            now.t += 90
+            win.segmWorkerInnerProgressBar(1)
+        win.segmWorkerProgressBar(1)
+        steps.setStep('save')
+        now.t += 1
+        is_error = 'Position_2' in img_path
+        worker = types.SimpleNamespace(is_done=True, is_error=is_error)
+        return worker, None
+
+    monkeypatch.setattr(win, 'startSegmWorker', startSegmWorker)
+    monkeypatch.setattr(win, 'waitSegmWorker', lambda worker: None)
+    monkeypatch.setattr(
+        win, 'stopSegmWorkerThread', lambda *args, **kwargs: True
+    )
+
+    assert win.runSegmWorkers() == 'error'
+
+    records = [
+        line for line in _lines(win.logTerminal) if ' done in ' in line
+    ]
+    assert records == [
+        'Position_1 done in 4:33: loading data 0:02, segmentation 4:30 '
+        '(3 frames, 1:30 per frame), saving 0:01'
+    ]
     win.close()

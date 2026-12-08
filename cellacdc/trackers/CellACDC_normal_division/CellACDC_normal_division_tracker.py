@@ -12,6 +12,7 @@ import scipy.optimize
 from cellacdc._types import NotGUIParam
 from cellacdc import printl, lineage_tree_cols, base_cca_dict
 from cellacdc.core.labels import lab_replace_values
+from cellacdc.myutils import terminal_line
 from cellacdc.myutils.table_utils import (
     LINEAGE_TREE_SHARED_CCA_COLS,
     checked_reset_index,
@@ -1802,7 +1803,11 @@ class tracker:
         if lost_IDs_search_range == 0:
             lost_IDs_search_range = None  # 2nd step is skipped entirely
         
-        pbar = tqdm(total=len(segm_video), desc='Tracking', ncols=100)
+        # The step clock's line shows the frames reported on `signals`
+        pbar = tqdm(
+            total=len(segm_video), desc='Tracking', ncols=100,
+            disable=terminal_line.is_on()
+        )
 
         if return_tracked_lost_centroids:
             self.tracked_lost_centroids = {
