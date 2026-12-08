@@ -145,7 +145,7 @@ class Bar:
 # Real guiWin methods run by the tested flows
 REAL_METHODS = [
     'changeMode', 'cancelModeInit', 'askLineageTreeChanges',
-    'get_difference_table', 'clearLineageTreeBackup',
+    '_askLineageTreeChanges', 'get_difference_table', 'clearLineageTreeBackup',
     'lineageTreeBackupMismatch', 'clearStaleLineageTreeBackup',
     'repeat_click_and_backup', 'annotate_unknown_lineage_action',
     'initMissingFramesLinTree', 'autoLinTree_df', 'attempt_auto_cca',
