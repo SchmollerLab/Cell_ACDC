@@ -455,7 +455,7 @@ def init_tracker(
 
     With `execution` (a `ModelExecution` of kind 'tracker', for trackers
     that do not run in the main environment, see `TRACKER_ENVS` of
-    `cellacdc/models/_env_config.py`), the parameters come from the
+    `cellacdc/model_environments.py`), the parameters come from the
     tracker's worker and the tracker is a `service.client.TrackerClient`:
     the tracker module is never imported here. Returns `track_params=None`
     if cancelled.

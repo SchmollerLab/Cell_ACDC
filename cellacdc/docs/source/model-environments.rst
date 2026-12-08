@@ -48,6 +48,14 @@ falls back from one to the other:
 * **In-process** (``USE_MODEL_ENV = False``). The model is imported and run in
   the main Cell-ACDC environment, as in older versions.
 
+Models that need nothing beyond Cell-ACDC always run in-process, without
+asking and without an environment to set up: the segmentation models with
+``MAIN_ENV`` in ``SEGMENTATION_MODEL_ENVS`` of
+``cellacdc/model_environments.py`` (``thresholding``, ``skip_segmentation``;
+``environment.model_env_name`` gives None for them) and the trackers of the
+main environment (see `Trackers`_). ``acdc --<name>`` and
+``acdc-setup-models`` do not offer them.
+
 If the packages of a model are already installed in the main environment,
 Cell-ACDC asks (once per model and session) whether to use them or to set up
 an isolated environment (recommended). Installed packages are detected from
@@ -71,7 +79,7 @@ Trackers
 ~~~~~~~~
 
 Trackers (``cellacdc/trackers/<name>/``) run where ``TRACKER_ENVS`` of
-``cellacdc/models/_env_config.py`` says (``environment.tracker_env_name``):
+``cellacdc/model_environments.py`` says (``environment.tracker_env_name``):
 
 * ``MAIN_ENV``: in the Cell-ACDC process, never in a worker. This is for the
   trackers without dependencies beyond Cell-ACDC (``CellACDC``,
@@ -87,8 +95,11 @@ Trackers (``cellacdc/trackers/<name>/``) run where ``TRACKER_ENVS`` of
   models without an entry.
 
 A tracker that runs in a worker is created by a ``ModelExecution`` with
-``model_kind='tracker'`` (the same environment choice and worker reuse as
-models; executions of different kinds never share workers). Its worker
+``model_kind='tracker'`` (the same environment choice as models;
+executions of different kinds never share workers). Unlike models, a tracker
+is never shared: every ``init_model`` gives a new tracker (an unused worker
+is re-initialized with ``POST /init``), as in-process, because trackers may
+keep state between ``track`` calls (BABY's crawler). Its worker
 (``--model-kind tracker``) imports ``<name>_tracker.py`` and creates its
 ``tracker`` class at ``POST /init``. ``GET /spec`` returns the parameters of
 ``__init__`` and ``track`` and whether ``track`` needs the intensity image,
@@ -99,11 +110,14 @@ tracker itself. The response holds the tracked video and the outputs that
 the tracker has (``cca_dfs``, ``cca_dfs_auto``, ``tracked_lost_centroids``,
 ``protocol.TRACKER_*``), which the client sets as its own attributes for
 ``loadData.fromTrackerToAcdcDf``; the worker removes them from its tracker
-before every call, because a reused worker keeps its tracker. Init and track
+before every call, in case a tracker is called again. Init and track
 arguments are never uploaded: the worker always runs on the same computer
 (trackers never use a ``RemoteBackend``) and reads and writes the paths where
 they are (``export_to``, delta's outputs next to the images). Progress
-signals are relayed as for ``segment3DT`` (see ``service/worker_output.py``).
+signals are relayed as for ``segment3DT`` (see ``service/worker_output.py``);
+the tracker's stand-in signals have only the signals and values of the
+caller's signals object (``worker_output.describe_signals``), so its
+``hasattr`` checks give the answers they give in-process.
 While the GUI prepares a tracker's environment and worker, its window is
 disabled.
 
@@ -126,7 +140,7 @@ The worker is started with the ``--server`` command-line flag::
   ``check_install_package`` (``cellacdc.myutils.installs``) and
   ``check_install_torch`` (``cellacdc.myutils.torch_utils``) raise a
   ``ModuleNotFoundError`` that says which package is missing and points to
-  ``cellacdc/models/_env_config.py``. The client must prepare the environment
+  ``cellacdc/model_environments.py``. The client must prepare the environment
   *before* the worker starts (see `Communicating from the server side to the
   client side`_).
 
@@ -139,11 +153,12 @@ Code structure
 
    * - File
      - Purpose
-   * - ``cellacdc/models/_env_config.py``
+   * - ``cellacdc/model_environments.py``
      - **The only place for per-model environment configuration**: Python
        version, PyTorch, packages, additional setup commands and required
-       environment variables. It is loaded by file path, so it must not import
-       ``cellacdc``.
+       environment variables, and which segmentation models and trackers run
+       in the main environment. It is pure data and imports nothing
+       (``cellacdc.config`` imports it at every start).
    * - ``cellacdc/service/environment.py``
      - Creates and updates model environments (conda if Cell-ACDC runs in
        conda, otherwise a venv in the Cell-ACDC user folder). Installs the
@@ -282,7 +297,7 @@ them. For every ``init_model`` call it:
 
 1. shares a worker whose model already has exactly the same parameters and
    data (compared with a fingerprint that includes array contents), so
-   nothing is reloaded;
+   nothing is reloaded (never for trackers, see `Trackers`_);
 2. otherwise re-initializes an unused worker with ``POST /init``
    (``LocalBackend.reinitialize``). The process and its imports are kept;
    only the model is re-created. If this fails, the worker keeps its
@@ -474,12 +489,15 @@ packages, ``YeastMate`` for ``setup_steps``, ``cellsam`` for
 Create ``cellacdc/models/MyModel/``. The folder name is the model name shown in
 the GUI and is used for the environment name (``_acdc_MyModel``).
 
-2. Configure the environment in ``_env_config.py``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+2. Configure the environment in ``model_environments.py``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Add an entry to ``MODEL_ENVS`` in ``cellacdc/models/_env_config.py``. All fields
-are optional. A model without an entry gets the Python version of the main
-environment and no extra packages.
+Add an entry to ``MODEL_ENVS`` in ``cellacdc/model_environments.py``. All
+fields are optional. A model without an entry gets the Python version of the
+main environment and no extra packages. A model that needs nothing beyond
+Cell-ACDC can run in the Cell-ACDC process instead: add it to
+``SEGMENTATION_MODEL_ENVS`` with ``MAIN_ENV`` (as ``thresholding``), and it
+gets no environment.
 
 .. code-block:: python
 
@@ -763,7 +781,7 @@ the following ways.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 This is the preferred way. The model's needs are declared in
-``_env_config.py``, and the client asks the user *before* the worker starts:
+``model_environments.py``, and the client asks the user *before* the worker starts:
 
 * ``torch: True``: the client asks which PyTorch build to install.
 * ``packages`` and ``setup_steps``: the client installs them, streaming the
@@ -832,7 +850,7 @@ Prompts are plain, JSON-serializable data (``Prompt.to_dict()`` /
 the same objects can be sent over HTTP and answered by the client's handler.
 
 To add a new kind of request, add a field to the model configuration (and
-document it in the ``_env_config.py`` docstring). Then handle it in
+document it in the ``model_environments.py`` docstring). Then handle it in
 ``cellacdc/service/environment.py`` with ``prompt_func``, and call it from the
 client before the worker starts (``ModelExecution.init_model`` for the
 GUI, ``get_or_create_model_env`` for environment setup).
@@ -856,7 +874,7 @@ If the worker cannot continue, raise a clear exception in the model code:
   logged and displayed in the standard error dialog rather than escaping a Qt
   callback and potentially terminating the application.
 * Missing packages in server mode raise a ``ModuleNotFoundError`` that points
-  to ``_env_config.py``. Fix the configuration instead of installing the
+  to ``model_environments.py``. Fix the configuration instead of installing the
   package from the model code.
 
 4. Report capabilities

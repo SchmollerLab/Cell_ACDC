@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import os
 import re
 from typing import Optional, Union, Tuple, Literal, List
@@ -10,7 +11,7 @@ from importlib.metadata import distribution, PackageNotFoundError
 from typing import Optional, Callable, Any, List, Literal, Union
 import sys
 
-from cellacdc import is_conda_env, user_profile_path
+from cellacdc import is_conda_env, model_environments, user_profile_path
 from cellacdc._model_startup import startup_timer
 from cellacdc.myutils.torch_utils import (
     _torch_import_check,
@@ -798,49 +799,39 @@ def ensure_cellacdc_cli(
         return repair_cellacdc_runtime(python_exec, logger_func=logger_func)
 
 
-def _load_env_config_module():
-    """`cellacdc/models/_env_config.py`, loaded by path so that the model
-    package (whose `__init__` may install dependencies) is never imported."""
-    import importlib.util
-
-    config_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "models", "_env_config.py",
-    )
-    spec = importlib.util.spec_from_file_location(
-        "_acdc_model_env_config", config_path
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def model_env_name(
+        model_name: str, model_kind: str = "segmentation"
+    ) -> Optional[str]:
+    """The `MODEL_ENVS` key of the environment where the model runs, or None
+    if it runs in the Cell-ACDC process (`SEGMENTATION_MODEL_ENVS` and
+    `TRACKER_ENVS` of `cellacdc/model_environments.py`). Unlisted models,
+    trackers and every promptable model get their own environment."""
+    envs = {
+        "segmentation": model_environments.SEGMENTATION_MODEL_ENVS,
+        "tracker": model_environments.TRACKER_ENVS,
+    }.get(model_kind, {})
+    env_name = envs.get(model_name, model_name)
+    return None if env_name == model_environments.MAIN_ENV else env_name
 
 
 def tracker_env_name(tracker_name: str) -> Optional[str]:
-    """The `MODEL_ENVS` key of the environment where the tracker runs
-    (`TRACKER_ENVS` of `cellacdc/models/_env_config.py`), or None if it runs
-    in the Cell-ACDC process. Unlisted trackers get their own environment."""
-    module = _load_env_config_module()
-    env_name = module.TRACKER_ENVS.get(tracker_name, tracker_name)
-    return None if env_name == module.MAIN_ENV else env_name
+    """`model_env_name` of a tracker."""
+    return model_env_name(tracker_name, "tracker")
 
 
 def load_model_env_config(model_name: str) -> dict:
-    """Return the entry of `cellacdc/models/_env_config.py` for the model.
-
-    The file is loaded by path so that the model package (whose `__init__`
-    may install dependencies) is never imported. Returns `{}` if the model
-    has no entry.
-    """
-    envs = _load_env_config_module().MODEL_ENVS
+    """Return the entry of `cellacdc/model_environments.py` for the model
+    (a copy), or `{}` if the model has no entry."""
+    envs = model_environments.MODEL_ENVS
     if model_name in envs:
-        return dict(envs[model_name])
+        return copy.deepcopy(envs[model_name])
 
     def _norm(name):
         return name.lower().replace(" ", "_").replace("-", "_")
 
     for key, value in envs.items():
         if _norm(key) == _norm(model_name):
-            return dict(value)
+            return copy.deepcopy(value)
     return {}
 
 

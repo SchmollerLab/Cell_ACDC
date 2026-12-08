@@ -10,7 +10,9 @@ per call. `LocalBackend._read_output` passes those lines to
 object. After the model returns, the worker prints `END_MARKER`, so the
 client knows that every signal of the call is emitted. A tracker's `track`
 (`TrackerClient.track`) is relayed the same way; its `RELAY_KWARG` carries
-the caller's `SIGNAL_VALUES` (e.g. `innerPbar_available`).
+`describe_signals` of the caller's signals (their names and
+`SIGNAL_VALUES`, e.g. `innerPbar_available`), so that the tracker's
+`hasattr` checks give the answers they give in the Cell-ACDC process.
 
 A new signal name needs nothing here. A `RemoteBackend` reads no worker
 output, so it relays nothing.
@@ -23,7 +25,8 @@ import threading
 from contextlib import contextmanager
 
 # Sent with the `/segment3DT` kwargs, with `signals[1]` (whether the GUI has
-# an inner progress bar) as value; no model argument has this name
+# an inner progress bar) as value, and with the `/track` kwargs, with
+# `describe_signals(signals)` as value; no model argument has this name
 RELAY_KWARG = '_acdc_relay_signals'
 SIGNAL_MARKER = '@@acdc-signal@@ '
 END_MARKER = '@@acdc-signals-end@@'
@@ -73,22 +76,35 @@ SIGNAL_VALUES = ('innerPbar_available',)
 
 class WorkerSignals:
     """Stands in for the caller's signals inside the worker. `values` are
-    the caller's `SIGNAL_VALUES` (a missing one is missing here too)."""
+    the caller's `SIGNAL_VALUES` (a missing one is missing here too). With
+    `names` (the caller's signals, see `describe_signals`), other names are
+    missing too; without, every name is a signal."""
 
-    def __init__(self, **values):
+    def __init__(self, names=None, **values):
+        self._names = None if names is None else frozenset(names)
         self.__dict__.update(values)
 
     def __getattr__(self, name):
-        if name.startswith('_') or name in SIGNAL_VALUES:
+        if (
+                name.startswith('_') or name in SIGNAL_VALUES
+                or (self._names is not None and name not in self._names)
+            ):
             raise AttributeError(name)
         return _MarkerSignal(name)
 
 
-def signal_values(signals):
-    """The `SIGNAL_VALUES` that the caller's `signals` has."""
+def describe_signals(signals):
+    """What `WorkerSignals` needs to stand in for the caller's `signals`:
+    `{'names': [<attributes with emit>], 'values': {<SIGNAL_VALUES it has>}}`."""
     return {
-        name: getattr(signals, name) for name in SIGNAL_VALUES
-        if hasattr(signals, name)
+        'names': [
+            name for name in dir(signals) if not name.startswith('_')
+            and callable(getattr(getattr(signals, name, None), 'emit', None))
+        ],
+        'values': {
+            name: getattr(signals, name) for name in SIGNAL_VALUES
+            if hasattr(signals, name)
+        },
     }
 
 

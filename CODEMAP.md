@@ -119,7 +119,7 @@ cellacdc/                                    the package root; library modules (
   cca_functions.py                    1.0k   cell cycle analysis of acdc_output tables (downstream data, relatives, per-phase)
   cli.py                              3.0k   headless kernels: SegmKernel, ComputeMeasurementsKernel (Set measurements -> saved columns)
   colors.py                            790   colormaps, gradients (gradient_state_to_setting), LUT helpers, color math
-  config.py                            360   ConfigParser and the preprocessing recipe <-> INI mappers
+  config.py                            370   ConfigParser and the preprocessing recipe <-> INI mappers
   data.py                              310   example datasets (_Data subclasses) used by tests and demos
   debugutils.py                        660   benchmarks, call stacks, qt_debug_trace, check_unused_methods, lineage tree and mother-bud line debugging
   features.py                          210   feature-range filters, combined metrics and custom post-processing of acdc_df
@@ -130,6 +130,7 @@ cellacdc/                                    the package root; library modules (
   load.py                             4.9k   loadData (= posData, the per-Position container), paths, images, segm, acdc_output I/O
   measure.py                           160   rotational volume (rotational_volume, _calc_rotational_vol) and label separation
   measurements.py                     2.9k   measurement names and functions, custom and combined metrics, unselected_measurement_columns
+  model_environments.py                410   where segmentation models and trackers run (SEGMENTATION_MODEL_ENVS, TRACKER_ENVS: MAIN_ENV or an env) and how envs are built (MODEL_ENVS)
   path.py                              170   path helpers: listdir, Position folder walks, show in file manager
   plot.py                              820   plotting helpers: imshow (preview window), heatmaps, matplotlib LUTs
   preprocess.py                        780   image preprocessing functions (steps of preprocessing recipes)
@@ -285,7 +286,6 @@ cellacdc/                                    the package root; library modules (
     premade_configurations/                  premade configuration templates (*.json)
   metrics/                                   example custom metric scripts for users
   models/                                    segmentation model plugins, one folder per model (<Name>/acdcSegment.py)
-    _env_config.py                     400   isolated environment configuration of the models (packages, min_version); TRACKER_ENVS: where each tracker runs
     _yeaz_v2_weights.py                 65   weights registry of YeaZ v2 and its parameter widget
     _cellpose_base/                          shared Cellpose model base of the cellpose plugins
       _directML.py                      82   DirectML device setup for Cellpose
@@ -318,8 +318,8 @@ cellacdc/                                    the package root; library modules (
     widgets.py                         400   SegmStepsWidget: per-step clocks and time left under segmWin's bars
   service/                                   model service: HTTP worker in a model env, client and env management
     __init__.py                         55   re-exports ModelClient, the backends and PROTOCOL_VERSION
-    client.py                          970   ModelClient, LocalBackend, RemoteBackend (client side)
-    environment.py                    1.5k   model environments: create, check (_check_environment_dependencies), repair
+    client.py                          990   ModelClient, LocalBackend, RemoteBackend (client side)
+    environment.py                    1.4k   model environments: create, check (_check_environment_dependencies), repair
     model_execution.py                 660   decides where a model or tracker runs (remembered choice) and creates it
     payload.py                         270   encodes model call arguments for HTTP
     prompts.py                         310   client-side prompts (CliHandler)
@@ -327,7 +327,7 @@ cellacdc/                                    the package root; library modules (
     schema.py                           54   response schemas of the worker
     setup_models.py                     52   acdc-setup-models: prepares model, promptable model and tracker environments
     worker.py                         1.2k   HTTP worker that serves one model (python -m cellacdc.service.worker --server)
-    worker_output.py                   140   segment3DT/track signals of a worker model relayed as stdout marker lines (WorkerSignals, SignalRelay)
+    worker_output.py                   160   segment3DT/track signals of a worker model relayed as stdout marker lines (WorkerSignals, SignalRelay)
   shared/                                    SHARED code used by several parts, library modules or plugins
     dialogs/                                 shared dialogs, by theme
       autopilot.py                     120   AutoPilot: replays the dialog answers of the last loading (AutoPilotProfile)
@@ -460,7 +460,7 @@ cellacdc/                                    the package root; library modules (
 | measurement processing plugins | `measurement_processing/__init__.py::apply_recipe`, `measurements_viewer/dialogs/processing_recipe.py` |
 | package installs | `myutils/installs.py::check_install_package`, `myutils/installs.py::_install_pip_package`, `myutils/model_installs.py` |
 | model and tracker discovery, init | `myutils/segm_models.py::get_list_of_models`, `myutils/segm_models.py::init_tracker`, `myutils/model_modules.py` |
-| model environments and the model server (also trackers) | `service/environment.py::get_or_create_model_env`, `models/_env_config.py`, `service/worker.py`, `service/client.py::LocalBackend`, `service/client.py::TrackerClient` |
+| model environments and the model server (also trackers) | `service/environment.py::get_or_create_model_env`, `model_environments.py`, `service/worker.py`, `service/client.py::LocalBackend`, `service/client.py::TrackerClient` |
 | Java and Bio-Formats | `data_structure/helpers.py`, `acdc_bioio_bioformats/` |
 | version, logging | `myutils/app_info.py::read_version`, `myutils/app_info.py::setupLogger` |
 | launcher actions and the Utilities menu | `launcher/main_window.py::mainWin` |

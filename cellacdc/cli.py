@@ -502,7 +502,12 @@ class SegmKernel(_WorkflowKernel):
         ):
         self.user_ch_name = user_ch_name
         self.segm_endname = segm_endname
-        self.model_name = model_name
+        # As the GUI: older workflow files name the thresholding model so,
+        # whose environment is the main one (`SEGMENTATION_MODEL_ENVS`)
+        self.model_name = (
+            'thresholding' if model_name == 'Automatic thresholding'
+            else model_name
+        )
         self.do_postprocess = do_postprocess
         self.standard_postrocess_kwargs = standard_postrocess_kwargs
         self.custom_postproc_grouped_features = custom_postproc_grouped_features
@@ -651,7 +656,7 @@ class SegmKernel(_WorkflowKernel):
         if tracker is None:
             self.signals.progress.emit(f'Initializing {tracker_name} tracker...')
             # In a worker, unless it runs in the main environment (see
-            # `TRACKER_ENVS` of `cellacdc/models/_env_config.py`)
+            # `TRACKER_ENVS` of `cellacdc/model_environments.py`)
             self.tracker_execution = self.new_model_execution(
                 tracker_name, model_kind='tracker'
             )

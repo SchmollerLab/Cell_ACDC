@@ -1,11 +1,13 @@
-"""Trackers in isolated environments (#1321): `TRACKER_ENVS` of
-`cellacdc/models/_env_config.py`, the tracker worker (`--model-kind
-tracker`, `TrackerClient`) and where `ModelExecution` runs a tracker.
+"""Trackers in isolated environments (#1321): `TRACKER_ENVS` (and
+`SEGMENTATION_MODEL_ENVS`) of `cellacdc/model_environments.py`, the tracker
+worker (`--model-kind tracker`, `TrackerClient`) and where `ModelExecution`
+runs a tracker or a segmentation model of the main environment.
 
 No real tracker package is imported here: the trackers with extra
 dependencies install them at import. The worker side uses fake trackers.
 """
 import json
+import os
 import types
 from unittest.mock import Mock
 
@@ -13,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from cellacdc import cli, model_environments
 from cellacdc.core import segmentation as core_segmentation
 from cellacdc.myutils import model_modules, segm_models
 from cellacdc.service import (
@@ -28,7 +31,7 @@ MAIN_ENV_TRACKERS = {
 
 
 def test_every_tracker_is_listed_with_its_environment():
-    config = environment._load_env_config_module()
+    config = model_environments
     trackers = set(segm_models.get_list_of_trackers())
 
     assert trackers == set(config.TRACKER_ENVS)
@@ -132,6 +135,90 @@ def test_isolated_tracker_uses_the_environment_it_shares(monkeypatch):
     assert model._workers == [] and model.model_kind == 'segmentation'
 
 
+def test_isolated_tracker_is_new_for_every_init(monkeypatch):
+    """In-process, every tracking run creates a new tracker, and trackers
+    may keep state between `track` calls (BABY's crawler): a worker's
+    tracker is re-created (`POST /init`) even with the same parameters, and
+    never shared."""
+    backends = []
+
+    def new_backend(**kwargs):
+        backend = Mock(url=f'url-{len(backends)}')
+        backend.prepare.return_value = (['init'], ['track'], None, True)
+        backend.start.return_value = object()
+        backends.append(backend)
+        return backend
+
+    mocks = _patch_execution(monkeypatch, None)
+    mocks['LocalBackend'].side_effect = new_backend
+    execution = model_execution.ModelExecution(
+        'BABY', model_kind='tracker', log_func=Mock()
+    )
+    execution.prepare()
+    kwargs = {'model_type': 'x'}
+
+    first = execution.init_model(kwargs)
+    # As repeat tracking: the previous tracker is released first
+    execution.release(first)
+    second = execution.init_model(kwargs)
+
+    assert second is first and len(backends) == 1
+    backends[0].reinitialize.assert_called_once_with(kwargs)
+    # Not shared while in use: another worker
+    third = execution.init_model(kwargs)
+    assert third is not first and len(backends) == 2
+    execution.stop()
+
+
+def test_main_environment_segmentation_models_never_start_a_worker(
+        monkeypatch
+    ):
+    in_main = {
+        name for name in model_environments.SEGMENTATION_MODEL_ENVS
+        if environment.model_env_name(name) is None
+    }
+    # Only the models that need nothing beyond Cell-ACDC
+    assert in_main == {'thresholding', 'skip_segmentation'}
+    for name in in_main:
+        assert os.path.isfile(
+            os.path.join(segm_models.models_path, name, 'acdcSegment.py')
+        )
+    assert not in_main & set(model_environments.MODEL_ENVS)
+    assert environment.model_env_name('cellpose_v3') == 'cellpose_v3'
+    # Only segmentation models: a promptable model of the same name would
+    # share the environment of that name
+    assert environment.model_env_name('thresholding', 'promptable') == (
+        'thresholding'
+    )
+
+    class Model:
+        def __init__(self, threshold=0.5):
+            self.threshold = threshold
+
+        def segment(self, image):
+            return image > self.threshold
+
+    module = types.SimpleNamespace(Model=Model)
+    mocks = _patch_execution(monkeypatch, None)
+    import_segment = Mock(return_value=module)
+    monkeypatch.setattr(segm_models, 'import_segment_module', import_segment)
+    execution = model_execution.ModelExecution('thresholding', log_func=Mock())
+
+    init_params, segment_params, _ = execution.prepare()
+    model = execution.init_model({'threshold': 0.2})
+
+    assert [param.name for param in init_params] == ['threshold']
+    assert isinstance(model, Model) and model.threshold == 0.2
+    assert execution.backend_type == 'in_process'
+    assert execution.env_name is None
+    import_segment.assert_called_once_with('thresholding')
+    for name in (
+            'get_or_create_model_env', 'LocalBackend',
+            'model_installed_in_main_env', 'ensure_required_env',
+        ):
+        mocks[name].assert_not_called()
+
+
 def test_isolated_tracker_params_are_read_from_its_worker(monkeypatch):
     """`init_tracker` creates the tracker of an execution without importing
     the tracker module in the main environment."""
@@ -190,10 +277,32 @@ def test_worker_signals_keep_the_callers_values():
     assert not hasattr(without, 'innerPbar_available')
     with_value = worker_output.WorkerSignals(innerPbar_available=False)
     assert with_value.innerPbar_available is False
+    # Without the caller's names (`segment3DT`), every name is a signal
     assert hasattr(without.progressBar, 'emit')
     signals = types.SimpleNamespace(innerPbar_available=True, progress=Mock())
-    assert worker_output.signal_values(signals) == {'innerPbar_available': True}
-    assert worker_output.signal_values(object()) == {}
+    assert worker_output.describe_signals(signals) == {
+        'names': ['progress'], 'values': {'innerPbar_available': True},
+    }
+    assert worker_output.describe_signals(object()) == {
+        'names': [], 'values': {},
+    }
+
+
+def test_worker_signals_have_only_the_callers_signals():
+    """A tracker's `hasattr` checks give the answers of the Cell-ACDC
+    process: `acdc -p` has no `initProgressBar` (trackpy checks it)."""
+    signals = cli.KernelCliSignals(print)
+    signals.innerPbar_available = False
+    caller = worker_output.describe_signals(signals)
+    stand_in = worker_output.WorkerSignals(
+        caller['names'], **caller['values']
+    )
+
+    for name in ('progress', 'progressBar', 'innerProgressBar', 'sigStep'):
+        assert hasattr(stand_in, name) and hasattr(signals, name)
+    for name in ('initProgressBar', 'sigInitInnerPbar'):
+        assert not hasattr(stand_in, name) and not hasattr(signals, name)
+    assert stand_in.innerPbar_available is False
 
 
 def _cca_df():
@@ -318,11 +427,51 @@ def test_tracker_client_drops_outputs_of_the_previous_call(monkeypatch):
         tracker.track(video)
         assert hasattr(tracker, 'cca_dfs')
 
-        # The same worker tracker (repeat tracking with the same parameters)
+        # The same worker tracker called again (not through `init_model`)
         tracker.track(video, annotate=False)
 
         assert not hasattr(tracker, 'cca_dfs')
         assert not hasattr(tracker, 'tracked_lost_centroids')
+    finally:
+        stop()
+
+
+@pytest.mark.slow
+def test_worker_tracker_sees_the_callers_signals(monkeypatch):
+    """`/track` gives the tracker the caller's signals (`hasattr`, values),
+    as `TrackerClient.track` describes them with `RELAY_KWARG`."""
+    from cellacdc.service import client as service_client
+    from tests.test_model_server import _serve_app
+
+    class Tracker:
+        def track(self, segm_video, signals=None):
+            return segm_video + (
+                1 * hasattr(signals, 'progressBar')
+                + 2 * hasattr(signals, 'initProgressBar')
+                + 4 * getattr(signals, 'innerPbar_available', False)
+            )
+
+    monkeypatch.setattr(
+        model_modules, 'import_tracker_module',
+        lambda name: types.SimpleNamespace(tracker=Tracker),
+    )
+    url, stop = _serve_app(
+        worker.create_app('fake', defer_init=True, model_kind='tracker')
+    )
+    try:
+        service_client.post_init(url, {})
+        tracker = TrackerClient(url)
+        video = np.zeros((1, 2, 2), dtype=np.uint32)
+        signals = cli.KernelCliSignals(print)
+        signals.innerPbar_available = True
+        relay = {
+            worker_output.RELAY_KWARG: worker_output.describe_signals(signals)
+        }
+
+        tracked = tracker.track(video, **relay)
+
+        # `progressBar` and the value, no `initProgressBar` (as in-process)
+        np.testing.assert_array_equal(tracked, video + 5)
     finally:
         stop()
 

@@ -50,13 +50,19 @@ help_text = (
     'If you do not have one, use the GUI to set up the parameters.\n\n'
     'Enjoy!'
 )
+from .model_environments import (
+    MAIN_ENV, SEGMENTATION_MODEL_ENVS, TRACKER_ENVS
+)
+
 # Model folders (`models/<name>/acdcSegment.py`) offered by `acdc --<name>`
-# and `acdc-setup-models <name>`
+# and `acdc-setup-models <name>`. The models of the main environment
+# (`SEGMENTATION_MODEL_ENVS`) have nothing to set up
 _models_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models')
 segm_model_names = sorted(
     name for name in os.listdir(_models_path)
     if not name.startswith('_')
     and os.path.exists(os.path.join(_models_path, name, 'acdcSegment.py'))
+    and SEGMENTATION_MODEL_ENVS.get(name) != MAIN_ENV
 )
 
 def _plugin_names(folder, filename_template):
@@ -77,7 +83,6 @@ def _plugin_names(folder, filename_template):
 promptable_model_names = _plugin_names(
     'promptable_models', 'acdcPromptSegment.py'
 )
-from .models._env_config import MAIN_ENV, TRACKER_ENVS
 tracker_env_names = {
     name: TRACKER_ENVS.get(name, name)
     for name in _plugin_names('trackers', '{name}_tracker.py')
@@ -193,7 +198,9 @@ try:
             'segmentation models',
             'Set up the isolated environment of each given model first\n'
             '(as `acdc-setup-models <model>`; with -y the detected defaults '
-            'are used).\nExample: `acdc -y --cellpose_v3 --StarDist`',
+            'are used).\nExample: `acdc -y --cellpose_v3 --StarDist`\n'
+            'Automatic thresholding and skip_segmentation run in the '
+            'Cell-ACDC environment and need no setup.',
             {name: name for name in segm_model_names},
         ),
         (

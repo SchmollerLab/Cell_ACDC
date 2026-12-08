@@ -290,7 +290,7 @@ class TrackingGuiElements:
         """The `ModelExecution` of a tracker that runs in a worker (cached
         per session, stopped with `stopModelExecutions`), or None for the
         trackers of the main environment (`TRACKER_ENVS` of
-        `cellacdc/models/_env_config.py`), which run in-process."""
+        `cellacdc/model_environments.py`), which run in-process."""
         from cellacdc.service import environment, model_execution
 
         if environment.tracker_env_name(trackerName) is None:

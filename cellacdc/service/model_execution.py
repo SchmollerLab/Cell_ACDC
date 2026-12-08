@@ -14,11 +14,14 @@ Execution modes (`ModelExecution.backend_type`):
   `ModelClient`, which has the same methods as `acdcSegment.Model`.
 * ``'in_process'``: the model is imported and run in the Cell-ACDC process.
 
-Trackers (``model_kind='tracker'``) run in the environment given by
-``TRACKER_ENVS`` of ``cellacdc/models/_env_config.py`` (``env_name``, e.g.
-the BABY tracker in the BABY model's environment): the returned tracker is
-a `TrackerClient`. Trackers of the main environment always run in-process.
-Executions of different kinds never share workers.
+``env_name`` (`environment.model_env_name`) is the environment where the
+model runs: ``SEGMENTATION_MODEL_ENVS`` and ``TRACKER_ENVS`` of
+``cellacdc/model_environments.py`` (e.g. the BABY tracker in the BABY model's
+environment). Models and trackers of the main environment always run
+in-process, without asking. An isolated tracker is a `TrackerClient`, and
+every `init_model` gives a new tracker, as in-process (trackers may keep
+state between `track` calls, e.g. BABY's crawler). Executions of different
+kinds never share workers.
 
 Errors in the isolated mode are raised; there is no silent fallback to the
 in-process mode.
@@ -41,7 +44,7 @@ from cellacdc.service.client import LocalBackend
 from cellacdc.service import environment
 from cellacdc.service.environment import (
     ensure_required_env, get_or_create_model_env, load_model_env_config,
-    model_installed_in_main_env, required_env_fingerprint, tracker_env_name,
+    model_env_name, model_installed_in_main_env, required_env_fingerprint,
 )
 
 # False runs every model in-process (previous behaviour)
@@ -217,7 +220,8 @@ class ModelExecution:
     running and reused by `init_model` (shared when the parameters are the
     same, re-initialized with `POST /init` otherwise), so the model server is
     not restarted for every segmentation. Different parameters used at the
-    same time run in separate workers.
+    same time run in separate workers. Trackers are never shared: an unused
+    worker is re-initialized for each `init_model`.
 
     Parameters
     ----------
@@ -251,12 +255,9 @@ class ModelExecution:
         ):
         self.model_name = model_name
         self.model_kind = model_kind
-        # `MODEL_ENVS` key of the environment, None for a tracker that runs
-        # in the main environment
-        self.env_name = (
-            tracker_env_name(model_name) if model_kind == 'tracker'
-            else model_name
-        )
+        # `MODEL_ENVS` key of the environment, None for a model or tracker
+        # that runs in the main environment
+        self.env_name = model_env_name(model_name, model_kind)
         self.output_func = output_func
         self.run_in_background = run_in_background or _call_directly
         self.prompt_func = prompt_func
@@ -436,7 +437,8 @@ class ModelExecution:
         worker. Running workers are reused instead of restarted:
 
         1. a worker that already has the same parameters (and data) is
-           shared, so nothing is reloaded;
+           shared, so nothing is reloaded (never for trackers: a tracker may
+           keep state between calls, so each call gets a new one);
         2. otherwise an unused worker (released, or `replace`) receives the
            new parameters with `POST /init` (the process and its imports are
            kept, only the model is re-created);
@@ -499,7 +501,10 @@ class ModelExecution:
             self.cancel_preparation()
 
         self._discard_dead_workers()
-        worker = self._find_worker(key=key, env_key=env_key)
+        worker = (
+            None if self.model_kind == 'tracker'
+            else self._find_worker(key=key, env_key=env_key)
+        )
         if worker is None:
             worker = self._find_worker(
                 idle=True, replace=replace, env_key=env_key
@@ -545,7 +550,7 @@ class ModelExecution:
             backend.init_model_kwargs = init_kwargs
         # Models downloading large weights at initialization (e.g.,
         # micro-sam) can allow more time (`init_timeout` in
-        # `cellacdc/models/_env_config.py`)
+        # `cellacdc/model_environments.py`)
         start_args = ()
         init_timeout = load_model_env_config(self.env_name).get(
             'init_timeout'

@@ -21,15 +21,17 @@ from cellacdc import _types
 from cellacdc.myutils import downloads, segm_models
 from cellacdc.service.client import LocalBackend
 from cellacdc.service.environment import (
-    get_or_create_model_env, missing_required_env,
+    get_or_create_model_env, missing_required_env, model_env_name,
 )
 from cellacdc.service.prompts import AutoHandler
 
 
 MODEL_ROOT = Path(__file__).resolve().parents[1] / "cellacdc" / "models"
+# The models of the main environment have none
 MODEL_NAMES = sorted(
     path.parent.name for path in MODEL_ROOT.glob("*/acdcSegment.py")
     if not path.parent.name.startswith("_")
+    and model_env_name(path.parent.name) is not None
 )
 IMAGE_PATH = (
     # r'/home/stegosaurus/Downloads/JA E#15.10 B7_001_001_s01_DAPI.tif'
@@ -109,11 +111,7 @@ def test_model_segments_sample_tiff(model_spec, sample_image):
     init_kwargs = _default_kwargs(init)
     segment_kwargs = _default_kwargs(segment)
     if init_kwargs.pop("Auxiliary segmentation file", None) is not None:
-        segm_data = _synthetic_segm_data(sample_image)
-        # skip_segmentation returns segm_data[frame_i] (time-lapse layout)
-        init_kwargs["segm_data"] = (
-            segm_data[np.newaxis] if name == "skip_segmentation" else segm_data
-        )
+        init_kwargs["segm_data"] = _synthetic_segm_data(sample_image)
     missing_env = missing_required_env(name, init_kwargs)
     if missing_env:
         pytest.skip(

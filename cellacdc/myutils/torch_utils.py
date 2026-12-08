@@ -77,7 +77,7 @@ def check_install_torch(is_cli=False, caller_name='Cell-ACDC', qparent=None, pyt
             raise ModuleNotFoundError(
                 f'PyTorch could not be imported in the model worker '
                 f'environment ({err}). It is installed by the client when '
-                f'`torch: True` is set in cellacdc/models/_env_config.py.'
+                f'`torch: True` is set in cellacdc/model_environments.py.'
             ) from err
 
     if is_main_env:

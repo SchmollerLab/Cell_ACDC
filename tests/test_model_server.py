@@ -931,7 +931,7 @@ def test_prepared_model_worker_lifecycle(monkeypatch, reason):
 
 
 def test_cellpose_v3_environment_matches_wrapper_minimum():
-    from cellacdc.models._env_config import MODEL_ENVS
+    from cellacdc.model_environments import MODEL_ENVS
 
     package = MODEL_ENVS['cellpose_v3']['packages'][0]
     assert package['min_version'] == '3.1.1.2'
@@ -1693,7 +1693,7 @@ def test_create_and_link_venv(tmp_path):
 
 #     monkeypatch.setattr(cellacdc, "RUNNING_AS_SERVER", True)
 #     assert myutils.is_server_mode()
-#     with pytest.raises(ModuleNotFoundError, match="_env_config.py"):
+#     with pytest.raises(ModuleNotFoundError, match="model_environments.py"):
 #         myutils.check_install_package("definitely_not_a_pkg_xyz")
 
 #     # The client asks on behalf of the worker; cancelling installs nothing
@@ -1869,7 +1869,7 @@ def test_qt_handler_uses_acdc_dialogs(monkeypatch):
 #     # In the current test environment (where cellacdc is installed), it should return True
 #     assert is_cellacdc_cli_installed(sys.executable) is True
 
-#     # Config is read from models/_env_config.py without importing the model
+#     # Config is read from model_environments.py without importing the model
 #     assert load_model_env_config("StarDist")["python"] == "3.11"
 #     assert load_model_env_config("stardist")["python"] == "3.11"
 #     assert load_model_env_config("cellpose_v3")["torch"] is True

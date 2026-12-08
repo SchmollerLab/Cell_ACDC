@@ -81,14 +81,16 @@ def test_acdc_flags_set_up_promptable_models_and_trackers(monkeypatch, capsys):
         '-y', '--Trackastra', '--ConvPaint', '--micro-sam_v1', '--trackpy',
         # Shared with the segmentation model of the same name
         '--sam2', '--BABY',
-        # Runs in the Cell-ACDC environment: nothing to set up
-        '--CellACDC',
+        # Run in the Cell-ACDC environment: nothing to set up
+        '--CellACDC', '--thresholding',
     ])
     _run.download_model_params()
     assert [call.args[0] for call in setup.call_args_list] == [
         'Trackastra', 'ConvPaint', 'micro-sam_v1', 'trackpy', 'sam2', 'BABY',
     ]
-    assert 'Unknown option "--CellACDC"' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'Unknown option "--CellACDC"' in out
+    assert 'Unknown option "--thresholding"' in out
     # Every tracker that runs in a worker has a flag
     assert set(config.tracker_env_names) == {
         'BABY', 'BayesianTracker', 'DeepSea', 'TAPIR', 'Trackastra', 'delta',
@@ -181,9 +183,10 @@ def test_setup_command_offers_promptable_models_and_trackers(monkeypatch):
     assert [call.args[0] for call in setup.call_args_list] == [
         'Trackastra', 'micro-sam_v2', 'BABY',
     ]
-    with pytest.raises(SystemExit):
-        # Runs in the Cell-ACDC environment
-        setup_models.main(['CellACDC'])
+    for name in ('CellACDC', 'thresholding', 'skip_segmentation'):
+        with pytest.raises(SystemExit):
+            # Runs in the Cell-ACDC environment
+            setup_models.main([name])
 
 
 def test_setup_errors_propagate(monkeypatch):

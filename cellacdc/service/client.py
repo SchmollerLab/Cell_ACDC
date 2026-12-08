@@ -527,7 +527,7 @@ class TrackerClient(ModelClient):
         relaying = contextlib.nullcontext()
         if signals is not None and self.signal_relay is not None:
             kwargs[worker_output.RELAY_KWARG] = (
-                worker_output.signal_values(signals)
+                worker_output.describe_signals(signals)
             )
             relaying = self.signal_relay.relaying(signals)
         buf = io.BytesIO()

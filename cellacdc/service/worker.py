@@ -940,9 +940,10 @@ def create_app(
                     status_code=503,
                     detail='Model is not initialized yet. POST /init first.'
                 )
-            # A reused tracker (same init kwargs) may keep the outputs of its
-            # previous call: trackers set some of them only on some calls
-            # (e.g. Trackastra's `cca_dfs`), as a new tracker in-process
+            # Normally a new tracker (`ModelExecution.init_model`), but one
+            # called again directly would keep the outputs of its previous
+            # call: trackers set some of them only on some calls (e.g.
+            # Trackastra's `cca_dfs`)
             for name in (*TRACKER_TABLE_OUTPUTS, TRACKER_CENTROIDS_OUTPUT):
                 vars(tracker).pop(name, None)
             # Tries the call variants (with/without the intensity image and
@@ -963,8 +964,9 @@ def create_app(
             params: the track kwargs encoded by `payload.encode` (paths,
                     e.g. `export_to`, as text: the local worker writes them),
                     with the intensity image as `intensity_img` (optional) and
-                    `worker_output.RELAY_KWARG` (the caller's signal values,
-                    see `worker_output.WorkerSignals`) to relay the progress.
+                    `worker_output.RELAY_KWARG` (`describe_signals` of the
+                    caller's signals, see `worker_output.WorkerSignals`) to
+                    relay the progress.
         Response: `payload.encode_value_body` of `{"tracked_video": array,
         <name>: <output>}` with the outputs of `_tracker_outputs`. HTTP 400
         for a model that is not a tracker, 500 with the traceback on errors.
@@ -977,15 +979,17 @@ def create_app(
             p = await _read_kwargs(params)
             segm_video = np.load(io.BytesIO(await image.read()))
             intensity_img = p.pop('intensity_img', None)
-            signal_values = p.pop(worker_output.RELAY_KWARG, None)
-            if signal_values is not None:
-                p['signals'] = worker_output.WorkerSignals(**signal_values)
+            caller_signals = p.pop(worker_output.RELAY_KWARG, None)
+            if caller_signals is not None:
+                p['signals'] = worker_output.WorkerSignals(
+                    caller_signals['names'], **caller_signals['values']
+                )
             try:
                 tracked_video, outputs = await run_in_threadpool(
                     call_tracker, segm_video, p, intensity_img
                 )
             finally:
-                if signal_values is not None:
+                if caller_signals is not None:
                     worker_output.print_end_marker()
             return _ChunkedResponse(content=payload.encode_value_body(
                 {'tracked_video': tracked_video, **outputs}
