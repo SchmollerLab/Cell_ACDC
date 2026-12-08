@@ -34,7 +34,12 @@ class CcaIntegrityCheckerWorker(QObject):
         self.isPaused = False
         self.debug = False
         self.dataQ = deque(maxlen=10)
-    
+        # (id(posData), frame_i) -> (cca_df, IDs) of frames that passed the
+        # checks, and id(posData) -> frames that passed the global checks,
+        # so that every frame change re-checks only the changed frames
+        self.passedFrames = {}
+        self.passedGlobalFrames = {}
+
     def pause(self):
         if self.debug:
             self.logger.log('Cell cycle annotations checker is idle.')
@@ -66,8 +71,11 @@ class CcaIntegrityCheckerWorker(QObject):
         self.mutex.lock()
         self.dataQ.append(posData)
         if len(self.dataQ) == 1:
-            # Wake worker upon inserting first element
-            self.abortChecking = False
+            # Wake worker upon inserting first element. Keep the abort of
+            # `enqueue` while checking: `check` already popped its data, so
+            # the queue is empty during most checks
+            if not self.isChecking:
+                self.abortChecking = False
             self.waitCond.wakeAll()
         self.mutex.unlock()
     
@@ -272,7 +280,30 @@ class CcaIntegrityCheckerWorker(QObject):
         except KeyError as error:
             return 
         
-    def check(self, posData):    
+    def _isUnchangedSincePassed(self, cache_key, cca_df, IDs):
+        """True if the frame passed the checks with the same annotations
+        and IDs (the checks read nothing else). The GUI stores a new copy
+        of the current frame's table on every frame change
+        (`store_cca_df_checker`), so compare the content too."""
+        passed = self.passedFrames.get(cache_key)
+        if passed is None:
+            return False
+
+        passed_cca_df, passed_IDs = passed
+        if passed_IDs != frozenset(IDs):
+            return False
+
+        if passed_cca_df is cca_df:
+            return True
+
+        if not passed_cca_df.equals(cca_df):
+            return False
+
+        # Same content --> next time the identity check is enough
+        self.passedFrames[cache_key] = (cca_df, passed_IDs)
+        return True
+
+    def check(self, posData):
         self.isChecking = True
         checkpoints = (
             '_check_lonely_cells_in_S',
@@ -287,47 +318,67 @@ class CcaIntegrityCheckerWorker(QObject):
         cca_dfs = []
         keys = []
         check_integrity_globally = True
+        frames_changed = False
         for frame_i, data_dict in enumerate(posData.allData_li):
             if self.abortChecking:
                 check_integrity_globally = False
                 break
-            
+
             lab = data_dict['labels']
             if lab is None:
                 break
-            
+
             cca_df = data_dict.get('cca_df_checker')
             if cca_df is None:
                 # There are no annotations at frame_i --> stop
                 break
-            
+
             IDs = data_dict['regionprops'].IDs
+            cache_key = (id(posData), frame_i)
+            if self._isUnchangedSincePassed(cache_key, cca_df, IDs):
+                cca_dfs.append(cca_df)
+                keys.append(frame_i)
+                continue
+
             checker = core_lineage.CcaIntegrityChecker(cca_df, lab, IDs)
-            
+
             for checkpoint in checkpoints:
                 proceed = getattr(self, checkpoint)(checker, frame_i)
                 if not proceed:
                     break
-            
+
             if not proceed:
                 check_integrity_globally = False
                 break
-            
+
+            self.passedFrames[cache_key] = (cca_df, frozenset(IDs))
+            frames_changed = True
             cca_dfs.append(cca_df)
             keys.append(frame_i)
-        
-        if check_integrity_globally and len(cca_dfs)>1:
+
+        global_unchanged = (
+            not frames_changed
+            and self.passedGlobalFrames.get(id(posData)) == keys
+        )
+        if check_integrity_globally and len(cca_dfs)>1 and not global_unchanged:
             global_checkpoints = [
                 '_check_cells_without_G1',
                 # '_check_will_divide_is_true'
             ]
-            # Check integrity globally
+            # Check integrity globally (the global checks read only
+            # `global_cca_df`)
+            checker = core_lineage.CcaIntegrityChecker(cca_dfs[-1], None, ())
             global_cca_df = pd.concat(cca_dfs, keys=keys, names=['frame_i'])
             for checkpoint in global_checkpoints:
                 proceed = getattr(self, checkpoint)(checker, global_cca_df)
                 if not proceed:
                     break
-        
+
+            if proceed:
+                self.passedGlobalFrames[id(posData)] = keys
+            else:
+                self.passedGlobalFrames.pop(id(posData), None)
+
         self.abortChecking = False
         self.isChecking = False
     
