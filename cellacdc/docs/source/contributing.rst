@@ -206,3 +206,33 @@ Continuous integration (GitHub Actions) runs the tests in tiers, with Python
   ``full`` is listed.
 * **After merging**: every push to ``main`` and a weekly run (Monday) run the
   full suite (workflows ``build-*.yml``, shown by the badges of the README).
+
+Using Claude Code
+-----------------
+
+If you write or change code with
+`Claude Code <https://code.claude.com/docs>`_, it reads the conventions,
+pitfalls and test instructions of ``CLAUDE.md`` at the root of the repository.
+Two skills help to keep changes small and easy to review:
+
+* ``/acdc-review``: part of the repository
+  (``.claude/skills/acdc-review/SKILL.md``), available as soon as you open the
+  cloned folder in Claude Code. It reviews a change for correctness and the
+  safety of user data, tests, the rules of ``CLAUDE.md`` and code structure.
+  Please, run it on your branch before you open a pull request or push a larger
+  change, and fix what it finds or explain in the pull request why not.
+* `ponytail <https://github.com/DietrichGebert/ponytail>`_ (recommended,
+  optional): a plugin whose always-on mode makes Claude write the smallest
+  change that fully solves the task, and whose ``/ponytail-review`` reviews a
+  change for code that is not needed. The repository does not install or
+  enable it: if you want it, install it yourself in Claude Code::
+
+      /plugin marketplace add DietrichGebert/ponytail
+      /plugin install ponytail@ponytail
+
+  Its always-on mode runs small Node.js hooks, so ``node`` must be on your
+  PATH. Without Node.js the skills still work, but every session shows a hook
+  error.
+
+If Claude Code wrote part of a pull request, please say so in its description
+(the pull request template has a checkbox for it).
