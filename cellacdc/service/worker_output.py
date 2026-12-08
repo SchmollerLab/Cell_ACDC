@@ -107,18 +107,22 @@ class SignalRelay:
             self._signals = None
 
     def handle(self, line):
-        """Emit the signal of a marker line and return True. Return False
-        for any other line, and for a marker that can't be relayed, so that
-        the caller prints it as it came."""
-        if line == END_MARKER:
+        """Emit the signal of the marker in `line` and return the text
+        before the marker, for the caller to print, or None if there is
+        none. A marker can follow output that ended without a newline, such
+        as a progress bar. A line without a marker, or with one that can't
+        be relayed, comes back whole."""
+        text, end, _ = line.partition(END_MARKER)
+        if end:
             self._end.set()
-            return True
-        if not line.startswith(SIGNAL_MARKER) or self._signals is None:
-            return False
+            return text or None
+        text, marker, signal_json = line.partition(SIGNAL_MARKER)
+        if not marker or self._signals is None:
+            return line
         try:
-            name, args = json.loads(line[len(SIGNAL_MARKER):])
+            name, args = json.loads(signal_json)
             signal = getattr(self._signals, name)
         except (ValueError, TypeError, AttributeError):
-            return False
+            return line
         signal.emit(*args)
-        return True
+        return text or None
