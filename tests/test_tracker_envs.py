@@ -271,6 +271,17 @@ def test_tracker_worker_round_trip(monkeypatch, tmp_path):
         stop()
 
 
+def test_tracker_outputs_set_to_none_are_not_sent():
+    # The client would have the attribute (`hasattr`), and the table concat
+    # of `fromTrackerToAcdcDf` would fail on None
+    tracker = types.SimpleNamespace(
+        cca_dfs=None, tracked_lost_centroids={2: {(1.0, 2.0)}}
+    )
+    assert worker._tracker_outputs(tracker) == {
+        'tracked_lost_centroids': {2: [(1.0, 2.0)]}
+    }
+
+
 @pytest.mark.slow
 def test_tracker_client_drops_outputs_of_the_previous_call(monkeypatch):
     from cellacdc.service import client as service_client

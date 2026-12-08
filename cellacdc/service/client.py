@@ -64,9 +64,12 @@ def _attachment(name: str, content: bytes):
     """A multipart file part for `requests` (`files={part: ...}`)."""
     return (name, content, "application/octet-stream")
 
-def _encode_segment_kwargs(kwargs: Dict[str, Any]) -> bytes:
+def _encode_segment_kwargs(
+        kwargs: Dict[str, Any], upload_files: bool = True
+    ) -> bytes:
     """Encode segment kwargs as one attachment (see `payload.encode`),
-    preserving arrays, DataFrames and files on disk.
+    preserving arrays, DataFrames and files on disk (uploaded unless
+    `upload_files` is False).
 
     Path-like values are passed to `payload.encode` unchanged: as strings
     (`_sanitize_kwargs`), relative paths without a folder such as
@@ -85,7 +88,7 @@ def _encode_segment_kwargs(kwargs: Dict[str, Any]) -> bytes:
         key: value for key, value in kwargs.items() if key not in data_kwargs
     })
     plain.update(data_kwargs)
-    return payload.encode(plain)
+    return payload.encode(plain, upload_files=upload_files)
 
 def _segment_files(image: np.ndarray, kwargs: Dict[str, Any]) -> Dict[str, Any]:
     """Multipart file parts of a segmentation request: the image as `.npy`
@@ -514,10 +517,6 @@ class TrackerClient(ModelClient):
         ) -> np.ndarray:
         from cellacdc.service import payload, protocol
 
-        kwargs = {
-            key: value for key, value in kwargs.items()
-            if key not in _LOCAL_ONLY_KWARGS
-        }
         if intensity_img is not None:
             kwargs['intensity_img'] = intensity_img
         relaying = contextlib.nullcontext()
@@ -530,7 +529,7 @@ class TrackerClient(ModelClient):
         np.save(buf, segm_video)
         # Paths (e.g. `export_to`) as text, never uploaded: the local worker
         # writes them on this computer
-        body = payload.encode(kwargs, upload_files=False)
+        body = _encode_segment_kwargs(kwargs, upload_files=False)
         with relaying:
             res = self.session.post(
                 f"{self.base_url}/track",

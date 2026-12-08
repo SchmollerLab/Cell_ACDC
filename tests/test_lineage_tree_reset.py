@@ -95,6 +95,7 @@ REAL_METHODS = (
     'update_rp_metadata', 'isFrameCcaAnnotated', 'getLastAnnotatedFrames',
     'get_last_cca_frame_i',
     'get_last_lin_tree_frame_i', 'askRemoveAnnotationsRepeatTrackingVideo',
+    'getTrackerExecution',
     'warnRepeatTrackingVideoWithAnnotations', 'segmWorkerFinished',
     'mergeSelectedIDs', 'fixCcaDfAfterEdit', 'update_cca_df_snapshots',
     'update_cca_df_newIDs', 'addIDBaseCca_df',

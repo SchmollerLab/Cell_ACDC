@@ -1497,6 +1497,10 @@ class segmWin(QMainWindow):
         environment, which run in-process."""
         from cellacdc.service import environment, prompts as service_prompts
 
+        previous = getattr(self, 'trackerExecution', None)
+        if previous is not None:
+            previous.stop()
+        self.trackerExecution = None
         if environment.tracker_env_name(trackerName) is None:
             return None
         self.trackerExecution = ModelExecution(

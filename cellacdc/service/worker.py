@@ -395,11 +395,13 @@ def instantiate_tracker(tracker_module, init_kwargs: Dict[str, Any]):
 def _tracker_outputs(tracker) -> Dict[str, Any]:
     """The outputs of the tracker's last `track` call, JSON-ready (decoded
     by `client.TrackerClient`)."""
+    # An output set to None is not sent (the client would have it)
     outputs = {
         name: [df.to_json(orient='table') for df in getattr(tracker, name)]
-        for name in TRACKER_TABLE_OUTPUTS if hasattr(tracker, name)
+        for name in TRACKER_TABLE_OUTPUTS
+        if getattr(tracker, name, None) is not None
     }
-    if hasattr(tracker, TRACKER_CENTROIDS_OUTPUT):
+    if getattr(tracker, TRACKER_CENTROIDS_OUTPUT, None) is not None:
         outputs[TRACKER_CENTROIDS_OUTPUT] = {
             frame_i: [tuple(centroid) for centroid in centroids]
             for frame_i, centroids in getattr(
