@@ -1550,7 +1550,9 @@ class QDialogModelParams(QDialog):
     def tieSegment3DVolumeToMasks(self, posData):
         """Tie the `segment_3D_volume` parameter of the models (e.g.,
         cellpose) to the segmentation masks (#1361): on by default with 3D
-        masks, off and disabled with 2D masks (the model gets a 2D image).
+        masks, off and disabled with 2D masks. The model may still get all
+        the z-slices ("Pass all z-slices to the model" of the segmentation
+        module, asked after this dialog), but must return 2D masks.
         Returns True if it is forced off."""
         isSegm3D = getattr(posData, 'isSegm3D', None)
         if isSegm3D is None or self.skipSegmentation:
@@ -1573,7 +1575,7 @@ class QDialogModelParams(QDialog):
         argWidget.widget.setDisabled(True)
         if posData.SizeZ > 1:
             tooltip = (
-                'The model gets a 2D image with 2D segmentation masks.\n'
+                'Not available with 2D segmentation masks.\n'
                 'Please, load the data with "Work with 3D segmentation\n'
                 'masks (z-stack)" activated to segment the entire z-stack.'
             )
