@@ -48,7 +48,8 @@ in `cellacdc/measurements_viewer/CLAUDE.md` and `cellacdc/gui/CLAUDE.md`):
 - `gui/mixins/` is shared by the main GUI and the measurements viewer: check
   the change in both windows.
 - PyQt5 and PyQt6, Python 3.10 to 3.13, Windows, macOS and Linux
-  (tests/CLAUDE.md "Platform pitfalls seen in CI").
+  (CLAUDE.md "Code style notes", tests/CLAUDE.md "Platform pitfalls seen in
+  CI").
 
 ## 3. Tests
 
