@@ -111,6 +111,7 @@ def _saved_segment_params(model_name='model3D'):
 def test_2D_masks_cannot_segment_the_3D_volume(app, SizeZ):
     # Saved with 3D masks: last parameters cannot turn it on with 2D masks
     win = _model_dialog(isSegm3D=True)
+    _segment_3D_volume_widget(win).setChecked(True)
     win.ok_cb(False)
 
     win = _model_dialog(isSegm3D=False, SizeZ=SizeZ)
@@ -125,8 +126,10 @@ def test_2D_masks_cannot_segment_the_3D_volume(app, SizeZ):
 
     win.ok_cb(False)
     assert win.model_kwargs['segment_3D_volume'] is False
-    # Not the user's choice: not saved for 3D masks
-    assert 'segment_3D_volume' not in _saved_segment_params()
+    # Not the user's choice: the choice made with 3D masks stays saved
+    assert _saved_segment_params()['segment_3D_volume'] == 'True'
+    win = _model_dialog(isSegm3D=True)
+    assert _segment_3D_volume_widget(win).isChecked()
 
 
 def _stardist_params(monkeypatch):

@@ -1903,18 +1903,23 @@ class QDialogModelParams(QDialog):
             for section in preprocCp.sections():
                 configPars[section] = preprocCp[section]
         
+        savedSegment3DVolume = configPars.get(
+            f'{self.model_name}.segment', 'segment_3D_volume', fallback=None
+        )
         configPars[f'{self.model_name}.init'] = {}
         configPars[f'{self.model_name}.segment'] = {}
         configPars[f'{self.model_name}.extra'] = {}
 
         init_kwargs = self.getInitKwargs()
         model_kwargs = self.getModelKwargs()
-        
+
         for key, val in init_kwargs.items():
             configPars[f'{self.model_name}.init'][key] = str(val)
         if self.isSegment3DVolumeForcedOff:
-            # Not chosen by the user: 3D masks then get the model's default
+            # Not chosen by the user: keep the choice made with 3D masks
             model_kwargs.pop('segment_3D_volume')
+            if savedSegment3DVolume is not None:
+                model_kwargs['segment_3D_volume'] = savedSegment3DVolume
         for key, val in model_kwargs.items():
             configPars[f'{self.model_name}.segment'][key] = str(val)
         if self.extraArgsWidgets:
