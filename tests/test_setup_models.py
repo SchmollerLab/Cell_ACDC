@@ -28,13 +28,13 @@ def test_acdc_model_flags_set_up_the_environments(monkeypatch):
     )
     _run.download_model_params()
     assert [call.args[0] for call in setup.call_args_list] == [
-        'cellpose_v3', 'StarDist', 'cellpose_v4',
+        'cellpose_v3', 'StarDist',
     ]
     handler = setup.call_args.kwargs['prompt_func'].__self__
     assert handler.__class__.__name__ == 'AutoHandler'
     # Only the old flags download the weights
     assert [call.args for call in weights.call_args_list] == [
-        ('cellpose_v3', 'model-python'), ('cellpose_v4', 'model-python'),
+        ('cellpose_v3', 'model-python'),
     ]
 
 
@@ -85,20 +85,6 @@ def test_acdc_model_flag_failures_and_unknown_options_are_reported(
             ('model_path', 'nuclei'), ('size_model_path', 'nuclei'),
             ('model_path', 'denoise_cyto3'),
         ],
-    ),
-    (
-        # cellpose 4.2
-        'cellpose_v4',
-        {'cellpose.models': {
-            'MODEL_NAMES': ['cpsam', 'cpdino'], 'cache_model_path': None,
-        }},
-        [('cache_model_path', 'cpsam'), ('cache_model_path', 'cpdino')],
-    ),
-    (
-        # cellpose 4.0
-        'cellpose_v4',
-        {'cellpose.models': {'MODEL_NAMES': ['cpsam'], 'model_path': None}},
-        [('model_path', 'cpsam')],
     ),
 ])
 def test_old_flags_download_the_weights_in_the_model_environment(
