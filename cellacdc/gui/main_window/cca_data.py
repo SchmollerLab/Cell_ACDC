@@ -1348,6 +1348,11 @@ class CcaDataGuiElements:
 
         if cca_df is not None:
             cca_df = cca_df.dropna()
+            if self.isSnapshot:
+                # Objects without valid values in the table (e.g. added
+                # after it was saved) need a row, else clicking them in
+                # cell cycle annotations raises KeyError (#1244)
+                cca_df = cca_df.combine_first(self.getBaseCca_df())
         
         if return_df:
             return cca_df
@@ -1776,7 +1781,9 @@ class AnnotationsAfterEditsGuiElements:
             deleted_IDs = [ID for ID in cca_df_IDs if ID not in posData.IDs]
             self.update_cca_df_deletedIDs(posData, deleted_IDs)
 
-        elif editTxt == 'Add new ID with brush tool':
+        elif editTxt in (
+                'Add new ID with brush tool', 'Add new ID with magic-wand'
+            ):
             new_IDs = [ID for ID in posData.IDs if ID not in cca_df_IDs]
             self.update_cca_df_newIDs(posData, new_IDs)
 
@@ -1852,7 +1859,8 @@ class AnnotationsAfterEditsGuiElements:
         answer is applied without asking. Kept cell cycle annotations of
         the current frame are updated to the edited objects (deleted IDs
         dropped for "Delete" edits); frames without cell cycle annotations
-        never get a cell cycle table.
+        never get a cell cycle table. Snapshots ask nothing: objects added
+        by the edit only get a base row in `posData.cca_df`.
 
         Parameters
         ----------
@@ -1880,6 +1888,11 @@ class AnnotationsAfterEditsGuiElements:
             cancelled, the answer with `get_answer`, otherwise True.
         """
         if self.isSnapshot:
+            posData = self.data[self.pos_i]
+            if posData.cca_df is not None:
+                # Objects added by the edit need a row, else clicking them
+                # in cell cycle annotations raises KeyError (#1244)
+                self.addMissingIDs_cca_df(posData)
             if update_images:
                 self.updateAllImages()
             return True

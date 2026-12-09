@@ -372,6 +372,8 @@ def test_batched_at_writer_matches_df_at():
 
 def _reference_regionprops_table(labels, props):
     # Original implementation: additional regionprops computed per prop
+    # (only for the additional props, so that their errors do not make the
+    # other props of the object fail, #1157)
     rp = skimage.measure.regionprops(labels)
     if 'label' not in props:
         props = ('label', *props)
@@ -381,12 +383,13 @@ def _reference_regionprops_table(labels, props):
     for prop in props:
         for o, obj in enumerate(rp):
             try:
-                obj = measurements.calc_additional_regionprops(obj)
+                if prop in ('circularity', 'roundness', 'aspect_ratio'):
+                    obj = measurements.calc_additional_regionprops(obj)
                 metric = getattr(obj, prop)
                 _type = measurements.PROPS_DTYPES[prop]
                 if _type == int or _type == float:
                     if prop not in rp_table:
-                        rp_table[prop] = empty_metric.copy()
+                        rp_table[prop] = [np.nan]*len(rp)
                     rp_table[prop][o] = metric
                 elif _type == tuple:
                     for m, val in enumerate(metric):
@@ -444,6 +447,53 @@ def test_regionprops_table_matches_reference(is3D):
         assert result_errors[prop]['ids'] == error_info['ids']
         assert type(result_errors[prop]['error']) is type(error_info['error'])
         assert str(result_errors[prop]['error']) == str(error_info['error'])
+
+
+def test_regionprops_table_keeps_props_of_flat_objects():
+    # One-pixel-high objects have minor axis 0 --> only the additional props
+    # (aspect ratio divides by it) fail, not label, area or solidity (#1157)
+    lab = np.zeros((10, 10), np.uint16)
+    lab[2:6, 2:6] = 1
+    lab[8, 2:8] = 2  # line
+    props = ('area', 'solidity', 'circularity', 'roundness', 'aspect_ratio')
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        rp_table, rp_errors = measurements.regionprops_table(
+            lab, props, logger_func=lambda *args: None
+        )
+
+    assert rp_table['label'] == [1, 2]
+    assert rp_table['area'][1] == 6
+    assert np.isfinite(rp_table['solidity'][1])
+    assert np.isnan(rp_table['aspect_ratio'][1])
+    assert set(rp_errors) <= {'circularity', 'roundness', 'aspect_ratio'}
+    assert rp_errors['aspect_ratio']['ids'] == [2]
+
+
+def test_regionprops_table_keeps_columns_when_every_object_is_flat():
+    # A missing column left the callers' zero pre-fill in the saved table
+    lab = np.zeros((10, 10), np.uint16)
+    lab[8, 2:8] = 2  # only a line
+    props = ('area', 'circularity', 'roundness', 'aspect_ratio')
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        rp_table, rp_errors = measurements.regionprops_table(
+            lab, props, logger_func=lambda *args: None
+        )
+        zeros = pd.DataFrame(
+            {'circularity': [0.0]}, index=pd.Index([2], name='Cell_ID')
+        )
+        df, _ = measurements.add_regionprops_metrics(
+            zeros, lab, props, logger_func=lambda *args: None
+        )
+
+    assert rp_table['area'] == [6]
+    for prop in ('circularity', 'roundness', 'aspect_ratio'):
+        assert np.isnan(rp_table[prop][0])
+        assert rp_errors[prop]['ids'] == [2]
+        assert np.isnan(df.at[2, prop])
 
 
 def _reference_twoframes_velocity(prev_lab, lab, spacing=None):
