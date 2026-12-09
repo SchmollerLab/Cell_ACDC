@@ -1051,6 +1051,7 @@ class MouseEventsGuiElements:
             right_click and not is_right_click_action_ON
             and not self.isBrushStrokesPromptActive()
             and not self.isBoxPromptActive()
+            and not self.isMaskPromptActive()
         )
         if showLabelsGradMenu:
             self.gui_rightImageShowContextMenu(event)

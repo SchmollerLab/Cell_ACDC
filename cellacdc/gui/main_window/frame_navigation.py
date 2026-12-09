@@ -659,6 +659,7 @@ class MainNavigationGuiElements:
             self.drawPointsLayers(computePointsLayers=False)
             self.setBrushStrokesLayerImage()
             self.drawMagicPromptsBoxes()
+            self.drawMagicPromptsMaskPrompts()
             self.zSliceScrollBarStartedMoving = False
             self.highlightSearchedID(self.highlightedID, force=True)
 

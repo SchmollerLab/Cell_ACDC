@@ -744,6 +744,17 @@ class LayoutGuiElements:
         self.brushStrokesLayerImg1.setVisible(False)
         self.topLayerItems.append(self.brushStrokesLayerImg1)
 
+        # Scribble and lasso prompts overlay (RGBA image, coloured by object
+        # ID, see `drawMagicPromptsMaskPrompts`) and contour of the lasso
+        # being drawn
+        self.maskPromptsLayerImg1 = pg.ImageItem()
+        self.maskPromptsLayerImg1.setVisible(False)
+        self.topLayerItems.append(self.maskPromptsLayerImg1)
+        self.maskPromptsLassoItem = widgets_plot_items.PlotCurveItem(
+            pen=pg.mkPen(color=(255, 255, 0), width=2, style=Qt.DashLine)
+        )
+        self.topLayerItems.append(self.maskPromptsLassoItem)
+
         # Cells selected to be added to the brush strokes (same look as the
         # "Keep IDs" selection, see `setBrushStrokesSelectedCellsLayerImage`)
         self.brushStrokesSelectedCellsLayerImg1 = pg.ImageItem()

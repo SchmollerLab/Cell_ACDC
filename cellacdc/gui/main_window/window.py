@@ -161,6 +161,7 @@ from .segmentation import SegmentationGuiElements
 from .segmentation import SegForLostIDsGuiElements
 from .magic_prompts import MagicPromptsGuiElements
 from .prompt_annotations import BoxPromptsGuiElements
+from .prompt_annotations import MaskPromptsGuiElements
 from .prompt_annotations import BrushStrokesPromptsGuiElements
 from .tracking import TrackingGuiElements
 from .tracking import LostObjectsGuiElements
@@ -216,6 +217,7 @@ class guiWin(
         SegForLostIDsGuiElements,
         MagicPromptsGuiElements,
         BoxPromptsGuiElements,
+        MaskPromptsGuiElements,
         BrushStrokesPromptsGuiElements,
         TrackingGuiElements,
         LostObjectsGuiElements,
