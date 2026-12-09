@@ -1552,13 +1552,14 @@ class QDialogModelParams(QDialog):
 
     def tieSegment3DVolumeToMasks(self, posData):
         """Tie the `segment_3D_volume` parameter of the models (e.g.,
-        cellpose) to the segmentation masks (#1361): on by default with 3D
-        masks, off and disabled with 2D masks. The model may still get all
-        the z-slices ("Pass all z-slices to the model" of the segmentation
-        module, asked after this dialog), but must return 2D masks.
+        cellpose) to the segmentation masks (#1361): off and disabled with
+        2D masks. With 3D masks it keeps the model's default (StarDist's
+        default model is 2D). The model may still get all the z-slices
+        ("Pass all z-slices to the model" of the segmentation module, asked
+        after this dialog), but must return 2D masks.
         Returns True if it is forced off."""
         isSegm3D = getattr(posData, 'isSegm3D', None)
-        if isSegm3D is None or self.skipSegmentation:
+        if isSegm3D is None or isSegm3D or self.skipSegmentation:
             return False
 
         for argWidget in self.argsWidgets:
@@ -1568,11 +1569,7 @@ class QDialogModelParams(QDialog):
             return False
 
         setter = argWidget.valueSetter
-        argWidget.defaultVal = isSegm3D
-        setter(argWidget.widget, isSegm3D)
-        if isSegm3D:
-            return False
-
+        setter(argWidget.widget, False)
         # Last parameters, recipes and "Restore default" cannot turn it on
         argWidget.valueSetter = lambda widget, value: setter(widget, False)
         argWidget.widget.setDisabled(True)
@@ -1916,7 +1913,7 @@ class QDialogModelParams(QDialog):
         for key, val in init_kwargs.items():
             configPars[f'{self.model_name}.init'][key] = str(val)
         if self.isSegment3DVolumeForcedOff:
-            # Not chosen by the user: 3D masks then get the default (on)
+            # Not chosen by the user: 3D masks then get the model's default
             model_kwargs.pop('segment_3D_volume')
         for key, val in model_kwargs.items():
             configPars[f'{self.model_name}.segment'][key] = str(val)
