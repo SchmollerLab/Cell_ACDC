@@ -1,9 +1,13 @@
-"""Post-processing parameters of the segmentation model dialog (#972)."""
+"""Parameters of the segmentation model dialog: post-processing (#972) and
+the models' "Segment 3D volume" tied to the segmentation masks (#1361)."""
+import configparser
+import os
 from types import SimpleNamespace
 
 import pytest
 from qtpy.QtWidgets import QApplication
 
+from cellacdc.myutils import segm_models
 from cellacdc.shared.dialogs import model_params as dialogs_model_params
 
 pytestmark = pytest.mark.gui
@@ -29,6 +33,7 @@ def _dialog(box):
         postProcessGroupbox=box, model_name='m', configPars=None,
         preProcessParamsWidget=None, extraArgsWidgets=None,
         getInitKwargs=dict, getModelKwargs=dict,
+        isSegment3DVolumeForcedOff=False,
     )
 
 
@@ -67,3 +72,70 @@ def test_2D_parameters_keep_z_slice_filter_enabled_on_3D_data(app):
     )
     assert not box.minObjSizeZ_SB.checkbox.isChecked()
     assert box.kwargs()['min_obj_no_zslices'] == 3
+
+
+def _model_dialog(isSegm3D, SizeZ=5):
+    """Real dialog of a model with `segment_3D_volume` (as cellpose)"""
+    posData = SimpleNamespace(isSegm3D=isSegm3D, SizeZ=SizeZ)
+    segment_params = [
+        segm_models.ArgSpec('diameter', 0.0, float, '', ''),
+        segm_models.ArgSpec('segment_3D_volume', False, bool, '', ''),
+    ]
+    return QDialogModelParams(
+        [], segment_params, 'model3D', posData=posData,
+        addPreProcessParams=False, addPostProcessParams=False,
+    )
+
+
+def _segment_3D_volume_widget(dialog):
+    for argWidget in dialog.argsWidgets:
+        if argWidget.name == 'segment_3D_volume':
+            return argWidget.widget
+
+
+def _saved_segment_params():
+    ini_path = os.path.join(
+        dialogs_model_params.settings_folderpath, 'last_params_segm_models.ini'
+    )
+    cp = configparser.ConfigParser()
+    cp.read(ini_path)
+    return cp['model3D.segment']
+
+
+@pytest.mark.parametrize('SizeZ', [5, 1])
+def test_2D_masks_cannot_segment_the_3D_volume(app, SizeZ):
+    # Saved with 3D masks: last parameters cannot turn it on with 2D masks
+    win = _model_dialog(isSegm3D=True)
+    win.ok_cb(False)
+
+    win = _model_dialog(isSegm3D=False, SizeZ=SizeZ)
+    widget = _segment_3D_volume_widget(win)
+    assert not widget.isEnabled()
+    assert not widget.isChecked()
+    if SizeZ > 1:
+        assert 'Work with 3D segmentation' in widget.toolTip()
+    win.restoreDefaultSegment()
+    win.loadLastSelection('model3D.segment', win.argsWidgets)
+    assert not widget.isChecked()
+
+    win.ok_cb(False)
+    assert win.model_kwargs['segment_3D_volume'] is False
+    # Not the user's choice: not saved for 3D masks
+    assert 'segment_3D_volume' not in _saved_segment_params()
+
+
+def test_3D_masks_segment_the_3D_volume_by_default(app):
+    win = _model_dialog(isSegm3D=True)
+    widget = _segment_3D_volume_widget(win)
+    assert widget.isEnabled()
+    assert widget.isChecked()
+
+    # Slice by slice stays possible and the choice is kept
+    widget.setChecked(False)
+    win.ok_cb(False)
+    assert win.model_kwargs['segment_3D_volume'] is False
+    assert _saved_segment_params()['segment_3D_volume'] == 'False'
+    win = _model_dialog(isSegm3D=True)
+    assert not _segment_3D_volume_widget(win).isChecked()
+    win.restoreDefaultSegment()
+    assert _segment_3D_volume_widget(win).isChecked()
