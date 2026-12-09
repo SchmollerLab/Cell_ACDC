@@ -287,7 +287,10 @@ def test_data_files_relate_to_tests_mentioning_them(repo):
 def test_claude_notes_relate_to_the_skills_check(repo, changed):
     # The skills cite their files and sections. Not the folder's tests:
     # 'measurements_viewer', 'tests' would select many
-    assert related(repo, changed) == ['tests/test_claude_skills.py']
+    expected = ['tests/test_claude_skills.py']
+    if changed == 'CODEMAP.md':
+        expected.append('tests/test_codemap.py')
+    assert related(repo, changed) == expected
 
 
 def test_files_outside_the_packages_relate_to_nothing(repo):

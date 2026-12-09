@@ -77,7 +77,7 @@ outside ``cellacdc`` and ``tests`` (docs, workflows, README) relate to no
 test. The ``CLAUDE.md`` files (also those of ``cellacdc/gui``, ``tests``,
 ...), ``CODEMAP.md`` and the Claude Code skills (``.claude/skills``) relate
 only to ``tests/test_claude_skills.py``, which checks the files and sections
-the skills cite.
+the skills cite, and ``CODEMAP.md`` also to ``tests/test_codemap.py``.
 """
 import argparse
 import ast
@@ -126,6 +126,8 @@ CI_SETUP_FOLDER = ('.github', 'actions')
 # Checks the files and the CLAUDE.md/CODEMAP.md sections the skills cite
 SKILLS_TEST = 'tests/test_claude_skills.py'
 SKILLS_FOLDER = ('.claude', 'skills')
+# Checks that CODEMAP.md matches the code
+CODEMAP_TEST = 'tests/test_codemap.py'
 # Packages whose plugins Cell-ACDC imports by folder name
 PLUGIN_PACKAGES = {
     'models', 'trackers', 'promptable_models', 'measurement_processing',
@@ -473,6 +475,8 @@ class Selection:
         ):
             # Not their folder's tests ('measurements_viewer', 'tests' would
             # select many): only the check of what the skills cite
+            if path.name == 'CODEMAP.md':
+                return {SKILLS_TEST, CODEMAP_TEST}
             return {SKILLS_TEST}
         if len(path.parts) == 1:
             if path.name in ROOT_FILES_OF_ALL_TESTS or (
