@@ -95,6 +95,7 @@ REAL_METHODS = (
     'update_rp_metadata', 'isFrameCcaAnnotated', 'getLastAnnotatedFrames',
     'get_last_cca_frame_i',
     'get_last_lin_tree_frame_i', 'askRemoveAnnotationsRepeatTrackingVideo',
+    'getTrackerExecution',
     'warnRepeatTrackingVideoWithAnnotations', 'segmWorkerFinished',
     'mergeSelectedIDs', 'fixCcaDfAfterEdit', 'update_cca_df_snapshots',
     'update_cca_df_newIDs', 'addIDBaseCca_df',
@@ -716,11 +717,11 @@ def test_repeat_segmentation_prompts_once(app, prompts):
 @pytest.fixture
 def repeat_tracking(monkeypatch):
     """Run the real `repeatTrackingVideo` from frame n. `start_n` with the
-    tracker selection, the tracker and the worker stubbed."""
-    def run(host, start_n):
+    tracker selection, the tracker (`init_tracker`) and the worker stubbed."""
+    def run(host, start_n, tracker_name='CellACDC', init_tracker=None):
         class TrackerSelection:
             cancel = False
-            selectedItemsText = ['CellACDC']
+            selectedItemsText = [tracker_name]
             startFrame = start_n
             stopFrame = SIZE_T
 
@@ -732,7 +733,8 @@ def repeat_tracking(monkeypatch):
 
         monkeypatch.setattr(gui_dialogs_segmentation, 'selectTrackerGUI', TrackerSelection)
         monkeypatch.setattr(
-            segm_models, 'init_tracker', lambda *args, **kwargs: (None, {}, {})
+            segm_models, 'init_tracker',
+            init_tracker or (lambda *args, **kwargs: (None, {}, {}))
         )
         monkeypatch.setattr(
             gui_helpers, 'validate_tracker_input', lambda *args, **kwargs: None
@@ -828,6 +830,52 @@ def test_repeat_tracking_video_without_data_does_not_warn(
     host.dataFamiliesFromFrame.assert_called_once_with(2, scope='ids')
     assert _repeat_tracking_prompts(prompts) == []
     host.removeDataFromFrame.assert_not_called()
+
+
+def test_repeat_tracking_with_a_worker_tracker_waits_for_its_worker(
+        app, prompts, repeat_tracking
+    ):
+    """A tracker that runs in a worker: the GUI is disabled while its
+    environment and worker are prepared (minutes the first time), the video
+    is read afterwards (it holds the edits made until then), and the
+    previous tracker goes back to the execution it came from."""
+    from contextlib import contextmanager
+
+    host = _Host(with_lineage=False)
+    _go_to(host, 5)
+    events = []
+
+    @contextmanager
+    def busy(text):
+        events.append('disabled')
+        yield
+        events.append('enabled')
+
+    host.modelExecutionBusy = busy
+    host.titleLabel, host.titleColor = MagicMock(), 'k'
+    previous_tracker = object()
+    host.tracker = previous_tracker
+    previous_execution, execution = MagicMock(), MagicMock()
+    host.trackerExecutions = {
+        'trackpy': previous_execution, 'Trackastra': execution,
+    }
+    host.getTrackerExecution = {'Trackastra': execution}.get
+    edited = host.posData.allData_li[2]['labels'] * 3
+
+    def init_tracker(posData, trackerName, execution=None, **kwargs):
+        assert execution is host.trackerExecutions['Trackastra']
+        events.append('init')
+        posData.allData_li[2]['labels'] = edited
+        return object(), {}, {}
+
+    assert repeat_tracking(
+        host, start_n=3, tracker_name='Trackastra', init_tracker=init_tracker
+    )
+
+    assert events == ['disabled', 'init', 'enabled']
+    previous_execution.release.assert_called_once_with(previous_tracker)
+    video_to_track = host.startTrackingWorker.call_args.args[1]
+    np.testing.assert_array_equal(video_to_track[0], edited)
 
 
 def test_repeat_tracking_video_stopped_keeps_data(

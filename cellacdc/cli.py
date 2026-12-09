@@ -118,12 +118,8 @@ class _WorkflowKernel:
         self.backend_url = backend_url
         self.env_python = env_python
         
-        use_worker_backend = self.uses_worker_backend()
-        if use_worker_backend and not (self.backend_url or self.env_python):
-            raise ValueError(
-                "Worker backend requires either a backend URL or an "
-                "environment Python executable."
-            )
+        if self.backend_type == 'remote' and not self.backend_url:
+            raise ValueError("A remote backend requires a backend URL.")
 
     def parse_backend_params(self, workflow_params):
         backend_section = workflow_params.get('backend', {})
@@ -144,9 +140,51 @@ class _WorkflowKernel:
         }
 
     def uses_worker_backend(self):
-        """True if the model runs in a (local or remote) worker process."""
-        return (
-            self.backend_type in ('remote', 'local')
+        """True if the workflow names the model's worker: a remote URL, or
+        the Python of an environment that Cell-ACDC does not manage.
+
+        Otherwise the model runs where it runs in the GUI
+        (`new_model_execution`): a `backend_type` of 'local' or 'in_process'
+        and the Python of a Cell-ACDC model environment (both saved by
+        older segmentation modules) are ignored.
+        """
+        if self.backend_url is not None or self.backend_type == 'remote':
+            return True
+        if self.env_python is None:
+            return False
+        from cellacdc.service import environment
+        return not environment.is_managed_model_env(self.env_python)
+
+    def new_model_execution(self, model_name, model_kind='segmentation'):
+        """A `ModelExecution` that runs the model as the GUI does: in the
+        environment chosen with "Do not ask again", else in its isolated
+        environment (created if missing). It never asks: `acdc -p` also runs
+        without a terminal (batch jobs, clusters), so setup prompts (e.g.
+        the PyTorch build) take their default answer."""
+        from cellacdc.service.model_execution import ModelExecution
+
+        logger_func = getattr(self, 'logger_func', self.logger.info)
+        return ModelExecution(
+            model_name, model_kind=model_kind, log_func=logger_func
+        )
+
+    def _raise_model_not_started(self, execution, init_kwargs):
+        from cellacdc.service import environment
+
+        missing = [
+            spec['name'] for spec in environment.missing_required_env(
+                execution.env_name, init_kwargs
+            )
+        ] if execution.env_name is not None else []
+        if missing:
+            raise RuntimeError(
+                f'{execution.model_name} requires the environment '
+                f'variables {", ".join(missing)}. Please, set them before '
+                'running `acdc -p`. Thank you for your patience!'
+            )
+        raise RuntimeError(
+            f'{execution.model_name} could not be started (see the log '
+            'above).'
         )
 
     def verify_worker_environment(self, logger_func=None):
@@ -250,6 +288,12 @@ class _WorkflowKernel:
                 logger_func = getattr(self, 'logger_func', self.logger.info)
                 logger_func(f'Error stopping backend: {e}')
             self.backend = None
+        for name in ('model_execution', 'tracker_execution'):
+            execution = getattr(self, name, None)
+            if execution is not None:
+                # `ModelExecution.stop` logs its own errors
+                execution.stop()
+                setattr(self, name, None)
         for attr in ('model', 'tracker', 'client'):
             obj = getattr(self, attr, None)
             if obj is not None and hasattr(obj, 'close'):
@@ -458,7 +502,12 @@ class SegmKernel(_WorkflowKernel):
         ):
         self.user_ch_name = user_ch_name
         self.segm_endname = segm_endname
-        self.model_name = model_name
+        # As the GUI: older workflow files name the thresholding model so,
+        # whose environment is the main one (`SEGMENTATION_MODEL_ENVS`)
+        self.model_name = (
+            'thresholding' if model_name == 'Automatic thresholding'
+            else model_name
+        )
         self.do_postprocess = do_postprocess
         self.standard_postrocess_kwargs = standard_postrocess_kwargs
         self.custom_postproc_grouped_features = custom_postproc_grouped_features
@@ -531,9 +580,9 @@ class SegmKernel(_WorkflowKernel):
                     )
                 )
         else:
-            acdcSegment = segm_models.import_segment_module(self.model_name)
-            init_argspecs, segment_argspecs = segm_models.getModelArgSpec(
-                acdcSegment
+            self.model_execution = self.new_model_execution(self.model_name)
+            init_argspecs, segment_argspecs = (
+                self.model_execution.prepare()[:2]
             )
 
         raw_init_kwargs = self.init_model_kwargs or {}
@@ -549,41 +598,50 @@ class SegmKernel(_WorkflowKernel):
             segment_argspecs, self.model_kwargs or {}
         )
 
+        if not self.uses_worker_backend():
+            self.signals.progress.emit(
+                f'\nInitializing {self.model_name} segmentation model...'
+            )
+            # Loads the client's files for a worker (see `init_model`)
+            self.model = self.model_execution.init_model(
+                self.init_model_kwargs, posData
+            )
+            if self.model is None:
+                self._raise_model_not_started(
+                    self.model_execution, self.init_model_kwargs
+                )
+            if self.model_execution.backend_type == 'local':
+                # `ModelClient` always has `segment3DT` (raises without the
+                # worker model's capability)
+                has_segment3DT = self.model.is_segment3DT_available
+            else:
+                has_segment3DT = any(
+                    [name=='segment3DT' for name in dir(self.model)]
+                )
+            self.is_segment3DT_available = (
+                has_segment3DT
+                and not getattr(self, 'reduce_memory_usage', False)
+            )
+            return
+
         backend_kwargs = self.init_model_kwargs
         # Workers (local or remote) cannot read the client's files: send the
         # loaded segmentation/points instead of their file names.
-        if self.uses_worker_backend() and posData is not None and backend_kwargs:
+        if posData is not None and backend_kwargs:
             backend_kwargs = dict(backend_kwargs)
             segm_data = segm_models.resolve_segm_model_init_data(
                 posData, backend_kwargs
             )
             if segm_data is not None:
                 backend_kwargs['segm_data'] = segm_data
-        client = self.init_backend(
+        self.model = self.init_backend(
             module_name=self.model_name,
             init_kwargs=backend_kwargs,
             signals=self.signals,
             logger_func=self.logger_func
         )
-        if client is not None:
-            self.model = client
-            self.is_segment3DT_available = (
-                getattr(self.model, 'is_segment3DT_available', False)
-                and not getattr(self, 'reduce_memory_usage', False)
-            )
-            return
-
-        self.signals.progress.emit(
-            f'\nInitializing {self.model_name} segmentation model...'
-        )
-        self.model = segm_models.init_segm_model(
-            acdcSegment, posData, self.init_model_kwargs
-        )
-        if self.model is None:
-            # The model was not initialized correctly
-            return
         self.is_segment3DT_available = (
-            any([name=='segment3DT' for name in dir(self.model)])
+            getattr(self.model, 'is_segment3DT_available', False)
             and not getattr(self, 'reduce_memory_usage', False)
         )
     
@@ -597,9 +655,13 @@ class SegmKernel(_WorkflowKernel):
         
         if tracker is None:
             self.signals.progress.emit(f'Initializing {tracker_name} tracker...')
-            tracker_module = segm_models.import_tracker_module(tracker_name)
-            init_argspecs, track_argspecs = segm_models.getTrackerArgSpec(
-                tracker_module, realTime=False
+            # In a worker, unless it runs in the main environment (see
+            # `TRACKER_ENVS` of `cellacdc/model_environments.py`)
+            self.tracker_execution = self.new_model_execution(
+                tracker_name, model_kind='tracker'
+            )
+            init_argspecs, track_argspecs = (
+                self.tracker_execution.prepare()[:2]
             )
             self.init_tracker_kwargs = segm_models.parse_model_params(
                 init_argspecs, self.init_tracker_kwargs
@@ -610,7 +672,13 @@ class SegmKernel(_WorkflowKernel):
             track_params = segm_models.parse_model_params(
                 track_argspecs, track_params
             )
-            tracker = tracker_module.tracker(**self.init_tracker_kwargs)
+            tracker = self.tracker_execution.init_model(
+                self.init_tracker_kwargs
+            )
+            if tracker is None:
+                self._raise_model_not_started(
+                    self.tracker_execution, self.init_tracker_kwargs
+                )
             
         self.track_params = track_params
         self.tracker = tracker

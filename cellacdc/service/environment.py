@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import os
 import re
 from typing import Optional, Union, Tuple, Literal, List
@@ -10,7 +11,7 @@ from importlib.metadata import distribution, PackageNotFoundError
 from typing import Optional, Callable, Any, List, Literal, Union
 import sys
 
-from cellacdc import is_conda_env, user_profile_path
+from cellacdc import is_conda_env, model_environments, user_profile_path
 from cellacdc._model_startup import startup_timer
 from cellacdc.myutils.torch_utils import (
     _torch_import_check,
@@ -798,35 +799,77 @@ def ensure_cellacdc_cli(
         return repair_cellacdc_runtime(python_exec, logger_func=logger_func)
 
 
+def model_env_name(
+        model_name: str, model_kind: str = "segmentation"
+    ) -> Optional[str]:
+    """The `MODEL_ENVS` key of the environment where the model runs, or None
+    if it runs in the Cell-ACDC process (`SEGMENTATION_MODEL_ENVS` and
+    `TRACKER_ENVS` of `cellacdc/model_environments.py`). Unlisted models,
+    trackers and every promptable model get their own environment."""
+    envs = {
+        "segmentation": model_environments.SEGMENTATION_MODEL_ENVS,
+        "tracker": model_environments.TRACKER_ENVS,
+    }.get(model_kind, {})
+    env_name = envs.get(model_name, model_name)
+    return None if env_name == model_environments.MAIN_ENV else env_name
+
+
+def tracker_env_name(tracker_name: str) -> Optional[str]:
+    """`model_env_name` of a tracker."""
+    return model_env_name(tracker_name, "tracker")
+
+
 def load_model_env_config(model_name: str) -> dict:
-    """Return the entry of `cellacdc/models/_env_config.py` for the model.
-
-    The file is loaded by path so that the model package (whose `__init__`
-    may install dependencies) is never imported. Returns `{}` if the model
-    has no entry.
-    """
-    import importlib.util
-
-    config_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "models", "_env_config.py",
-    )
-    spec = importlib.util.spec_from_file_location(
-        "_acdc_model_env_config", config_path
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    envs = module.MODEL_ENVS
+    """Return the entry of `cellacdc/model_environments.py` for the model
+    (a copy), or `{}` if the model has no entry."""
+    envs = model_environments.MODEL_ENVS
     if model_name in envs:
-        return dict(envs[model_name])
+        return copy.deepcopy(envs[model_name])
 
     def _norm(name):
         return name.lower().replace(" ", "_").replace("-", "_")
 
     for key, value in envs.items():
         if _norm(key) == _norm(model_name):
-            return dict(value)
+            return copy.deepcopy(value)
     return {}
+
+
+ENV_CHOICES_FILENAME = "model_environment_choices.json"
+ISOLATED_ENV, MAIN_ENV = "isolated", "main"
+
+
+def env_choices_path() -> str:
+    """The file of the environment choices remembered with "Do not ask
+    again" (`{environment name: "isolated" | "main"}`, in the settings
+    folder). Delete an entry, or the file, to be asked again."""
+    import cellacdc
+    return os.path.join(cellacdc.settings_folderpath, ENV_CHOICES_FILENAME)
+
+
+def _read_env_choices() -> dict:
+    try:
+        with open(env_choices_path(), encoding="utf-8") as file:
+            choices = json.load(file)
+    except (OSError, ValueError):
+        return {}
+    return choices if isinstance(choices, dict) else {}
+
+
+def remembered_env_choice(env_name: str) -> Optional[str]:
+    """`ISOLATED_ENV` or `MAIN_ENV` if the user chose where the models of
+    environment `env_name` run with "Do not ask again", else None."""
+    choice = _read_env_choices().get(env_name)
+    return choice if choice in (ISOLATED_ENV, MAIN_ENV) else None
+
+
+def remember_env_choice(env_name: str, choice: str):
+    choices = _read_env_choices()
+    choices[env_name] = choice
+    path = env_choices_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(choices, file, indent=2)
 
 
 def model_installed_in_main_env(model_name: str) -> bool:

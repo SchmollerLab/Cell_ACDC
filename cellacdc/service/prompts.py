@@ -19,7 +19,8 @@ where `ask` is the `prompt_func` received by the environment functions (or
 `QtHandler(parent).ask`, `CliHandler().ask`, `AutoHandler().ask`).
 
 Answers: choice -> selected label or None, confirm -> bool, text -> str or
-None, info -> None.
+None, info -> None. A choice with `extra={REMEMBER: True}` also offers "Do
+not ask again" (Qt and terminal): the handler sets `extra[REMEMBERED]`.
 
 This module must not import Qt at module level (the worker is lightweight).
 """
@@ -32,6 +33,11 @@ CHOICE = 'choice'
 CONFIRM = 'confirm'
 TEXT = 'text'
 INFO = 'info'
+
+# `extra` key of a choice that the user can remember ("Do not ask again"):
+# handlers that offer it set `extra[REMEMBERED]` to whether it was checked
+REMEMBER = 'remember'
+REMEMBERED = 'remembered'
 
 
 @dataclass
@@ -147,11 +153,19 @@ class CliHandler(PromptHandler):
         while True:
             answer = self._input('Choose a number, or "q" to cancel: ').strip()
             if not answer:
-                return default
-            if answer.lower() == 'q':
+                choice = default
+            elif answer.lower() == 'q':
                 return None
-            if answer.isdigit() and 1 <= int(answer) <= len(prompt.choices):
-                return prompt.choices[int(answer) - 1]
+            elif answer.isdigit() and 1 <= int(answer) <= len(prompt.choices):
+                choice = prompt.choices[int(answer) - 1]
+            else:
+                continue
+            if prompt.extra.get(REMEMBER):
+                remember = self._input('Do not ask again? [y/N]: ')
+                prompt.extra[REMEMBERED] = (
+                    remember.strip().lower() in ('y', 'yes')
+                )
+            return choice
 
 
 class QtHandler(PromptHandler):
@@ -234,6 +248,8 @@ class QtHandler(PromptHandler):
     def _ask_choice_buttons(self, prompt: Prompt):
         from cellacdc.shared.widgets import message_box as widgets_message_box
         msg = widgets_message_box.myMessageBox(wrapText=False)
+        if prompt.extra.get(REMEMBER):
+            msg.addDoNotShowAgainCheckbox(text='Do not ask again')
         buttons = msg.question(
             self.parent, prompt.title, self._html(prompt.text),
             buttonsTexts=(prompt.cancel_text, *prompt.choices),
@@ -241,6 +257,8 @@ class QtHandler(PromptHandler):
         )
         if msg.cancel:
             return None
+        if prompt.extra.get(REMEMBER):
+            prompt.extra[REMEMBERED] = msg.doNotShowAgainCheckbox.isChecked()
         clicked = getattr(msg, 'clickedButton', None)
         for label, button in zip(prompt.choices, buttons[1:]):
             if button is clicked:

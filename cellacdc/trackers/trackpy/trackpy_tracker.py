@@ -218,13 +218,16 @@ class tracker:
         if signals is None:
             return
         
+        # The segmentation module and `acdc -p` have neither signal
         if hasattr(signals, 'innerPbar_available'):
             if signals.innerPbar_available:
                 # Use inner pbar of the GUI widget (top pbar is for positions)
-                signals.sigInitInnerPbar.emit(num_frames*2)
+                if hasattr(signals, 'sigInitInnerPbar'):
+                    signals.sigInitInnerPbar.emit(num_frames*2)
                 return
-        
-        signals.initProgressBar.emit(num_frames*2)
+
+        if hasattr(signals, 'initProgressBar'):
+            signals.initProgressBar.emit(num_frames*2)
         
     def updateGuiProgressBar(self, signals):
         if signals is None:

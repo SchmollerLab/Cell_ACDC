@@ -131,6 +131,8 @@ def test_cli_in_process_model_honours_reduce_memory_usage(
     # The CLI creates the model in `init_segm_model`, which used to replace
     # the `is_segment3DT_available` set by `init_args` with the model's
     # value, ignoring 'Reduce memory usage' of the workflow file
+    from cellacdc.service import model_execution
+    monkeypatch.setattr(model_execution, 'USE_MODEL_ENV', False)
     monkeypatch.setattr(
         segm_models, 'import_segment_module', lambda name: SimpleNamespace()
     )

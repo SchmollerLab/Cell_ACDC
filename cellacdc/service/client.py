@@ -64,9 +64,12 @@ def _attachment(name: str, content: bytes):
     """A multipart file part for `requests` (`files={part: ...}`)."""
     return (name, content, "application/octet-stream")
 
-def _encode_segment_kwargs(kwargs: Dict[str, Any]) -> bytes:
+def _encode_segment_kwargs(
+        kwargs: Dict[str, Any], upload_files: bool = True
+    ) -> bytes:
     """Encode segment kwargs as one attachment (see `payload.encode`),
-    preserving arrays, DataFrames and files on disk.
+    preserving arrays, DataFrames and files on disk (uploaded unless
+    `upload_files` is False).
 
     Path-like values are passed to `payload.encode` unchanged: as strings
     (`_sanitize_kwargs`), relative paths without a folder such as
@@ -85,7 +88,7 @@ def _encode_segment_kwargs(kwargs: Dict[str, Any]) -> bytes:
         key: value for key, value in kwargs.items() if key not in data_kwargs
     })
     plain.update(data_kwargs)
-    return payload.encode(plain)
+    return payload.encode(plain, upload_files=upload_files)
 
 def _segment_files(image: np.ndarray, kwargs: Dict[str, Any]) -> Dict[str, Any]:
     """Multipart file parts of a segmentation request: the image as `.npy`
@@ -145,16 +148,21 @@ def check_worker_version(
     return version
 
 
-def post_init(base_url: str, init_kwargs: Dict[str, Any], timeout=None):
+def post_init(
+        base_url: str, init_kwargs: Dict[str, Any], timeout=None,
+        upload_files: bool = True,
+    ):
     """Initialize a worker started with `--defer-init`.
 
     Sends data, not paths: arguments that are paths of files on this
-    computer are uploaded (see `payload.encode`).
+    computer are uploaded (see `payload.encode`), unless `upload_files` is
+    False (trackers, whose worker always runs on this computer and may
+    write next to the files, e.g. delta).
     """
     from cellacdc.service import payload
 
     with startup_timer("model initialization payload encoding"):
-        body = payload.encode(init_kwargs)
+        body = payload.encode(init_kwargs, upload_files=upload_files)
     with startup_timer("worker /init request (model construction and weights)"):
         res = requests.post(
             f"{base_url.rstrip('/')}/init",
@@ -166,12 +174,15 @@ def post_init(base_url: str, init_kwargs: Dict[str, Any], timeout=None):
 
 def get_model_arg_spec(base_url: str, timeout: float = 10.0):
     """Fetch and decode model argument specs from a worker."""
-    init_params, segment_params, _ = get_model_spec(base_url, timeout=timeout)
-    return init_params, segment_params
+    return get_model_spec(base_url, timeout=timeout)[:2]
 
 
 def get_model_spec(base_url: str, timeout: float = 10.0):
-    """Fetch model argument specs and help URL, including before initialization."""
+    """Fetch model argument specs and help URL, including before initialization.
+
+    Returns `(init_params, segment_params, url)`, for a tracker worker
+    `(init_params, track_params, url, requires_image)`.
+    """
     from cellacdc.myutils import segm_models
 
     res = requests.get(
@@ -193,11 +204,14 @@ def get_model_spec(base_url: str, timeout: float = 10.0):
             for name, default, param_type, desc, docstring in params
         ]
 
-    return (
+    spec = (
         decode_params(data['init_params']),
         decode_params(data['segment_params']),
         data.get('url'),
     )
+    if 'requires_image' in data:
+        spec += (data['requires_image'],)
+    return spec
 
 
 class ModelClient:
@@ -490,6 +504,82 @@ class ModelClient:
         self.session.close()
 
 
+class TrackerClient(ModelClient):
+    """HTTP client of a tracker worker (`--model-kind tracker`), in place of
+    the tracker instance (`cellacdc/trackers/<name>/<name>_tracker.py`).
+
+    After `track`, it has the output attributes that the worker's tracker
+    has (e.g. `cca_dfs`, read with `hasattr` by
+    `loadData.fromTrackerToAcdcDf`), and only those.
+    """
+    # `core.segmentation.tracker_track` sends one request: the worker tries
+    # the call variants with the tracker itself
+    is_worker_tracker = True
+
+    def track(
+            self, segm_video: np.ndarray, intensity_img=None, signals=None,
+            **kwargs
+        ) -> np.ndarray:
+        from cellacdc.service import payload, protocol
+
+        if intensity_img is not None:
+            kwargs['intensity_img'] = intensity_img
+        relaying = contextlib.nullcontext()
+        if signals is not None and self.signal_relay is not None:
+            kwargs[worker_output.RELAY_KWARG] = (
+                worker_output.describe_signals(signals)
+            )
+            relaying = self.signal_relay.relaying(signals)
+        buf = io.BytesIO()
+        np.save(buf, segm_video)
+        # Paths (e.g. `export_to`) as text, never uploaded: the local worker
+        # writes them on this computer
+        body = _encode_segment_kwargs(kwargs, upload_files=False)
+        with relaying:
+            res = self.session.post(
+                f"{self.base_url}/track",
+                files={
+                    "image": _attachment("image.npy", buf.getvalue()),
+                    "params": _attachment("params.bin", body),
+                },
+                timeout=self.timeout
+            )
+        self._raise_for_status(res)
+        result = payload.decode_value_body(res.content)
+        for name in (
+                *protocol.TRACKER_TABLE_OUTPUTS, protocol.TRACKER_CENTROIDS_OUTPUT
+            ):
+            self.__dict__.pop(name, None)
+        for name in protocol.TRACKER_TABLE_OUTPUTS:
+            if name in result:
+                setattr(self, name, [
+                    _read_table_json(table) for table in result[name]
+                ])
+        centroids = result.get(protocol.TRACKER_CENTROIDS_OUTPUT)
+        if centroids is not None:
+            # {frame_i: list of centroid tuples}, as the trackers set it
+            # (`loadData.saveTrackedLostCentroids` writes it as JSON)
+            setattr(self, protocol.TRACKER_CENTROIDS_OUTPUT, centroids)
+        return result['tracked_video']
+
+    def validate_input(self, segm_video: np.ndarray):
+        """The worker tracker's warning about the input, or None."""
+        buf = io.BytesIO()
+        np.save(buf, segm_video)
+        res = self.session.post(
+            f"{self.base_url}/validate_input",
+            files={"image": _attachment("image.npy", buf.getvalue())},
+            timeout=self.timeout
+        )
+        self._raise_for_status(res)
+        return res.json()['warning']
+
+
+def _read_table_json(text):
+    import pandas as pd
+    return pd.read_json(io.StringIO(text), orient='table')
+
+
 class LocalBackend:
     """Manages spawning, communication with, and lifecycle of a local model worker."""
     def __init__(
@@ -522,6 +612,12 @@ class LocalBackend:
     def url(self) -> str:
         return self.base_url
 
+    @property
+    def _upload_files(self) -> bool:
+        # A tracker's worker always runs on this computer: its paths are
+        # read (and written next to) where they are
+        return self.model_kind != 'tracker'
+
     def prepare(self, timeout: float = 120.0):
         """Start without constructing a model and retain the process for `start`."""
         try:
@@ -545,7 +641,11 @@ class LocalBackend:
             self._initialize(cmd, timeout - (time.monotonic() - t0))
         try:
             with startup_timer(f"{self.model_name}: client /info connection"):
-                self.client = ModelClient(self.base_url)
+                client_cls = (
+                    TrackerClient if self.model_kind == 'tracker'
+                    else ModelClient
+                )
+                self.client = client_cls(self.base_url)
         except Exception as err:
             message = self._describe_failure(
                 f"Connecting to the {self.model_name} worker "
@@ -719,7 +819,7 @@ class LocalBackend:
         try:
             post_init(
                 self.base_url, self.init_model_kwargs,
-                timeout=max(timeout, 10.0),
+                timeout=max(timeout, 10.0), upload_files=self._upload_files,
             )
         except Exception as err:
             message = self._describe_failure(
@@ -763,7 +863,10 @@ class LocalBackend:
         if not self.is_running() or self.client is None:
             raise RuntimeError(f"The {self.model_name} worker is not running.")
         try:
-            post_init(self.base_url, init_model_kwargs)
+            post_init(
+                self.base_url, init_model_kwargs,
+                upload_files=self._upload_files,
+            )
         except Exception as err:
             output = "\n".join(self._output).strip()
             raise RuntimeError(

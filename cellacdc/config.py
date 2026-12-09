@@ -50,14 +50,44 @@ help_text = (
     'If you do not have one, use the GUI to set up the parameters.\n\n'
     'Enjoy!'
 )
+from .model_environments import (
+    MAIN_ENV, SEGMENTATION_MODEL_ENVS, TRACKER_ENVS
+)
+
 # Model folders (`models/<name>/acdcSegment.py`) offered by `acdc --<name>`
-# and `acdc-setup-models <name>`
+# and `acdc-setup-models <name>`. The models of the main environment
+# (`SEGMENTATION_MODEL_ENVS`) have nothing to set up
 _models_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models')
 segm_model_names = sorted(
     name for name in os.listdir(_models_path)
     if not name.startswith('_')
     and os.path.exists(os.path.join(_models_path, name, 'acdcSegment.py'))
+    and SEGMENTATION_MODEL_ENVS.get(name) != MAIN_ENV
 )
+
+def _plugin_names(folder, filename_template):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), folder)
+    return sorted(
+        name for name in os.listdir(path)
+        if not name.startswith('_') and os.path.exists(
+            os.path.join(path, name, filename_template.format(name=name))
+        )
+    )
+
+# Promptable models (`promptable_models/<name>/acdcPromptSegment.py`) and
+# trackers (`trackers/<name>/<name>_tracker.py`) offered by `acdc --<name>`
+# and `acdc-setup-models <name>`: a name of a segmentation model, promptable
+# model or tracker sets up the environment of that name (they share it), and
+# a tracker the environment where it runs (`TRACKER_ENVS`). The trackers of
+# the main environment have nothing to set up
+promptable_model_names = _plugin_names(
+    'promptable_models', 'acdcPromptSegment.py'
+)
+tracker_env_names = {
+    name: TRACKER_ENVS.get(name, name)
+    for name in _plugin_names('trackers', '{name}_tracker.py')
+    if TRACKER_ENVS.get(name, name) != MAIN_ENV
+}
 
 try:
     ap = argparse.ArgumentParser(
@@ -158,22 +188,48 @@ try:
         '--TrackastraModelsDownload',
         action='store_true',
         help=(
-            'Not available yet: Trackastra is installed the first time it '
-            'is selected'
+            'Set up the Trackastra environment (its pretrained models are '
+            'downloaded when first used)'
         ),
     )
 
-    models_group = ap.add_argument_group(
-        'segmentation models',
-        'Set up the isolated environment of each given model first\n'
-        '(as `acdc-setup-models <model>`; with -y the detected defaults '
-        'are used).\nExample: `acdc -y --cellpose_v3 --StarDist`'
+    _setup_groups = (
+        (
+            'segmentation models',
+            'Set up the isolated environment of each given model first\n'
+            '(as `acdc-setup-models <model>`; with -y the detected defaults '
+            'are used).\nExample: `acdc -y --cellpose_v3 --StarDist`\n'
+            'Automatic thresholding and skip_segmentation run in the '
+            'Cell-ACDC environment and need no setup.',
+            {name: name for name in segm_model_names},
+        ),
+        (
+            'promptable models',
+            'Set up the isolated environment of each given promptable model '
+            'first.\nPromptable models named like a segmentation model share '
+            'its environment\n(e.g. --sam2 above).',
+            {name: name for name in promptable_model_names},
+        ),
+        (
+            'trackers',
+            'Set up the isolated environment of each given tracker first.\n'
+            'Trackers named like a segmentation model share its environment '
+            '(e.g. --BABY above).\nThe Cell-ACDC trackers and YeaZ run in the '
+            'Cell-ACDC environment and need no setup.',
+            tracker_env_names,
+        ),
     )
-    for model in segm_model_names:
-        models_group.add_argument(
-            f'--{model}', action='append_const', const=model,
-            dest='setup_models', default=[],
-        )
+    _flags = set()
+    for _title, _description, _envs in _setup_groups:
+        _group = ap.add_argument_group(_title, _description)
+        for _name, _env in _envs.items():
+            if _name in _flags:
+                continue
+            _flags.add(_name)
+            _group.add_argument(
+                f'--{_name}', action='append_const', const=_env,
+                dest='setup_models', default=[],
+            )
 
     # Add dummy argument for stupid Jupyter
     # ap.add_argument('-f')

@@ -14,6 +14,15 @@ Execution modes (`ModelExecution.backend_type`):
   `ModelClient`, which has the same methods as `acdcSegment.Model`.
 * ``'in_process'``: the model is imported and run in the Cell-ACDC process.
 
+``env_name`` (`environment.model_env_name`) is the environment where the
+model runs: ``SEGMENTATION_MODEL_ENVS`` and ``TRACKER_ENVS`` of
+``cellacdc/model_environments.py`` (e.g. the BABY tracker in the BABY model's
+environment). Models and trackers of the main environment always run
+in-process, without asking. An isolated tracker is a `TrackerClient`, and
+every `init_model` gives a new tracker, as in-process (trackers may keep
+state between `track` calls, e.g. BABY's crawler). Executions of different
+kinds never share workers.
+
 Errors in the isolated mode are raised; there is no silent fallback to the
 in-process mode.
 
@@ -32,9 +41,10 @@ from cellacdc.myutils import segm_models
 from cellacdc.service import prompts
 from cellacdc._model_startup import startup_timer
 from cellacdc.service.client import LocalBackend
+from cellacdc.service import environment
 from cellacdc.service.environment import (
     ensure_required_env, get_or_create_model_env, load_model_env_config,
-    model_installed_in_main_env, required_env_fingerprint,
+    model_env_name, model_installed_in_main_env, required_env_fingerprint,
 )
 
 # False runs every model in-process (previous behaviour)
@@ -210,12 +220,14 @@ class ModelExecution:
     running and reused by `init_model` (shared when the parameters are the
     same, re-initialized with `POST /init` otherwise), so the model server is
     not restarted for every segmentation. Different parameters used at the
-    same time run in separate workers.
+    same time run in separate workers. Trackers are never shared: an unused
+    worker is re-initialized for each `init_model`.
 
     Parameters
     ----------
     model_name : str
-        Folder name in `cellacdc/models`.
+        Folder name in `cellacdc/models` (`cellacdc/promptable_models` or
+        `cellacdc/trackers` for the other `model_kind`s).
     run_in_background : callable, optional
         `run_in_background(func, *args)` used for slow steps (environment
         creation, worker startup). Default: call directly.
@@ -243,6 +255,9 @@ class ModelExecution:
         ):
         self.model_name = model_name
         self.model_kind = model_kind
+        # `MODEL_ENVS` key of the environment, None for a model or tracker
+        # that runs in the main environment
+        self.env_name = model_env_name(model_name, model_kind)
         self.output_func = output_func
         self.run_in_background = run_in_background or _call_directly
         self.prompt_func = prompt_func
@@ -260,7 +275,10 @@ class ModelExecution:
         self._prepared_env_key: Optional[str] = None
 
     @classmethod
-    def for_qt(cls, model_name: str, parent, log_func: Optional[Callable] = None):
+    def for_qt(
+            cls, model_name: str, parent, log_func: Optional[Callable] = None,
+            model_kind: str = 'segmentation',
+        ):
         """Create an execution that shows prompts and progress in `parent`."""
         if log_func is None:
             log_func = parent.logger.info
@@ -271,6 +289,7 @@ class ModelExecution:
             ),
             prompt_func=lambda prompt: prompts.QtHandler(parent).ask(prompt),
             log_func=log_func,
+            model_kind=model_kind,
         )
 
     @property
@@ -287,10 +306,25 @@ class ModelExecution:
         return backend.url if backend is not None else None
 
     def _ask_environment(self) -> Optional[str]:
+        """Where to run a model whose packages are in the main environment.
+
+        The choice remembered with "Do not ask again" (per environment, see
+        `environment.env_choices_path`) is used without asking. Without
+        `prompt_func` (e.g. `acdc -p`), the isolated environment is used.
+        """
+        remembered = environment.remembered_env_choice(self.env_name)
+        if remembered is not None:
+            is_main = remembered == environment.MAIN_ENV
+            self.log(
+                f'{self.model_name}: using the '
+                f'{"main" if is_main else "isolated"} environment (choice '
+                f'remembered in "{environment.env_choices_path()}").'
+            )
+            return MAIN_ENV_CHOICE if is_main else ISOLATED_ENV_CHOICE
         if self.prompt_func is None:
             return ISOLATED_ENV_CHOICE
         import sys
-        return self.prompt_func(prompts.choice(
+        prompt = prompts.choice(
             'Choose model environment',
             f'Compatible packages for {self.model_name} were found in the '
             f'main Cell-ACDC environment:\n{sys.executable}\n\n'
@@ -300,13 +334,27 @@ class ModelExecution:
             'Using the main environment avoids a separate installation, '
             'but model dependencies share versions with Cell-ACDC. '
             'Package metadata was checked; runtime compatibility is not '
-            'guaranteed.',
+            'guaranteed.\n\n'
+            'Please, choose where to run it. With "Do not ask again", the '
+            'choice is also used by `acdc -p` and saved in '
+            f'"{environment.env_choices_path()}" (delete it there to be '
+            'asked again).\n\nThank you for your patience!',
             [ISOLATED_ENV_CHOICE, MAIN_ENV_CHOICE],
             default=ISOLATED_ENV_CHOICE,
-        ))
+            extra={prompts.REMEMBER: True},
+        )
+        answer = self.prompt_func(prompt)
+        if answer is not None and prompt.extra.get(prompts.REMEMBERED):
+            environment.remember_env_choice(
+                self.env_name,
+                environment.MAIN_ENV if answer == MAIN_ENV_CHOICE
+                else environment.ISOLATED_ENV
+            )
+        return answer
 
     def prepare(self) -> Optional[Tuple[list, list, Any]]:
-        """Choose the environment and return `(init_params, segment_params, url)`.
+        """Choose the environment and return `(init_params, segment_params, url)`
+        (for a tracker `(init_params, track_params, url, requires_image)`).
 
         Returns None if the user cancelled (nothing is cached then, so the
         next call asks again).
@@ -314,10 +362,13 @@ class ModelExecution:
         if self.spec is not None:
             return self.spec
 
-        backend_type = 'local' if self.use_model_env else 'in_process'
+        backend_type = (
+            'local' if self.use_model_env and self.env_name is not None
+            else 'in_process'
+        )
         with startup_timer(f'{self.model_name}: main environment metadata', self.log):
-            installed_in_main = self.use_model_env and self.run_in_background(
-                model_installed_in_main_env, self.model_name
+            installed_in_main = backend_type == 'local' and self.run_in_background(
+                model_installed_in_main_env, self.env_name
             )
         if installed_in_main:
             answer = self._ask_environment()
@@ -330,7 +381,7 @@ class ModelExecution:
             self.log(f'Resolving environment for {self.model_name}...')
             with startup_timer(f'{self.model_name}: environment resolution', self.log):
                 env_python = self.run_in_background(
-                    get_or_create_model_env, self.model_name
+                    get_or_create_model_env, self.env_name
                 )
             if env_python is None:
                 raise RuntimeError(
@@ -338,7 +389,7 @@ class ModelExecution:
                 )
             self.env_python = env_python
             backend = self._new_backend({})
-            env_key = required_env_fingerprint(self.model_name)
+            env_key = required_env_fingerprint(self.env_name)
             try:
                 with startup_timer(
                     f'{self.model_name}: worker preparation and spec', self.log
@@ -351,17 +402,25 @@ class ModelExecution:
             self._prepared_env_key = env_key
         else:
             self.log(f'Importing {self.model_name}...')
-            importer = (
-                segm_models.import_promptable_segment_module
-                if self.model_kind == 'promptable'
-                else segm_models.import_segment_module
-            )
+            importer = {
+                'promptable': segm_models.import_promptable_segment_module,
+                'tracker': segm_models.import_tracker_module,
+            }.get(self.model_kind, segm_models.import_segment_module)
             self.acdcSegment = importer(self.model_name)
-            init_params, segment_params = segm_models.getModelArgSpec(
-                self.acdcSegment
-            )
+            if self.model_kind == 'tracker':
+                init_params, segment_params = segm_models.getTrackerArgSpec(
+                    self.acdcSegment
+                )
+            else:
+                init_params, segment_params = segm_models.getModelArgSpec(
+                    self.acdcSegment
+                )
             url = getattr(self.acdcSegment, 'url_help', lambda: None)()
             spec = (init_params, segment_params, url)
+            if self.model_kind == 'tracker':
+                spec += (segm_models.isIntensityImgRequiredForTracker(
+                    self.acdcSegment
+                ),)
 
         self.backend_type = backend_type
         self.spec = tuple(spec)
@@ -378,7 +437,8 @@ class ModelExecution:
         worker. Running workers are reused instead of restarted:
 
         1. a worker that already has the same parameters (and data) is
-           shared, so nothing is reloaded;
+           shared, so nothing is reloaded (never for trackers: a tracker may
+           keep state between calls, so each call gets a new one);
         2. otherwise an unused worker (released, or `replace`) receives the
            new parameters with `POST /init` (the process and its imports are
            kept, only the model is re-created);
@@ -407,8 +467,8 @@ class ModelExecution:
         init_kwargs = dict(init_kwargs)
         if is_rgb is not None:
             init_kwargs['is_rgb'] = is_rgb
-        if not ensure_required_env(
-            self.model_name, init_kwargs, prompt_func=self.prompt_func
+        if self.env_name is not None and not ensure_required_env(
+            self.env_name, init_kwargs, prompt_func=self.prompt_func
         ):
             self.log(
                 f'{self.model_name} cannot start without the required '
@@ -418,6 +478,8 @@ class ModelExecution:
             return None
 
         if self.backend_type == 'in_process':
+            if self.model_kind == 'tracker':
+                return self.acdcSegment.tracker(**init_kwargs)
             if self.model_kind == 'promptable':
                 return segm_models.init_prompt_segm_model(
                     self.acdcSegment, posData, init_kwargs
@@ -431,7 +493,7 @@ class ModelExecution:
             if segm_data is not None:
                 init_kwargs['segm_data'] = segm_data
         key = _kwargs_key(init_kwargs)
-        env_key = required_env_fingerprint(self.model_name)
+        env_key = required_env_fingerprint(self.env_name)
         if self._prepared_backend is not None and (
             self._prepared_env_key != env_key
             or not self._prepared_backend.is_running()
@@ -439,7 +501,10 @@ class ModelExecution:
             self.cancel_preparation()
 
         self._discard_dead_workers()
-        worker = self._find_worker(key=key, env_key=env_key)
+        worker = (
+            None if self.model_kind == 'tracker'
+            else self._find_worker(key=key, env_key=env_key)
+        )
         if worker is None:
             worker = self._find_worker(
                 idle=True, replace=replace, env_key=env_key
@@ -485,9 +550,9 @@ class ModelExecution:
             backend.init_model_kwargs = init_kwargs
         # Models downloading large weights at initialization (e.g.,
         # micro-sam) can allow more time (`init_timeout` in
-        # `cellacdc/models/_env_config.py`)
+        # `cellacdc/model_environments.py`)
         start_args = ()
-        init_timeout = load_model_env_config(self.model_name).get(
+        init_timeout = load_model_env_config(self.env_name).get(
             'init_timeout'
         )
         if init_timeout is not None:

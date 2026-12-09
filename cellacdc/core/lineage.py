@@ -62,10 +62,7 @@ def annotate_lineage_tree_from_labels(tracked_labels, labels_to_IDs_mapper):
                 # New cell resulting from division --> store division
                 mothID = int(labels_to_IDs_mapper[parent_label].split('_')[0])
                 cca_df_single_ID = table_utils.getBaseCca_df([newID])
-                try:
-                    cca_df.at[mothID, 'generation_num'] += 1
-                except Exception as e:
-                    import pdb; pdb.set_trace()
+                cca_df.at[mothID, 'generation_num'] += 1
                 cca_df.at[mothID, 'division_frame_i'] = frame_i
                 cca_df.at[mothID, 'relative_ID'] = newID
                 cca_df_single_ID.at[newID, 'emerg_frame_i'] = frame_i   

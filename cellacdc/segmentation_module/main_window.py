@@ -872,7 +872,10 @@ class segmWin(QMainWindow):
                 trackerName = win.selectedItemsText[0]
                 self.trackerName = trackerName
                 init_tracker_output = segm_models.init_tracker(
-                        self.posData, trackerName, return_init_params=True, qparent=self
+                    self.posData, trackerName, return_init_params=True,
+                    qparent=self, execution=self.newTrackerExecution(
+                        trackerName
+                    )
                 )
                 self.tracker, self.track_params, self.tracker_init_params = (
                     init_tracker_output
@@ -1142,13 +1145,8 @@ class segmWin(QMainWindow):
             'second_channel_name': self.secondChannelName,
             'use3DdataFor2Dsegm': self.use3DdataFor2Dsegm,
             'reduce_memory_usage': self.reduce_memory_usage,
-            'backend_type': getattr(self, 'backend_type', 'in_process'),
-            'backend_url': (
-                getattr(self, 'backend_url', None)
-                if getattr(self, 'backend_type', 'in_process') == 'remote'
-                else None
-            ),
-            'env_python': getattr(self, 'env_python', None),
+            # No backend: `acdc -p` chooses the environment of the model and
+            # the tracker as the GUI does (`SegmKernel.new_model_execution`)
         }
         metadata_params = {
             'SizeT': self.SizeT,
@@ -1493,10 +1491,33 @@ class segmWin(QMainWindow):
         self.backend = execution.backend
         self.backend_url = execution.backend_url
 
+    def newTrackerExecution(self, trackerName):
+        """The `ModelExecution` of a tracker that runs in a worker (stopped
+        with `stopModelExecution`), or None for the trackers of the main
+        environment, which run in-process."""
+        from cellacdc.service import environment, prompts as service_prompts
+
+        previous = getattr(self, 'trackerExecution', None)
+        if previous is not None:
+            previous.stop()
+        self.trackerExecution = None
+        if environment.tracker_env_name(trackerName) is None:
+            return None
+        self.trackerExecution = ModelExecution(
+            trackerName,
+            run_in_background=self.runInBackground,
+            prompt_func=lambda p: service_prompts.QtHandler(self).ask(p),
+            log_func=self.log,
+            model_kind='tracker',
+            output_func=self.sigWorkerOutput.emit,
+        )
+        return self.trackerExecution
+
     def stopModelExecution(self):
-        execution = getattr(self, 'modelExecution', None)
-        if execution is not None:
-            execution.stop()
+        for name in ('modelExecution', 'trackerExecution'):
+            execution = getattr(self, name, None)
+            if execution is not None:
+                execution.stop()
         self.backend = None
 
     def runInBackground(self, func, *args, **kwargs):

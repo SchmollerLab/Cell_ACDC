@@ -3,6 +3,7 @@ objects, manual tracking ghost tool. Mixins of guiWin
 (gui/main_window/window.py) only: the measurements viewer never composes
 them.
 """
+import contextlib
 import inspect
 from collections import Counter
 from functools import partial
@@ -200,6 +201,37 @@ class TrackingGuiElements:
         trackerName = win.selectedItemsText[0]
         start_n = win.startFrame
         stop_n = win.stopFrame
+        
+        self.logger.info(f'Importing {trackerName} tracker...')
+        for tracker_execution in getattr(self, 'trackerExecutions', {}).values():
+            # The worker of the previous tracker can be reused (no-op for the
+            # trackers of other executions)
+            tracker_execution.release(getattr(self, 'tracker', None))
+        execution = self.getTrackerExecution(trackerName)
+        # Setting up the environment and starting the worker can take
+        # minutes: no edits (they would not be tracked) and no other jobs
+        busy = (
+            contextlib.nullcontext() if execution is None
+            else self.modelExecutionBusy(f'Preparing {trackerName} tracker...')
+        )
+        with busy:
+            self.tracker, self.track_params, init_params = (
+                segm_models.init_tracker(
+                    posData, trackerName, qparent=self,
+                    return_init_params=True, execution=execution
+                )
+            )
+        if execution is not None:
+            # Replaces the "Preparing..." of `modelExecutionBusy`
+            self.titleLabel.setText(
+                'Tracking aborted.' if self.track_params is None
+                else f'{trackerName} tracker ready.',
+                color=self.titleColor
+            )
+        if self.track_params is None:
+            self.logger.info('Tracking aborted.')
+            return
+
         video_to_track = posData.segm_data
         for frame_i in range(start_n-1, stop_n):
             data_dict = posData.allData_li[frame_i]
@@ -209,14 +241,6 @@ class TrackingGuiElements:
 
             video_to_track[frame_i] = lab
         video_to_track = video_to_track[start_n-1:stop_n]        
-        
-        self.logger.info(f'Importing {trackerName} tracker...')
-        self.tracker, self.track_params, init_params = segm_models.init_tracker(
-            posData, trackerName, qparent=self, return_init_params=True
-        )
-        if self.track_params is None:
-            self.logger.info('Tracking aborted.')
-            return
         
         warningText = gui_helpers.validate_tracker_input(
             self.tracker, video_to_track
@@ -261,6 +285,24 @@ class TrackingGuiElements:
         self.progressWin.show(self.app)
         self.progressWin.mainPbar.setMaximum(stop_n-start_n)
         self.startTrackingWorker(posData, video_to_track)
+
+    def getTrackerExecution(self, trackerName):
+        """The `ModelExecution` of a tracker that runs in a worker (cached
+        per session, stopped with `stopModelExecutions`), or None for the
+        trackers of the main environment (`TRACKER_ENVS` of
+        `cellacdc/model_environments.py`), which run in-process."""
+        from cellacdc.service import environment, model_execution
+
+        if environment.tracker_env_name(trackerName) is None:
+            return None
+        execution = self.trackerExecutions.get(trackerName)
+        if execution is None:
+            execution = model_execution.ModelExecution.for_qt(
+                trackerName, self, log_func=self.logger.info,
+                model_kind='tracker',
+            )
+            self.trackerExecutions[trackerName] = execution
+        return execution
 
     def askRemoveAnnotationsRepeatTrackingVideo(self, start_n):
         """Before repeating tracking on the video from frame n. `start_n`,

@@ -40,7 +40,9 @@ Adding a segmentation model
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Segmentation models run in their own isolated environment (``_acdc_<model>``)
-and are served to Cell-ACDC by a small HTTP worker. Adding a model takes these
+and are served to Cell-ACDC by a small HTTP worker (except the models that need
+nothing beyond Cell-ACDC, such as Automatic thresholding, which run in the
+Cell-ACDC process). Adding a model takes these
 steps (see :ref:`model-environments` for the full guide with all options):
 
 1. Create a **new folder** with the model's name inside ``cellacdc/models``.
@@ -50,7 +52,7 @@ steps (see :ref:`model-environments` for the full guide with all options):
 
 2. Declare the environment of the model (Python version, PyTorch, packages,
    additional setup commands, required environment variables) in
-   ``cellacdc/models/_env_config.py``:
+   ``cellacdc/model_environments.py``:
 
     .. code-block:: python
 

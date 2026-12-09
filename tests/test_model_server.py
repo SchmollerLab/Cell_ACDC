@@ -931,7 +931,7 @@ def test_prepared_model_worker_lifecycle(monkeypatch, reason):
 
 
 def test_cellpose_v3_environment_matches_wrapper_minimum():
-    from cellacdc.models._env_config import MODEL_ENVS
+    from cellacdc.model_environments import MODEL_ENVS
 
     package = MODEL_ENVS['cellpose_v3']['packages'][0]
     assert package['min_version'] == '3.1.1.2'
@@ -1272,6 +1272,193 @@ def test_existing_main_model_environment_choice(monkeypatch, answer):
         import_model.assert_not_called()
 
 
+@pytest.mark.parametrize("answer", ["isolated", "main"])
+def test_environment_choice_is_remembered(monkeypatch, answer):
+    """"Do not ask again" saves the choice per environment in the settings
+    folder: later executions (also `acdc -p`, without prompts) use it."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from cellacdc.service import environment, prompts
+    from cellacdc.service.model_execution import ModelExecution
+
+    def ask(prompt, remember=True):
+        assert prompt.extra[prompts.REMEMBER] is True
+        assert environment.env_choices_path() in prompt.text
+        prompt.extra[prompts.REMEMBERED] = remember
+        return prompt.choices[0 if answer == "isolated" else 1]
+
+    mocks = _patch_model_execution(
+        monkeypatch,
+        model_installed_in_main_env=Mock(return_value=True),
+        import_segment_module=Mock(
+            return_value=SimpleNamespace(url_help=lambda: None)
+        ),
+    )
+
+    def run(prompt_func):
+        execution = ModelExecution(
+            "test_model", prompt_func=prompt_func, log_func=Mock()
+        )
+        execution.prepare()
+        return execution.backend_type
+
+    expected = "local" if answer == "isolated" else "in_process"
+    # Not checked: asked again
+    assert run(lambda prompt: ask(prompt, remember=False)) == expected
+    assert environment.remembered_env_choice("test_model") is None
+    assert run(ask) == expected
+    with open(environment.env_choices_path()) as file:
+        assert json.load(file) == {"test_model": answer}
+
+    never_asked = Mock()
+    assert run(never_asked) == expected
+    assert run(None) == expected
+    never_asked.assert_not_called()
+
+
+def test_cli_handler_offers_do_not_ask_again():
+    from cellacdc.service import prompts
+
+    answers = iter(["2", "y", "", "n"])
+    handler = prompts.CliHandler(
+        input_func=lambda _: next(answers), print_func=lambda *a: None
+    )
+    prompt = prompts.choice(
+        "T", "x", ["A", "B"], extra={prompts.REMEMBER: True}
+    )
+    assert handler.ask(prompt) == "B"
+    assert prompt.extra[prompts.REMEMBERED] is True
+    assert handler.ask(prompt) == "A"
+    assert prompt.extra[prompts.REMEMBERED] is False
+
+
+def test_qt_handler_offers_do_not_ask_again(monkeypatch):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from qtpy.QtWidgets import QApplication
+    from cellacdc.shared.widgets import message_box as widgets_message_box
+    from cellacdc.service import prompts
+
+    app = QApplication.instance() or QApplication([])
+
+    def check_and_click(self):
+        assert self.doNotShowAgainCheckbox.text() == "Do not ask again"
+        self.doNotShowAgainCheckbox.setChecked(True)
+        self.clickButtonFromText("B")
+
+    _click_after_exec(
+        monkeypatch, widgets_message_box.myMessageBox, check_and_click
+    )
+    prompt = prompts.choice(
+        "T", "x", ["A", "B"], extra={prompts.REMEMBER: True}
+    )
+    assert prompts.QtHandler().ask(prompt) == "B"
+    assert prompt.extra[prompts.REMEMBERED] is True
+
+
+def _headless_kernel(**backend):
+    kernel = cli.SegmKernel(None, None, is_cli=False)
+    kernel.init_args(
+        'ch', 'segm', 'test_model', False, False, False, '', {}, {}, {},
+        False, False, None, False, {}, {}, 1, 1, **backend
+    )
+    return kernel
+
+
+@pytest.mark.parametrize("backend", [
+    {},
+    # Saved by older segmentation modules: ignored
+    {"backend_type": "in_process"},
+    {"backend_type": "local",
+     "env_python": os.path.join("envs", "_acdc_test_model", "python")},
+])
+def test_headless_models_run_where_the_gui_runs_them(monkeypatch, backend):
+    """`acdc -p` chooses the environment as the GUI does and never waits
+    for input, also without a terminal (batch jobs): its isolated
+    environment unless the main one was remembered."""
+    import io
+    import builtins
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from cellacdc.service import environment
+
+    def no_input(*args):
+        raise AssertionError("acdc -p must never wait for input")
+
+    monkeypatch.setattr(builtins, "input", no_input)
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    # A `ModelClient` in the worker case, a model in-process
+    model = SimpleNamespace(segment=Mock(), is_segment3DT_available=False)
+    backend_mock = Mock(url="worker-url")
+    backend_mock.start.return_value = model
+    mocks = _patch_model_execution(
+        monkeypatch,
+        model_installed_in_main_env=Mock(return_value=True),
+        LocalBackend=Mock(return_value=backend_mock),
+        import_segment_module=Mock(
+            return_value=SimpleNamespace(url_help=lambda: None)
+        ),
+        init_segm_model=Mock(return_value=model),
+    )
+    kernel = _headless_kernel(**backend)
+    try:
+        assert not kernel.uses_worker_backend()
+        kernel.init_segm_model()
+        assert kernel.model is model
+        mocks["get_or_create_model_env"].assert_called_once_with("test_model")
+        mocks["init_segm_model"].assert_not_called()
+        # The prompt of the GUI with the main environment remembered
+        environment.remember_env_choice("test_model", environment.MAIN_ENV)
+        kernel.close()
+        kernel = _headless_kernel(**backend)
+        kernel.init_segm_model()
+        assert kernel.model_execution.backend_type == "in_process"
+        mocks["get_or_create_model_env"].assert_called_once()
+    finally:
+        kernel.close()
+
+
+def test_headless_worker_model_reads_segment3DT_from_the_worker(monkeypatch):
+    """`ModelClient` always has a `segment3DT` method, which raises without
+    the worker model's capability: a 2D time-lapse must not use it."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    client = SimpleNamespace(
+        segment=Mock(), segment3DT=Mock(side_effect=NotImplementedError),
+        is_segment3DT_available=False,
+    )
+    backend_mock = Mock(url="worker-url")
+    backend_mock.start.return_value = client
+    _patch_model_execution(monkeypatch, LocalBackend=Mock(return_value=backend_mock))
+    kernel = _headless_kernel()
+    try:
+        kernel.init_segm_model()
+        assert kernel.model is client
+        assert kernel.is_segment3DT_available is False
+    finally:
+        kernel.close()
+
+
+def test_headless_model_missing_required_env_fails_clearly(monkeypatch):
+    from unittest.mock import Mock
+    from cellacdc.service import environment
+
+    _patch_model_execution(
+        monkeypatch, ensure_required_env=Mock(return_value=False)
+    )
+    monkeypatch.setattr(
+        environment, "missing_required_env",
+        Mock(return_value=[{"name": "MY_TOKEN"}]),
+    )
+    kernel = _headless_kernel()
+    try:
+        with pytest.raises(RuntimeError, match="MY_TOKEN"):
+            kernel.init_segm_model()
+    finally:
+        kernel.close()
+
+
 def test_main_model_detection_custom_config_and_frameworks(monkeypatch):
     import importlib.metadata
     from unittest.mock import Mock
@@ -1506,7 +1693,7 @@ def test_create_and_link_venv(tmp_path):
 
 #     monkeypatch.setattr(cellacdc, "RUNNING_AS_SERVER", True)
 #     assert myutils.is_server_mode()
-#     with pytest.raises(ModuleNotFoundError, match="_env_config.py"):
+#     with pytest.raises(ModuleNotFoundError, match="model_environments.py"):
 #         myutils.check_install_package("definitely_not_a_pkg_xyz")
 
 #     # The client asks on behalf of the worker; cancelling installs nothing
@@ -1682,7 +1869,7 @@ def test_qt_handler_uses_acdc_dialogs(monkeypatch):
 #     # In the current test environment (where cellacdc is installed), it should return True
 #     assert is_cellacdc_cli_installed(sys.executable) is True
 
-#     # Config is read from models/_env_config.py without importing the model
+#     # Config is read from model_environments.py without importing the model
 #     assert load_model_env_config("StarDist")["python"] == "3.11"
 #     assert load_model_env_config("stardist")["python"] == "3.11"
 #     assert load_model_env_config("cellpose_v3")["torch"] is True
@@ -2374,7 +2561,7 @@ def _recording_worker_app(requested, worker_protocol=None):
     return app
 
 
-@pytest.mark.parametrize('worker_protocol', [None, 1, 3])
+@pytest.mark.parametrize('worker_protocol', [None, 1, 4])
 def test_model_client_checks_worker_version_before_use(worker_protocol):
     from cellacdc.service import protocol
     from cellacdc.service.client import WorkerVersionError
@@ -2432,7 +2619,7 @@ def test_post_init_sends_arguments_as_one_attachment(tmp_path):
     np.testing.assert_array_equal(kwargs['segm_data'], np.ones((2, 2)))
 
 
-@pytest.mark.parametrize('worker_protocol', [None, 1, 3])
+@pytest.mark.parametrize('worker_protocol', [None, 1, 4])
 def test_remote_backend_checks_worker_version_before_init(worker_protocol):
     from cellacdc.service import protocol
     from cellacdc.service.client import WorkerVersionError
