@@ -389,7 +389,7 @@ def _reference_regionprops_table(labels, props):
                 _type = measurements.PROPS_DTYPES[prop]
                 if _type == int or _type == float:
                     if prop not in rp_table:
-                        rp_table[prop] = empty_metric.copy()
+                        rp_table[prop] = [np.nan]*len(rp)
                     rp_table[prop][o] = metric
                 elif _type == tuple:
                     for m, val in enumerate(metric):
@@ -466,9 +466,34 @@ def test_regionprops_table_keeps_props_of_flat_objects():
     assert rp_table['label'] == [1, 2]
     assert rp_table['area'][1] == 6
     assert np.isfinite(rp_table['solidity'][1])
-    assert rp_table['aspect_ratio'][1] is None
+    assert np.isnan(rp_table['aspect_ratio'][1])
     assert set(rp_errors) <= {'circularity', 'roundness', 'aspect_ratio'}
     assert rp_errors['aspect_ratio']['ids'] == [2]
+
+
+def test_regionprops_table_keeps_columns_when_every_object_is_flat():
+    # A missing column left the callers' zero pre-fill in the saved table
+    lab = np.zeros((10, 10), np.uint16)
+    lab[8, 2:8] = 2  # only a line
+    props = ('area', 'circularity', 'roundness', 'aspect_ratio')
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        rp_table, rp_errors = measurements.regionprops_table(
+            lab, props, logger_func=lambda *args: None
+        )
+        zeros = pd.DataFrame(
+            {'circularity': [0.0]}, index=pd.Index([2], name='Cell_ID')
+        )
+        df, _ = measurements.add_regionprops_metrics(
+            zeros, lab, props, logger_func=lambda *args: None
+        )
+
+    assert rp_table['area'] == [6]
+    for prop in ('circularity', 'roundness', 'aspect_ratio'):
+        assert np.isnan(rp_table[prop][0])
+        assert rp_errors[prop]['ids'] == [2]
+        assert np.isnan(df.at[2, prop])
 
 
 def _reference_twoframes_velocity(prev_lab, lab, spacing=None):
