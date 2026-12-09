@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from qtpy.QtWidgets import QApplication
 
+from cellacdc.models.thresholding import acdcSegment as thresholding_segment
 from cellacdc.myutils import segm_models
 from cellacdc.shared.dialogs import model_params as dialogs_model_params
 
@@ -93,13 +94,13 @@ def _segment_3D_volume_widget(dialog):
             return argWidget.widget
 
 
-def _saved_segment_params():
+def _saved_segment_params(model_name='model3D'):
     ini_path = os.path.join(
         dialogs_model_params.settings_folderpath, 'last_params_segm_models.ini'
     )
     cp = configparser.ConfigParser()
     cp.read(ini_path)
-    return cp['model3D.segment']
+    return cp[f'{model_name}.segment']
 
 
 @pytest.mark.parametrize('SizeZ', [5, 1])
@@ -139,3 +140,20 @@ def test_3D_masks_segment_the_3D_volume_by_default(app):
     assert not _segment_3D_volume_widget(win).isChecked()
     win.restoreDefaultSegment()
     assert _segment_3D_volume_widget(win).isChecked()
+
+
+def test_automatic_thresholding_opens_with_3D_masks_after_a_2D_run(app):
+    # A 2D run saves no `segment_3D_volume` for thresholding (#1361)
+    init_params, segment_params = segm_models.getModelArgSpec(
+        thresholding_segment
+    )
+    posData = SimpleNamespace(isSegm3D=False, SizeZ=1)
+    win = QDialogModelParams(
+        init_params, segment_params, 'thresholding', posData=posData,
+        addPreProcessParams=False, addPostProcessParams=False,
+    )
+    win.ok_cb(False)
+    assert 'segment_3D_volume' not in _saved_segment_params('thresholding')
+
+    win = dialogs_model_params.QDialogAutomaticThresholding(isSegm3D=True)
+    assert win.segment3Dcheckbox.isChecked()

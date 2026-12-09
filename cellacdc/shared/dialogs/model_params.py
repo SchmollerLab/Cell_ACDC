@@ -338,7 +338,10 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         self.threshMethodCombobox.setCurrentText(Method)
         if self.segment3Dcheckbox is None:
             return
-        self.segment3Dcheckbox.setChecked(section.getboolean('segment_3D_volume'))
+        # Runs with 2D masks do not save it (#1361)
+        self.segment3Dcheckbox.setChecked(
+            section.getboolean('segment_3D_volume', fallback=True)
+        )
 
 
 class PostProcessSegmParams(QGroupBox):
