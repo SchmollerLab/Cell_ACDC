@@ -719,21 +719,25 @@ _Segmentation = gui_segmentation.SegmentationGuiElements
 _ObjectEditing = gui_object_editing.ObjectEditingGuiElements
 
 
+@pytest.mark.parametrize('include_unvisited', [False, True])
 @pytest.mark.parametrize('segmSizeT, last_visited_i', [(3, 2), (3, 4), (5, 4)])
 def test_propagate_change_stops_at_the_last_visited_frame(
-        segmSizeT, last_visited_i
+        segmSizeT, last_visited_i, include_unvisited
     ):
-    """With every segmented frame visited, applying a change (e.g. annotate
-    as dead) to future frames ends at the last visited frame, also when
-    frames after the segmentation were visited, not at SizeT - 1: visiting
-    the frames after the segmentation stored empty masks and moved the last
-    visited frame to the end (#1111)."""
+    """With every segmented frame visited, applying a change (e.g. delete
+    ID) to future frames ends at the last visited frame, also when frames
+    after the segmentation were visited, not at SizeT - 1: visiting the
+    frames after the segmentation stored empty masks and moved the last
+    visited frame to the end (#1111). Unvisited frames after the
+    segmentation (no regionprops) stop it also when the user included
+    unvisited frames ('apply to all' remembered)."""
     SizeT = 6
     visited = {'labels': np.ones((4, 4), dtype=np.uint32),
                'regionprops': SimpleNamespace(IDs_set={1})}
     unvisited = {'labels': None, 'regionprops': None}
     posData = SimpleNamespace(
-        frame_i=0, SizeT=SizeT, includeUnvisitedInfo={},
+        frame_i=0, SizeT=SizeT,
+        includeUnvisitedInfo={'Delete ID': include_unvisited},
         segm_data=np.ones((segmSizeT, 4, 4), dtype=np.uint32),
         allData_li=(
             [visited]*(last_visited_i + 1)
@@ -743,7 +747,7 @@ def test_propagate_change_stops_at_the_last_visited_frame(
     host = SimpleNamespace(data=[posData], pos_i=0)
 
     _, applyFutFrames, endFrame_i, _ = _ObjectEditing.propagateChange(
-        host, 1, 'Annotate cell as dead', doNotShow=True,
+        host, 1, 'Delete ID', doNotShow=True,
         UndoFutFrames=False, applyFutFrames=True
     )
 
