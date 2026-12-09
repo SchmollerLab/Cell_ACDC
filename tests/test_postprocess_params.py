@@ -192,3 +192,20 @@ def test_automatic_thresholding_opens_with_3D_masks_after_a_2D_run(app):
 
     win = dialogs_model_params.QDialogAutomaticThresholding(isSegm3D=True)
     assert win.segment3Dcheckbox.isChecked()
+
+
+def test_automatic_thresholding_restores_slice_by_slice(app):
+    init_params, segment_params = segm_models.getModelArgSpec(
+        thresholding_segment
+    )
+    posData = SimpleNamespace(isSegm3D=True, SizeZ=5)
+    win = QDialogModelParams(
+        init_params, segment_params, 'thresholding', posData=posData,
+        addPreProcessParams=False, addPostProcessParams=False,
+    )
+    _segment_3D_volume_widget(win).setChecked(False)
+    win.ok_cb(False)
+
+    win = dialogs_model_params.QDialogAutomaticThresholding(isSegm3D=True)
+    win.ok_cb()
+    assert win.segment_kwargs['segment_3D_volume'] is False

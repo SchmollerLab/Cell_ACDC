@@ -271,6 +271,7 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
             formLayout.addWidget(self.segment3Dcheckbox, row, 1)
             formLayout.addWidget(segmentSliceBySliceCheckbox, row, 2)
             self.segment3Dcheckbox.setChecked(True)
+            self.segmentSliceBySliceCheckbox = segmentSliceBySliceCheckbox
 
         okButton = widgets_push_buttons.okPushButton('Ok')
         cancelButton = widgets_push_buttons.cancelPushButton('Cancel')
@@ -339,9 +340,11 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         if self.segment3Dcheckbox is None:
             return
         # Runs with 2D masks do not save it (#1361)
-        self.segment3Dcheckbox.setChecked(
-            section.getboolean('segment_3D_volume', fallback=True)
-        )
+        if section.getboolean('segment_3D_volume', fallback=True):
+            self.segment3Dcheckbox.setChecked(True)
+        else:
+            # A checked radio button cannot be unchecked
+            self.segmentSliceBySliceCheckbox.setChecked(True)
 
 
 class PostProcessSegmParams(QGroupBox):
