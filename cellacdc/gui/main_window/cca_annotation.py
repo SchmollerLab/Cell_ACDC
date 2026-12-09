@@ -1748,6 +1748,7 @@ class CcaManualAnnotationGuiElements:
                 'frame_i_to_restore': posData.frame_i,
                 'last_tracked_i': self.navigateScrollBar.maximum()-1,
             }
+            state = self.manualAnnotState
             for _ in range(3):
                 self.onEscape(
                     buttonsToNotUncheck=[self.manualAnnotPastButton],
@@ -1774,7 +1775,10 @@ class CcaManualAnnotationGuiElements:
                     defaultTxt=self.setBrushID(return_val=True)
                 )
                 win.exec_()
-                # The prompt is non-modal: the mode may be off already
+                # The prompt is non-modal: the mode may be off already, or
+                # turned off and on again (that activation owns the mode)
+                if self.manualAnnotState is not state:
+                    return
                 if win.cancel or not self.manualAnnotPastButton.isChecked():
                     # Nothing (left) to restore: unchecking returns early
                     self.manualAnnotState.pop('frame_i_to_restore', None)

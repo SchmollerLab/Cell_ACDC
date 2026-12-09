@@ -1042,6 +1042,31 @@ def test_lock_id_mode_has_frame_to_restore_while_starting(app, monkeypatch):
     host.ax1.setHighlighted.assert_called_once_with(True, color='green')
 
 
+@pytest.mark.parametrize('cancel', [True, False])
+def test_lock_id_stale_prompt_leaves_a_newer_activation_alone(
+        app, monkeypatch, cancel
+    ):
+    # The first prompt is answered after Lock ID was turned off and on again
+    # (hovering a cell: no second prompt): the newer activation owns the mode
+    host = _LockIdHost()
+    button = host.manualAnnotPastButton
+
+    def turn_off_and_on():
+        button.setChecked(False)
+        host.getLastHoveredID.return_value = 7
+        button.setChecked(True)
+
+    _patch_lock_id_prompt(monkeypatch, turn_off_and_on, cancel=cancel)
+
+    button.setChecked(True)
+
+    assert button.isChecked()
+    assert host.manualAnnotState['frame_i_to_restore'] == 3
+    host.setManualAnnotModeEnabledTools.assert_called_with(True)
+    host.ax1.sigRangeChanged.connect.assert_called_once()
+    host.editIDspinbox.setValue.assert_called_with(7)
+
+
 @pytest.mark.parametrize('answer', ['cancel', 'uncheck'])
 def test_lock_id_mode_stays_off_after_the_id_prompt(app, monkeypatch, answer):
     host = _LockIdHost()
