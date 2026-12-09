@@ -73,8 +73,9 @@ root ``conftest.py``, ``pytest.ini``, ``tox.ini``, ``setup.cfg``) or a
 ``requirements*.txt`` file or the CI setup of the test environment
 (``.github/actions``, installs the dependencies) changed, or when the changed
 files cannot be listed or the selection fails (e.g. unknown base). Other files
-outside ``cellacdc`` and ``tests`` (docs, workflows, README) relate to no
-test.
+outside ``cellacdc`` and ``tests`` (docs, workflows, README) and the
+``CLAUDE.md`` files (also those of ``cellacdc/gui``, ``tests``, ...) relate
+to no test.
 """
 import argparse
 import ast
@@ -466,6 +467,9 @@ class Selection:
                 path.name.startswith('requirements') and path.suffix == '.txt'
             ):
                 return ALL
+            return set()
+        if path.name == 'CLAUDE.md':
+            # Notes for Claude Code per folder, as the root one
             return set()
         if path.parts[:2] == CI_SETUP_FOLDER:
             return ALL

@@ -280,6 +280,14 @@ def test_data_files_relate_to_tests_mentioning_them(repo):
     assert related(repo, 'cellacdc/docs/source/page.rst') == []
 
 
+def test_claude_md_files_relate_to_nothing(repo):
+    # Notes for Claude Code, as the root CLAUDE.md: their folder names
+    # ('measurements_viewer', 'tests') would select many tests
+    assert related(
+        repo, 'cellacdc/measurements_viewer/CLAUDE.md', 'tests/CLAUDE.md'
+    ) == []
+
+
 def test_files_outside_the_packages_relate_to_nothing(repo):
     assert related(
         repo, 'README.rst', '.github/workflows/build.yml', 'docs/index.rst',

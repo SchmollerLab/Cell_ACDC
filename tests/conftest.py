@@ -493,6 +493,61 @@ def pytest_runtest_protocol(item, nextitem):
     freezeSurvivingObjects()
 
 
+# Tests over these times need @pytest.mark.slow (tests/CLAUDE.md, "Writing
+# and marking tests"): listed at the end of the run, never failed, because
+# CI machines differ in speed
+SLOW_TEST_SECONDS = 0.5
+SLOW_PARAMETRIZED_SECONDS = 5.0
+_unmarkedTestSeconds = {}
+_judgedByCallOnly = set()
+_lastTestFile = [None]
+
+
+def pytest_runtest_makereport(item, call):
+    testFile = item.nodeid.split('::')[0]
+    if call.when == 'setup' and testFile != _lastTestFile[0]:
+        # Module fixtures (and the run's first whole-heap gc.collect in the
+        # teardown) are charged to a file's first test: judge it by its call
+        _lastTestFile[0] = testFile
+        _judgedByCallOnly.add(item.nodeid)
+    if item.get_closest_marker('slow') is not None or call.excinfo is not None:
+        return
+    if item.nodeid in _judgedByCallOnly and call.when != 'call':
+        return
+    _unmarkedTestSeconds[item.nodeid] = (
+        _unmarkedTestSeconds.get(item.nodeid, 0.0) + call.duration
+    )
+
+
+def pytest_terminal_summary(terminalreporter):
+    if len(_judgedByCallOnly) != 1:
+        # Runs over many files inflate the times (a full run listed about 90
+        # tests that take less than 0.5 s alone): list only for one file
+        return
+    lines = [
+        f'{seconds:.2f} s {nodeid}'
+        for nodeid, seconds in _unmarkedTestSeconds.items()
+        if seconds >= SLOW_TEST_SECONDS
+    ]
+    perFunction = {}
+    for nodeid, seconds in _unmarkedTestSeconds.items():
+        if '[' in nodeid:
+            function = nodeid.split('[')[0]
+            perFunction[function] = perFunction.get(function, 0.0) + seconds
+    lines += [
+        f'{seconds:.2f} s {function}[...] (all cases together)'
+        for function, seconds in perFunction.items()
+        if seconds >= SLOW_PARAMETRIZED_SECONDS
+    ]
+    if not lines:
+        return
+    terminalreporter.write_sep(
+        '=', 'tests without @pytest.mark.slow over the limit', yellow=True
+    )
+    for line in lines:
+        terminalreporter.write_line(line)
+
+
 # Module-level names that bind paths inside the user's settings folder,
 # mapped to the file/folder name used in the isolated settings folder
 USER_SETTINGS_PATHS = {
