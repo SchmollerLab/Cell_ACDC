@@ -846,7 +846,14 @@ class CcaDataGuiElements:
             notEnoughG1Cells = False
             proceed = False
             return notEnoughG1Cells, proceed
-        
+
+        if automaticallyDividedIDs:
+            # `checkScellsGone` stored the division in the previous frame's
+            # table: read it again, else the cell whose relative is gone
+            # stays in S in this frame
+            acdc_df = posData.allData_li[posData.frame_i-1]['acdc_df']
+            prev_cca_df = acdc_df[self.cca_df_colnames].copy()
+
         if posData.cca_df is None:
             posData.cca_df = prev_cca_df[self.cca_df_colnames]
         else:
@@ -1405,7 +1412,9 @@ class CcaDataGuiElements:
             posData.allData_li[i]['cca_df'] = cca_df.copy()
         
         if self.annotateSingleMotherBudPairButton.isChecked():
-            self.storeSingleMotherBudPairData(cca_df)
+            # The rows of the stored frame, not of the current one (e.g.,
+            # the frames corrected after annotating a division)
+            self.storeSingleMotherBudPairData(cca_df, frame_i=i)
 
         if autosave:
             self.enqAutosave()

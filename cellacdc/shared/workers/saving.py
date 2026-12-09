@@ -14,7 +14,7 @@ import pandas as pd
 import traceback
 from qtpy.QtCore import Signal, QObject
 from cellacdc import load, printl, io
-from cellacdc import cca_df_colnames
+from cellacdc.myutils import table_utils
 from . import base as workers_base
 
 
@@ -99,28 +99,30 @@ class saveDataWorker(QObject):
             posData: load.loadData,
             frame_i: int
         ):
-        acdc_df_frame_i['is_single_mother_bud_annotation'] = 0
+        """Copy of the table of `frame_i` to save, with the rows recorded by
+        the "Annotate one mother-bud pair at the time" tool in the frames
+        annotated only by the tool if the user chose to save them
+        (`saveSMBPCcaInfo`), else without the tool's values there
+        (`table_utils.add_moth_bud_pairs_cca`). The GUI's table is not
+        modified (pasting into it added the cell cycle columns to frames
+        not annotated yet).
+        """
+        if acdc_df_frame_i is None:
+            return
 
-        if not self.saveSMBPCcaInfo:
-            return acdc_df_frame_i
-        
         moth_bud_pairs_cca = (
             posData.allData_li[frame_i].get('moth_bud_pairs_cca', None)
         )
-        if moth_bud_pairs_cca is None:
-            return acdc_df_frame_i
-
         try:
-            idx = moth_bud_pairs_cca.index
-            acdc_df_frame_i.loc[idx, cca_df_colnames] = (
-                moth_bud_pairs_cca.loc[idx, cca_df_colnames]
+            return table_utils.add_moth_bud_pairs_cca(
+                acdc_df_frame_i, moth_bud_pairs_cca,
+                keep_pairs=self.saveSMBPCcaInfo
             )
-            if acdc_df_frame_i['cell_cycle_stage'].isna().any():
-                acdc_df_frame_i.loc[idx, 'is_single_mother_bud_annotation'] = 1
         except Exception as err:
             printl(traceback.format_exc())
-
-        return acdc_df_frame_i
+            acdc_df_frame_i = acdc_df_frame_i.copy()
+            acdc_df_frame_i['is_single_mother_bud_annotation'] = 0
+            return acdc_df_frame_i
 
     def saveAcdcDf(self, posData: load.loadData, end_i):
         acdc_dfs_li = []
