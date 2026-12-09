@@ -341,6 +341,99 @@ def test_conftest_cleans_up_after_each_test(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+_SLOW_TESTS_SESSION = '''
+import time
+
+import pytest
+
+import tests.conftest
+
+# Keep the parametrized case short
+tests.conftest.SLOW_PARAMETRIZED_SECONDS = 0.9
+
+
+@pytest.fixture
+def slow_setup():
+    time.sleep(0.6)
+
+
+def test_first_of_the_file_judged_by_its_call(slow_setup):
+    pass
+
+
+def test_unmarked_slow_call():
+    time.sleep(0.6)
+
+
+def test_unmarked_slow_setup(slow_setup):
+    pass
+
+
+@pytest.mark.slow
+def test_marked_slow():
+    time.sleep(0.6)
+
+
+@pytest.mark.parametrize('case', range(3))
+def test_cases_slow_together(case):
+    time.sleep(0.35)
+'''
+
+
+@pytest.mark.slow
+def test_unmarked_slow_tests_are_listed_at_the_end(tmp_path):
+    testFile = tmp_path / 'test_slow_tests.py'
+    testFile.write_text(_SLOW_TESTS_SESSION)
+    repoPath = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {
+        **os.environ, 'PYTHONPATH': repoPath, 'QT_QPA_PLATFORM': 'offscreen'
+    }
+    result = subprocess.run(
+        [
+            sys.executable, '-m', 'pytest', str(testFile), '-q',
+            '-p', 'tests.conftest', '-p', 'no:cacheprovider',
+            '--basetemp', str(tmp_path / 'basetemp'),
+        ],
+        cwd=repoPath, env=env, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    _, summary = result.stdout.split('tests without @pytest.mark.slow')
+    listed = {
+        line.split('::')[-1] for line in summary.splitlines() if '::' in line
+    }
+    assert listed == {
+        'test_unmarked_slow_call',
+        'test_unmarked_slow_setup',
+        'test_cases_slow_together[...] (all cases together)',
+    }
+
+
+def test_slow_tests_are_listed_only_in_runs_of_one_file(monkeypatch):
+    written = []
+
+    class Reporter:
+        def write_sep(self, sep, title, **kwargs):
+            written.append(title)
+
+        def write_line(self, line):
+            written.append(line)
+
+    monkeypatch.setattr(
+        conftest, '_unmarkedTestSeconds', {'tests/test_a.py::test_x': 1.0}
+    )
+    monkeypatch.setattr(
+        conftest, '_judgedByCallOnly',
+        {'tests/test_a.py::test_first', 'tests/test_b.py::test_first'}
+    )
+    conftest.pytest_terminal_summary(Reporter())
+    assert written == []
+    monkeypatch.setattr(
+        conftest, '_judgedByCallOnly', {'tests/test_a.py::test_first'}
+    )
+    conftest.pytest_terminal_summary(Reporter())
+    assert written[-1] == '1.00 s tests/test_a.py::test_x'
+
+
 # Run in their own pytest session (with the conftest as plugin): the first
 # test imports cellacdc, the last one checks what is left after the others
 _FRESH_IMPORTS_COMMON = '''

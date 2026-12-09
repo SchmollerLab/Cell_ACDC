@@ -1742,6 +1742,12 @@ class CcaManualAnnotationGuiElements:
     def manualAnnotPast_cb(self, checked):
         posData = self.data[self.pos_i]
         if checked:
+            # Set before anything redraws: the title, frame navigation and
+            # the axis highlight read it while the button is checked
+            self.manualAnnotState = {
+                'frame_i_to_restore': posData.frame_i,
+                'last_tracked_i': self.navigateScrollBar.maximum()-1,
+            }
             for _ in range(3):
                 self.onEscape(
                     buttonsToNotUncheck=[self.manualAnnotPastButton],
@@ -1750,11 +1756,11 @@ class CcaManualAnnotationGuiElements:
 
             self.brushButton.setChecked(True)
             self.store_data()
-            self.manualAnnotState = {
+            self.manualAnnotState.update({
                 'editID': self.editIDspinbox.value(),
                 'isAutoID': self.autoIDcheckbox.isChecked(),
                 'doWarnLostObj': self.warnLostCellsAction.isChecked(),
-            }
+            })
             self.autoIDcheckbox.setChecked(False)
             self.warnLostCellsAction.setChecked(False)
             hoverID = self.getLastHoveredID()
@@ -1768,7 +1774,10 @@ class CcaManualAnnotationGuiElements:
                     defaultTxt=self.setBrushID(return_val=True)
                 )
                 win.exec_()
-                if win.cancel:
+                # The prompt is non-modal: the mode may be off already
+                if win.cancel or not self.manualAnnotPastButton.isChecked():
+                    # Nothing (left) to restore: unchecking returns early
+                    self.manualAnnotState.pop('frame_i_to_restore', None)
                     self.manualAnnotPastButton.setChecked(False)
                     return
                 hoverID = win.EntryID
@@ -1784,10 +1793,6 @@ class CcaManualAnnotationGuiElements:
             except Exception as err:
                 pass
             
-            self.manualAnnotState['frame_i_to_restore'] = posData.frame_i
-            self.manualAnnotState['last_tracked_i'] = (
-                self.navigateScrollBar.maximum()-1
-            )
             self.ax1.sigRangeChanged.connect(self.highlightManualAnnotMode)
             self.ax1.setHighlighted(True, color='green')
         else:

@@ -237,6 +237,18 @@ class MagicPromptsGuiElements:
             model_name, posData, win, acdcPromptSegment, toolbar
         )
 
+    def isMagicPrompts2DmasksOfZstack(self):
+        posData = self.data[self.pos_i]
+        return posData.SizeZ > 1 and posData.lab.ndim == 2
+
+    def getMagicPromptsImage(self):
+        """Image segmented with the prompts: with 2D masks of z-stack data
+        the displayed z-slice or projection (as "Segment image" does), else
+        the image or z-stack of the current frame."""
+        if self.isMagicPrompts2DmasksOfZstack():
+            return self.getDisplayedImg1()
+        return self.getDisplayedZstack()
+
     def getMagicPromptsInputs(self, toolbar):
         isModelInit = self.magicPromptsToolbar.viewModelParamsAction.isEnabled()
         if not isModelInit:
@@ -255,7 +267,7 @@ class MagicPromptsGuiElements:
             return
 
         posData = self.data[self.pos_i]
-        image = self.getDisplayedZstack()
+        image = self.getMagicPromptsImage()
         if isPointsLayerInit:
             df_points = self.promptSegmentPointsLayerToolbar.pointsLayerDf(
                 posData, isSegm3D=self.isSegm3D
@@ -266,6 +278,12 @@ class MagicPromptsGuiElements:
             df_points = pd.DataFrame(
                 columns=['frame_i', 'Cell_ID', 'z', 'y', 'x', 'id']
             )
+
+        if self.isMagicPrompts2DmasksOfZstack():
+            # The model segments a 2D image --> 2D prompts, as with 2D data
+            df_points = df_points.assign(z=np.nan)
+            if df_boxes is not None:
+                df_boxes = df_boxes.assign(z=np.nan)
 
         self.logger.info(
             f'Starting {toolbar.model_name} promptable segmentation with the '
@@ -419,7 +437,7 @@ class MagicPromptsGuiElements:
         posData = self.data[self.pos_i]
 
         if global_image is None:
-            global_image = posData.img_data[posData.frame_i]
+            global_image = self.getMagicPromptsImage()
 
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title=desc, parent=self, pbarDesc=desc
@@ -442,6 +460,10 @@ class MagicPromptsGuiElements:
         )
         
         self.magicPromptsWorker.signals.finished.connect(
+            self.magicPromptsThread.quit
+        )
+        # Else the thread runs on and replacing it in the next run aborts
+        self.magicPromptsWorker.signals.critical.connect(
             self.magicPromptsThread.quit
         )
         self.magicPromptsWorker.signals.finished.connect(
@@ -510,15 +532,6 @@ class MagicPromptsGuiElements:
             lab = lab[z_slice]
             if image.ndim == lab.ndim + 1:
                 image = image[z_slice]
-        elif image.ndim == lab.ndim + 1 and image.shape[1:] == lab.shape:
-            # 2D masks of z-stack data (e.g., micro-sam projects the masks of
-            # the prompted z-slices) --> show the displayed z-slice or a
-            # projection (display only)
-            if self.zProjComboBox.currentText() == 'single z-slice':
-                z = self.zSliceScrollBar.sliderPosition()
-                image = image[min(max(int(z), 0), len(image)-1)]
-            else:
-                image = image.max(axis=0)
         # `image` is the image the model segmented (e.g., the 2D z-slice for
         # 2D segmentation of z-stack data), which matches the labels shape
         img = image[..., zoom_slice[0], zoom_slice[1]]
