@@ -286,8 +286,8 @@ class Model:
         if diameter == 0.0 and self._sizemodelnotfound:
             raise TypeError(
                 'Diameter is 0.0 but this model has no size model to '
-                'estimate it. Please set diameter to the typical diameter '
-                'of the objects in pixels.'
+                'estimate it. Please, set diameter to the typical diameter '
+                'of the objects in pixels. Thank you for your patience!'
             )
     
 
