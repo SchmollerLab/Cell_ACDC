@@ -10,6 +10,7 @@
   although the objects alive after earlier tests are frozen.
 - The pending events of a test run after it with its settings still
   isolated.
+- Subprocesses that would install packages are refused and fail the test.
 
 Checks that span several tests run in their own pytest session
 (``test_conftest_cleans_up_after_each_test``).
@@ -70,6 +71,43 @@ def _isInside(path, folderpath):
     except ValueError:
         # Different drives on Windows (CI checks out on D:, tmp is on C:)
         return False
+
+
+@pytest.mark.parametrize('args, is_install', [
+    ([sys.executable, '-m', 'pip', 'install', '-U', 'cellpose'], True),
+    (['pip3.11', '--disable-pip-version-check', 'install', 'x'], True),
+    (['C:\\envs\\acdc\\Scripts\\pip.exe', 'uninstall', '-y', 'x'], True),
+    ('"C:\\Program Files\\conda.exe" install -y -c conda-forge x', True),
+    (['conda', 'run', '-n', 'env', 'pip', 'install', 'x'], True),
+    (['mamba', 'create', '-n', 'env', 'python=3.11'], True),
+    ([sys.executable, '-m', 'pip', 'show', 'cellpose'], False),
+    ([sys.executable, '-m', 'pip', '--version'], False),
+    (['conda', 'list'], False),
+    ([sys.executable, 'install.py'], False),
+])
+def test_package_install_commands_are_recognised(args, is_install):
+    assert conftest.is_package_install_command(args) is is_install
+
+
+def test_package_installs_are_refused_and_fail_the_test(monkeypatch):
+    started = []
+    monkeypatch.setattr(
+        conftest._package_install_guard, '_popen_init',
+        lambda popen, args, *a, **kw: started.append(args)
+    )
+    command = [sys.executable, '-m', 'pip', 'install', 'cellpose']
+    with pytest.raises(conftest.PackageInstallRefused):
+        subprocess.run(command)
+    assert not started
+    # The test fails also when the installer caught the error
+    with pytest.raises(pytest.fail.Exception, match='install packages'):
+        conftest.failIfPackageInstallsAttempted()
+
+    # `allow_package_installs` lets it start (here: the fake __init__)
+    monkeypatch.setattr(conftest._package_install_guard, 'allowed', True)
+    subprocess.Popen(command)
+    assert started == [command]
+    conftest.failIfPackageInstallsAttempted()
 
 
 def _readGlobal(function, name):
