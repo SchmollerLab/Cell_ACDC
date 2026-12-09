@@ -1,12 +1,17 @@
 """Parameters of the segmentation model dialog: post-processing (#972) and
 the models' "Segment 3D volume" tied to the segmentation masks (#1361)."""
 import configparser
+import importlib.util
 import os
+import sys
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from qtpy.QtWidgets import QApplication
 
+import cellacdc
+from cellacdc.models.thresholding import acdcSegment as thresholding_segment
 from cellacdc.myutils import segm_models
 from cellacdc.shared.dialogs import model_params as dialogs_model_params
 
@@ -62,16 +67,20 @@ def test_last_parameters_restore_disabled_filters(app, isSegm3D):
 
 
 def test_2D_parameters_keep_z_slice_filter_enabled_on_3D_data(app):
-    # Last parameters are shared by 2D and 3D data of the same model
+    # Last parameters and recipes are shared by 2D and 3D data of a model
     cp = QDialogModelParams.getConfigPars(_dialog(_postprocess_box(False)))
+    # Older versions saved 'None' from 2D data (no z-slice filter there)
+    old_cp = QDialogModelParams.getConfigPars(_dialog(_postprocess_box(False)))
+    old_cp['m.postprocess']['min_obj_no_zslices'] = 'None'
 
-    box = _postprocess_box(True)
-    box.minObjSizeZ_SB.setValue(4)
-    QDialogModelParams.loadLastSelectionPostProcess(
-        _dialog(box), configPars=cp
-    )
-    assert not box.minObjSizeZ_SB.checkbox.isChecked()
-    assert box.kwargs()['min_obj_no_zslices'] == 3
+    for configPars in (cp, old_cp):
+        box = _postprocess_box(True)
+        box.minObjSizeZ_SB.setValue(4)
+        QDialogModelParams.loadLastSelectionPostProcess(
+            _dialog(box), configPars=configPars
+        )
+        assert not box.minObjSizeZ_SB.checkbox.isChecked()
+        assert box.kwargs()['min_obj_no_zslices'] == 3
 
 
 def _model_dialog(isSegm3D, SizeZ=5):
@@ -93,19 +102,20 @@ def _segment_3D_volume_widget(dialog):
             return argWidget.widget
 
 
-def _saved_segment_params():
+def _saved_segment_params(model_name='model3D'):
     ini_path = os.path.join(
         dialogs_model_params.settings_folderpath, 'last_params_segm_models.ini'
     )
     cp = configparser.ConfigParser()
     cp.read(ini_path)
-    return cp['model3D.segment']
+    return cp[f'{model_name}.segment']
 
 
 @pytest.mark.parametrize('SizeZ', [5, 1])
 def test_2D_masks_cannot_segment_the_3D_volume(app, SizeZ):
     # Saved with 3D masks: last parameters cannot turn it on with 2D masks
     win = _model_dialog(isSegm3D=True)
+    _segment_3D_volume_widget(win).setChecked(True)
     win.ok_cb(False)
 
     win = _model_dialog(isSegm3D=False, SizeZ=SizeZ)
@@ -120,22 +130,82 @@ def test_2D_masks_cannot_segment_the_3D_volume(app, SizeZ):
 
     win.ok_cb(False)
     assert win.model_kwargs['segment_3D_volume'] is False
-    # Not the user's choice: not saved for 3D masks
-    assert 'segment_3D_volume' not in _saved_segment_params()
-
-
-def test_3D_masks_segment_the_3D_volume_by_default(app):
+    # Not the user's choice: the choice made with 3D masks stays saved
+    assert _saved_segment_params()['segment_3D_volume'] == 'True'
     win = _model_dialog(isSegm3D=True)
+    assert _segment_3D_volume_widget(win).isChecked()
+
+
+def _stardist_params(monkeypatch):
+    """StarDist's real parameters, without stardist and tensorflow"""
+    for name in ('stardist', 'stardist.models', 'csbdeep', 'csbdeep.utils'):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    # The file only: the package's `__init__` installs tensorflow
+    path = os.path.join(
+        os.path.dirname(cellacdc.__file__), 'models', 'StarDist',
+        'acdcSegment.py'
+    )
+    spec = importlib.util.spec_from_file_location('_stardist_segment', path)
+    acdcSegment = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(acdcSegment)
+    return segm_models.getModelArgSpec(acdcSegment)
+
+
+def test_3D_masks_keep_the_model_default(app, monkeypatch):
+    # StarDist's default model is 2D: it cannot segment the 3D volume
+    init_params, segment_params = _stardist_params(monkeypatch)
+    posData = SimpleNamespace(isSegm3D=True, SizeZ=5)
+    win = QDialogModelParams(
+        init_params, segment_params, 'StarDist', posData=posData,
+        addPreProcessParams=False, addPostProcessParams=False,
+    )
     widget = _segment_3D_volume_widget(win)
     assert widget.isEnabled()
-    assert widget.isChecked()
+    assert not widget.isChecked()
 
-    # Slice by slice stays possible and the choice is kept
-    widget.setChecked(False)
+    # The choice is kept, "Restore default" goes back to the model's default
+    widget.setChecked(True)
     win.ok_cb(False)
-    assert win.model_kwargs['segment_3D_volume'] is False
-    assert _saved_segment_params()['segment_3D_volume'] == 'False'
-    win = _model_dialog(isSegm3D=True)
-    assert not _segment_3D_volume_widget(win).isChecked()
-    win.restoreDefaultSegment()
+    assert win.model_kwargs['segment_3D_volume'] is True
+    assert _saved_segment_params('StarDist')['segment_3D_volume'] == 'True'
+    win = QDialogModelParams(
+        init_params, segment_params, 'StarDist', posData=posData,
+        addPreProcessParams=False, addPostProcessParams=False,
+    )
     assert _segment_3D_volume_widget(win).isChecked()
+    win.restoreDefaultSegment()
+    assert not _segment_3D_volume_widget(win).isChecked()
+
+
+def test_automatic_thresholding_opens_with_3D_masks_after_a_2D_run(app):
+    # A 2D run saves no `segment_3D_volume` for thresholding (#1361)
+    init_params, segment_params = segm_models.getModelArgSpec(
+        thresholding_segment
+    )
+    posData = SimpleNamespace(isSegm3D=False, SizeZ=1)
+    win = QDialogModelParams(
+        init_params, segment_params, 'thresholding', posData=posData,
+        addPreProcessParams=False, addPostProcessParams=False,
+    )
+    win.ok_cb(False)
+    assert 'segment_3D_volume' not in _saved_segment_params('thresholding')
+
+    win = dialogs_model_params.QDialogAutomaticThresholding(isSegm3D=True)
+    assert win.segment3Dcheckbox.isChecked()
+
+
+def test_automatic_thresholding_restores_slice_by_slice(app):
+    init_params, segment_params = segm_models.getModelArgSpec(
+        thresholding_segment
+    )
+    posData = SimpleNamespace(isSegm3D=True, SizeZ=5)
+    win = QDialogModelParams(
+        init_params, segment_params, 'thresholding', posData=posData,
+        addPreProcessParams=False, addPostProcessParams=False,
+    )
+    _segment_3D_volume_widget(win).setChecked(False)
+    win.ok_cb(False)
+
+    win = dialogs_model_params.QDialogAutomaticThresholding(isSegm3D=True)
+    win.ok_cb()
+    assert win.segment_kwargs['segment_3D_volume'] is False

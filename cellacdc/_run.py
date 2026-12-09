@@ -323,9 +323,10 @@ def _exit_on_setup(caller_name='Cell-ACDC'):
     exit()
     
 # Old `acdc --<name>ModelsDownload` flags: the model environments they set up
-# (their weights are downloaded too)
+# (their weights are downloaded too). `--cpModelsDownload` is the Windows
+# installer's "Cellpose v3" choice, so it sets up only cellpose_v3.
 _MODELS_DOWNLOAD_FLAGS = {
-    'cpModelsDownload': ('cellpose_v3', 'cellpose_v4'),
+    'cpModelsDownload': ('cellpose_v3',),
     'StarDistModelsDownload': ('StarDist',),
     'YeaZModelsDownload': ('YeaZ_v2',),
     'DeepSeaModelsDownload': ('DeepSea',),
@@ -346,13 +347,6 @@ _WEIGHTS_DOWNLOAD_CODE = {
         '    models.model_path(name)\n'
         '    if name in ("cyto", "cyto2", "cyto3", "nuclei"):\n'
         '        models.size_model_path(name)\n'
-    ),
-    'cellpose_v4': (
-        'from cellpose import models\n'
-        'names = models.MODEL_NAMES\n'
-        # cellpose 4.0 has only `model_path`, 4.2 only `cache_model_path`
-        'download = getattr(models, "cache_model_path", None) '
-        'or models.model_path\n'
     ),
     'StarDist': (
         'from stardist.models import StarDist2D\n'

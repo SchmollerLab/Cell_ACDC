@@ -73,9 +73,11 @@ root ``conftest.py``, ``pytest.ini``, ``tox.ini``, ``setup.cfg``) or a
 ``requirements*.txt`` file or the CI setup of the test environment
 (``.github/actions``, installs the dependencies) changed, or when the changed
 files cannot be listed or the selection fails (e.g. unknown base). Other files
-outside ``cellacdc`` and ``tests`` (docs, workflows, README) and the
-``CLAUDE.md`` files (also those of ``cellacdc/gui``, ``tests``, ...) relate
-to no test.
+outside ``cellacdc`` and ``tests`` (docs, workflows, README) relate to no
+test. The ``CLAUDE.md`` files (also those of ``cellacdc/gui``, ``tests``,
+...), ``CODEMAP.md`` and the Claude Code skills (``.claude/skills``) relate
+only to ``tests/test_claude_skills.py``, which checks the files and sections
+the skills cite, and ``CODEMAP.md`` also to ``tests/test_codemap.py``.
 """
 import argparse
 import ast
@@ -121,6 +123,11 @@ ROOT_FILES_OF_ALL_TESTS = {
 }
 # Folder of the CI actions that set up the test environment (dependencies)
 CI_SETUP_FOLDER = ('.github', 'actions')
+# Checks the files and the CLAUDE.md/CODEMAP.md sections the skills cite
+SKILLS_TEST = 'tests/test_claude_skills.py'
+SKILLS_FOLDER = ('.claude', 'skills')
+# Checks that CODEMAP.md matches the code
+CODEMAP_TEST = 'tests/test_codemap.py'
 # Packages whose plugins Cell-ACDC imports by folder name
 PLUGIN_PACKAGES = {
     'models', 'trackers', 'promptable_models', 'measurement_processing',
@@ -462,14 +469,20 @@ class Selection:
 
     def _related_to_file(self, path):
         top = path.parts[0]
+        if (
+            path.name in ('CLAUDE.md', 'CODEMAP.md')
+            or path.parts[:2] == SKILLS_FOLDER
+        ):
+            # Not their folder's tests ('measurements_viewer', 'tests' would
+            # select many): only the check of what the skills cite
+            if path.name == 'CODEMAP.md':
+                return {SKILLS_TEST, CODEMAP_TEST}
+            return {SKILLS_TEST}
         if len(path.parts) == 1:
             if path.name in ROOT_FILES_OF_ALL_TESTS or (
                 path.name.startswith('requirements') and path.suffix == '.txt'
             ):
                 return ALL
-            return set()
-        if path.name == 'CLAUDE.md':
-            # Notes for Claude Code per folder, as the root one
             return set()
         if path.parts[:2] == CI_SETUP_FOLDER:
             return ALL

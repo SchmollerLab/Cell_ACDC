@@ -19,7 +19,7 @@ cellacdc/q_debug.py
 cellacdc/_q_debug.py
 global_cca_df_with_single_moth_bud_pair.csv
 .test_qt_app.py
-.claude/*
+**/.claude/*
 # Repository skills (contributing.rst, "Using Claude Code"); the rest stays local
 !.claude/skills/
 

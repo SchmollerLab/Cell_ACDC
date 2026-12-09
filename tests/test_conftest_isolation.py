@@ -110,6 +110,24 @@ def test_package_installs_are_refused_and_fail_the_test(monkeypatch):
     conftest.failIfPackageInstallsAttempted()
 
 
+def test_shell_command_lists_are_read_as_one_command_line(monkeypatch):
+    # installs._install_tensorflow (Apple silicon + conda) and _run.py run
+    # a one-element list with shell=True: the shell parses its text
+    started = []
+    monkeypatch.setattr(
+        conftest._package_install_guard, '_popen_init',
+        lambda popen, args, *a, **kw: started.append(args)
+    )
+    with pytest.raises(conftest.PackageInstallRefused):
+        subprocess.Popen(['conda install -y -c conda-forge pyqt'], shell=True)
+    with pytest.raises(pytest.fail.Exception, match='install packages'):
+        conftest.failIfPackageInstallsAttempted()
+    # Without a shell an argument that mentions an install is no command
+    script = [sys.executable, '-c', 'print("pip install x")']
+    subprocess.Popen(script)
+    assert started == [script]
+
+
 def _readGlobal(function, name):
     """The global `name` as `function` reads it at call time: from the
     namespace of the module that defines the (undecorated) function."""

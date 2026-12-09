@@ -271,6 +271,7 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
             formLayout.addWidget(self.segment3Dcheckbox, row, 1)
             formLayout.addWidget(segmentSliceBySliceCheckbox, row, 2)
             self.segment3Dcheckbox.setChecked(True)
+            self.segmentSliceBySliceCheckbox = segmentSliceBySliceCheckbox
 
         okButton = widgets_push_buttons.okPushButton('Ok')
         cancelButton = widgets_push_buttons.cancelPushButton('Cancel')
@@ -338,7 +339,12 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         self.threshMethodCombobox.setCurrentText(Method)
         if self.segment3Dcheckbox is None:
             return
-        self.segment3Dcheckbox.setChecked(section.getboolean('segment_3D_volume'))
+        # Runs with 2D masks do not save it (#1361)
+        if section.getboolean('segment_3D_volume', fallback=True):
+            self.segment3Dcheckbox.setChecked(True)
+        else:
+            # A checked radio button cannot be unchecked
+            self.segmentSliceBySliceCheckbox.setChecked(True)
 
 
 class PostProcessSegmParams(QGroupBox):
@@ -1549,13 +1555,14 @@ class QDialogModelParams(QDialog):
 
     def tieSegment3DVolumeToMasks(self, posData):
         """Tie the `segment_3D_volume` parameter of the models (e.g.,
-        cellpose) to the segmentation masks (#1361): on by default with 3D
-        masks, off and disabled with 2D masks. The model may still get all
-        the z-slices ("Pass all z-slices to the model" of the segmentation
-        module, asked after this dialog), but must return 2D masks.
+        cellpose) to the segmentation masks (#1361): off and disabled with
+        2D masks. With 3D masks it keeps the model's default (StarDist's
+        default model is 2D). The model may still get all the z-slices
+        ("Pass all z-slices to the model" of the segmentation module, asked
+        after this dialog), but must return 2D masks.
         Returns True if it is forced off."""
         isSegm3D = getattr(posData, 'isSegm3D', None)
-        if isSegm3D is None or self.skipSegmentation:
+        if isSegm3D is None or isSegm3D or self.skipSegmentation:
             return False
 
         for argWidget in self.argsWidgets:
@@ -1565,11 +1572,7 @@ class QDialogModelParams(QDialog):
             return False
 
         setter = argWidget.valueSetter
-        argWidget.defaultVal = isSegm3D
-        setter(argWidget.widget, isSegm3D)
-        if isSegm3D:
-            return False
-
+        setter(argWidget.widget, False)
         # Last parameters, recipes and "Restore default" cannot turn it on
         argWidget.valueSetter = lambda widget, value: setter(widget, False)
         argWidget.widget.setDisabled(True)
@@ -1689,9 +1692,9 @@ class QDialogModelParams(QDialog):
             configPars = self.configPars
 
         if postProcessSection in configPars.sections():
-            def read(key, getter, default):
+            def read(key, getter, default, disabled='None'):
                 # A disabled filter is saved as 'None' (`kwargs()` value)
-                if configPars.get(postProcessSection, key, fallback='') == 'None':
+                if configPars.get(postProcessSection, key, fallback='') == disabled:
                     return None
                 try:
                     return getter(postProcessSection, key, fallback=default)
@@ -1704,8 +1707,10 @@ class QDialogModelParams(QDialog):
                 'max_elongation': read(
                     'maxElongation', configPars.getfloat, 3
                 ),
+                # 'None' was saved from 2D data by older versions
                 'min_obj_no_zslices': read(
-                    'min_obj_no_zslices', configPars.getint, 3
+                    'min_obj_no_zslices', configPars.getint, 3,
+                    disabled='Disabled'
                 )
             }
             self.postProcessGroupbox.restoreFromKwargs(kwargs)
@@ -1903,18 +1908,23 @@ class QDialogModelParams(QDialog):
             for section in preprocCp.sections():
                 configPars[section] = preprocCp[section]
         
+        savedSegment3DVolume = configPars.get(
+            f'{self.model_name}.segment', 'segment_3D_volume', fallback=None
+        )
         configPars[f'{self.model_name}.init'] = {}
         configPars[f'{self.model_name}.segment'] = {}
         configPars[f'{self.model_name}.extra'] = {}
 
         init_kwargs = self.getInitKwargs()
         model_kwargs = self.getModelKwargs()
-        
+
         for key, val in init_kwargs.items():
             configPars[f'{self.model_name}.init'][key] = str(val)
         if self.isSegment3DVolumeForcedOff:
-            # Not chosen by the user: 3D masks then get the default (on)
+            # Not chosen by the user: keep the choice made with 3D masks
             model_kwargs.pop('segment_3D_volume')
+            if savedSegment3DVolume is not None:
+                model_kwargs['segment_3D_volume'] = savedSegment3DVolume
         for key, val in model_kwargs.items():
             configPars[f'{self.model_name}.segment'][key] = str(val)
         if self.extraArgsWidgets:
@@ -1932,10 +1942,13 @@ class QDialogModelParams(QDialog):
                 postProcKwargs['max_elongation']
             )
             # 2D data has no z-slice filter: its 'None' would disable the
-            # filter when these parameters are loaded for 3D data
+            # filter when these parameters are loaded for 3D data. Not
+            # 'None' when disabled: older versions saved it from 2D data
             if self.postProcessGroupbox.isSegm3D:
-                postProcessConfig['min_obj_no_zslices'] = str(
-                    postProcKwargs['min_obj_no_zslices']
+                min_obj_no_zslices = postProcKwargs['min_obj_no_zslices']
+                postProcessConfig['min_obj_no_zslices'] = (
+                    'Disabled' if min_obj_no_zslices is None
+                    else str(min_obj_no_zslices)
                 )
             postProcessConfig['applyPostProcessing'] = str(
                 self.postProcessGroupbox.isChecked()

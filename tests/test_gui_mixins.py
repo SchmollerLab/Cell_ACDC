@@ -719,21 +719,25 @@ _Segmentation = gui_segmentation.SegmentationGuiElements
 _ObjectEditing = gui_object_editing.ObjectEditingGuiElements
 
 
+@pytest.mark.parametrize('include_unvisited', [False, True])
 @pytest.mark.parametrize('segmSizeT, last_visited_i', [(3, 2), (3, 4), (5, 4)])
 def test_propagate_change_stops_at_the_last_visited_frame(
-        segmSizeT, last_visited_i
+        segmSizeT, last_visited_i, include_unvisited
     ):
-    """With every segmented frame visited, applying a change (e.g. annotate
-    as dead) to future frames ends at the last visited frame, also when
-    frames after the segmentation were visited, not at SizeT - 1: visiting
-    the frames after the segmentation stored empty masks and moved the last
-    visited frame to the end (#1111)."""
+    """With every segmented frame visited, applying a change (e.g. delete
+    ID) to future frames ends at the last visited frame, also when frames
+    after the segmentation were visited, not at SizeT - 1: visiting the
+    frames after the segmentation stored empty masks and moved the last
+    visited frame to the end (#1111). Unvisited frames after the
+    segmentation (no regionprops) stop it also when the user included
+    unvisited frames ('apply to all' remembered)."""
     SizeT = 6
     visited = {'labels': np.ones((4, 4), dtype=np.uint32),
                'regionprops': SimpleNamespace(IDs_set={1})}
     unvisited = {'labels': None, 'regionprops': None}
     posData = SimpleNamespace(
-        frame_i=0, SizeT=SizeT, includeUnvisitedInfo={},
+        frame_i=0, SizeT=SizeT,
+        includeUnvisitedInfo={'Delete ID': include_unvisited},
         segm_data=np.ones((segmSizeT, 4, 4), dtype=np.uint32),
         allData_li=(
             [visited]*(last_visited_i + 1)
@@ -743,7 +747,7 @@ def test_propagate_change_stops_at_the_last_visited_frame(
     host = SimpleNamespace(data=[posData], pos_i=0)
 
     _, applyFutFrames, endFrame_i, _ = _ObjectEditing.propagateChange(
-        host, 1, 'Annotate cell as dead', doNotShow=True,
+        host, 1, 'Delete ID', doNotShow=True,
         UndoFutFrames=False, applyFutFrames=True
     )
 
@@ -1040,6 +1044,31 @@ def test_lock_id_mode_has_frame_to_restore_while_starting(app, monkeypatch):
     assert reads == [True] * 4
     assert host.manualAnnotState['frame_i_to_restore'] == 3
     host.ax1.setHighlighted.assert_called_once_with(True, color='green')
+
+
+@pytest.mark.parametrize('cancel', [True, False])
+def test_lock_id_stale_prompt_leaves_a_newer_activation_alone(
+        app, monkeypatch, cancel
+    ):
+    # The first prompt is answered after Lock ID was turned off and on again
+    # (hovering a cell: no second prompt): the newer activation owns the mode
+    host = _LockIdHost()
+    button = host.manualAnnotPastButton
+
+    def turn_off_and_on():
+        button.setChecked(False)
+        host.getLastHoveredID.return_value = 7
+        button.setChecked(True)
+
+    _patch_lock_id_prompt(monkeypatch, turn_off_and_on, cancel=cancel)
+
+    button.setChecked(True)
+
+    assert button.isChecked()
+    assert host.manualAnnotState['frame_i_to_restore'] == 3
+    host.setManualAnnotModeEnabledTools.assert_called_with(True)
+    host.ax1.sigRangeChanged.connect.assert_called_once()
+    host.editIDspinbox.setValue.assert_called_with(7)
 
 
 @pytest.mark.parametrize('answer', ['cancel', 'uncheck'])

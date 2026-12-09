@@ -131,8 +131,8 @@ try:
         '--cpModelsDownload',
         action='store_true',
         help=(
-            'Set up the cellpose_v3 and cellpose_v4 environments and '
-            'download their model weights'
+            'Set up the cellpose_v3 environment and download its model '
+            'weights'
         ),
     )
 

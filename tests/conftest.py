@@ -163,12 +163,18 @@ class _PackageInstallGuard:
         guard = self
 
         def guarded_init(popen, args, *posargs, **kwargs):
-            if not guard.allowed and is_package_install_command(args):
+            command = args
+            if kwargs.get('shell') and isinstance(args, (list, tuple)):
+                # The shell parses the elements as one command line, e.g.
+                # ['conda install -y -c conda-forge "tensorflow"']
+                command = ' '.join(map(os.fsdecode, args))
+            if not guard.allowed and is_package_install_command(command):
                 guard.attempts.append(args)
                 raise PackageInstallRefused(
                     f'Tests must not install packages, refused: {args}. '
                     'Do not import plugin packages whose dependencies are '
-                    'missing (or patch their installers), see CLAUDE.md.'
+                    'missing (or patch their installers), see '
+                    'tests/CLAUDE.md.'
                 )
             guard._popen_init(popen, args, *posargs, **kwargs)
 
