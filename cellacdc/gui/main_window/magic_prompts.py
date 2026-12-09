@@ -462,7 +462,7 @@ class MagicPromptsGuiElements:
         self.magicPromptsWorker.signals.finished.connect(
             self.magicPromptsThread.quit
         )
-        # Else the thread runs on and replacing it in the next run aborts
+        # `workerCritical` quits it too: this also covers a replaced handler
         self.magicPromptsWorker.signals.critical.connect(
             self.magicPromptsThread.quit
         )

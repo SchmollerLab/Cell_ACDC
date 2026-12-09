@@ -379,8 +379,9 @@ def test_prompts_on_zstack_data_segment_the_masks_dimensions(
 
 def test_prompts_worker_error_stops_its_thread(prompts_window):
     """After an error (e.g., the shape error of issue #1361) the worker
-    thread stops: the next run replaces it, which aborts if it is still
-    running."""
+    thread stops also without `workerCritical` (replaced here), which quits
+    it in the GUI: the next run replaces the thread, which aborts if it is
+    still running."""
     window = prompts_window(_FailingModel())
     window.magicPromptsComputeOnImageTriggered(window.toolbar)
 
