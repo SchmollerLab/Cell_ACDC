@@ -67,16 +67,20 @@ def test_last_parameters_restore_disabled_filters(app, isSegm3D):
 
 
 def test_2D_parameters_keep_z_slice_filter_enabled_on_3D_data(app):
-    # Last parameters are shared by 2D and 3D data of the same model
+    # Last parameters and recipes are shared by 2D and 3D data of a model
     cp = QDialogModelParams.getConfigPars(_dialog(_postprocess_box(False)))
+    # Older versions saved 'None' from 2D data (no z-slice filter there)
+    old_cp = QDialogModelParams.getConfigPars(_dialog(_postprocess_box(False)))
+    old_cp['m.postprocess']['min_obj_no_zslices'] = 'None'
 
-    box = _postprocess_box(True)
-    box.minObjSizeZ_SB.setValue(4)
-    QDialogModelParams.loadLastSelectionPostProcess(
-        _dialog(box), configPars=cp
-    )
-    assert not box.minObjSizeZ_SB.checkbox.isChecked()
-    assert box.kwargs()['min_obj_no_zslices'] == 3
+    for configPars in (cp, old_cp):
+        box = _postprocess_box(True)
+        box.minObjSizeZ_SB.setValue(4)
+        QDialogModelParams.loadLastSelectionPostProcess(
+            _dialog(box), configPars=configPars
+        )
+        assert not box.minObjSizeZ_SB.checkbox.isChecked()
+        assert box.kwargs()['min_obj_no_zslices'] == 3
 
 
 def _model_dialog(isSegm3D, SizeZ=5):

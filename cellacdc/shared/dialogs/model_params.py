@@ -1689,9 +1689,9 @@ class QDialogModelParams(QDialog):
             configPars = self.configPars
 
         if postProcessSection in configPars.sections():
-            def read(key, getter, default):
+            def read(key, getter, default, disabled='None'):
                 # A disabled filter is saved as 'None' (`kwargs()` value)
-                if configPars.get(postProcessSection, key, fallback='') == 'None':
+                if configPars.get(postProcessSection, key, fallback='') == disabled:
                     return None
                 try:
                     return getter(postProcessSection, key, fallback=default)
@@ -1704,8 +1704,10 @@ class QDialogModelParams(QDialog):
                 'max_elongation': read(
                     'maxElongation', configPars.getfloat, 3
                 ),
+                # 'None' was saved from 2D data by older versions
                 'min_obj_no_zslices': read(
-                    'min_obj_no_zslices', configPars.getint, 3
+                    'min_obj_no_zslices', configPars.getint, 3,
+                    disabled='Disabled'
                 )
             }
             self.postProcessGroupbox.restoreFromKwargs(kwargs)
@@ -1937,10 +1939,13 @@ class QDialogModelParams(QDialog):
                 postProcKwargs['max_elongation']
             )
             # 2D data has no z-slice filter: its 'None' would disable the
-            # filter when these parameters are loaded for 3D data
+            # filter when these parameters are loaded for 3D data. Not
+            # 'None' when disabled: older versions saved it from 2D data
             if self.postProcessGroupbox.isSegm3D:
-                postProcessConfig['min_obj_no_zslices'] = str(
-                    postProcKwargs['min_obj_no_zslices']
+                min_obj_no_zslices = postProcKwargs['min_obj_no_zslices']
+                postProcessConfig['min_obj_no_zslices'] = (
+                    'Disabled' if min_obj_no_zslices is None
+                    else str(min_obj_no_zslices)
                 )
             postProcessConfig['applyPostProcessing'] = str(
                 self.postProcessGroupbox.isChecked()
