@@ -139,6 +139,7 @@ REAL_METHODS = (
     'update_rp_metadata', '_get_editID_info', 'checkMothEligibility',
     'checkChangeMotherBudEligible', '_checkBudFutureNoDivision',
     'getStatus_RelID_BeforeEmergence', 'checkMothersExcludedOrDead',
+    'annotateIsHistoryKnown', 'setHistoryKnowledge', 'getStatusKnownHistoryBud',
     # Decorated with `exception_handler`: unwrapped so that errors surface
     'store_data', 'manualCellCycleAnnotation', 'annotateBudToDifferentMother',
     'attempt_auto_cca',
@@ -198,6 +199,7 @@ class _Host:
         posData.new_IDs = []
         posData.lost_IDs = []
         posData.UndoRedoCcaStates = [[] for _ in range(SIZE_T)]
+        posData.ccaStatus_whenEmerged = {}
         self.data = [posData]
         self.pos_i = 0
         self.isSnapshot = False
@@ -567,6 +569,102 @@ def test_automatic_division_of_a_lost_bud_reaches_the_next_frame(app):
     assert posData.cca_df.at[M, 'generation_num'] == 3
     assert _cca(host, 3).at[M, 'cell_cycle_stage'] == 'G1'
     assert _checker_issues(host) == {}
+
+
+class _LineItem:
+    """Mother-bud lines scatter item counting its points."""
+    def __init__(self):
+        self.num_points = 0
+
+    def addPoints(self, xx, yy):
+        self.num_points += len(xx)
+
+    def setData(self, xx, yy):
+        self.num_points = len(xx)
+
+
+class _LinesHost(_Host):
+    """`_Host` drawing the mother-bud lines of the left image."""
+    def __init__(self):
+        super().__init__()
+        self.ax1_newMothBudLinesItem = _LineItem()
+        self.ax1_oldMothBudLinesItem = _LineItem()
+
+    def annotatedAxesIndices(self):
+        return (0,)
+
+    def areMothBudLinesRequested(self, ax):
+        return True
+
+    def isObjInCurrSlice(self, *args, **kwargs):
+        return True
+
+
+for _name in (
+        'drawAllMothBudLines', 'drawObjMothBudLines', 'clearAllCellToCellLines',
+        'getMothBudLineScatterItem', 'getObjCentroid',
+    ):
+    setattr(_LinesHost, _name, getattr(G, _name))
+
+
+def test_unknown_history_of_a_new_cell_survives_visiting_the_frame_again(app):
+    """User report: cell 5 flows into the field of view at frame 6 and is
+    assigned as a bud to the closest G1 cell (6). "Annotate unknown
+    history" left its dashed line drawn and, after Left and Right, cell 5
+    was a new bud again (of itself: it is also a G1 candidate). Annotating
+    unknown history again then raised AttributeError while drawing the line
+    to its mother -1."""
+    host = _LinesHost()
+    posData = host.posData
+    _annotate_first_frames(host, NEW_BUD_FRAME-1)
+    posData.frame_i = NEW_BUD_FRAME-1
+    host.get_data()
+    host.next_frame()
+    assert posData.cca_df.at[N, 'relative_ID'] == X
+    host.drawAllMothBudLines()
+    assert host.ax1_newMothBudLinesItem.num_points > 0
+
+    host.annotateIsHistoryKnown(N)
+
+    assert host.ax1_newMothBudLinesItem.num_points == 0
+    assert host.ax1_oldMothBudLinesItem.num_points > 0  # mother 1, bud 2
+
+    host.prev_frame()
+    host.next_frame()
+
+    for cca_df in (posData.cca_df, _cca(host, NEW_BUD_FRAME)):
+        assert cca_df.at[N, 'cell_cycle_stage'] == 'G1'
+        assert not cca_df.at[N, 'is_history_known']
+        assert cca_df.at[N, 'relative_ID'] == -1
+        assert cca_df.at[X, 'cell_cycle_stage'] == 'G1'
+        assert cca_df.at[X, 'relative_ID'] == -1
+    assert _checker_issues(host) == {}
+
+    # Back to known history: a bud without a mother, assigned by the user
+    host.annotateIsHistoryKnown(N)
+
+    assert posData.cca_df.at[N, 'cell_cycle_stage'] == 'S'
+    assert posData.cca_df.at[N, 'relative_ID'] == -1
+    assert host.ax1_newMothBudLinesItem.num_points == 0
+
+
+def test_unknown_history_of_a_cell_assigned_to_itself(app):
+    """Tables saved before the fix can have a new cell that is a bud of
+    itself: unknown history must not restore it as its own mother."""
+    host = _LinesHost()
+    posData = host.posData
+    _annotate_first_frames(host, NEW_BUD_FRAME-1)
+    posData.frame_i = NEW_BUD_FRAME-1
+    host.get_data()
+    host.next_frame()
+    posData.cca_df.loc[X, ['cell_cycle_stage', 'relative_ID']] = ['G1', -1]
+    posData.cca_df.at[N, 'relative_ID'] = N
+
+    host.annotateIsHistoryKnown(N)
+
+    assert posData.cca_df.at[N, 'cell_cycle_stage'] == 'G1'
+    assert not posData.cca_df.at[N, 'is_history_known']
+    assert posData.cca_df.at[N, 'relative_ID'] == -1
 
 
 def _pair_records(stage, gen_nums=(2, 0), relIDs=(B, M)):
