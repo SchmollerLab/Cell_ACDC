@@ -664,5 +664,5 @@ such dropped imports too (`cellacdc.plot.core`, with a `MovedWarning`).
   automatically).
 - Porting a branch started on the old layout: `tools/refactor/README.md`
   ("Porting an open branch", while `tools/refactor/` exists), then compare
-  every item the branch changed with an `ast` script (CLAUDE.md "Main
-  GUI").
+  every item the branch changed with an `ast` script (CLAUDE.md "Porting a
+  branch from the old layout").
