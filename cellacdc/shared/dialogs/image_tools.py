@@ -8,11 +8,12 @@ pgTestWindow (both unused). Sets pyqtgraph's row-major image axis order
 at import, as apps.py did.
 """
 import re
+import html
 from typing import Literal
 import matplotlib
 import numpy as np
 import pyqtgraph as pg
-from qtpy.QtGui import QIcon, QFont, QCursor, QFont
+from qtpy.QtGui import QIcon, QFont, QCursor, QFont, QKeySequence
 from qtpy.QtCore import Qt, QSize, Signal
 from qtpy.QtWidgets import (
     QMainWindow, QMenu, QLabel, QToolBar, QScrollBar, QWidget, QVBoxLayout,
@@ -216,7 +217,43 @@ class _PointsLayerAppearanceGroupbox(QGroupBox):
         return _state
 
 
-class EditPointsLayerAppearanceDialog(dialogs_base.QBaseDialog):
+class PointsLayerShortcutCheck:
+    """Mixin of the points layer dialogs (main GUI Add points layer, Edit
+    points appearance): refuses on OK a key in `self._reservedShortcuts`
+    ({key sequence text: used by}, or a callable returning it, called on OK
+    because the dialogs are not modal and keys can be taken while they are
+    open; None = no check). Needs `self.appearanceGroupbox`."""
+
+    def warnShortcutAlreadyUsed(self, shortcut, usedBy):
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'Shortcut already used', html_utils.paragraph(
+                f'The shortcut "{html.escape(shortcut)}" is already used by '
+                f'"{html.escape(usedBy)}". Choose a different shortcut.'
+            )
+        )
+
+    def reservedShortcuts(self):
+        """Current {key sequence text: used by} (see the class docstring)."""
+        reserved = self._reservedShortcuts
+        return dict((reserved() if callable(reserved) else reserved) or {})
+
+    def isShortcutRefused(self):
+        """Warn and return True if the chosen key is already used."""
+        shortcutWidget = self.appearanceGroupbox.shortcutWidget
+        shortcut = shortcutWidget.widget.text().strip()
+        if not shortcut:
+            return False
+        usedBy = self.reservedShortcuts().get(QKeySequence(shortcut).toString())
+        if usedBy is None:
+            return False
+        self.warnShortcutAlreadyUsed(shortcut, usedBy)
+        return True
+
+
+class EditPointsLayerAppearanceDialog(
+        PointsLayerShortcutCheck, dialogs_base.QBaseDialog
+    ):
     sigClosed = Signal()
     sigValueChanged = Signal(object)
 
@@ -227,12 +264,16 @@ class EditPointsLayerAppearanceDialog(dialogs_base.QBaseDialog):
             add_opacity_slider=False,
             hide_on_close=False,
             title='Points Layer Properties',
-            parent=None
+            parent=None,
+            reservedShortcuts=None,
         ):
+        """`reservedShortcuts`: keys refused on OK (the dialog stays open),
+        see `PointsLayerShortcutCheck`."""
         self.cancel = True
         super().__init__(parent)
 
         self._parent = parent
+        self._reservedShortcuts = reservedShortcuts
         self._backend = backend
         self._is_3d = is_3d
         self._add_opacity_slider = add_opacity_slider
@@ -287,6 +328,8 @@ class EditPointsLayerAppearanceDialog(dialogs_base.QBaseDialog):
         return _state
     
     def ok_cb(self):
+        if self.isShortcutRefused():
+            return
         self.cancel = False
         symbol = self.appearanceGroupbox.symbolWidget.widget.currentText()
         self.symbol = symbol

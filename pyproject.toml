@@ -116,8 +116,10 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 include = ["cellacdc*"]
-exclude = ["cellacdc.docs*"]
-namespaces = false
+# Folders without __init__.py (resources, premade_configurations, ...) are
+# packages too, else setuptools warns that it may stop shipping their files
+exclude = ["cellacdc.docs.source.*"]
+namespaces = true
 
 [tool.setuptools.package-data]
 # Read at runtime by html_utils.get_tooltips_from_docs (GUI tooltips)

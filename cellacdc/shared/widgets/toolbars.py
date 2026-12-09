@@ -450,18 +450,22 @@ class PointsLayerToolButton(ToolButtonCustomColor):
         self.initContextMenu()
     
     def initContextMenu(self):
+        # The menu is shown later (`showContextMenu`): its actions need the
+        # menu as parent, because `addAction` does not take ownership and
+        # PyQt would delete actions referenced only by locals, leaving an
+        # empty menu that Qt does not show (#1324)
         contextMenu = QMenu(self)
         contextMenu.addSeparator()
 
-        editAction = QAction('Edit points appearance...')
+        editAction = QAction('Edit points appearance...', contextMenu)
         editAction.triggered.connect(self.editAppearance)
         contextMenu.addAction(editAction)
         
-        removeAction = QAction('Remove points')
+        removeAction = QAction('Remove points', contextMenu)
         removeAction.triggered.connect(self.emitRemove)
         contextMenu.addAction(removeAction)
         
-        showIdsAction = QAction('Show point ids')
+        showIdsAction = QAction('Show point ids', contextMenu)
         showIdsAction.setCheckable(True)
         showIdsAction.setChecked(True)
         contextMenu.addAction(showIdsAction)
