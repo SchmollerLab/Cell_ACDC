@@ -1740,8 +1740,10 @@ class SegmentationGuiElements:
         self.extendSegmDataIfNeeded(stopFrameNum)
         if removeData:
             self.removeDataFromFrame(from_frame_i, scope='ids')
+        # The new masks make the deletion ROIs' backups of objects wrong
         self.reInitLastSegmFrame(
-            from_frame_i=from_frame_i, updateImages=False, force=True
+            from_frame_i=from_frame_i, updateImages=False, force=True,
+            keepDelROIs=False
         )
 
     def extendSegmDataIfNeeded(self, stopFrameNum):
@@ -1761,8 +1763,14 @@ class SegmentationGuiElements:
 
     def reInitLastSegmFrame(
             self, checked=True, from_frame_i=None, updateImages=True,
-            force=False
+            force=False, keepDelROIs=True
         ):
+        """Set the last visited frame to `from_frame_i` (default: the shown
+        frame): the frames visited from it on become not visited, with their
+        masks as segmentation data. They keep their deletion ROIs (the masks
+        keep the objects that a ROI deleted out, the ROI restores them when
+        moved away), unless `keepDelROIs` is False (the frames are segmented
+        again)."""
         if not force:
             cancel = self.warnReinitLastSegmFrame()
             if cancel:
@@ -1789,10 +1797,12 @@ class SegmentationGuiElements:
                 break
             
             posData.segm_data[i] = posData.allData_li[i]['labels']
-            rp_old = posData.allData_li[i]['regionprops']
+            stored = posData.allData_li[i]
             posData.allData_li[i] = table_utils.get_empty_stored_data_dict()
-            posData.allData_li[i]['regionprops'] = rp_old
-            
+            posData.allData_li[i]['regionprops'] = stored['regionprops']
+            if keepDelROIs:
+                posData.allData_li[i]['delROIs_info'] = stored['delROIs_info']
+
             posData.tracked_lost_centroids[i] = set()
             posData.acdcTracker2stepsAnnotInfo.pop(i, None)            
         
@@ -1800,9 +1810,10 @@ class SegmentationGuiElements:
             frames = posData.acdc_df.index.get_level_values(0)
             if from_frame_i in frames:
                 posData.acdc_df = posData.acdc_df.loc[:from_frame_i]
-        
-        self.removeAlldelROIsCurrentFrame()
-        
+
+        if not keepDelROIs:
+            self.removeAlldelROIsCurrentFrame()
+
         if not updateImages:
             return
         

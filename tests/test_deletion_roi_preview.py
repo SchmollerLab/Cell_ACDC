@@ -22,6 +22,7 @@ from cellacdc.gui.main_window import (
     frame_data as gui_main_frame_data,
     object_editing as gui_main_object_editing,
     rois as gui_main_rois,
+    segmentation as gui_main_segmentation,
     window as gui_window,
 )
 
@@ -29,7 +30,8 @@ pytestmark = pytest.mark.gui
 
 # Modules of the tested methods (`tests/related_tests.py`)
 COVERED_MODULES = (
-    gui_main_frame_data, gui_main_object_editing, gui_main_rois
+    gui_main_frame_data, gui_main_object_editing, gui_main_rois,
+    gui_main_segmentation,
 )
 
 G = gui_window.guiWin
@@ -216,3 +218,58 @@ def test_removing_a_roi_restores_unvisited_frames_without_visiting_them(app):
     assert allData_li[2]['regionprops'].IDs_set == {1, 5}
     assert all(not frame['delROIs_info']['rois'] for frame in allData_li[1:])
     host.assertShowsFrame0()
+
+
+@pytest.mark.parametrize('keepDelROIs', [True, False])
+def test_reset_last_segmented_frame_keeps_the_deletion_rois(app, keepDelROIs):
+    """"Reset last segmented frame" (also "Apply and re-initialize" of the
+    future frames prompt) dropped the deletion ROIs of the shown frame and
+    of the later ones, also from the view. Segmenting the frames again
+    (`keepDelROIs=False`) still drops them: the new masks make the ROIs'
+    backups of the deleted objects wrong."""
+    deleted = np.s_[0:3, 13:15]  # touched by the ROI
+    frames = [_lab({1: np.s_[2:8, 2:8], 5: deleted}) for _ in range(4)]
+    host = _Host(frames, visited={0, 1, 2})
+    posData = host.posData
+    roi = _roi()
+    host.addRoiToDelRoiInfo(roi)
+    for i in (0, 1, 2):
+        posData.frame_i = i
+        host.get_data()
+        host.applyDelROI(roi, update_img=False)
+        host.store_data()
+    posData.last_tracked_i = 2
+    posData.tracked_lost_centroids = {}
+    posData.acdcTracker2stepsAnnotInfo = {}
+    posData.acdc_df = None
+    for name in (
+            'updateLastCheckedFrameWidgets', 'navigateScrollBar',
+            'navSpinBox', 'removeAlldelROIsCurrentFrame', 'updateAllImages'
+        ):
+        setattr(host, name, Mock(name=name))
+    host.reInitLastSegmFrame = MethodType(G.reInitLastSegmFrame, host)
+
+    # As the button (`prepareResegmentingFrames` passes `keepDelROIs`)
+    host.reInitLastSegmFrame(
+        from_frame_i=1, force=True,
+        **({} if keepDelROIs else {'keepDelROIs': False})
+    )
+
+    allData_li = posData.allData_li
+    without_deleted = _lab({1: np.s_[2:8, 2:8]})
+    for i in (1, 2):
+        assert allData_li[i]['labels'] is None
+        np.testing.assert_array_equal(posData.segm_data[i], without_deleted)
+        rois = allData_li[i]['delROIs_info']['rois']
+        assert rois == ([roi] if keepDelROIs else [])
+    assert allData_li[0]['delROIs_info']['rois'] == [roi]
+    assert host.removeAlldelROIsCurrentFrame.called is not keepDelROIs
+    if not keepDelROIs:
+        return
+
+    # Visited again, the ROI moved away restores the deleted object
+    posData.frame_i = 2
+    host.get_data()
+    roi.setPos((0, 12))
+    host.applyDelROI(roi, update_img=False)
+    assert set(np.unique(posData.lab)) == {0, 1, 5}
