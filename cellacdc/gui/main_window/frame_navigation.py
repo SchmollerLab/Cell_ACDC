@@ -385,6 +385,10 @@ class MainNavigationGuiElements:
         self.updateViewerWindow()
         self.updateLastVisitedFrame(last_visited_frame_i=posData.frame_i-1)
         self.setNavigateScrollBarMaximum()
+        if self.manualAnnotPastButton.isChecked():
+            # The frames up to it are reset when the tool is turned off
+            state = self.manualAnnotState
+            state['last_tool_i'] = max(state['last_tool_i'], posData.frame_i)
         self.updateScrollbars()
         self.computeSegm()
         self.initGhostObject()

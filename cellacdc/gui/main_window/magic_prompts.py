@@ -1268,7 +1268,10 @@ class MagicPromptsGuiElements:
 
         # Store current edits since `segmVideoWorkerFinished` calls get_data
         self.store_data(autosave=False)
-        self.prepareResegmentingFrames(from_frame_i, stopFrameNum, removeData)
+        self.prepareResegmentingFrames(
+            from_frame_i, stopFrameNum, removeData,
+            startFrame_i=startFrameNum-1
+        )
 
         # `segmVideoWorkerFinished` releases `self.segmVideoModel` --> make
         # sure it is not the promptable model (and release stale models)

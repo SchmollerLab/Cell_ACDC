@@ -1732,21 +1732,26 @@ class SegmentationGuiElements:
             return None
         return hasData
 
-    def prepareResegmentingFrames(self, from_frame_i, stopFrameNum, removeData):
-        """Before segmenting the frames from index `from_frame_i` to n.
-        `stopFrameNum` again: extend the segmentation data, remove the data
-        if `removeData` (answer of `askReinitLastSegmFrameRemoveData`) and
-        re-initialize the last validated frame without asking again."""
+    def prepareResegmentingFrames(
+            self, from_frame_i, stopFrameNum, removeData, startFrame_i=None
+        ):
+        """Before segmenting the frames from index `startFrame_i` (default
+        `from_frame_i`) to n. `stopFrameNum` again: extend the segmentation
+        data, remove the data from `from_frame_i` if `removeData` (answer of
+        `askReinitLastSegmFrameRemoveData`) and re-initialize the last
+        validated frame to `from_frame_i` without asking again."""
+        if startFrame_i is None:
+            startFrame_i = from_frame_i
         self.extendSegmDataIfNeeded(stopFrameNum)
         if removeData:
             self.removeDataFromFrame(from_frame_i, scope='ids')
         posData = self.data[self.pos_i]
-        if from_frame_i <= posData.frame_i < stopFrameNum:
+        if startFrame_i <= posData.frame_i < stopFrameNum:
             self.removeAlldelROIsCurrentFrame()
         # New masks: the deletion ROIs' backups of the objects they deleted
         # would be wrong, and nothing is left to lock ("Lock ID and annotate
         # single object"). Also the frames not visited (after a reset)
-        for data_frame_i in posData.allData_li[from_frame_i:stopFrameNum]:
+        for data_frame_i in posData.allData_li[startFrame_i:stopFrameNum]:
             data_frame_i['lockedIDs'] = set()
             data_frame_i['delROIs_info'] = (
                 table_utils.get_empty_stored_data_dict()['delROIs_info']

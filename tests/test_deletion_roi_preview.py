@@ -293,3 +293,15 @@ def test_segmenting_frames_again_drops_their_deletion_rois(app, reset_first):
     rois = [data['delROIs_info']['rois'] for data in posData.allData_li]
     assert rois == [[roi], [], [], [roi]]
     host.removeAlldelROIsCurrentFrame.assert_called_once_with()
+
+
+def test_segmenting_later_frames_keeps_the_shown_frame_rois(app):
+    """Magic prompts reset from the shown frame (1) but segment from a
+    later one (3): the frames in between keep their masks and ROIs."""
+    host, roi = _reset_host()
+
+    host.prepareResegmentingFrames(1, 4, False, startFrame_i=3)
+
+    rois = [data['delROIs_info']['rois'] for data in host.posData.allData_li]
+    assert rois == [[roi], [roi], [roi], []]
+    host.removeAlldelROIsCurrentFrame.assert_not_called()

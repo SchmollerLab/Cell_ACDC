@@ -1745,9 +1745,12 @@ class CcaManualAnnotationGuiElements:
         if checked:
             # Set before anything redraws: the title, frame navigation and
             # the axis highlight read it while the button is checked
+            last_tracked_i = self.navigateScrollBar.maximum()-1
             self.manualAnnotState = {
                 'frame_i_to_restore': posData.frame_i,
-                'last_tracked_i': self.navigateScrollBar.maximum()-1,
+                'last_tracked_i': last_tracked_i,
+                # Last frame visited with the tool, moved on by `next_frame`
+                'last_tool_i': last_tracked_i,
             }
             state = self.manualAnnotState
             for _ in range(3):
@@ -1815,9 +1818,9 @@ class CcaManualAnnotationGuiElements:
             self.store_data()
             self.removeAlldelROIsCurrentFrame()
 
-            last_tracked_i_to_restore = self.manualAnnotState['last_tracked_i']
             self.manualAnnotRestoreLastTrackedFrame(
-                last_tracked_i_to_restore, lockedID
+                self.manualAnnotState['last_tracked_i'],
+                self.manualAnnotState['last_tool_i'], lockedID
             )
 
             self.logger.info(
@@ -1962,20 +1965,18 @@ class CcaManualAnnotationGuiElements:
         self.titleLabel.setText('Budding event prediction done.', color='g')
 
     def manualAnnotRestoreLastTrackedFrame(
-            self, last_tracked_i_to_restore, lockedID
+            self, last_tracked_i_to_restore, last_tool_i, lockedID
         ):
         """Turning "Lock ID and annotate single object" off: the frames after
         the last visited one (`last_tracked_i_to_restore`) are not visited
-        anymore. The frames visited with the tool keep their masks as
-        segmentation data (as `reInitLastSegmFrame`), and their objects with
-        the locked IDs (`lockedID` and those of earlier uses) keep them when
-        the frames are visited and tracked (`trackingKeepLockedIDs`). Every
-        frame keeps its deletion ROIs. The locks last until the position is
-        closed (they are not saved)."""
-        # The tool moved the maximum to each frame it visited (saving and
-        # mode changes turn it off before they change it). Frames stored
-        # past it ("save up to frame n") are reset, but not locked
-        last_tool_i = self.navigateScrollBar.maximum() - 1
+        anymore. The frames visited with the tool (up to `last_tool_i`) keep
+        their masks as segmentation data (as `reInitLastSegmFrame`), and
+        their objects with the locked IDs (`lockedID` and those of earlier
+        uses) keep them when the frames are visited and tracked
+        (`trackingKeepLockedIDs`). Frames stored past it ("save up to frame
+        n" before using the tool) are reset without locks. Every frame keeps
+        its deletion ROIs. The locks last until the position is closed (they
+        are not saved)."""
         if last_tool_i <= last_tracked_i_to_restore:
             return
 

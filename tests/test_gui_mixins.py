@@ -1120,7 +1120,7 @@ def test_lock_id_off_locks_the_id_and_goes_back_with_the_rois(
     posData.frame_i = 6  # Next three times
     button.setChecked(False)
 
-    host.manualAnnotRestoreLastTrackedFrame.assert_called_once_with(9, 5)
+    host.manualAnnotRestoreLastTrackedFrame.assert_called_once_with(9, 9, 5)
     assert host.editIDspinbox.value() == 2
     assert posData.frame_i == 3
     # The ROIs of the shown future frame are replaced by those of frame 3
@@ -1138,6 +1138,17 @@ def test_saving_turns_the_lock_id_tool_off_before_storing(app):
     assert (
         src.index('self.askPendingPostProcessData(')
         < src.index('self.manualAnnotPastButton.setChecked(False)')
+        < src.index('self.store_data(')
+    )
+
+
+def test_changing_mode_turns_the_lock_id_tool_off_first(app):
+    """Before the mode stores the shown frame and its init uses the future
+    frames visited with the tool as visited (the behaviour is tested in
+    tests/test_lineage_tree_mode_switch.py)."""
+    src = inspect.getsource(gui_window.guiWin.changeMode)
+    assert (
+        src.index('self.manualAnnotPastButton.setChecked(False)')
         < src.index('self.store_data(')
     )
 
@@ -1210,8 +1221,10 @@ def test_lock_id_off_leaves_the_future_frames_not_visited(app):
     saved_lab = _lab_2d({4: np.s_[5:8, 0:3]})
     posData.allData_li[4]['labels'] = saved_lab
     stored_rps = [data['regionprops'] for data in posData.allData_li]
+    # Lowered meanwhile (e.g. `removeDataFromFrame`): not the tool's frames
+    host.navigateScrollBar.setMaximum(2)
 
-    host.manualAnnotRestoreLastTrackedFrame(1, 7)
+    host.manualAnnotRestoreLastTrackedFrame(1, 3, 7)
 
     for i in (2, 3):
         assert posData.allData_li[i]['labels'] is None
@@ -1240,10 +1253,9 @@ def test_lock_id_off_without_future_frames_changes_nothing(app):
     """Frames 2-3 were stored by "save up to frame n": the tool, used only
     up to frame 1, leaves them alone."""
     host = _LockIdFramesHost()
-    host.navigateScrollBar.setMaximum(2)
     allData_li = list(host.posData.allData_li)
 
-    host.manualAnnotRestoreLastTrackedFrame(1, 7)
+    host.manualAnnotRestoreLastTrackedFrame(1, 1, 7)
 
     assert all(
         new is old for new, old in zip(host.posData.allData_li, allData_li)
@@ -1332,4 +1344,15 @@ def test_segmenting_frames_again_drops_their_locked_ids(app):
 
     assert [data['lockedIDs'] for data in allData_li] == [
         {7}, {7}, set(), set(), {7}
+    ]
+
+    # Magic prompts reset from the shown frame, before the segmented ones
+    for data in allData_li:
+        data['lockedIDs'] = {7}
+    gui_window.guiWin.prepareResegmentingFrames(
+        host, 1, 4, True, startFrame_i=3
+    )
+
+    assert [data['lockedIDs'] for data in allData_li] == [
+        {7}, {7}, {7}, set(), {7}
     ]
