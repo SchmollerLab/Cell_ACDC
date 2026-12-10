@@ -872,7 +872,21 @@ class CcaDataGuiElements:
             cca_df = pd.concat([posData.cca_df, *found_cca_df_IDs])
             unique_idx = ~cca_df.index.duplicated(keep='first')
             posData.cca_df = cca_df[unique_idx]
-        
+
+        # Assign a mother only to new cells not annotated yet or annotated as
+        # buds (`updateLostNewCurrentIDs` undid the filter of
+        # `isLastVisitedAgainCca`): a cell annotated with unknown history
+        # (e.g., entered the field of view) is also a G1 candidate below and
+        # was assigned to itself
+        posData.new_IDs = [
+            ID for ID in posData.new_IDs
+            if ID not in posData.cca_df.index
+            or (
+                posData.cca_df.at[ID, 'cell_cycle_stage'] == 'S'
+                and posData.cca_df.at[ID, 'is_history_known']
+            )
+        ]
+
         # If there are no new IDs we are done
         if not posData.new_IDs:
             proceed = True

@@ -98,6 +98,9 @@ class CcaManualAnnotationGuiElements:
         posData = self.data[self.pos_i]
         is_history_known = posData.cca_df.at[ID, 'is_history_known']
         relID = posData.cca_df.at[ID, 'relative_ID']
+        if relID == ID:
+            # Assigned to itself (old `autoCca_df` bug): no relative to restore
+            relID = -1
         if relID in posData.cca_df.index:
             relID_cca = self.getStatus_RelID_BeforeEmergence(ID, relID)
 
@@ -598,10 +601,6 @@ class CcaManualAnnotationGuiElements:
             self.store_cca_df()
 
         # Update cell cycle info LabelItems
-        self.ax1_newMothBudLinesItem.setData([], [])
-        self.ax1_oldMothBudLinesItem.setData([], [])
-        self.ax2_newMothBudLinesItem.setData([], [])
-        self.ax2_oldMothBudLinesItem.setData([], [])
         self.drawAllMothBudLines()
         self.setAllTextAnnotations()
 
