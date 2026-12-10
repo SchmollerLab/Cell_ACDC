@@ -2,6 +2,7 @@ from typing import List, Literal
 
 import numpy as np
 
+import scipy.ndimage
 import skimage.draw
 import skimage.measure
 import skimage.morphology
@@ -293,17 +294,25 @@ def lasso_mask(yy, xx, shape):
     # coordinates (its center is at row + 0.5, col + 0.5)
     yy = np.clip(np.asarray(yy, dtype=float), 0, Y - 1e-3)
     xx = np.clip(np.asarray(xx, dtype=float), 0, X - 1e-3)
-    # Shoelace formula: no lasso without area (e.g., a click with jitter or
-    # a straight drag)
-    area = 0.5*abs(np.dot(xx, np.roll(yy, 1)) - np.dot(yy, np.roll(xx, 1)))
-    if area < 1:
-        return mask
     rr, cc = skimage.draw.polygon(yy - 0.5, xx - 0.5, shape=shape)
     mask[rr, cc] = True
-    rr, cc = skimage.draw.polygon_perimeter(
+    contour = skimage.draw.polygon_perimeter(
         np.floor(yy).astype(int), np.floor(xx).astype(int), shape=shape
     )
-    mask[rr, cc] = True
+    # Shoelace formula: no lasso without area (e.g., a click with jitter or
+    # a straight drag). The signed areas of the lobes of a self-intersecting
+    # contour (e.g., a figure eight) cancel out: keep it if a pixel inside is
+    # not next to the contour (which can miss pixels that the curve crosses)
+    area = 0.5*abs(np.dot(xx, np.roll(yy, 1)) - np.dot(yy, np.roll(xx, 1)))
+    if area < 1:
+        near_contour = np.zeros(shape, dtype=bool)
+        near_contour[contour] = True
+        near_contour = scipy.ndimage.binary_dilation(
+            near_contour, np.ones((3, 3))
+        )
+        if not (mask & ~near_contour).any():
+            return np.zeros(shape, dtype=bool)
+    mask[contour] = True
     return mask
 
 def crop_mask(mask):
