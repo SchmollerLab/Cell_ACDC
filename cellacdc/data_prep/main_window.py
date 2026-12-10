@@ -1065,6 +1065,8 @@ class dataPrepWin(QMainWindow):
         if left_click and freeRoiActive:
             self.isFreeRoiDrag = True
             self.freeRoiItem.clear()
+            # A click without a drag must leave a curve to close on release
+            self.freeRoiItem.addPoint(xdata, ydata)
             return
         
         if not hasattr(posData, 'cropROIs'):
@@ -1101,19 +1103,22 @@ class dataPrepWin(QMainWindow):
             self.freeRoiItem.addPoint(xdata, ydata)
     
     def saveFreeRoi(self):
-        if not self.freeRoiItem.mask().any():
-            # No region inside the curve (e.g., a straight drag): the press
-            # cleared the previous ROI
-            self.isFreeRoiDrag = False
+        self.isFreeRoiDrag = False
+        mask = self.freeRoiItem.mask()
+        if not mask.any():
+            # No region inside the curve (e.g., a click or a straight drag):
+            # the press cleared the previous ROI
             self.removeFreeRoi()
             return
 
         posData = self.data[self.pos_i]
         xx, yy = self.freeRoiItem.getData()
         self.freeRoiYXorigin = (yy.min(), xx.min())
-        self.isFreeRoiDrag = False
-        self.freeRoiMask = posData.saveDataPrepFreeRoi(
-            self.freeRoiItem, logger_func=self.logger.info
+        self.freeRoiMask = mask
+        # Redrawn by `updateFreeRoiItem` when coming back to this Position
+        posData.dataPrepFreeRoiPoints = np.column_stack((xx, yy))
+        posData.saveDataPrepFreeRoi(
+            self.freeRoiItem, logger_func=self.logger.info, local_mask=mask
         )
         self.dataPrepFreeRoiSaved()
     
@@ -1619,7 +1624,13 @@ class dataPrepWin(QMainWindow):
         self.updateFreeRoiItem()
     
     def updateFreeRoiItem(self):
+        if self.freeRoiItem is None:
+            # Positions browsed before Start: `addFreeRoiItem` draws it
+            return
+
         posData = self.data[self.pos_i]
+        # The item is shared by all Positions
+        self.freeRoiItem.clear()
         for point in posData.dataPrepFreeRoiPoints:
             self.freeRoiItem.addPoint(*point)
 
@@ -1706,20 +1717,22 @@ class dataPrepWin(QMainWindow):
                 
             if proceed:
                 posData.removeDataPrepFreeRoi()
-                self.freeRoiItem.clear()
-                self.freeRoiMask = None
-            return proceed 
+                # The curve shows the current Position, maybe not this one
+                self.updateFreeRoiItem()
+            return proceed
         
         cropROI = posData.cropROIs[0]
         x0, y0 = [int(round(c)) for c in cropROI.pos()]
         w, h = [int(round(c)) for c in cropROI.size()]
         x1, y1 = x0+w, y0+h
-        
+
+        # The free-hand ROI's bbox includes its last row and column, the crop
+        # (`[y0:y1, x0:x1]`) does not
         y0f, x0f, y1f, x1f = posData.dataPrepFreeRoiBbox
-        
+
         is_free_roi_in_crop_bounds = (
-            x0f >= x0 and x1f <= x1 and y0f >= y0 and y1f <= y1
-        )        
+            x0f >= x0 and x1f < x1 and y0f >= y0 and y1f < y1
+        )
         if not is_free_roi_in_crop_bounds and warn:
             proceed = self.warnFreeRoiOverlapsWithCropRoi()
         else:
@@ -1727,38 +1740,24 @@ class dataPrepWin(QMainWindow):
 
         if not proceed:
             return False
-        
-        # Adjust free-hand ROI according to crop ROI
-        local_mask = posData.dataPrepFreeRoiLocalMask
-        crop_x0, crop_y0, crop_x1, crop_y1 = None, None, None, None
-        if x0f < x0:
-            crop_x0 = x0 - x0f
-            x0f = 0
-        else:
-            x0f = x0f - x0
-        
-        if y0f < y0:
-            crop_y0 = y0 - y0f
-            y0f = 0
-        else:
-            y0f = y0f - y0
-            
-        if x1f > x1:
-            crop_x1 = x1 - x1f
-            x1f = w
-        else:
-            x1f = x1f - x0
-        
-        if y1f > y1:
-            crop_y1 = y1 - y1f
-            y1f = h
-        else:
-            y1f = y1f - y0
 
-        local_mask = posData.dataPrepFreeRoiLocalMask[
-            crop_y0:crop_y1, crop_x0:crop_x1
-        ]
-        bbox = (y0f, x0f, y1f, x1f)
+        # Keep the part of the free-hand ROI inside the crop ROI
+        cy0, cx0 = max(y0f, y0), max(x0f, x0)
+        cy1, cx1 = min(y1f, y1-1), min(x1f, x1-1)
+        local_mask = np.zeros((0, 0), dtype=bool)
+        if cy0 <= cy1 and cx0 <= cx1:
+            local_mask = posData.dataPrepFreeRoiLocalMask[
+                cy0-y0f:cy1-y0f+1, cx0-x0f:cx1-x0f+1
+            ]
+
+        if not local_mask.any():
+            # Nothing left inside the crop: an empty mask cannot be loaded
+            posData.removeDataPrepFreeRoi(logger_func=self.logger.info)
+            self.updateFreeRoiItem()
+            return proceed
+
+        # Coordinates of the cropped image
+        bbox = (cy0-y0, cx0-x0, cy1-y0, cx1-x0)
         posData.saveDataPrepFreeRoi(
             self.freeRoiItem, logger_func=self.logger.info,
             bbox=bbox, local_mask=local_mask

@@ -1,13 +1,23 @@
-from types import SimpleNamespace
+import os
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from qtpy.QtCore import QPointF, Qt
+from qtpy.QtWidgets import QApplication
 
+from cellacdc import load
 from cellacdc.data_prep import main_window as data_prep_window
 from cellacdc.myutils import filesystem
+from cellacdc.shared.widgets import plot_items as widgets_plot_items
 
 pytestmark = pytest.mark.gui
+
+
+@pytest.fixture(scope='module')
+def app():
+    return QApplication.instance() or QApplication([])
 
 
 @pytest.mark.parametrize('loaded', [True, False])
@@ -57,3 +67,169 @@ def test_free_roi_without_a_region_is_removed_not_saved():
     win.removeFreeRoi.assert_called_once_with()
     posData.saveDataPrepFreeRoi.assert_not_called()
     assert not win.isFreeRoiDrag
+
+
+def _free_roi_win(*posDatas):
+    win = SimpleNamespace(
+        data=list(posDatas), pos_i=0, freeRoiMask=None, isFreeRoiDrag=False,
+        freeRoiItem=widgets_plot_items.PlotCurveItem(), logger=Mock(),
+        freeRoiAction=Mock(**{'isChecked.return_value': True}),
+        removeFreeRoi=Mock(), dataPrepFreeRoiSaved=Mock(),
+    )
+    for name in ('saveFreeRoi', 'updateFreeRoiItem', 'isClickOnFreeRoi'):
+        method = getattr(data_prep_window.dataPrepWin, name)
+        setattr(win, name, MethodType(method, win))
+    return win
+
+
+def test_free_roi_click_without_a_drag_removes_the_roi(app):
+    # The release closed a curve without points (TypeError): the previous ROI
+    # was hidden, but its file was kept and still used
+    win = _free_roi_win(SimpleNamespace(bkgrROIs=[]))
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.LeftButton,
+        'pos.return_value': QPointF(3.7, 4.2),
+    })
+
+    data_prep_window.dataPrepWin.gui_mousePressEventImg(win, event)
+    data_prep_window.dataPrepWin.gui_mouseReleaseEventImg(win, event)
+
+    win.removeFreeRoi.assert_called_once_with()
+    assert not win.isFreeRoiDrag
+
+
+def test_saved_free_roi_can_be_removed_and_is_redrawn_per_position(app):
+    # The saved mask was None (no "Remove free-hand ROI" on right-click), the
+    # points were not stored, and switching Positions appended them to the
+    # curve shared by all Positions
+    pos1, pos2 = Mock(dataPrepFreeRoiPoints=[]), Mock(dataPrepFreeRoiPoints=[])
+    win = _free_roi_win(pos1, pos2)
+    for x, y in [(3, 2), (7, 2), (7, 5), (3, 5)]:
+        win.freeRoiItem.addPoint(x, y)
+    win.freeRoiItem.closeCurve()
+    curve = [list(coords) for coords in win.freeRoiItem.getData()]
+
+    win.saveFreeRoi()
+
+    pos1.saveDataPrepFreeRoi.assert_called_once()
+    assert win.freeRoiMask is not None
+    assert win.isClickOnFreeRoi(5, 3) and not win.isClickOnFreeRoi(9, 3)
+
+    for pos_i in (1, 0, 0):
+        win.pos_i = pos_i
+        win.updateFreeRoiItem()
+    assert [list(coords) for coords in win.freeRoiItem.getData()] == curve
+    assert win.isClickOnFreeRoi(5, 3)
+
+    win.pos_i = 1
+    win.updateFreeRoiItem()
+    xx, _ = win.freeRoiItem.getData()
+    assert win.freeRoiMask is None and (xx is None or len(xx) == 0)
+
+    # Positions browsed before Start, which creates the curve
+    win.freeRoiItem = None
+    win.updateFreeRoiItem()
+
+
+def _free_roi_posData(images_path, bbox=None, local_mask=None):
+    # Crop ROI that keeps x 10..59 and y 5..44
+    posData = SimpleNamespace(
+        images_path=str(images_path), basename='test_', cropROIs=[Mock(**{
+            'pos.return_value': (10, 5), 'size.return_value': (50, 40)
+        })]
+    )
+    for name in (
+            'dataPrepFreeRoiPath', 'saveDataPrepFreeRoi', 'loadDataPrepFreeRoi',
+            'removeDataPrepFreeRoi', 'clearSegmObjsDataPrepFreeRoi'
+        ):
+        setattr(posData, name, MethodType(getattr(load.loadData, name), posData))
+    if bbox is not None:
+        if local_mask is None:
+            y0, x0, y1, x1 = bbox
+            local_mask = np.ones((y1-y0+1, x1-x0+1), bool)
+        posData.saveDataPrepFreeRoi(None, bbox=bbox, local_mask=local_mask)
+        posData.loadDataPrepFreeRoi()
+    return posData
+
+
+@pytest.mark.parametrize('y_range, x_range', [
+    ((10, 30), (20, 59)),  # inside, touching the crop's last column
+    ((10, 44), (20, 60)),  # last row of the crop, one column past it
+    ((0, 50), (5, 70)),  # larger than the crop
+    ((10, 30), (65, 80)),  # right of the crop
+])
+def test_cropped_free_roi_matches_the_cropped_image(
+        app, tmp_path, y_range, x_range
+    ):
+    # The saved mask was one column or row larger than the cropped image (the
+    # free-hand ROI's bbox includes its last ones), and segmenting with it
+    # failed, or empty (ROI outside of the crop), and loading it failed
+    (y0f, y1f), (x0f, x1f) = y_range, x_range
+    full = np.zeros((60, 90), bool)
+    rng = np.random.default_rng(0)
+    full[y0f:y1f+1, x0f:x1f+1] = rng.random((y1f-y0f+1, x1f-x0f+1)) > 0.3
+    posData = _free_roi_posData(
+        tmp_path, (y0f, x0f, y1f, x1f), full[y0f:y1f+1, x0f:x1f+1]
+    )
+    win = _free_roi_win(posData)
+    win.updateFreeRoiItem()
+
+    assert data_prep_window.dataPrepWin.validateFreeRoi(win, posData, warn=False)
+
+    posData.loadDataPrepFreeRoi()
+    expected = full[5:45, 10:60]
+    if not expected.any():
+        assert not os.path.exists(posData.dataPrepFreeRoiPath())
+        assert len(posData.dataPrepFreeRoiPoints) == 0
+        assert win.freeRoiMask is None
+        return
+    roi = np.zeros(expected.shape, bool)
+    roi[posData.dataPrepFreeRoiSlice] = posData.dataPrepFreeRoiLocalMask
+    assert np.array_equal(roi, expected)
+
+
+def test_crop_removing_another_positions_free_roi_keeps_the_shown_one(
+        app, tmp_path
+    ):
+    # The curve and mask of the shown Position were cleared, while its ROI
+    # file was kept
+    (tmp_path / 'pos1').mkdir()
+    (tmp_path / 'pos2').mkdir()
+    shown = _free_roi_posData(tmp_path / 'pos1', bbox=(20, 30, 30, 40))
+    other = _free_roi_posData(tmp_path / 'pos2', bbox=(20, 70, 30, 80))
+    win = _free_roi_win(shown, other)
+    win.updateFreeRoiItem()
+    curve = [list(coords) for coords in win.freeRoiItem.getData()]
+
+    for posData in (shown, other):
+        data_prep_window.dataPrepWin.validateFreeRoi(win, posData, warn=False)
+
+    assert os.path.exists(shown.dataPrepFreeRoiPath())
+    assert not os.path.exists(other.dataPrepFreeRoiPath())
+    assert [list(coords) for coords in win.freeRoiItem.getData()] == curve
+    assert win.freeRoiMask is not None
+
+
+def test_free_roi_keeps_the_z_slices_of_3D_segmentations():
+    # The objects outside the ROI were removed on the max projection, which
+    # was copied to every z-slice (and a single 3D frame came back 2D)
+    posData = SimpleNamespace(
+        dataPrepFreeRoiSlice=(slice(0, 10), slice(0, 10)),
+        dataPrepFreeRoiLocalMask=np.ones((10, 10), bool),
+    )
+    clear = MethodType(load.loadData.clearSegmObjsDataPrepFreeRoi, posData)
+    lab = np.zeros((3, 20, 20), np.uint32)
+    lab[0, 2:4, 2:4] = 1
+    lab[2, 5:7, 5:7] = 2
+    lab[1, 8:12, 8:12] = 3  # partly outside the ROI
+    expected = np.where(lab == 3, 0, lab)
+
+    assert np.array_equal(clear(lab.copy(), is_timelapse=False), expected)
+    assert np.array_equal(
+        clear(np.stack([lab, lab]), is_timelapse=True),
+        np.stack([expected, expected])
+    )
+    assert np.array_equal(
+        clear(lab.max(axis=0)[None], is_timelapse=True),
+        expected.max(axis=0)[None]
+    )
