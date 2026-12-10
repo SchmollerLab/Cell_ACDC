@@ -155,9 +155,10 @@ class DeleteRoisGuiElements:
         return xmin <= x <= xmax and ymin <= y <= ymax
 
     def showDelROIsOfFrame(self):
-        """Show the deletion ROIs of the shown frame instead of those of the
-        frame left, after a jump to it (scroll bar, spin box, go to frame,
-        search ID), as `next_frame`/`prev_frame` do around their change"""
+        """Show the deletion ROIs of the shown frame (or Position of
+        snapshots) instead of those of the one left, after a jump to it
+        (scroll bar, spin box, go to frame, search ID, end of a video export,
+        `updatePos`), as `next_frame`/`prev_frame` do around their change"""
         self.removeAlldelROIsCurrentFrame()
         mode = str(self.modeComboBox.currentText())
         if mode == 'Segmentation and Tracking' or self.isSnapshot:
@@ -185,14 +186,14 @@ class DeleteRoisGuiElements:
                 continue
             if isinstance(item, pg.ROI) and hasattr(item, 'key'):
                 self.ax1.removeDelRoiItem(item)
-        # if self.polyLineRoi is shown also clear it
-        
-        if hasattr(self, 'polyLineRoi') and self.polyLineRoi is not None:
-            try:
-                self.polyLineRoi = None
-                # self.polyLineRoi.clearPoints()
-            except:
-                pass
+        # A poly-line not closed yet is dropped (removed above): also its
+        # drawing state, else the next click adds points to None
+        if getattr(self, 'polyLineRoi', None) is not None:
+            self.polyLineRoi = None
+            self.tempSegmentON = False
+            self.ax1_rulerPlotItem.setData([], [])
+            self.ax1_rulerAnchorsItem.setData([], [])
+            self.startPointPolyLineItem.setData([], [])
 
     def removeDelROI(self, event):
         posData = self.data[self.pos_i]
