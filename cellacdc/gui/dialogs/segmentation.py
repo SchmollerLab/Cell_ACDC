@@ -732,6 +732,10 @@ class randomWalkerDialog(QDialog):
 
 
 class PostProcessSegmDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Live preview: zoom and change frames to check the masks meanwhile
+    blocksParent = False
+
     sigClosed = Signal()
     sigValueChanged = Signal(object, object)
     sigEditingFinished = Signal()

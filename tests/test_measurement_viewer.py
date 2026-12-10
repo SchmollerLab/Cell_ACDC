@@ -1421,6 +1421,9 @@ def test_key_events_of_other_windows_are_not_for_the_window(app):
     modalPrompt = QWidget(window, Qt.WindowType.Window)
     modalPrompt.setWindowModality(Qt.WindowModality.WindowModal)
     promptButton = QLineEdit(modalPrompt)
+    # Owned outside the parent chain (e.g., the GUI's 3D viewer, a child of
+    # the launcher): Qt does not block it while the prompt is open
+    outside = QWidget()
     other = QWidget()
     otherChild = QLineEdit(other)
     try:
@@ -1432,13 +1435,27 @@ def test_key_events_of_other_windows_are_not_for_the_window(app):
         assert qutils.is_key_event_for_window(modalPrompt, promptButton)
         assert not qutils.is_key_event_for_window(window, other)
         assert not qutils.is_key_event_for_window(window, otherChild)
+        owned_windows = (None, outside)
+        assert qutils.is_key_event_for_window(
+            window, outside, owned_windows=owned_windows
+        )
+        modalPrompt.show()
+        assert qutils.has_open_modal_window(window)
+        assert not qutils.is_key_event_for_window(
+            window, outside, owned_windows=owned_windows
+        )
+        modalPrompt.hide()
+        assert qutils.is_key_event_for_window(
+            window, outside, owned_windows=owned_windows
+        )
         # Seen on the QWindow first: the focus widget tells the target
         focus_in_active_window(app, other, otherChild)
         handle = other.windowHandle()
         assert not qutils.is_key_event_for_window(window, handle)
         assert qutils.is_key_event_for_window(other, handle)
     finally:
-        for widget in (window, owned, other):
+        modalPrompt.hide()
+        for widget in (window, owned, outside, other):
             widget.hide()
             widget.deleteLater()
         app.processEvents()

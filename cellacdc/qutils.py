@@ -73,8 +73,11 @@ def is_key_event_for_window(
     `owned_windows` are windows that belong to `window` although their
     parent chain does not reach it (e.g., the main GUI's 3D viewer, a child
     of the launcher): key events for them (or for windows they own) count as
-    for `window`. None items are ignored. Compared by identity only, so a
-    window already deleted on the C++ side does no harm.
+    for `window`, except while a modal window owned by `window` is open
+    (`has_open_modal_window`): Qt blocks only the modal window's parent
+    chain, so they stay usable behind the prompt. None items are ignored.
+    Compared by identity only, so a window already deleted on the C++ side
+    does no harm.
 
     Key events for a modal window owned by `window` (e.g., a prompt that
     blocks it, ``setWindowModality(Qt.WindowModal)``) are not for `window`:
@@ -83,19 +86,33 @@ def is_key_event_for_window(
 
     Disabled targets count too: see `is_key_event_target_enabled`.
     """
-    windows = [window]
-    windows.extend(w for w in owned_windows if w is not None)
+    owned_windows = [w for w in owned_windows if w is not None]
     widget = _key_event_target(receiver)
     if widget is None:
         return True
     while widget is not None:
-        if any(widget is w for w in windows):
+        if widget is window:
             return True
+        if any(widget is w for w in owned_windows):
+            return not has_open_modal_window(window)
         if widget.isWindow() and widget.isModal():
             return False
         widget = widget.parentWidget()
     return False
 
+
+def has_open_modal_window(window: QWidget) -> bool:
+    """Return True while a visible modal window owned by `window` (its parent
+    chain reaches `window`) is open, e.g., a prompt that blocks it."""
+    for widget in QApplication.topLevelWidgets():
+        if not widget.isModal() or not widget.isVisible():
+            continue
+        parent = widget.parentWidget()
+        while parent is not None:
+            if parent is window:
+                return True
+            parent = parent.parentWidget()
+    return False
 
 def is_key_event_target_enabled(receiver: QObject | None) -> bool:
     """Return False if the widget that a key event seen by an application
