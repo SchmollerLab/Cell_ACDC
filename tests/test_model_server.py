@@ -1412,6 +1412,43 @@ def test_model_param_metadata_creates_typed_gui_widgets():
         dialog.close()
 
 
+@pytest.mark.parametrize('model_name', ['cellpose_v4', 'cellpose_v3'])
+def test_cellpose_v4_dialog_asks_to_set_the_diameter(monkeypatch, model_name):
+    """OK with Cellpose 4 and a diameter of 0 asks to set it and keeps the
+    dialog open (#1144); other models keep 0 (e.g. size model of v3)."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from unittest.mock import Mock
+    from qtpy.QtWidgets import QApplication
+    from cellacdc.myutils import segm_models
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+    from cellacdc.shared.widgets import message_box as widgets_message_box
+
+    app = QApplication.instance() or QApplication([])
+    msg = Mock()
+    monkeypatch.setattr(
+        widgets_message_box, 'myMessageBox', Mock(return_value=msg)
+    )
+    segment_params = [segm_models.ArgSpec('diameter', 0.0, float, None, None)]
+    dialog = dialogs_model_params.QDialogModelParams(
+        [], segment_params, model_name, initLastParams=False,
+        addPreProcessParams=False, addPostProcessParams=False,
+    )
+    try:
+        if model_name != 'cellpose_v4':
+            assert not dialog.warnDiameterNotSet()
+            assert not msg.warning.called
+            return
+
+        dialog.ok_cb(False)
+        assert msg.warning.call_count == 1
+        assert dialog.cancel is True
+        controls = {arg.name: arg.widget for arg in dialog.argsWidgets}
+        controls['diameter'].setValue(17.0)
+        assert not dialog.warnDiameterNotSet()
+    finally:
+        dialog.close()
+
+
 @pytest.mark.slow
 def test_create_and_link_venv(tmp_path):
     import subprocess

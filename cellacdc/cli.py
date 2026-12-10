@@ -370,6 +370,19 @@ class _WorkflowKernel:
         self.logger.info('='*50)
         exit()
 
+def check_2D_masks_from_zstack(lab, model_name):
+    """With 2D masks the model given all the z-slices ("Pass all z-slices
+    to the model", e.g. BABY) must return 2D masks (#1361)."""
+    if np.ndim(lab) == 2:
+        return
+    raise ValueError(
+        f'{model_name} returned segmentation masks with shape '
+        f'{np.shape(lab)} from all the z-slices, but 2D masks were '
+        'selected. Please, activate "Work with 3D segmentation masks '
+        '(z-stack)" to segment the entire z-stack, or use z-slices or a '
+        'projection from Data prep. Thank you for your patience!'
+    )
+
 class SegmKernel(_WorkflowKernel):
     def __init__(self, logger, log_path, is_cli):
         super().__init__(logger, log_path, is_cli=is_cli)
@@ -914,6 +927,8 @@ class SegmKernel(_WorkflowKernel):
                         preproc_recipe=self.preproc_recipe, 
                         posData=posData
                     )
+                    if self.use3DdataFor2Dsegm and not self.isSegm3D:
+                        check_2D_masks_from_zstack(lab, self.model_name)
                     lab_stack.append(lab)
                     if self.innerPbar_available:
                         self.signals.innerProgressBar.emit(1)
@@ -936,6 +951,8 @@ class SegmKernel(_WorkflowKernel):
                 preproc_recipe=self.preproc_recipe, 
                 posData=posData
             )
+            if self.use3DdataFor2Dsegm and not self.isSegm3D:
+                check_2D_masks_from_zstack(lab_stack, self.model_name)
             self.signals.progressBar.emit(1)
             # lab_stack = smooth_contours(lab_stack, radius=2)
 
@@ -2852,8 +2869,11 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         velocities_pxl, velocities_um = core_tracking.compute_twoframes_velocity(
             prev_lab, lab, spacing=spacing
         )
-        acdc_df['velocity_pixel'] = velocities_pxl
-        acdc_df['velocity_um'] = velocities_um
+        # In label order, assigned by ID: the rows of the GUI tables follow
+        # the objects, not sorted after ID edits or local updates
+        IDs = np.unique(lab[lab > 0])
+        acdc_df['velocity_pixel'] = pd.Series(velocities_pxl, index=IDs)
+        acdc_df['velocity_um'] = pd.Series(velocities_um, index=IDs)
         return acdc_df
     
     def _add_combined_metrics(self, posData, df, saveDataWorker=None):
