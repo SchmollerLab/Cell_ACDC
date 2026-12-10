@@ -155,7 +155,7 @@ REAL_METHODS = [
     'getConcatCcaDf', 'storeFromConcatCcaDf', 'get_cca_df',
     'getBaseCca_df', 'addMissingIDs_cca_df', 'update_cca_df_deletedIDs',
     '_get_data_visited', '_get_data_unvisited', 'get_labels_array',
-    'apply_manual_edits_to_lab_if_needed', '_get_editID_info',
+    '_get_editID_info',
     'update_rp_metadata', 'warnFrameNeverVisitedSegmMode',
     'annotateLinTreeFramesBefore', 'warnEditingWithCca_df',
     '_askRemoveDataFromFrame', 'dataFamiliesFromFrame',

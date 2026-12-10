@@ -1,7 +1,7 @@
 """Regression tests for GUI mixin methods shared by `gui.guiWin` and the
 measurements viewer, driven on minimal host objects."""
 import time
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import numpy as np
@@ -31,7 +31,7 @@ from cellacdc.gui.main_window import (
 from cellacdc.gui.workers import (
     segmentation_tracking as gui_workers_segmentation_tracking,
 )
-from cellacdc.myutils import model_installs, segm_models
+from cellacdc.myutils import model_installs, segm_models, table_utils
 from cellacdc.shared.dialogs import (
     generic as dialogs_generic,
     model_selection as dialogs_model_selection,
@@ -995,9 +995,6 @@ class _LockIdHost:
         gui_main_cca_annotation.CcaManualAnnotationGuiElements
         .manualAnnotPast_cb
     )
-    checkIfFutureFrameManualAnnotPastFrames = (
-        gui_window.guiWin.checkIfFutureFrameManualAnnotPastFrames
-    )
 
     def __init__(self):
         self.data = [SimpleNamespace(frame_i=3)]
@@ -1034,14 +1031,15 @@ def test_lock_id_mode_has_frame_to_restore_while_starting(app, monkeypatch):
     reads = []
 
     def read_state(*args, **kwargs):
-        reads.append(host.checkIfFutureFrameManualAnnotPastFrames())
+        # As the redraws (`updateHighlightedAxis`, the title)
+        reads.append(host.manualAnnotState['frame_i_to_restore'])
 
     host.onEscape.side_effect = read_state
     _patch_lock_id_prompt(monkeypatch, read_state)
 
     host.manualAnnotPastButton.setChecked(True)
 
-    assert reads == [True] * 4
+    assert reads == [3] * 4
     assert host.manualAnnotState['frame_i_to_restore'] == 3
     host.ax1.setHighlighted.assert_called_once_with(True, color='green')
 
@@ -1086,6 +1084,125 @@ def test_lock_id_mode_stays_off_after_the_id_prompt(app, monkeypatch, answer):
     assert not button.isChecked()
     host.ax1.sigRangeChanged.connect.assert_not_called()
     if answer == 'uncheck':  # turned off while the prompt was open
-        host.manualAnnotRestoreLastTrackedFrame.assert_called_once_with(9)
+        host.manualAnnotRestoreLastTrackedFrame.assert_called_once_with(
+            9, host.editIDspinbox.value.return_value
+        )
     else:
         host.manualAnnotRestoreLastTrackedFrame.assert_not_called()
+
+
+SHAPE_2D = (10, 10)
+
+
+def _lab_2d(boxes):
+    lab = np.zeros(SHAPE_2D, np.uint32)
+    for ID, box in boxes.items():
+        lab[box] = ID
+    return lab
+
+
+class _LockIdFramesHost:
+    """Frames of one position for the real methods of "Lock ID and annotate
+    single object" that reset and track them (2D, 5 frames, the
+    segmentation file has only frames 0-2). Frames 0-1 were visited before
+    the tool was turned on at frame 1, frames 2-3 visited with it (frame 3
+    is shown)."""
+    REAL_METHODS = (
+        'manualAnnotRestoreLastTrackedFrame', 'trackingKeepLockedIDs',
+        'updateLastCheckedFrameWidgets', 'isFirstTimeOnNextFrame',
+    )
+
+    def __init__(self):
+        self.lockLabs = {
+            2: _lab_2d({7: np.s_[0:4, 0:4], 3: np.s_[6:9, 6:9]}),
+            3: _lab_2d({7: np.s_[1:5, 1:5]}),
+        }
+        self.delROIs = [{'rois': [object()], 'state': [{}]} for _ in range(5)]
+        allData_li = []
+        for i in range(5):
+            data = table_utils.get_empty_stored_data_dict()
+            data['delROIs_info'] = self.delROIs[i]
+            if i < 2 or i in self.lockLabs:
+                data['labels'] = self.lockLabs.get(i, _lab_2d({}))
+                data['regionprops'] = Mock(name=f'rp{i}')
+            allData_li.append(data)
+        self.data = [SimpleNamespace(
+            frame_i=3, SizeT=5, last_tracked_i=2, allData_li=allData_li,
+            segm_data=np.zeros((3, *SHAPE_2D), np.uint32),
+            tracked_lost_centroids={2: {(1, 1)}, 3: {(2, 2)}},
+            acdcTracker2stepsAnnotInfo={2: 'info', 3: 'info'},
+        )]
+        self.pos_i = 0
+        self.navigateScrollBar = QScrollBar()
+        self.navigateScrollBar.setMaximum(4)  # shown frame 3 (n. 4)
+        self.navSpinBox = Mock()
+        self.lastTrackedFrameLabel = Mock()
+        self.lastFrameRanOnFirstVisitTools = 3
+        self.tracking = Mock()
+        self.update_rp = Mock()
+        self.setBrushID = Mock(return_value=20)
+        for name in self.REAL_METHODS:
+            setattr(self, name, MethodType(getattr(gui_window.guiWin, name), self))
+
+    @property
+    def posData(self):
+        return self.data[0]
+
+
+def test_lock_id_off_leaves_the_future_frames_not_visited(app):
+    """Turned off on a future frame: the next frame was not tracked (it
+    counted as visited) and lost its deletion ROIs."""
+    host = _LockIdFramesHost()
+    posData = host.posData
+    stored_rps = [data['regionprops'] for data in posData.allData_li]
+
+    host.manualAnnotRestoreLastTrackedFrame(1, 7)
+
+    for i in (2, 3):
+        assert posData.allData_li[i]['labels'] is None
+        np.testing.assert_array_equal(posData.segm_data[i], host.lockLabs[i])
+        assert posData.allData_li[i]['lockedIDs'] == {7}
+        assert posData.tracked_lost_centroids[i] == set()
+        assert i not in posData.acdcTracker2stepsAnnotInfo
+    assert posData.allData_li[4]['lockedIDs'] == set()  # not visited
+    assert len(posData.segm_data) == 4
+    for i, data in enumerate(posData.allData_li):
+        assert data['delROIs_info'] is host.delROIs[i]
+        assert data['regionprops'] is stored_rps[i]
+    assert posData.allData_li[1]['labels'] is not None
+    assert posData.last_tracked_i == 1
+    assert host.navigateScrollBar.maximum() == 2
+    assert host.lastFrameRanOnFirstVisitTools == 1
+
+    # The view goes back to frame 1, then Next
+    posData.frame_i = 2
+    assert host.isFirstTimeOnNextFrame()
+
+
+@pytest.mark.parametrize('tracked', ['swap', 'new ID', 'same ID'])
+def test_tracking_keeps_the_locked_ids(app, tracked):
+    host = _LockIdFramesHost()
+    posData = host.posData
+    posData.frame_i = 2
+    posData.allData_li[2]['lockedIDs'] = {7}
+    posData.lab = host.lockLabs[2].copy()
+    posData.rp = SimpleNamespace(IDs_set={3, 7})
+    locked = posData.lab == 7
+    other = posData.lab == 3
+    tracked_lab = posData.lab.copy()
+    if tracked == 'swap':  # the tracker gave 7 to the other object
+        tracked_lab[locked], tracked_lab[other] = 9, 7
+    elif tracked == 'new ID':
+        tracked_lab[locked] = 12
+
+    def track(*args, **kwargs):
+        posData.lab = tracked_lab
+
+    host.tracking.side_effect = track
+
+    host.trackingKeepLockedIDs()
+
+    host.tracking.assert_called_once_with(storeUndo=True, wl_update=False)
+    assert (posData.lab[locked] == 7).all()
+    assert (posData.lab[other] == (9 if tracked == 'swap' else 3)).all()
+    assert host.update_rp.called == (tracked != 'same ID')

@@ -1046,8 +1046,8 @@ def _navigation_host(*real, answer=True):
     host.editCcaWidget = None
     host.num_pos = 1
     for name in (
-            'checkIfFutureFrameManualAnnotPastFrames', 'askInitCcaFirstFrame',
-            'askInitLinTreeFirstFrame', 'warnLostObjects'
+            'askInitCcaFirstFrame', 'askInitLinTreeFirstFrame',
+            'warnLostObjects'
         ):
         setattr(host, name, Mock(name=name, return_value=True))
     host.get_data = Mock(return_value=(True, False))

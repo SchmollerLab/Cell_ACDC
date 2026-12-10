@@ -6,6 +6,7 @@ import re
 import traceback
 import uuid
 from typing import Literal
+import numpy as np
 import pandas as pd
 from qtpy.QtCore import QTimer
 from qtpy.QtWidgets import QMessageBox
@@ -1800,7 +1801,8 @@ class CcaManualAnnotationGuiElements:
             self.ax1.sigRangeChanged.connect(self.highlightManualAnnotMode)
             self.ax1.setHighlighted(True, color='green')
         else:
-            self.setStatusBarLabel()  
+            lockedID = self.editIDspinbox.value()
+            self.setStatusBarLabel()
             self.autoIDcheckbox.setChecked(self.manualAnnotState['isAutoID'])
             self.editIDspinbox.setValue(self.manualAnnotState['editID'])
             self.warnLostCellsAction.setChecked(
@@ -1808,19 +1810,22 @@ class CcaManualAnnotationGuiElements:
             )
             frame_to_restore = self.manualAnnotState.get('frame_i_to_restore')
             if frame_to_restore is None:
-                return            
-            
+                return
+
             self.store_data()
-            self.store_manual_annot_data()
-            
+            self.removeAlldelROIsCurrentFrame()
+
             last_tracked_i_to_restore = self.manualAnnotState['last_tracked_i']
-            self.manualAnnotRestoreLastTrackedFrame(last_tracked_i_to_restore)
-            
+            self.manualAnnotRestoreLastTrackedFrame(
+                last_tracked_i_to_restore, lockedID
+            )
+
             self.logger.info(
-                f'Restoring view to frame n. {posData.frame_i+1}...'
+                f'Restoring view to frame n. {frame_to_restore+1}...'
             )
             posData.frame_i = frame_to_restore
             self.get_data()
+            self.addExistingDelROIs()
             self.updateAllImages()
             self.updateScrollbars()
             # Disconnect only this slot, a bare `disconnect()` would also
@@ -1954,22 +1959,83 @@ class CcaManualAnnotationGuiElements:
 
         self.titleLabel.setText('Budding event prediction done.', color='g')
 
-    def manualAnnotRestoreLastTrackedFrame(self, last_tracked_i_to_restore):
+    def manualAnnotRestoreLastTrackedFrame(
+            self, last_tracked_i_to_restore, lockedID
+        ):
+        """Turning "Lock ID and annotate single object" off: the frames after
+        the last visited one (`last_tracked_i_to_restore`) are not visited
+        anymore. The frames visited with the tool keep their masks as
+        segmentation data (as `reInitLastSegmFrame`), and their objects with
+        the locked IDs (`lockedID` and those of earlier uses) keep them when
+        the frames are visited and tracked (`trackingKeepLockedIDs`). Every
+        frame keeps its deletion ROIs."""
         if self.navigateScrollBar.maximum()-1 <= last_tracked_i_to_restore:
             return
-        
+
         posData = self.data[self.pos_i]
         for frame_i in range(last_tracked_i_to_restore+1, posData.SizeT):
+            stored = posData.allData_li[frame_i]
             data_frame_i = table_utils.get_empty_stored_data_dict()
-            
-            data_frame_i['manually_edited_lab'] = (
-                posData.allData_li[frame_i]['manually_edited_lab']
-            )
-            
+            for key in ('regionprops', 'delROIs_info', 'lockedIDs'):
+                data_frame_i[key] = stored[key]
+
+            if stored['labels'] is not None:
+                missing_frames = frame_i + 1 - len(posData.segm_data)
+                if missing_frames > 0:
+                    # Visited past the segmented frames (empty masks)
+                    posData.segm_data = np.concatenate((
+                        posData.segm_data,
+                        np.zeros(
+                            (missing_frames, *posData.segm_data.shape[1:]),
+                            dtype=posData.segm_data.dtype
+                        )
+                    ))
+                posData.segm_data[frame_i] = stored['labels']
+                data_frame_i['lockedIDs'].add(lockedID)
+                posData.tracked_lost_centroids[frame_i] = set()
+                posData.acdcTracker2stepsAnnotInfo.pop(frame_i, None)
+
             posData.allData_li[frame_i] = data_frame_i
-        
+
         posData.last_tracked_i = last_tracked_i_to_restore
-        self.setNavigateScrollBarMaximum()
+        # Not `setNavigateScrollBarMaximum`: the shown frame is still one of
+        # the frames visited with the tool, it would count as visited
+        # (`isFirstTimeOnNextFrame` reads the maximum)
+        self.updateLastCheckedFrameWidgets(last_tracked_i_to_restore)
+        # The tools applied on new frames run again on their first visit
+        self.lastFrameRanOnFirstVisitTools = last_tracked_i_to_restore
+
+    def trackingKeepLockedIDs(self):
+        """Real-time tracking of the frame `next_frame` moved to, except the
+        objects with an ID locked with "Lock ID and annotate single object"
+        before the frame was visited (`lockedIDs`,
+        `manualAnnotRestoreLastTrackedFrame`): they keep their ID, and an
+        object that the tracker gave one of these IDs gets the ID that the
+        locked object got instead."""
+        posData = self.data[self.pos_i]
+        lockedIDs = posData.allData_li[posData.frame_i]['lockedIDs']
+        masks = {
+            ID: posData.lab == ID for ID in lockedIDs
+            if ID in posData.rp.IDs_set
+        }
+        self.tracking(storeUndo=True, wl_update=False)
+        lab = posData.lab
+        changed = False
+        for ID, mask in masks.items():
+            if (lab[mask] == ID).all():
+                continue
+            changed = True
+            other = (lab == ID) & ~mask
+            if other.any():
+                trackedIDs = np.setdiff1d(lab[mask], (0, ID))
+                lab[other] = (
+                    trackedIDs[0] if trackedIDs.size
+                    else self.setBrushID(return_val=True)
+                )
+            lab[mask] = ID
+
+        if changed:
+            self.update_rp(wl_update=False)
 
     def annotateSingleMotherBudPairRestoreLastCcaFrame(
             self, cca_frame_i_to_restore
@@ -1987,25 +2053,6 @@ class CcaManualAnnotationGuiElements:
             
             toolButton.setDisabled(enabled)  
             action.setDisabled(enabled) 
-
-    def store_manual_annot_data(
-            self, posData=None, data_frame_i=None    
-        ):
-        if posData is None:
-            posData = self.data[self.pos_i]
-        
-        if data_frame_i is None:
-            data_frame_i = posData.allData_li[posData.frame_i]
-        
-        if not self.isSegm3D:
-            lab = [posData.lab]
-        else:
-            lab = posData.lab
-            
-        for z, lab_2D in enumerate(lab):
-            data_frame_i['manually_edited_lab']['lab'][z] = lab_2D
-            
-        # data_frame_i['manually_edited_lab']['zoom_slice'] = zoom_slice
 
     def storeSingleMotherBudPairData(self, cca_df):
         if cca_df is None:

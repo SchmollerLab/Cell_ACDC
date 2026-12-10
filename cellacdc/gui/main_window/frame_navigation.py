@@ -302,25 +302,7 @@ class MainNavigationGuiElements:
             self.pos_i = self.num_pos-1
         self.updatePos()
 
-    def checkIfFutureFrameManualAnnotPastFrames(self):
-        if not self.manualAnnotPastButton.isChecked():
-            return True
-        
-        posData = self.data[self.pos_i]
-        frame_to_restore = self.manualAnnotState.get('frame_i_to_restore')
-        if posData.frame_i <= frame_to_restore:
-            return True
-        
-        warn_txt = (
-            'WARNING: Cannot navigate to future frames while in '
-            'manual annotation mode.'
-        )
-        self.logger.info(warn_txt)
-        self.statusBarLabel.setText(f'<p style="color:red;">{warn_txt}</p>')
-        
-        return False
-
-    def next_frame(self, warn=True):        
+    def next_frame(self, warn=True):
         if self.editCcaWidget is not None:
             self.editCcaWidget.show()
             self.editCcaWidget.raise_()
@@ -331,10 +313,6 @@ class MainNavigationGuiElements:
             )
             return
 
-        proceed = self.checkIfFutureFrameManualAnnotPastFrames()
-        if not proceed:
-            return
-        
         proceed = self.askInitCcaFirstFrame()
         if not proceed:
             return
@@ -390,7 +368,7 @@ class MainNavigationGuiElements:
         self.updatePreprocessPreview()
         self.updateCombineChannelsPreview()
         self.postProcessing()
-        self.tracking(storeUndo=True, wl_update=False) 
+        self.trackingKeepLockedIDs()
         notEnoughG1Cells, proceed = self.attempt_auto_cca()
         if notEnoughG1Cells or not proceed:
             posData.frame_i -= 1
