@@ -1140,6 +1140,11 @@ class LabelRoiGuiElements:
             if targetID is None:
                 self.freeRoiItem.clear()
                 return
+            xx, _ = self.freeRoiItem.getData()
+            if xx is None or len(xx) == 0:
+                # The ID dialog is not modal: a click on the image started
+                # (and merged) another region
+                return
         
         self.logger.info('Merging objects inside freehand region...')
         

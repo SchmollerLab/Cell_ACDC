@@ -463,9 +463,6 @@ class guiWin(
             return super().eventFilter(obj, ev)
 
         evType = ev.type()
-        if evType == qutils.QEventTypeAttribute('MouseButtonRelease'):
-            self.onMouseRelease()
-
         if evType not in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             # Installed on the app (all events, e.g., ~40 per mouse move)
             # --> return early for the events that are not handled below
