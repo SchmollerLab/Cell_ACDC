@@ -993,7 +993,9 @@ class dataPrepWin(QMainWindow):
             posData.cropROIs.remove(self.roi_to_del)
             for c, cropROI in enumerate(posData.cropROIs):
                 cropROI.label.setText(f'ROI n. {c+1}')
-                
+            # The segmentation module reads ROI n. 1 from the saved coords
+            self.saveROIcoords(False, posData)
+
         self.ax1.removeItem(self.roi_to_del.label)
         self.ax1.removeItem(self.roi_to_del)
         if not posData.bkgrROIs:
@@ -1075,7 +1077,8 @@ class dataPrepWin(QMainWindow):
         if posData.cropROIs is None:
             return
         
-        for c, cropROI in enumerate(posData.cropROIs):
+        # The last added ROI is drawn on top
+        for cropROI in reversed(posData.cropROIs):
             x0, y0 = [int(c) for c in cropROI.pos()]
             w, h = [int(c) for c in cropROI.size()]
             x1, y1 = x0+w, y0+h
@@ -1087,9 +1090,15 @@ class dataPrepWin(QMainWindow):
             if dragRoi:
                 event.ignore()
                 return
-            raiseContextMenuRoi = right_click and clickedOnROI and c>0
+            # Any ROI but the last one left, until cropping froze them (the
+            # removal would overwrite the saved crop with `cropped=0`)
+            raiseContextMenuRoi = (
+                right_click and clickedOnROI and len(posData.cropROIs) > 1
+                and self.addCropRoiActon.isEnabled()
+            )
             if raiseContextMenuRoi:
                 self.gui_raiseContextMenuRoi(cropROI, event, is_bkgr_ROI=False)
+                return
     
     def gui_mouseDragEventImg(self, event):
         posData = self.data[self.pos_i]
@@ -1648,10 +1657,16 @@ class dataPrepWin(QMainWindow):
         
     def freeRoiActionToggled(self, checked):
         if checked:
-            self.hideROIs()
             self.addFreeRoiItem()
-        else:
-            self.reAddROIs()
+        # Rectangles stay visible but ignore the mouse while the tool is on:
+        # a press anywhere draws the free-hand ROI
+        for posData in self.data:
+            # No crop ROIs if Start was cancelled
+            rois = getattr(posData, 'cropROIs', []) + posData.bkgrROIs
+            for roi in rois:
+                roi.translatable = not checked
+                for handle in roi.getHandles():
+                    handle.setVisible(not checked)
             
     def getCroppedData(self, askCropping=True, doValidateFreeRoi=False):
         for p, posData in enumerate(self.data):
@@ -1985,6 +2000,8 @@ class dataPrepWin(QMainWindow):
         roi.stateChanged()
     
     def disconnectROIs(self, posData):
+        # Else it would draw on the uncropped view and save that ROI
+        self.freeRoiAction.setChecked(False)
         for cropROI in posData.cropROIs:
             try:
                 cropROI.disconnect()
@@ -2508,30 +2525,6 @@ class dataPrepWin(QMainWindow):
         posData.cropROIs[0].setPos([0, 0])
         posData.cropROIs[0].setSize([w, h])
 
-    def hideROIs(self):
-        posData = self.data[self.pos_i]
-        if not hasattr(posData, 'cropROIs'):
-            return
-        
-        if posData.cropROIs is None:
-            return
-        
-        for cropROI in posData.cropROIs:
-            self.ax1.removeItem(cropROI.label)
-            self.ax1.removeItem(cropROI)
-    
-    def reAddROIs(self):
-        posData = self.data[self.pos_i]
-        if not hasattr(posData, 'cropROIs'):
-            return
-        
-        if posData.cropROIs is None:
-            return
-        
-        for cropROI in posData.cropROIs:
-            self.ax1.addItem(cropROI.label)
-            self.ax1.addItem(cropROI)
-    
     def addROIs(self):
         Y, X = self.img.image.shape
 
@@ -2639,6 +2632,8 @@ class dataPrepWin(QMainWindow):
         # bkgrROI.sigRegionChangeFinished.connect(self.bkgrROImovingFinished)
 
     def addCropROI(self):
+        # The free-hand tool would make the new ROI ignore the mouse
+        self.freeRoiAction.setChecked(False)
         cropROI = self.getDefaultROI(shrinkFactor=0.5)
         posData = self.data[self.pos_i]
         self.setROIprops(cropROI, roiNumber=len(posData.cropROIs)+1)
@@ -2646,6 +2641,8 @@ class dataPrepWin(QMainWindow):
         self.addAndConnectROI(cropROI)
 
     def addDefaultBkgrROI(self, checked=False):
+        # The free-hand tool would make the new ROI ignore the mouse
+        self.freeRoiAction.setChecked(False)
         bkgrROI = self.getDefaultBkgrROI()
         self.setBkgrROIprops(bkgrROI)
         self.ax1.addItem(bkgrROI)

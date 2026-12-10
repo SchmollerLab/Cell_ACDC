@@ -1,11 +1,13 @@
 import os
+from functools import partial
 from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import numpy as np
+import pyqtgraph as pg
 import pytest
 from qtpy.QtCore import QPointF, Qt
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QAction, QApplication
 
 from cellacdc import load
 from cellacdc.data_prep import main_window as data_prep_window
@@ -263,3 +265,117 @@ def test_free_roi_keeps_the_z_slices_of_3D_segmentations():
         clear(lab.max(axis=0)[None], is_timelapse=True),
         expected.max(axis=0)[None]
     )
+
+
+def _rect_roi():
+    roi = pg.ROI([0, 0], [10, 10])
+    roi.addScaleHandle([1, 1], [0, 0])
+    roi.label = Mock()
+    return roi
+
+
+def test_rectangles_stay_shown_but_ignore_the_mouse_with_the_free_hand_tool(app):
+    # Timon (#1412): the tool hid ROI n. 1 but not the free-hand ROI when
+    # switched off, re-added ROIs twice ("Item already added to PlotItem"),
+    # and the background ROIs it did not hide still lit up when hovered
+    crop, bkgr = _rect_roi(), _rect_roi()
+    # Start cancelled: no crop ROIs
+    win = SimpleNamespace(
+        data=[
+            SimpleNamespace(cropROIs=[crop], bkgrROIs=[bkgr]),
+            SimpleNamespace(bkgrROIs=[]),
+        ],
+        addFreeRoiItem=Mock(), freeRoiAction=QAction(),
+    )
+    win.freeRoiAction.setCheckable(True)
+    # PyQt cannot hold a weak reference to a SimpleNamespace method
+    win.freeRoiAction.toggled.connect(
+        partial(data_prep_window.dataPrepWin.freeRoiActionToggled, win)
+    )
+    hover = Mock(**{'isExit.return_value': False})
+
+    win.freeRoiAction.setChecked(True)
+
+    win.addFreeRoiItem.assert_called_once_with()
+    for roi in (crop, bkgr):
+        roi.hoverEvent(hover)
+        assert not roi.mouseHovering
+        assert not any(handle.isVisible() for handle in roi.getHandles())
+
+    # Adding a rectangle switches the tool off
+    win.getDefaultBkgrROI, win.setBkgrROIprops = _rect_roi, Mock()
+    win.ax1, win.pos_i, win.saveBkgrROIs = Mock(), 0, Mock()
+    win.bkgrROIMoving, win.bkgrROImovingFinished = Mock(), Mock()
+    data_prep_window.dataPrepWin.addDefaultBkgrROI(win)
+
+    assert not win.freeRoiAction.isChecked()
+    for roi in (crop, bkgr):
+        roi.hoverEvent(hover)
+        assert roi.mouseHovering
+        assert all(handle.isVisible() for handle in roi.getHandles())
+
+
+def test_any_crop_roi_but_the_last_one_can_be_removed(app, tmp_path):
+    # Timon (#1412): ROI n. 1 could never be removed
+    full, small = _rect_roi(), _rect_roi()
+    full.setSize([100, 100])
+    small.setPos([50, 50])
+    posData = SimpleNamespace(
+        cropROIs=[full, small], bkgrROIs=[],
+        dataPrepBkgrROis_path=str(tmp_path / 'bkgr.json'),
+    )
+    win = SimpleNamespace(
+        data=[posData], pos_i=0, freeRoiMask=None, ax1=Mock(),
+        freeRoiAction=Mock(**{'isChecked.return_value': False}),
+        gui_raiseContextMenuRoi=Mock(), saveROIcoords=Mock(),
+        addCropRoiActon=QAction(),
+    )
+
+    def right_click(x, y):
+        win.gui_raiseContextMenuRoi.reset_mock()
+        event = Mock(**{
+            'button.return_value': Qt.MouseButton.RightButton,
+            'pos.return_value': QPointF(x, y),
+        })
+        data_prep_window.dataPrepWin.gui_mousePressEventImg(win, event)
+        calls = win.gui_raiseContextMenuRoi.call_args_list
+        return [call.args[0] for call in calls]
+
+    assert right_click(55, 55) == [small]
+    assert right_click(20, 20) == [full]
+    # Frozen by cropping: removing one rewrote the saved crop as not cropped
+    win.addCropRoiActon.setEnabled(False)
+    assert right_click(55, 55) == right_click(20, 20) == []
+    win.addCropRoiActon.setEnabled(True)
+
+    win.roi_to_del = full
+    data_prep_window.dataPrepWin.removeROI(win, None)
+
+    assert posData.cropROIs == [small]
+    small.label.setText.assert_called_with('ROI n. 1')
+    win.saveROIcoords.assert_called_once_with(False, posData)
+    assert right_click(55, 55) == []
+
+
+def test_free_hand_tool_is_switched_off_once_the_data_is_cropped(app):
+    # It drew on the uncropped view and saved that ROI to the cropped data
+    roi = _rect_roi()
+    win = SimpleNamespace(
+        data=[SimpleNamespace(cropROIs=[roi], bkgrROIs=[])],
+        addFreeRoiItem=Mock(), freeRoiAction=QAction(), logger=Mock(),
+        addCropRoiActon=Mock(), addBkrgRoiActon=Mock(), cropTaction=Mock(),
+    )
+    win.freeRoiAction.setCheckable(True)
+    # PyQt cannot hold a weak reference to a SimpleNamespace method
+    win.freeRoiAction.toggled.connect(
+        partial(data_prep_window.dataPrepWin.freeRoiActionToggled, win)
+    )
+    win.removeAllHandles = MethodType(
+        data_prep_window.dataPrepWin.removeAllHandles, win
+    )
+    win.freeRoiAction.setChecked(True)
+
+    data_prep_window.dataPrepWin.disconnectROIs(win, win.data[0])
+
+    assert not win.freeRoiAction.isChecked()
+    assert not roi.translatable and not roi.getHandles()
