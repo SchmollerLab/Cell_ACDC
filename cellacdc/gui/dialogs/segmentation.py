@@ -538,6 +538,7 @@ class startStopFramesDialog(dialogs_base.QBaseDialog):
             self.close()
     
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show(block=False)
 
         self.resize(int(self.width()*1.5), self.height())

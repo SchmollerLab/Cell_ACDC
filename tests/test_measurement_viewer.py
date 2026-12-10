@@ -1417,12 +1417,19 @@ def test_key_events_of_other_windows_are_not_for_the_window(app):
     window = QWidget()
     child = QLineEdit(window)
     owned = QWidget(window, Qt.WindowType.Window)
+    # A prompt blocking the window: its keys must not step the frames
+    modalPrompt = QWidget(window, Qt.WindowType.Window)
+    modalPrompt.setWindowModality(Qt.WindowModality.WindowModal)
+    promptButton = QLineEdit(modalPrompt)
     other = QWidget()
     otherChild = QLineEdit(other)
     try:
         assert qutils.is_key_event_for_window(window, window)
         assert qutils.is_key_event_for_window(window, child)
         assert qutils.is_key_event_for_window(window, owned)
+        assert not qutils.is_key_event_for_window(window, modalPrompt)
+        assert not qutils.is_key_event_for_window(window, promptButton)
+        assert qutils.is_key_event_for_window(modalPrompt, promptButton)
         assert not qutils.is_key_event_for_window(window, other)
         assert not qutils.is_key_event_for_window(window, otherChild)
         # Seen on the QWindow first: the focus widget tells the target

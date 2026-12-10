@@ -223,6 +223,10 @@ class CheckableSpinBoxWidgets:
 
 
 class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Users measure on the image (e.g., with the ruler) to set parameters
+    blocksParent = False
+
     def __init__(self, parent=None, isSegm3D=True):
         super().__init__(parent)
 
@@ -558,6 +562,10 @@ class PostProcessSegmParams(QGroupBox):
 
 
 class QDialogModelParams(QDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Users measure on the image (e.g., diameter with the ruler) meanwhile
+    blocksParent = False
+
     def __init__(
             self, 
             init_params, 
@@ -1909,6 +1917,7 @@ class QDialogModelParams(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         if self.model_name == 'thresholding':
             self.segmentGroupBox.setDisabled(True)

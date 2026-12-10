@@ -16,6 +16,10 @@ dialogs) can be given one with the `parent` argument of
 Windows with ``keep_on_top_of_parents(widget, False)`` are not raised above
 their parent by this module, but they are still minimized/restored together
 with it. On Windows, the OS always keeps a window above its parent (owner).
+
+Blocking prompts (``exec_`` of the dialogs that run a local event loop, e.g.
+``myMessageBox``) also block their parent window until they close, see
+:func:`block_parent`.
 """
 import sys
 from functools import partial
@@ -61,6 +65,30 @@ def set_window_flags_on_top(widget, flags=Qt.Window, parent=None):
     else:
         widget.setWindowFlags(flags)
     keep_on_top_of_parents(widget)
+
+def block_parent(widget, block=True):
+    """Make `widget` window-modal if `block` (shown blocking, ``exec_``): Qt
+    then ignores the input of its parent window (and of the parent's
+    ancestors and their other child windows) until `widget` closes.
+
+    Blocking prompts run a local event loop and the calling code waits for
+    the answer: a non-modal prompt would let the user, e.g., click Next in
+    the main GUI while a prompt of `next_frame` is open, which re-enters
+    `next_frame` and corrupts the data.
+
+    Does nothing for windows without a parent (window-modal would block
+    every window) and for windows with ``blocksParent = False`` (class or
+    instance attribute): tool windows used together with their parent
+    (e.g., live previews on the image).
+
+    Call it before the window is shown: Qt ignores modality changes of a
+    visible window.
+    """
+    if not block or widget.parentWidget() is None:
+        return
+    if not getattr(widget, 'blocksParent', True):
+        return
+    widget.setWindowModality(Qt.WindowModal)
 
 def keep_on_top_of_parents(widget, keep=True):
     widget.setProperty(KEEP_ON_TOP_PROPERTY, bool(keep))

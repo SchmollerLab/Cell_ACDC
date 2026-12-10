@@ -1989,8 +1989,11 @@ class InitFijiMacro:
         
         txt = html_utils.paragraph(txt)
         msg = widgets_message_box.myMessageBox(wrapText=False)
+        # It waits while users run the macro themselves (minutes to hours):
+        # the launcher and its utilities stay usable
+        msg.blocksParent = False
         _, _, okButton = msg.information(
-            self.acdcLauncher, 'Fiji macro command', txt, 
+            self.acdcLauncher, 'Fiji macro command', txt,
             buttonsTexts=('Cancel', 'I already ran the macro', 'Ok'),
             commands=(macro_filepath),
             path_to_browse=os.path.dirname(macro_filepath)

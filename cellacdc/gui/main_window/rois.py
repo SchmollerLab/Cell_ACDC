@@ -1457,6 +1457,8 @@ class LabelRoiGuiElements:
         self.app.restoreOverrideCursor()
         # Ask which model
         self.initLabelRoiModelDialog = dialogs_model_selection.QDialogSelectModel(parent=self)
+        # Tools (e.g., the ruler) stay usable while it is open (`labelRoi_cb`)
+        self.initLabelRoiModelDialog.blocksParent = False
         self.initLabelRoiModelDialog.exec_()
         if self.initLabelRoiModelDialog.cancel:
             self.logger.info('Magic labeller aborted.')

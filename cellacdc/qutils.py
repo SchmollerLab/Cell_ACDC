@@ -76,6 +76,11 @@ def is_key_event_for_window(
     for `window`. None items are ignored. Compared by identity only, so a
     window already deleted on the C++ side does no harm.
 
+    Key events for a modal window owned by `window` (e.g., a prompt that
+    blocks it, ``setWindowModality(Qt.WindowModal)``) are not for `window`:
+    Qt blocks its input until the prompt closes, so its shortcuts must not
+    act either (e.g., Left/Right would step the frames behind the prompt).
+
     Disabled targets count too: see `is_key_event_target_enabled`.
     """
     windows = [window]
@@ -86,6 +91,8 @@ def is_key_event_for_window(
     while widget is not None:
         if any(widget is w for w in windows):
             return True
+        if widget.isWindow() and widget.isModal():
+            return False
         widget = widget.parentWidget()
     return False
 
