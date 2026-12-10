@@ -1046,8 +1046,8 @@ def _navigation_host(*real, answer=True):
     host.editCcaWidget = None
     host.num_pos = 1
     for name in (
-            'checkIfFutureFrameManualAnnotPastFrames', 'askInitCcaFirstFrame',
-            'askInitLinTreeFirstFrame', 'warnLostObjects'
+            'askInitCcaFirstFrame', 'askInitLinTreeFirstFrame',
+            'warnLostObjects'
         ):
         setattr(host, name, Mock(name=name, return_value=True))
     host.get_data = Mock(return_value=(True, False))
@@ -1077,6 +1077,24 @@ def test_navigating_asks_about_unapplied_preview_before_storing(
     if navigation != 'next_pos':
         expected_frame_i = 2 if navigation == 'next_frame' else 0
         assert host.posData.frame_i == expected_frame_i
+
+
+@pytest.mark.parametrize('lock_tool_on', [False, True])
+def test_next_frame_tracking_keeps_the_locked_ids(app, lock_tool_on):
+    """The objects drawn with "Lock ID and annotate single object" in the
+    frame keep their ID (`trackingKeepLockedIDs`). With the tool on, the
+    frame counts as visited with it (reset when it is turned off)."""
+    host, calls = _navigation_host('next_frame')
+    host.trackingKeepLockedIDs = Mock()
+    host.tracking = Mock()
+    host.manualAnnotPastButton = SimpleNamespace(isChecked=lambda: lock_tool_on)
+    host.manualAnnotState = {'last_tool_i': 1}
+
+    host.next_frame()
+
+    host.trackingKeepLockedIDs.assert_called_once_with()
+    host.tracking.assert_not_called()
+    assert host.manualAnnotState['last_tool_i'] == (2 if lock_tool_on else 1)
 
 
 def test_saving_asks_about_unapplied_preview_before_storing(app):

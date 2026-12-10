@@ -748,6 +748,12 @@ class SaveDataGuiElements:
             self.activateWindow()
             return True
 
+        # The future frames visited with "Lock ID and annotate single object"
+        # are not visited: turned off (it stores the shown frame) before they
+        # are saved as visited
+        if self.manualAnnotPastButton.isChecked():
+            self.manualAnnotPastButton.setChecked(False)
+
         self.store_data(autosave=False)
         self.store_data()
         self._isQuickSave = isQuickSave

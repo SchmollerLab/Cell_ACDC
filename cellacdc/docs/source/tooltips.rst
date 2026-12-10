@@ -459,10 +459,10 @@ Edit tools: Segmentation and tracking
 * **Lock ID and annotate single object (** |manualAnnotPastButton| **"Y"):**
     1. Activate to automatically set the brush ID to the hovered ID. 
        --> Warning about lost objects temporarily disabled
-    2. Annotate past frames
+    2. Annotate past and future frames
     3. Deactivate to go back to the frame you were annotating before activating this tool.
 
-    NOTE: While activated, the brush ID will be locked to the requested ID. This is useful to quickly annotate past frames of a specific object without checking errors with the other objects. Future frames cannot be viewed and annotated with this tool.
+    NOTE: While activated, the brush ID will be locked to the requested ID. This is useful to quickly annotate past and future frames of a specific object without checking errors with the other objects. The future frames visited with this tool are not set as visited: they keep your edits, and when you visit them again without the tool, the other objects are tracked while the objects with the locked ID keep it (until you close the Position: after reopening it, they are tracked like the other objects).
 * **Magic labeller (** |labelRoiButton| **"L"):** Draw a rectangular ROI around object(s) you want to segment. Draw with LEFT button to label with last used model. Draw with RIGHT button to choose a different segmentation model.
 * **Segment (** |segmentToolAction| **"R"):** Segment with last used model and last used parameters. If you never selected a segmentation model before, you will be asked to choose one and initialize its parameters.
 * **Segmenting for lost IDs (** |segForLostIDsButton| **):** Segment only a small cutout of the image around missing IDs based on the segmentation of the previous frame. Parameters can be adjusted in the top ribbon under ``Segment --> Edit settings for Segmenting lost IDs``. In the settings menu, additional parameters can be set like padding and overlap threshold in addition to the model settings. This tool can be set to run automatically when visiting a new frame. To enable this, go to ``Settings (top ribbon) --> Segmenting for lost IDs --> Apply when visiting new frame``. If this feature is enabled, the button will have a green background.
