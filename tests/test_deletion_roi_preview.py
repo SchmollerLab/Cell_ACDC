@@ -15,23 +15,25 @@ from unittest.mock import Mock
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication, QScrollBar
 
 from cellacdc import regionprops as acdc_regionprops
 from cellacdc.gui.main_window import (
     frame_data as gui_main_frame_data,
+    frame_navigation as gui_main_frame_navigation,
     object_editing as gui_main_object_editing,
     rois as gui_main_rois,
     segmentation as gui_main_segmentation,
     window as gui_window,
 )
+from cellacdc.shared.widgets import plot_items as widgets_plot_items
 
 pytestmark = pytest.mark.gui
 
 # Modules of the tested methods (`tests/related_tests.py`)
 COVERED_MODULES = (
-    gui_main_frame_data, gui_main_object_editing, gui_main_rois,
-    gui_main_segmentation,
+    gui_main_frame_data, gui_main_frame_navigation, gui_main_object_editing,
+    gui_main_rois, gui_main_segmentation,
 )
 
 G = gui_window.guiWin
@@ -305,3 +307,78 @@ def test_segmenting_later_frames_keeps_the_shown_frame_rois(app):
     rois = [data['delROIs_info']['rois'] for data in host.posData.allData_li]
     assert rois == [[roi], [roi], [roi], []]
     host.removeAlldelROIsCurrentFrame.assert_not_called()
+
+
+def _jump_host():
+    """Frame 2 shown with ROI A (frames 2-3), ROI B only on frame 0, on a
+    real left image (the right one is hidden)."""
+    frames = [_lab({1: np.s_[2:8, 2:8]}) for _ in range(4)]
+    host = _Host(frames)
+    posData = host.posData
+    host.ax1 = widgets_plot_items.MainPlotItem()
+    host.ax2 = widgets_plot_items.MainPlotItem()
+    host.isSnapshot = False
+    host.modeComboBox = SimpleNamespace(
+        currentText=lambda: 'Segmentation and Tracking'
+    )
+    host.navigateScrollBar = QScrollBar()
+    host.navigateScrollBar.setRange(1, 4)
+    host.navigateScrollBarStartedMoving = True
+    for name in (
+            'updateLostNewCurrentIDs', 'updateAllImages', 'update3DViewer',
+            'updateFramePosLabel', 'updateViewerWindow', 'updateScrollbars',
+            'updateHighlightedAxis', 'updateTimestampFrame',
+            'resetNavigateFramesScrollbar'
+        ):
+        setattr(host, name, Mock(name=name))
+    for name in (
+            'showDelROIsOfFrame', 'removeAlldelROIsCurrentFrame',
+            'addExistingDelROIs', 'setDelRoiState', 'createDelROI',
+            'framesScrollBarMoved',
+            'framesScrollBarReleased', 'goToFrameNumber',
+            'restorePrevFrameIfNotProceed'
+        ):
+        setattr(host, name, MethodType(getattr(G, name), host))
+    get_data = host.get_data
+    host.get_data = lambda *args, **kwargs: (get_data(), (True, False))[1]
+    host.delROImovingFinished = Mock(name='delROImovingFinished')
+    # As the GUI creates them (connected to the ROI slots)
+    (roiA, roiA.key), (roiB, roiB.key) = (
+        host.createDelROI(xl=12, yb=0, w=4, h=4),
+        host.createDelROI(xl=0, yb=10, w=4, h=4)
+    )
+    info = posData.allData_li[0]['delROIs_info']
+    info['rois'].append(roiB)
+    info['state'].append(roiB.getState())
+    for key in ('delMasks', 'delMasksCoords', 'delIDsROI'):
+        info[key].append([])
+    posData.frame_i = 2
+    host.addRoiToDelRoiInfo(roiA)
+    host.get_data()
+    host.addExistingDelROIs()
+    return host, roiA, roiB
+
+
+@pytest.mark.parametrize(
+    'jump', ['scroll bar released', 'scroll bar dragged', 'go to frame']
+)
+def test_jumping_to_a_frame_shows_its_deletion_rois(app, jump):
+    """The ROIs of the frame left stayed on the view (and those of the new
+    frame were missing) after a jump with the scroll bar or the spin box,
+    to a frame found by the cell cycle checker, ...: only `next_frame` and
+    `prev_frame` updated them."""
+    host, roiA, roiB = _jump_host()
+    assert host.ax1.isDelRoiItemPresent(roiA)
+
+    if jump == 'scroll bar released':
+        host.navigateScrollBar.setSliderPosition(1)
+        host.framesScrollBarReleased()
+    elif jump == 'scroll bar dragged':
+        host.framesScrollBarMoved(1)
+    else:
+        host.goToFrameNumber(1)
+
+    assert host.posData.frame_i == 0
+    assert host.ax1.isDelRoiItemPresent(roiB)
+    assert not host.ax1.isDelRoiItemPresent(roiA)
+    assert roiA not in host.ax1.items

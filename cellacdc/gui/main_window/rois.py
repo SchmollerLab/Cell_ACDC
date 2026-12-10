@@ -154,6 +154,15 @@ class DeleteRoisGuiElements:
         x, y = event.pos().x(), event.pos().y()
         return xmin <= x <= xmax and ymin <= y <= ymax
 
+    def showDelROIsOfFrame(self):
+        """Show the deletion ROIs of the shown frame instead of those of the
+        frame left, after a jump to it (scroll bar, spin box, go to frame,
+        search ID), as `next_frame`/`prev_frame` do around their change"""
+        self.removeAlldelROIsCurrentFrame()
+        mode = str(self.modeComboBox.currentText())
+        if mode == 'Segmentation and Tracking' or self.isSnapshot:
+            self.addExistingDelROIs()
+
     def removeAlldelROIsCurrentFrame(self):
         posData = self.data[self.pos_i]
         delROIs_info = posData.allData_li[posData.frame_i]['delROIs_info']

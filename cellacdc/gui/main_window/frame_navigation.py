@@ -28,6 +28,7 @@ class MainNavigationGuiElements:
         if not self.restorePrevFrameIfNotProceed(proceed_cca, prev_frame_i):
             return
 
+        self.showDelROIsOfFrame()
         self.updateAllImages()
         self.updateScrollbars()
 
@@ -999,6 +1000,7 @@ class MainNavigationGuiElements:
             self.navigateScrollBarStartedMoving = False
             return
 
+        self.showDelROIsOfFrame()
         self.updateLostNewCurrentIDs()
         self.updateAllImages()
         self.updateFramePosLabel()
@@ -1028,6 +1030,7 @@ class MainNavigationGuiElements:
         if not self.restorePrevFrameIfNotProceed(proceed_cca, prev_frame_i):
             return
 
+        self.showDelROIsOfFrame()
         if do_store_data:
             self.updateLostNewCurrentIDs()
         self.updateLostNewCurrentIDs()
