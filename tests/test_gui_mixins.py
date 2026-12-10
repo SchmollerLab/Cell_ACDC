@@ -1336,7 +1336,7 @@ def test_segmenting_frames_again_drops_their_locked_ids(app):
         data['lockedIDs'] = {7}
     for name in (
             'extendSegmDataIfNeeded', 'removeDataFromFrame',
-            'reInitLastSegmFrame'
+            'reInitLastSegmFrame', 'removeAlldelROIsCurrentFrame'
         ):
         setattr(host, name, Mock(name=name))
 
@@ -1356,3 +1356,23 @@ def test_segmenting_frames_again_drops_their_locked_ids(app):
     assert [data['lockedIDs'] for data in allData_li] == [
         {7}, {7}, {7}, set(), {7}
     ]
+
+
+def test_manual_background_goes_to_the_next_larger_id(app):
+    """The next ID was read from `posData.IDs` (then in set order) at the
+    position of the object in the regionprops: the tool stayed on an ID or
+    skipped some."""
+    spinbox = Mock()
+    host = SimpleNamespace(
+        data=[SimpleNamespace(IDs=[33, 2, 5, 40, 9])], pos_i=0,
+        manualBackgroundToolbar=SimpleNamespace(spinboxID=spinbox)
+    )
+    visited = [2]  # the tool starts at the smallest ID
+    for _ in range(5):
+        host.manualBackgroundObj = SimpleNamespace(label=visited[-1])
+        spinbox.reset_mock()
+        gui_window.guiWin.setManualBackgrounNextID(host)
+        if spinbox.setValue.called:
+            visited.append(spinbox.setValue.call_args.args[0])
+
+    assert visited == [2, 5, 9, 33, 40]

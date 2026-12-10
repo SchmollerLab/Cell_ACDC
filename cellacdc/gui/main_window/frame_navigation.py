@@ -28,6 +28,7 @@ class MainNavigationGuiElements:
         if not self.restorePrevFrameIfNotProceed(proceed_cca, prev_frame_i):
             return
 
+        self.showDelROIsOfFrame()
         self.updateAllImages()
         self.updateScrollbars()
 
@@ -270,9 +271,9 @@ class MainNavigationGuiElements:
         self.brushStrokesSelectCellsToolbar.resetSelection()
         self.setStatusBarLabel()
         self.checkManageVersions()
-        self.removeAlldelROIsCurrentFrame()
         self.resetManualBackgroundItems()
         proceed_cca, never_visited = self.get_data(debug=False)
+        self.showDelROIsOfFrame()
         self.pointsLayerLoadedDfsToData()
         self.flushDirtyPointsLayersAutosave()
         self.initContoursImage()
@@ -930,6 +931,7 @@ class MainNavigationGuiElements:
         self.pos_i = pos_n-1
         self.updateFramePosLabel()
         proceed_cca, never_visited = self.get_data()
+        self.showDelROIsOfFrame()
         self.updateAllImages()
         self.setStatusBarLabel()
         self.navigateScrollBarStartedMoving = False
@@ -999,6 +1001,7 @@ class MainNavigationGuiElements:
             self.navigateScrollBarStartedMoving = False
             return
 
+        self.showDelROIsOfFrame()
         self.updateLostNewCurrentIDs()
         self.updateAllImages()
         self.updateFramePosLabel()
@@ -1028,6 +1031,7 @@ class MainNavigationGuiElements:
         if not self.restorePrevFrameIfNotProceed(proceed_cca, prev_frame_i):
             return
 
+        self.showDelROIsOfFrame()
         if do_store_data:
             self.updateLostNewCurrentIDs()
         self.updateLostNewCurrentIDs()

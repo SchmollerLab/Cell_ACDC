@@ -1521,14 +1521,11 @@ class ManualBackgroundGuiElements:
     def setManualBackgrounNextID(self):
         posData = self.data[self.pos_i]
         currentID = self.manualBackgroundObj.label
-        if currentID in posData.rp.ID_to_idx:
-            idx = posData.rp.ID_to_idx[currentID]
-        else:
+        # The tool starts at the smallest ID: the objects are not sorted
+        # after local updates of the regionprops (they append new objects)
+        next_ID = min((ID for ID in posData.IDs if ID > currentID), default=None)
+        if next_ID is None:
             return
-        next_idx = idx + 1
-        if next_idx >= len(posData.IDs):
-            return
-        next_ID = posData.IDs[next_idx]
         self.manualBackgroundToolbar.spinboxID.setValue(next_ID)
 
     def clearManualBackgroundObject(self, ID):

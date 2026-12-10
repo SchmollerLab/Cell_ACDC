@@ -2869,8 +2869,11 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         velocities_pxl, velocities_um = core_tracking.compute_twoframes_velocity(
             prev_lab, lab, spacing=spacing
         )
-        acdc_df['velocity_pixel'] = velocities_pxl
-        acdc_df['velocity_um'] = velocities_um
+        # In label order, assigned by ID: the rows of the GUI tables follow
+        # the objects, not sorted after ID edits or local updates
+        IDs = np.unique(lab[lab > 0])
+        acdc_df['velocity_pixel'] = pd.Series(velocities_pxl, index=IDs)
+        acdc_df['velocity_um'] = pd.Series(velocities_um, index=IDs)
         return acdc_df
     
     def _add_combined_metrics(self, posData, df, saveDataWorker=None):
