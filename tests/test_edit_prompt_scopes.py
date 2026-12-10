@@ -1203,10 +1203,7 @@ def _resegmenting_steps(from_frame_i, removeData=True):
         *(remove if removeData else []),
         (
             'reinit',
-            {
-                'from_frame_i': from_frame_i, 'updateImages': False,
-                'force': True, 'keepDelROIs': False
-            }
+            {'from_frame_i': from_frame_i, 'updateImages': False, 'force': True}
         ),
     ]
 

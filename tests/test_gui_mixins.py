@@ -1324,7 +1324,7 @@ def test_segmenting_frames_again_drops_their_locked_ids(app):
         data['lockedIDs'] = {7}
     for name in (
             'extendSegmDataIfNeeded', 'removeDataFromFrame',
-            'reInitLastSegmFrame'
+            'reInitLastSegmFrame', 'removeAlldelROIsCurrentFrame'
         ):
         setattr(host, name, Mock(name=name))
 

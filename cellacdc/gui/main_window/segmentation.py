@@ -1740,15 +1740,19 @@ class SegmentationGuiElements:
         self.extendSegmDataIfNeeded(stopFrameNum)
         if removeData:
             self.removeDataFromFrame(from_frame_i, scope='ids')
-        # New masks: nothing left to lock ("Lock ID and annotate single
-        # object")
         posData = self.data[self.pos_i]
+        if from_frame_i <= posData.frame_i < stopFrameNum:
+            self.removeAlldelROIsCurrentFrame()
+        # New masks: the deletion ROIs' backups of the objects they deleted
+        # would be wrong, and nothing is left to lock ("Lock ID and annotate
+        # single object"). Also the frames not visited (after a reset)
         for data_frame_i in posData.allData_li[from_frame_i:stopFrameNum]:
             data_frame_i['lockedIDs'] = set()
-        # The new masks make the deletion ROIs' backups of objects wrong
+            data_frame_i['delROIs_info'] = (
+                table_utils.get_empty_stored_data_dict()['delROIs_info']
+            )
         self.reInitLastSegmFrame(
-            from_frame_i=from_frame_i, updateImages=False, force=True,
-            keepDelROIs=False
+            from_frame_i=from_frame_i, updateImages=False, force=True
         )
 
     def extendSegmDataIfNeeded(self, stopFrameNum):
@@ -1768,14 +1772,13 @@ class SegmentationGuiElements:
 
     def reInitLastSegmFrame(
             self, checked=True, from_frame_i=None, updateImages=True,
-            force=False, keepDelROIs=True
+            force=False
         ):
         """Set the last visited frame to `from_frame_i` (default: the shown
         frame): the frames visited from it on become not visited, with their
-        masks as segmentation data. They keep their deletion ROIs (the masks
+        masks as segmentation data. They keep their deletion ROIs: the masks
         keep the objects that a ROI deleted out, the ROI restores them when
-        moved away), unless `keepDelROIs` is False (the frames are segmented
-        again)."""
+        moved away (`prepareResegmentingFrames` drops them first)."""
         if not force:
             cancel = self.warnReinitLastSegmFrame()
             if cancel:
@@ -1805,8 +1808,7 @@ class SegmentationGuiElements:
             stored = posData.allData_li[i]
             posData.allData_li[i] = table_utils.get_empty_stored_data_dict()
             posData.allData_li[i]['regionprops'] = stored['regionprops']
-            if keepDelROIs:
-                posData.allData_li[i]['delROIs_info'] = stored['delROIs_info']
+            posData.allData_li[i]['delROIs_info'] = stored['delROIs_info']
 
             posData.tracked_lost_centroids[i] = set()
             posData.acdcTracker2stepsAnnotInfo.pop(i, None)            
@@ -1815,9 +1817,6 @@ class SegmentationGuiElements:
             frames = posData.acdc_df.index.get_level_values(0)
             if from_frame_i in frames:
                 posData.acdc_df = posData.acdc_df.loc[:from_frame_i]
-
-        if not keepDelROIs:
-            self.removeAlldelROIsCurrentFrame()
 
         if not updateImages:
             return

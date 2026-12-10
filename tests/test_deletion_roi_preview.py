@@ -220,20 +220,15 @@ def test_removing_a_roi_restores_unvisited_frames_without_visiting_them(app):
     host.assertShowsFrame0()
 
 
-@pytest.mark.parametrize('keepDelROIs', [True, False])
-def test_reset_last_segmented_frame_keeps_the_deletion_rois(app, keepDelROIs):
-    """"Reset last segmented frame" (also "Apply and re-initialize" of the
-    future frames prompt) dropped the deletion ROIs of the shown frame and
-    of the later ones, also from the view. Segmenting the frames again
-    (`keepDelROIs=False`) still drops them: the new masks make the ROIs'
-    backups of the deleted objects wrong."""
+def _reset_host():
+    """Frames 0-2 visited with a ROI deleting object 5, frame 1 shown."""
     deleted = np.s_[0:3, 13:15]  # touched by the ROI
     frames = [_lab({1: np.s_[2:8, 2:8], 5: deleted}) for _ in range(4)]
     host = _Host(frames, visited={0, 1, 2})
     posData = host.posData
     roi = _roi()
     host.addRoiToDelRoiInfo(roi)
-    for i in (0, 1, 2):
+    for i in (2, 0, 1):
         posData.frame_i = i
         host.get_data()
         host.applyDelROI(roi, update_img=False)
@@ -244,32 +239,57 @@ def test_reset_last_segmented_frame_keeps_the_deletion_rois(app, keepDelROIs):
     posData.acdc_df = None
     for name in (
             'updateLastCheckedFrameWidgets', 'navigateScrollBar',
-            'navSpinBox', 'removeAlldelROIsCurrentFrame', 'updateAllImages'
+            'navSpinBox', 'removeAlldelROIsCurrentFrame', 'updateAllImages',
+            'extendSegmDataIfNeeded', 'removeDataFromFrame'
         ):
         setattr(host, name, Mock(name=name))
-    host.reInitLastSegmFrame = MethodType(G.reInitLastSegmFrame, host)
+    for name in ('reInitLastSegmFrame', 'prepareResegmentingFrames'):
+        setattr(host, name, MethodType(getattr(G, name), host))
+    return host, roi
 
-    # As the button (`prepareResegmentingFrames` passes `keepDelROIs`)
-    host.reInitLastSegmFrame(
-        from_frame_i=1, force=True,
-        **({} if keepDelROIs else {'keepDelROIs': False})
-    )
+
+def test_reset_last_segmented_frame_keeps_the_deletion_rois(app):
+    """"Reset last segmented frame" (also "Apply and re-initialize" of the
+    future frames prompt) dropped the deletion ROIs of the shown frame and
+    of the later ones, also from the view."""
+    host, roi = _reset_host()
+    posData = host.posData
+
+    host.reInitLastSegmFrame(force=True)  # as the button, on frame 1
 
     allData_li = posData.allData_li
     without_deleted = _lab({1: np.s_[2:8, 2:8]})
     for i in (1, 2):
         assert allData_li[i]['labels'] is None
         np.testing.assert_array_equal(posData.segm_data[i], without_deleted)
-        rois = allData_li[i]['delROIs_info']['rois']
-        assert rois == ([roi] if keepDelROIs else [])
+        assert allData_li[i]['delROIs_info']['rois'] == [roi]
     assert allData_li[0]['delROIs_info']['rois'] == [roi]
-    assert host.removeAlldelROIsCurrentFrame.called is not keepDelROIs
-    if not keepDelROIs:
-        return
+    host.removeAlldelROIsCurrentFrame.assert_not_called()
 
-    # Visited again, the ROI moved away restores the deleted object
+    # Visited again: the ROI keeps the object deleted, moved away it
+    # restores it
     posData.frame_i = 2
     host.get_data()
+    host.applyDelROI(roi, update_img=False)
+    assert set(np.unique(posData.lab)) == {0, 1}
+    assert allData_li[2]['delROIs_info']['delIDsROI'] == [[5]]
     roi.setPos((0, 12))
     host.applyDelROI(roi, update_img=False)
     assert set(np.unique(posData.lab)) == {0, 1, 5}
+
+
+@pytest.mark.parametrize('reset_first', [False, True])
+def test_segmenting_frames_again_drops_their_deletion_rois(app, reset_first):
+    """The new masks make the ROIs' backups of the deleted objects wrong:
+    a backup restored on a visit cut pixels of new objects. Also the frames
+    left not visited by a reset before (the reset keeps their ROIs)."""
+    host, roi = _reset_host()
+    posData = host.posData
+    if reset_first:
+        host.reInitLastSegmFrame(force=True)
+
+    host.prepareResegmentingFrames(1, 3, False)
+
+    rois = [data['delROIs_info']['rois'] for data in posData.allData_li]
+    assert rois == [[roi], [], [], [roi]]
+    host.removeAlldelROIsCurrentFrame.assert_called_once_with()
