@@ -263,15 +263,15 @@ class tracker:
             new_IDs_coords[new_idx] = new_obj.centroid # we have overwritten RP so its always cached
             new_IDs_idx_to_obj_mapper[new_idx] = new_obj
         
+        diff = lost_IDs_coords[:, np.newaxis] - new_IDs_coords
         if search_range_unit == 'micrometre':
+            # Pixel sizes are in micrometre/pixel
             if ndim == 3:
                 scaling = self._voxel_zyx_size
             else:
                 scaling = self._pixel_yx_size
-            lost_IDs_coords /= scaling
-            new_IDs_coords /= scaling
-        
-        diff = lost_IDs_coords[:, np.newaxis] - new_IDs_coords
+            diff = diff * scaling
+
         # dist_matrix[i, j] = euclidean_dist(lost_IDs_coords[i], new_IDs_coords[j])
         dist_matrix = np.linalg.norm(diff, axis=2)
         

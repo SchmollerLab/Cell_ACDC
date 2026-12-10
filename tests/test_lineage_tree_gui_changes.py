@@ -1,15 +1,19 @@
 """Regression tests for the lineage tree edit backup of `gui.guiWin`
 (`original_df_lin_tree`), compared with the current frame table by
-`get_difference_table` when saving, changing frame or leaving the mode."""
+`get_difference_table` when saving, changing frame or leaving the mode, and
+for the candidate mothers of "Find next potential mother"
+(`getDistanceListMissingIDs`)."""
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from cellacdc import lineage_tree_cols
 from cellacdc.gui.main_window import window as gui_window
+from cellacdc.regionprops import acdcRegionprops
 from cellacdc.shared.widgets import message_box as widgets_message_box
 
 pytestmark = pytest.mark.gui
@@ -147,3 +151,34 @@ def test_no_difference_without_parent_changes():
     host.data[0].allData_li[1]['acdc_df'] = changed
 
     assert gui_window.guiWin.get_difference_table(host) is None
+
+
+def _find_mother_posData(prev_objs, IDs):
+    """Frame 1, `prev_objs` = {ID: (y, x)} of 3x3 objects in frame 0 and
+    `IDs` the IDs of frame 1."""
+    prev_lab = np.zeros((20, 20), dtype=np.uint16)
+    for ID, (y, x) in prev_objs.items():
+        prev_lab[y-1:y+2, x-1:x+2] = ID
+    return SimpleNamespace(
+        frame_i=1, IDs=IDs,
+        allData_li=[{'regionprops': acdcRegionprops(prev_lab)}, {}],
+    )
+
+
+def test_find_mother_candidates_follow_the_lost_IDs():
+    host = SimpleNamespace(
+        pos_i=0, logger=MagicMock(), distanceListMissingIDsCacheKey=None,
+        data=[
+            _find_mother_posData({1: (9, 9), 2: (3, 3), 3: (16, 16)}, [1, 5])
+        ]
+    )
+    candidates = partial(gui_window.guiWin.getDistanceListMissingIDs, host)
+
+    assert candidates((4, 4), 5) == [2, 3]
+    # The ranking of the first click stays while the user cycles through it
+    # (each right click takes the next candidate of the list)
+    assert candidates((16, 16), 5) == [2, 3]
+
+    # ID 2 is back in the current frame after an edit
+    host.data[0].IDs = [1, 5, 2]
+    assert candidates((4, 4), 5) == [3]

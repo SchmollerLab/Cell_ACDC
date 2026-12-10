@@ -152,6 +152,34 @@ def test_two_steps_specific_ids_can_match_selected_new_object_to_lost_previous_i
     assert add_info['assignments'] == {7: 5}
 
 
+@pytest.mark.parametrize('unit, relinked', [
+    ('micrometre', True), ('pixels', False)
+])
+def test_two_steps_search_range_in_micrometre_uses_the_pixel_size(
+        unit, relinked
+    ):
+    # The object moves 10 pixels (5 micrometre) without overlap, so only the
+    # second step can match it
+    prev_lab = np.zeros((2, 12), dtype=np.uint16)
+    prev_lab[:, :2] = 5
+    lab = np.zeros_like(prev_lab)
+    lab[:, 10:] = 7
+
+    tracked_lab, _ = TwoStepsTracker(
+        annotate_objects_tracked_second_step=False,
+        PhysicalSizeX=0.5,
+        PhysicalSizeY=0.5,
+    ).track_frame(
+        prev_lab,
+        lab,
+        search_range_unit=unit,
+        lost_IDs_search_range=6,
+        return_assignments=True,
+    )
+
+    assert (5 in tracked_lab[:, 10:]) == relinked
+
+
 def test_normal_division_specific_ids_preserve_division_context():
     prev_lab = np.array(
         [

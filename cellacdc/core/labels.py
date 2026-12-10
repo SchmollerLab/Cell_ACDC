@@ -78,7 +78,8 @@ def nearest_nonzero_2D(a, y, x, max_dist=None, return_coords=False):
         else:
             return 0
     if max_dist is not None:
-        if dist.min() > max_dist:
+        # `dist` is squared
+        if dist.min() > max_dist**2:
             if return_coords:
                 return 0, 0, 0
             else:

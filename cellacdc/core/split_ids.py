@@ -1376,7 +1376,7 @@ def split_segm_masks_mother_bud_line(
             yc_m, xc_m = obj.centroid
             yc_b, xc_b = obj_bud.centroid
             
-            slope_mb = (yc_b - yc_m)/(xc_b - yc_b)
+            slope_mb = (yc_b - yc_m)/(xc_b - xc_m)
             if slope_mb != 0:
                 slope_perp = -1/slope_mb
                 interc_perp = yc_m - xc_m*slope_perp
