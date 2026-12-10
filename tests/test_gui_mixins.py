@@ -23,10 +23,12 @@ from cellacdc.gui.main_window import (
     constants as gui_main_constants,
     hover_cursors as gui_hover_cursors,
     object_editing as gui_object_editing,
+    rois as gui_rois,
     segmentation as gui_segmentation,
     tracking as gui_tracking,
     window as gui_window,
 )
+from cellacdc.gui.widgets import edit_toolbars as gui_widgets_edit_toolbars
 from cellacdc.gui.workers import (
     segmentation_tracking as gui_workers_segmentation_tracking,
 )
@@ -44,6 +46,7 @@ from cellacdc.shared.widgets import (
     item_views as widgets_item_views,
     message_box as widgets_message_box,
     numeric_inputs as widgets_numeric_inputs,
+    plot_items as widgets_plot_items,
     toolbars as widgets_toolbars,
 )
 from cellacdc.measurements_viewer.main_window.window import MeasurementsViewerWin
@@ -933,3 +936,51 @@ def test_text_annotations_survive_degenerate_view_zoom(app, scaling):
         assert item.cached_picture is None  # painted from the picture instead
     finally:
         win.close()
+
+
+def test_merge_tip_is_cleared_by_the_next_region_and_after_a_while(app):
+    # The tip about a region without fully enclosed objects stayed on the
+    # merge toolbar after the next merges
+    win = QMainWindow()
+    toolbar = gui_widgets_edit_toolbars.MergeIDsToolbar(
+        'Merge multiple IDs controls', win, log_func=Mock()
+    )
+    win.addToolBar(toolbar)
+    win.show()
+    tip = 'None of the objects in the freehand region are fully enclosed'
+    freeRoiItem = widgets_plot_items.PlotCurveItem()
+    for x, y in [(1, 1), (5, 1), (5, 4)]:
+        freeRoiItem.addPoint(x, y)
+    host = SimpleNamespace(
+        mergeIDsToolbar=toolbar, freeRoiItem=freeRoiItem, logger=Mock(),
+        modeComboBox=Mock(**{'currentText.return_value': 'Segmentation'}),
+        applyTargetIDtoFreehandRegion=Mock(return_value=[1, 2]),
+    )
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.LeftButton,
+        'pos.return_value': QPointF(3, 3),
+    })
+    try:
+        toolbar.log(tip)
+        assert tip in toolbar._logLabel.text()
+        timer = toolbar._logClearTimer
+        assert timer.isActive()
+        assert timer.interval() == widgets_toolbars.LOG_MESSAGE_TIMEOUT_MS
+        timer.timeout.emit()
+        assert toolbar._logLabel.text() == ''
+
+        # Merged region: the tip of the earlier one goes
+        toolbar.log(tip)
+        gui_rois.LabelRoiGuiElements.mergeObjsFreehandRegion(host, event)
+        assert toolbar._logLabel.text() == '' and not timer.isActive()
+
+        # Region without fully enclosed objects: the tip is shown again
+        host.applyTargetIDtoFreehandRegion = Mock(
+            side_effect=lambda **kwargs: kwargs['logger_func'](tip)
+        )
+        gui_rois.LabelRoiGuiElements.mergeObjsFreehandRegion(host, event)
+        assert tip in toolbar._logLabel.text()
+    finally:
+        toolbar._logClearTimer.stop()
+        win.close()
+        win.deleteLater()

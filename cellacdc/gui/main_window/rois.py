@@ -1111,6 +1111,9 @@ class LabelRoiGuiElements:
 
 
     def mergeObjsFreehandRegion(self, event):
+        # A tip about an earlier region (e.g., no object fully enclosed) would
+        # still show after this region is merged
+        self.mergeIDsToolbar.clearLog()
         modifiers = QGuiApplication.keyboardModifiers()
         alt = modifiers == Qt.AltModifier
         if alt:
