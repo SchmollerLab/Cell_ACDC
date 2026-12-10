@@ -60,19 +60,27 @@ def _cca_rows(rows):
 
 
 class _Host:
-    """Frame 1 shown in Cell cycle analysis mode (the last frame): frame 0
-    has the mothers in G1, frame 1 adds the other cells."""
+    """Frame 1 shown in Cell cycle analysis mode: frame 0 has the mothers
+    in G1, frame 1 adds the other cells. Frame 1 is the last annotated one,
+    unless `next_df` (the table of frame 2) is given."""
 
-    def __init__(self, boxes, curr_df=None, new_IDs_reversed=False):
+    def __init__(
+            self, boxes, curr_df=None, new_IDs_reversed=False, next_df=None
+        ):
         rp = acdcRegionprops(_lab(boxes), precache_centroids=False)
         posData = SimpleNamespace(
-            frame_i=1, SizeT=2, rp=rp, IDs=rp.IDs,
-            cca_df=None if curr_df is None else curr_df[cca_df_colnames],
+            frame_i=1, SizeT=2, rp=rp, IDs=rp.IDs, cca_df=None,
             allData_li=[
                 {'acdc_df': _cca_rows({ID: {} for ID in MOTHERS})},
                 {'acdc_df': curr_df, 'labels': rp.lab},
             ],
         )
+        if curr_df is not None:
+            # As `get_cca_df`: the rows with values
+            posData.cca_df = curr_df[cca_df_colnames].dropna()
+        if next_df is not None:
+            posData.SizeT = 3
+            posData.allData_li.append({'acdc_df': next_df})
         self.data = [posData]
         self.pos_i = 0
         self.newIDsReversed = new_IDs_reversed
@@ -139,3 +147,21 @@ def test_last_frame_again_keeps_a_cell_with_unknown_history(app):
     assert cca_df.at[5, 'relative_ID'] == -1
     assert cca_df.at[5, 'cell_cycle_stage'] == 'G1'
     assert not cca_df.at[5, 'is_history_known']
+
+
+def test_new_bud_without_annotation_values_is_assigned(app):
+    """A frame visited again (not the last annotated one) with rows
+    without values (e.g. left by the single mother-bud pair tool): its new
+    bud stayed unannotated, and the next new frame raised KeyError."""
+    no_values = {col: np.nan for col in cca_df_colnames}
+    curr_df = _cca_rows({2: {}, 4: no_values, 13: no_values})
+    next_df = _cca_rows({2: {}, 4: {}})
+    host = _Host({**MOTHERS, 13: BUDS[13]}, curr_df=curr_df, next_df=next_df)
+
+    notEnoughG1Cells, proceed = host.autoCca_df()
+
+    cca_df = host.data[0].cca_df
+    assert proceed and not notEnoughG1Cells
+    assert cca_df.at[13, 'relative_ID'] == 2
+    assert cca_df.at[2, 'cell_cycle_stage'] == 'S'
+    assert cca_df.at[4, 'cell_cycle_stage'] == 'G1'

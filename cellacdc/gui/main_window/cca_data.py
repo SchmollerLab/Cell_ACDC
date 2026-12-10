@@ -1452,13 +1452,16 @@ class CcaDataGuiElements:
             return False
 
         # Assigned again: the buds (S, known history) and the new cells not
-        # annotated yet. Not the new cells with unknown history, in G1 (also
-        # with "ALL the new cells"): they were made buds of themselves
+        # annotated yet (no row, or a row without values, e.g. left by the
+        # single mother-bud pair tool). Not the new cells with unknown
+        # history, in G1 (also with "ALL the new cells"): they were made
+        # buds of themselves
+        annotated = curr_df.dropna(subset=['cell_cycle_stage'])
         posData.new_IDs = [
             ID for ID in posData.new_IDs
-            if ID not in curr_df.index or (
-                curr_df.at[ID, 'is_history_known']
-                and curr_df.at[ID, 'cell_cycle_stage'] == 'S'
+            if ID not in annotated.index or (
+                annotated.at[ID, 'is_history_known']
+                and annotated.at[ID, 'cell_cycle_stage'] == 'S'
             )
         ]
         if enforceAll:
