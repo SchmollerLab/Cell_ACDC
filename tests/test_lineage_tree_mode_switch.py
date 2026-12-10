@@ -15,7 +15,7 @@ Synthetic data: frames 0-1 hold cells 1 and 2, at frame 2 cell 1 divides
 into 3 and 4 (frames 2-4: 2, 3, 4).
 """
 import logging
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -25,7 +25,10 @@ from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QAction, QApplication, QComboBox
 
 from cellacdc.gui.dialogs import segmentation as gui_dialogs_segmentation
-from cellacdc.gui.main_window import window as gui_window
+from cellacdc.gui.main_window import (
+    cca_annotation as gui_main_cca_annotation,
+    window as gui_window,
+)
 from cellacdc.myutils import table_utils
 from cellacdc.shared.widgets import (
     combo_boxes as widgets_combo_boxes,
@@ -838,6 +841,59 @@ def test_stay_on_current_frame_initialises_the_lineage_tree_once(app):
     assert next_frame(host)
     assert lineage(host, 4) == EXPECTED_LINEAGE[4]
     assert FakeMsg.titles.count(GOTO_TITLE) == 1
+
+
+class _LockIdButton:
+    """The "Lock ID and annotate single object" button, turned on: its
+    `toggled` slot runs at once."""
+
+    def __init__(self, slot):
+        self._checked = True
+        self._slot = slot
+
+    def isChecked(self):
+        return self._checked
+
+    def setChecked(self, checked):
+        if checked != self._checked:
+            self._checked = checked
+            self._slot(checked)
+
+
+@pytest.mark.parametrize('frame_i, answer', [(4, 'stay'), (2, 'yes')])
+def test_switching_to_lineage_mode_turns_the_lock_id_tool_off_first(
+        app, monkeypatch, frame_i, answer
+    ):
+    """The tool is turned off before the mode's init, which then sets the
+    mode up: loading the frame for the tool-off had started the lineage
+    tree, and the init skipped the setup (toolbar, edit tools)."""
+    monkeypatch.setattr(gui_main_cca_annotation, 'QTimer', MagicMock())
+    host = Host(mode=SEGM)
+    visit_frames_segm_mode(host)
+    go_to_frame(host, frame_i)
+    for name in (
+            'autoIDcheckbox', 'editIDspinbox', 'warnLostCellsAction', 'ax1',
+            'setManualAnnotModeEnabledTools', 'highlightManualAnnotMode',
+            'autoRange',
+        ):
+        setattr(host, name, MagicMock(name=name))
+    for name in ('manualAnnotPast_cb', 'manualAnnotRestoreLastTrackedFrame'):
+        setattr(host, name, MethodType(getattr(G, name), host))
+    host.manualAnnotState = {
+        'frame_i_to_restore': frame_i, 'last_tracked_i': 4, 'editID': 0,
+        'isAutoID': False, 'doWarnLostObj': False,
+    }
+    host.manualAnnotPastButton = _LockIdButton(host.manualAnnotPast_cb)
+    FakeMsg.goto_answers = [answer]
+
+    switch_mode(host, LIN)
+
+    assert not host.manualAnnotPastButton.isChecked()
+    assert host.modeComboBox.currentText() == LIN
+    assert host.lineage_tree is not None
+    host.editLin_TreeBar.setVisible.assert_any_call(True)
+    host.setEnabledEditToolbarButton.assert_any_call(enabled=False)
+    host.setAnnotOptionsLin_treeMode.assert_called()
 
 
 def test_loading_data_clears_the_backup():
