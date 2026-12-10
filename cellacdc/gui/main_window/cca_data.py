@@ -722,13 +722,19 @@ class CcaDataGuiElements:
         posData.frame_i = current_frame_i
         self.get_data()
 
-    def _getCcaCostMatrix(
-            self, numCellsG1, numNewCells, IDsCellsG1, newIDs_contours
-        ):
+    def _getCcaCostMatrix(self, numCellsG1, numNewCells, IDsCellsG1):
+        """Minimum distances between the cells in G1 (rows, `IDsCellsG1`)
+        and the new cells (columns, `posData.new_IDs`, in that order)"""
         posData = self.data[self.pos_i]
         dataDict = posData.allData_li[posData.frame_i]
         dist_matrix_df = dataDict.get('obj_to_obj_dist_cost_matrix_df')
         if dist_matrix_df is None:
+            # In the order of `new_IDs`, not of `posData.rp` (its objects
+            # are not in the order of its IDs): else buds were swapped
+            newIDs_contours = [
+                self.getObjContours(posData.rp.get_obj_from_ID(ID))
+                for ID in posData.new_IDs
+            ]
             cost = np.full((numCellsG1, numNewCells), np.inf)
             for obj in posData.rp:
                 ID = obj.label
@@ -913,18 +919,8 @@ class CcaDataGuiElements:
             )
             return notEnoughG1Cells, proceed
 
-        # Compute new IDs contours
-        newIDs_contours = []
-        for obj in posData.rp:
-            ID = obj.label
-            if ID in posData.new_IDs:
-                cont = self.getObjContours(obj) # here 3D always is correct!
-                newIDs_contours.append(cont)
-
         # Compute cost matrix
-        cost = self._getCcaCostMatrix(
-            numCellsG1, numNewCells, IDsCellsG1, newIDs_contours
-        )
+        cost = self._getCcaCostMatrix(numCellsG1, numNewCells, IDsCellsG1)
 
         # Run hungarian (munkres) assignment algorithm
         row_idx, col_idx = scipy.optimize.linear_sum_assignment(cost)
