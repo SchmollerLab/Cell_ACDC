@@ -25,11 +25,14 @@ COVERED_MODULES = (gui_main_cca_data,)
 G = gui_window.guiWin
 REAL_METHODS = (
     'autoCca_df', '_getCcaCostMatrix', 'getObjContours', 'nearest_point_2Dyx',
+    'isLastVisitedAgainCca',
 )
 SHAPE = (40, 60)
 # Two cells in G1 far apart, each with its bud next to it
-MOTHERS = {1: np.s_[5:15, 5:15], 2: np.s_[25:35, 45:55]}
-BUDS = {3: np.s_[8:12, 16:20], 4: np.s_[28:32, 40:44]}
+MOTHERS = {2: np.s_[5:15, 5:15], 4: np.s_[25:35, 45:55]}
+BUDS = {13: np.s_[8:12, 16:20], 17: np.s_[28:32, 40:44]}
+# A cell that entered the field of view (G1, unknown history)
+ENTERED = {5: np.s_[30:36, 2:8]}
 
 
 @pytest.fixture(scope='module')
@@ -44,36 +47,41 @@ def _lab(boxes):
     return lab
 
 
-def _g1_acdc_df(IDs):
-    rows = []
-    for ID in IDs:
-        row = {**base_cca_dict, 'Cell_ID': ID, 'is_cell_dead': False}
-        row['generation_num'] = 1
-        rows.append(row)
-    return pd.DataFrame(rows).set_index('Cell_ID')
+def _cca_rows(rows):
+    """rows: {ID: {column: value}} on top of a cell in G1"""
+    records = []
+    for ID, values in rows.items():
+        row = {
+            **base_cca_dict, 'generation_num': 1, 'is_history_known': True,
+            'is_cell_dead': False, **values, 'Cell_ID': ID,
+        }
+        records.append(row)
+    return pd.DataFrame(records).set_index('Cell_ID')
 
 
 class _Host:
-    """Frame 1 shown in Cell cycle analysis mode, never annotated: frame 0
-    has cells 1 and 2 in G1, frame 1 adds the buds 3 and 4."""
+    """Frame 1 shown in Cell cycle analysis mode (the last frame): frame 0
+    has the mothers in G1, frame 1 adds the other cells."""
 
-    def __init__(self, rp):
+    def __init__(self, boxes, curr_df=None, new_IDs_reversed=False):
+        rp = acdcRegionprops(_lab(boxes), precache_centroids=False)
         posData = SimpleNamespace(
-            frame_i=1, cca_df=None, rp=rp, IDs=rp.IDs,
+            frame_i=1, SizeT=2, rp=rp, IDs=rp.IDs,
+            cca_df=None if curr_df is None else curr_df[cca_df_colnames],
             allData_li=[
-                {'acdc_df': _g1_acdc_df(MOTHERS), 'labels': _lab(MOTHERS)},
-                {'acdc_df': None, 'labels': rp.lab},
+                {'acdc_df': _cca_rows({ID: {} for ID in MOTHERS})},
+                {'acdc_df': curr_df, 'labels': rp.lab},
             ],
         )
         self.data = [posData]
         self.pos_i = 0
+        self.newIDsReversed = new_IDs_reversed
         self.cca_df_colnames = cca_df_colnames
         self.logger = Mock()
         self.modeComboBox = SimpleNamespace(
             currentText=lambda: 'Cell cycle analysis'
         )
         self.getSingleMotherBudPairCca_df = Mock(return_value=None)
-        self.isLastVisitedAgainCca = Mock(return_value=False)
         self.checkCcaPastFramesNewIDs = Mock(return_value=None)
         self.checkScellsGone = Mock(return_value=(False, None))
         self.addCcaInfoFromSingleMotherBudPairs = lambda cca_df: cca_df
@@ -85,29 +93,49 @@ class _Host:
             )
 
     def updateLostNewCurrentIDs(self):
-        # As the real one: in the order of the current IDs
+        # As the real one, in the order of the current IDs (or reversed)
         posData = self.data[0]
-        posData.new_IDs = [ID for ID in posData.IDs if ID not in MOTHERS]
+        new_IDs = [ID for ID in posData.IDs if ID not in MOTHERS]
+        if self.newIDsReversed:
+            new_IDs = new_IDs[::-1]
+        posData.new_IDs = new_IDs
 
 
-@pytest.mark.parametrize('objects_order', ['as IDs', 'reversed'])
-def test_buds_are_assigned_to_the_closest_cells_in_g1(app, objects_order):
+@pytest.mark.parametrize('new_IDs_reversed', [False, True])
+def test_buds_are_assigned_to_the_closest_cells_in_g1(app, new_IDs_reversed):
     """The bud contours were taken in the order of the regionprops
-    objects, the buds read in the order of `new_IDs`: when the objects are
-    not in the order of the IDs (e.g. after a local update of the
-    regionprops, which appends the new objects), the two distant buds were
-    swapped between the two cells."""
-    rp = acdcRegionprops(_lab({**MOTHERS, **BUDS}), precache_centroids=False)
-    if objects_order == 'reversed':
-        rp._rp = rp._rp[::-1]
-        rp.set_attributes(update_centroid_mapper=False)
-    assert rp.IDs == [1, 2, 3, 4]
-    host = _Host(rp)
+    objects, the buds read in the order of `new_IDs` (`rp.IDs`, which was
+    in set order: [17, 2, 4, 13] here): the two distant buds were swapped
+    between the two cells."""
+    host = _Host({**MOTHERS, **BUDS}, new_IDs_reversed=new_IDs_reversed)
 
     notEnoughG1Cells, proceed = host.autoCca_df()
 
     cca_df = host.data[0].cca_df
     assert proceed and not notEnoughG1Cells
-    assert cca_df.loc[[3, 4], 'relative_ID'].tolist() == [1, 2]
-    assert cca_df.loc[[1, 2], 'relative_ID'].tolist() == [3, 4]
-    assert (cca_df.loc[[1, 2, 3, 4], 'cell_cycle_stage'] == 'S').all()
+    assert cca_df.loc[[13, 17], 'relative_ID'].tolist() == [2, 4]
+    assert cca_df.loc[[2, 4], 'relative_ID'].tolist() == [13, 17]
+    assert (cca_df.loc[[2, 4, 13, 17], 'cell_cycle_stage'] == 'S').all()
+
+
+def test_last_frame_again_keeps_a_cell_with_unknown_history(app):
+    """Visiting the last annotated frame again assigns the buds again, but
+    a new cell with unknown history (G1) was made a bud of itself."""
+    bud = {'cell_cycle_stage': 'S', 'generation_num': 0}
+    curr_df = _cca_rows({
+        2: {'cell_cycle_stage': 'S', 'relative_ID': 17},  # swapped before
+        4: {'cell_cycle_stage': 'S', 'relative_ID': 13},
+        13: {**bud, 'relative_ID': 4, 'relationship': 'bud'},
+        17: {**bud, 'relative_ID': 2, 'relationship': 'bud'},
+        5: {'is_history_known': False, 'generation_num': 2},
+    })
+    host = _Host({**MOTHERS, **BUDS, **ENTERED}, curr_df=curr_df)
+
+    notEnoughG1Cells, proceed = host.autoCca_df()
+
+    cca_df = host.data[0].cca_df
+    assert proceed and not notEnoughG1Cells
+    assert cca_df.loc[[13, 17], 'relative_ID'].tolist() == [2, 4]
+    assert cca_df.at[5, 'relative_ID'] == -1
+    assert cca_df.at[5, 'cell_cycle_stage'] == 'G1'
+    assert not cca_df.at[5, 'is_history_known']

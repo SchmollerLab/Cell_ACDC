@@ -763,7 +763,8 @@ class CcaDataGuiElements:
         """
         Assign each bud to a mother with scipy linear sum assignment
         (Hungarian or Munkres algorithm). First we build a cost matrix where
-        each (i, j) element is the minimum distance between bud i and mother j.
+        each (i, j) element is the minimum distance between the cell in G1 i
+        (`IDsCellsG1`) and the new cell j (`posData.new_IDs`).
         Then we minimize the cost of assigning each bud to a mother, and finally
         we write the assignment info into cca_df
         """
@@ -796,6 +797,8 @@ class CcaDataGuiElements:
         # by going previous and we want to check if this cell could be a
         # "better" mother for those non manually corrected buds
         curr_df = posData.allData_li[posData.frame_i]['acdc_df']
+        # Before `isLastVisitedAgainCca` keeps only the buds to assign again
+        self.updateLostNewCurrentIDs()
         isLastVisitedAgain = self.isLastVisitedAgainCca(
             curr_df, enforceAll=enforceAll
         )
@@ -824,9 +827,7 @@ class CcaDataGuiElements:
         # Use stored cca_df and do not modify it with automatic stuff
         if frameAlreadyFullyAnnotated:
             return notEnoughG1Cells, proceed
-        
-        self.updateLostNewCurrentIDs()
-        
+
         # Keep only correctedAssignIDs if requested
         # For the last visited frame we perform assignment again only on
         # IDs where we didn't manually correct assignment
@@ -908,8 +909,12 @@ class CcaDataGuiElements:
             ].index
             IDsCellsG1 = IDsCellsG1 - set(cells_S_current)
 
-        # Remove cells that disappeared
-        IDsCellsG1 = [ID for ID in IDsCellsG1 if ID in posData.IDs]
+        # Remove cells that disappeared, and the new cells to assign (a cell
+        # is not its own mother)
+        IDsCellsG1 = [
+            ID for ID in IDsCellsG1
+            if ID in posData.IDs and ID not in posData.new_IDs
+        ]
         
         numCellsG1 = len(IDsCellsG1)
         numNewCells = len(posData.new_IDs)
@@ -1445,25 +1450,21 @@ class CcaDataGuiElements:
         
         if 'cell_cycle_stage' not in curr_df.columns:
             return False
-        
+
+        # Assigned again: the buds (S, known history) and the new cells not
+        # annotated yet. Not the new cells with unknown history, in G1 (also
+        # with "ALL the new cells"): they were made buds of themselves
+        posData.new_IDs = [
+            ID for ID in posData.new_IDs
+            if ID not in curr_df.index or (
+                curr_df.at[ID, 'is_history_known']
+                and curr_df.at[ID, 'cell_cycle_stage'] == 'S'
+            )
+        ]
         if enforceAll:
             return False
 
-        try:
-            posData.new_IDs = [
-                ID for ID in posData.new_IDs
-                if curr_df.at[ID, 'is_history_known']
-                and curr_df.at[ID, 'cell_cycle_stage'] == 'S'
-            ]
-        except Exception as err:
-            printl(curr_df)
-
         lastVisited = False
-        posData.new_IDs = [
-            ID for ID in posData.new_IDs
-            if curr_df.at[ID, 'is_history_known']
-            and curr_df.at[ID, 'cell_cycle_stage'] == 'S'
-        ]
         if posData.frame_i+1 < posData.SizeT:
             next_df = posData.allData_li[posData.frame_i+1]['acdc_df']
             if next_df is None:

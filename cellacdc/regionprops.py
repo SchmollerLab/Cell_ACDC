@@ -344,7 +344,7 @@ class acdcRegionprops:
         else:
             self.ID_to_idx = ID_to_idx_loaded
             self.IDs_set = set(IDs_loaded)
-            self.IDs = list(self.IDs_set)
+            self.IDs = list(ID_to_idx_loaded)
 
         if centroids_IDs_exact_loaded is not None and centroids_loaded is not None:
             self._centroid_mapper = centroids_loaded
@@ -841,9 +841,11 @@ class acdcRegionprops:
         
     def set_attributes(self, deleted_IDs=None, update_centroid_mapper=True):
         self.ID_to_idx = {obj.label: idx for idx, obj in enumerate(self._rp)}
-        # Update IDs and IDs_set separately and explicitly
+        # Update IDs and IDs_set separately and explicitly. IDs in the order
+        # of the objects (IDs[i] is rp[i].label), not of the set: code pairs
+        # them (the automatic bud assignment swapped buds)
         self.IDs_set = set(self.ID_to_idx)
-        self.IDs = list(self.IDs_set)
+        self.IDs = list(self.ID_to_idx)
 
         if not update_centroid_mapper:
             return
