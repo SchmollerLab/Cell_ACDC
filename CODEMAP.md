@@ -430,6 +430,7 @@ cellacdc/                                    the package root; library modules (
 | preprocessing recipes and function parameters | `shared/dialogs/preprocessing.py::FunctionParamsDialog`, `shared/widgets/combo_boxes.py::PreProcessingSelector`, `preprocess.py` (steps), `core/preprocessing.py` (runs recipes) |
 | segmentation and tracking without the GUI (model runs, post-processing) | `core/segmentation.py::segm_model_segment`, `core/segmentation.py::tracker_track`, `core/segmentation.py::post_process_segm` |
 | label edits, splitting merged objects | `core/labels.py`, `core/split_ids.py` |
+| distances between objects, labelled by ID (assignment cost matrices) | `core/labels.py::object_distances` |
 | lineage tree tables, cell cycle checks | `core/lineage.py::LineageTree`, `core/lineage.py::CcaIntegrityChecker` |
 | warning message boxes | `gui/dialogs/warning_boxes.py` (main GUI), `shared/dialogs/warning_boxes.py` (restart prompts) |
 | slideshow window | `shared/dialogs/image_tools.py::imageViewer` |
