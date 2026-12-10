@@ -1732,18 +1732,23 @@ class SegmentationGuiElements:
             return None
         return hasData
 
-    def prepareResegmentingFrames(self, from_frame_i, stopFrameNum, removeData):
-        """Before segmenting the frames from index `from_frame_i` to n.
-        `stopFrameNum` again: extend the segmentation data, remove the data
-        if `removeData` (answer of `askReinitLastSegmFrameRemoveData`) and
-        re-initialize the last validated frame without asking again."""
+    def prepareResegmentingFrames(
+            self, from_frame_i, stopFrameNum, removeData, startFrame_i=None
+        ):
+        """Before segmenting the frames from index `startFrame_i` (default
+        `from_frame_i`) to n. `stopFrameNum` again: extend the segmentation
+        data, remove the data from `from_frame_i` if `removeData` (answer of
+        `askReinitLastSegmFrameRemoveData`) and re-initialize the last
+        validated frame to `from_frame_i` without asking again."""
+        if startFrame_i is None:
+            startFrame_i = from_frame_i
         self.extendSegmDataIfNeeded(stopFrameNum)
         if removeData:
             self.removeDataFromFrame(from_frame_i, scope='ids')
         # New masks: nothing left to lock ("Lock ID and annotate single
         # object")
         posData = self.data[self.pos_i]
-        for data_frame_i in posData.allData_li[from_frame_i:stopFrameNum]:
+        for data_frame_i in posData.allData_li[startFrame_i:stopFrameNum]:
             data_frame_i['lockedIDs'] = set()
         self.reInitLastSegmFrame(
             from_frame_i=from_frame_i, updateImages=False, force=True

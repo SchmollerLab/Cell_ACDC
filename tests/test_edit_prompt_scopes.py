@@ -1079,17 +1079,22 @@ def test_navigating_asks_about_unapplied_preview_before_storing(
         assert host.posData.frame_i == expected_frame_i
 
 
-def test_next_frame_tracking_keeps_the_locked_ids(app):
+@pytest.mark.parametrize('lock_tool_on', [False, True])
+def test_next_frame_tracking_keeps_the_locked_ids(app, lock_tool_on):
     """The objects drawn with "Lock ID and annotate single object" in the
-    frame keep their ID (`trackingKeepLockedIDs`)."""
+    frame keep their ID (`trackingKeepLockedIDs`). With the tool on, the
+    frame counts as visited with it (reset when it is turned off)."""
     host, calls = _navigation_host('next_frame')
     host.trackingKeepLockedIDs = Mock()
     host.tracking = Mock()
+    host.manualAnnotPastButton = SimpleNamespace(isChecked=lambda: lock_tool_on)
+    host.manualAnnotState = {'last_tool_i': 1}
 
     host.next_frame()
 
     host.trackingKeepLockedIDs.assert_called_once_with()
     host.tracking.assert_not_called()
+    assert host.manualAnnotState['last_tool_i'] == (2 if lock_tool_on else 1)
 
 
 def test_saving_asks_about_unapplied_preview_before_storing(app):

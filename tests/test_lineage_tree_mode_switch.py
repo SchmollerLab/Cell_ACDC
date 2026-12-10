@@ -880,8 +880,8 @@ def test_switching_to_lineage_mode_turns_the_lock_id_tool_off_first(
     for name in ('manualAnnotPast_cb', 'manualAnnotRestoreLastTrackedFrame'):
         setattr(host, name, MethodType(getattr(G, name), host))
     host.manualAnnotState = {
-        'frame_i_to_restore': frame_i, 'last_tracked_i': 4, 'editID': 0,
-        'isAutoID': False, 'doWarnLostObj': False,
+        'frame_i_to_restore': frame_i, 'last_tracked_i': 4, 'last_tool_i': 4,
+        'editID': 0, 'isAutoID': False, 'doWarnLostObj': False,
     }
     host.manualAnnotPastButton = _LockIdButton(host.manualAnnotPast_cb)
     FakeMsg.goto_answers = [answer]
