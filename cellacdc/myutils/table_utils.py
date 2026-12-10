@@ -995,6 +995,8 @@ def get_empty_stored_data_dict():
                     
                 },
             'IDs': [],
-            'manually_edited_lab': {'lab': {}, 'zoom_slice': None},
+            # IDs drawn with "Lock ID and annotate single object" before the
+            # first visit of the frame (kept out of its tracking)
+            'lockedIDs': set(),
             'single_moth_bud_pair_cca': None,
         }

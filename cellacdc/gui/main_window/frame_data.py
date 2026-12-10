@@ -439,6 +439,10 @@ class FrameDataGuiElements:
         posData = self.data[self.pos_i]
 
         mapper = dict(zip(oldIDs, newIDs))
+        # The frames not visited yet keep their IDs: a locked ID ("Lock ID
+        # and annotate single object") would name another object
+        for data_frame_i in posData.allData_li:
+            data_frame_i['lockedIDs'] = set()
         posData.ripIDs = set([mapper[ripID] for ripID in posData.ripIDs])
         posData.binnedIDs = set([mapper[binID] for binID in posData.binnedIDs])
         self.keptObjectsIDs = gui_widgets_edit_toolbars.KeptObjectIDsList(
@@ -747,10 +751,6 @@ class FrameDataGuiElements:
         allData_li['manualBackgroundLab'] = (
             posData.manualBackgroundLab
         )
-        if self.manualAnnotPastButton.isChecked():
-            self.store_manual_annot_data(
-                posData=posData, data_frame_i=allData_li
-            )
 
         # Store dynamic metadata
         is_cell_dead_li = [False]*len(posData.rp)
@@ -991,26 +991,6 @@ class FrameDataGuiElements:
         ]
         return editID_info
 
-    def apply_manual_edits_to_lab_if_needed(self, lab):
-        posData = self.data[self.pos_i]
-        data_frame_i = posData.allData_li[posData.frame_i]
-        edited_lab_dict = data_frame_i['manually_edited_lab']['lab']        
-        if not edited_lab_dict:
-            return lab
-        
-        # zoom_slice = data_frame_i['manually_edited_lab']['zoom_slice']
-        for z, lab_edited in edited_lab_dict.items():
-            if not self.isSegm3D:
-                # lab[zoom_slice] = lab_edited
-                lab = lab_edited
-                break
-            
-            lab[z] = lab_edited
-            
-            # lab[z, zoom_slice[0], zoom_slice[1]] = zoom_lab
-            
-        return lab
-
     def _get_data_unvisited(self, posData, debug=False, lin_tree_init=True,):
         posData.editID_info = []
         proceed_cca = True
@@ -1051,9 +1031,7 @@ class FrameDataGuiElements:
         
         # Requested frame was never visited before. Load from HDD
         labels = self.get_labels_array()
-        posData.lab = self.apply_manual_edits_to_lab_if_needed(
-            labels
-        )
+        posData.lab = labels
         posData.rp = posData.allData_li[posData.frame_i]['regionprops']
         if posData.rp is None:
             posData.rp = self._acdcRegionProps(labels, precache_centroids=False)
