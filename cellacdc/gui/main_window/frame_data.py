@@ -439,6 +439,10 @@ class FrameDataGuiElements:
         posData = self.data[self.pos_i]
 
         mapper = dict(zip(oldIDs, newIDs))
+        # The frames not visited yet keep their IDs: a locked ID ("Lock ID
+        # and annotate single object") would name another object
+        for data_frame_i in posData.allData_li:
+            data_frame_i['lockedIDs'] = set()
         posData.ripIDs = set([mapper[ripID] for ripID in posData.ripIDs])
         posData.binnedIDs = set([mapper[binID] for binID in posData.binnedIDs])
         self.keptObjectsIDs = gui_widgets_edit_toolbars.KeptObjectIDsList(

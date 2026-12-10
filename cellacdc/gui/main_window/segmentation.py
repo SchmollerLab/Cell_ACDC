@@ -1740,6 +1740,11 @@ class SegmentationGuiElements:
         self.extendSegmDataIfNeeded(stopFrameNum)
         if removeData:
             self.removeDataFromFrame(from_frame_i, scope='ids')
+        # New masks: nothing left to lock ("Lock ID and annotate single
+        # object")
+        posData = self.data[self.pos_i]
+        for data_frame_i in posData.allData_li[from_frame_i:stopFrameNum]:
+            data_frame_i['lockedIDs'] = set()
         # The new masks make the deletion ROIs' backups of objects wrong
         self.reInitLastSegmFrame(
             from_frame_i=from_frame_i, updateImages=False, force=True,

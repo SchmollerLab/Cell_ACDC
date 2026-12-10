@@ -831,6 +831,10 @@ class DrawingToolsGuiElements:
         for y, x, manual_ID in posData.editID_info:
             if manual_ID > newID:
                 newID = manual_ID
+        # IDs locked in frames not visited yet ("Lock ID and annotate single
+        # object") are taken too
+        for storedData in posData.allData_li:
+            newID = max(newID, max(storedData['lockedIDs'], default=0))
         posData.brushID = newID+1
         if return_val:
             return posData.brushID
