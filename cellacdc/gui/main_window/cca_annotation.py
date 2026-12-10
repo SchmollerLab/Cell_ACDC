@@ -1968,12 +1968,19 @@ class CcaManualAnnotationGuiElements:
         segmentation data (as `reInitLastSegmFrame`), and their objects with
         the locked IDs (`lockedID` and those of earlier uses) keep them when
         the frames are visited and tracked (`trackingKeepLockedIDs`). Every
-        frame keeps its deletion ROIs."""
-        if self.navigateScrollBar.maximum()-1 <= last_tracked_i_to_restore:
+        frame keeps its deletion ROIs. The locks last until the position is
+        closed (they are not saved)."""
+        posData = self.data[self.pos_i]
+        first_i = last_tracked_i_to_restore + 1
+        # The stored frames, not the scroll bar (a mode change sets it)
+        visitedWithTool = (
+            first_i < posData.SizeT
+            and posData.allData_li[first_i]['labels'] is not None
+        )
+        if not visitedWithTool:
             return
 
-        posData = self.data[self.pos_i]
-        for frame_i in range(last_tracked_i_to_restore+1, posData.SizeT):
+        for frame_i in range(first_i, posData.SizeT):
             stored = posData.allData_li[frame_i]
             data_frame_i = table_utils.get_empty_stored_data_dict()
             for key in ('regionprops', 'delROIs_info', 'lockedIDs'):
@@ -2011,7 +2018,8 @@ class CcaManualAnnotationGuiElements:
         before the frame was visited (`lockedIDs`,
         `manualAnnotRestoreLastTrackedFrame`): they keep their ID, and an
         object that the tracker gave one of these IDs gets the ID that the
-        locked object got instead."""
+        locked object got instead. The tools applied on new frames do not
+        delete them as new objects (`delNewObj`)."""
         posData = self.data[self.pos_i]
         lockedIDs = posData.allData_li[posData.frame_i]['lockedIDs']
         masks = {
@@ -2019,6 +2027,10 @@ class CcaManualAnnotationGuiElements:
             if ID in posData.rp.IDs_set
         }
         self.tracking(storeUndo=True, wl_update=False)
+        if masks:
+            self.protected_new_IDs.setdefault(
+                posData.frame_i, set()
+            ).update(masks)
         lab = posData.lab
         changed = False
         for ID, mask in masks.items():

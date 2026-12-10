@@ -1,5 +1,6 @@
 """Regression tests for GUI mixin methods shared by `gui.guiWin` and the
 measurements viewer, driven on minimal host objects."""
+import inspect
 import time
 from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -1084,11 +1085,60 @@ def test_lock_id_mode_stays_off_after_the_id_prompt(app, monkeypatch, answer):
     assert not button.isChecked()
     host.ax1.sigRangeChanged.connect.assert_not_called()
     if answer == 'uncheck':  # turned off while the prompt was open
-        host.manualAnnotRestoreLastTrackedFrame.assert_called_once_with(
-            9, host.editIDspinbox.value.return_value
-        )
+        host.manualAnnotRestoreLastTrackedFrame.assert_called_once()
     else:
         host.manualAnnotRestoreLastTrackedFrame.assert_not_called()
+
+
+class _SpinBox:
+    def __init__(self, value):
+        self._value = value
+
+    def value(self):
+        return self._value
+
+    def setValue(self, value):
+        self._value = value
+
+
+def test_lock_id_off_locks_the_id_and_goes_back_with_the_rois(
+        app, monkeypatch
+    ):
+    host = _LockIdHost()
+    host.editIDspinbox = _SpinBox(2)  # brush ID before the tool
+    _patch_lock_id_prompt(monkeypatch, lambda: None)  # locks ID 5
+    posData = host.data[0]
+    calls = []
+    for name in ('removeAlldelROIsCurrentFrame', 'get_data', 'addExistingDelROIs'):
+        getattr(host, name).side_effect = (
+            lambda *args, name=name, **kwargs:
+                calls.append((name, posData.frame_i))
+        )
+    button = host.manualAnnotPastButton
+
+    button.setChecked(True)  # at frame 3
+    posData.frame_i = 6  # Next three times
+    button.setChecked(False)
+
+    host.manualAnnotRestoreLastTrackedFrame.assert_called_once_with(9, 5)
+    assert host.editIDspinbox.value() == 2
+    assert posData.frame_i == 3
+    # The ROIs of the shown future frame are replaced by those of frame 3
+    assert calls == [
+        ('removeAlldelROIsCurrentFrame', 6), ('get_data', 3),
+        ('addExistingDelROIs', 3)
+    ]
+
+
+@pytest.mark.parametrize('method', ['saveData', 'changeMode'])
+def test_lock_id_tool_is_turned_off_before_storing(app, method):
+    """The future frames visited with the tool would be saved, or used by
+    the new mode, as visited frames."""
+    src = inspect.getsource(getattr(gui_window.guiWin, method))
+    assert (
+        src.index('self.manualAnnotPastButton.setChecked(False)')
+        < src.index('self.store_data(')
+    )
 
 
 SHAPE_2D = (10, 10)
@@ -1138,6 +1188,7 @@ class _LockIdFramesHost:
         self.navSpinBox = Mock()
         self.lastTrackedFrameLabel = Mock()
         self.lastFrameRanOnFirstVisitTools = 3
+        self.protected_new_IDs = {}
         self.tracking = Mock()
         self.update_rp = Mock()
         self.setBrushID = Mock(return_value=20)
@@ -1206,3 +1257,41 @@ def test_tracking_keeps_the_locked_ids(app, tracked):
     assert (posData.lab[locked] == 7).all()
     assert (posData.lab[other] == (9 if tracked == 'swap' else 3)).all()
     assert host.update_rp.called == (tracked != 'same ID')
+    # Not deleted as a new object by the tools applied on new frames
+    assert host.protected_new_IDs == {2: {7}}
+
+
+def test_new_ids_skip_the_locked_ids(app):
+    """A new object drawn after the tool got an ID locked in a frame not
+    visited yet: on that frame the lock gave the ID to another object."""
+    host = _LockIdFramesHost()
+    posData = host.posData
+    posData.frame_i = 1
+    posData.IDs = [1]
+    posData.whitelist = None
+    posData.editID_info = []
+    for i in (2, 3):  # not visited
+        posData.allData_li[i]['labels'] = None
+    posData.allData_li[0]['regionprops'] = [SimpleNamespace(label=4)]
+    posData.allData_li[3]['lockedIDs'] = {15}
+    setBrushID = gui_window.guiWin.setBrushID
+
+    assert setBrushID(host, return_val=True) == 16
+
+
+def test_segmenting_frames_again_drops_their_locked_ids(app):
+    host = _LockIdFramesHost()
+    allData_li = host.posData.allData_li
+    for data in allData_li:
+        data['lockedIDs'] = {7}
+    for name in (
+            'extendSegmDataIfNeeded', 'removeDataFromFrame',
+            'reInitLastSegmFrame'
+        ):
+        setattr(host, name, Mock(name=name))
+
+    gui_window.guiWin.prepareResegmentingFrames(host, 2, 4, True)
+
+    assert [data['lockedIDs'] for data in allData_li] == [
+        {7}, {7}, set(), set(), {7}
+    ]

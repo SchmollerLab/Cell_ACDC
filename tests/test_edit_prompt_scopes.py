@@ -1079,6 +1079,19 @@ def test_navigating_asks_about_unapplied_preview_before_storing(
         assert host.posData.frame_i == expected_frame_i
 
 
+def test_next_frame_tracking_keeps_the_locked_ids(app):
+    """The objects drawn with "Lock ID and annotate single object" in the
+    frame keep their ID (`trackingKeepLockedIDs`)."""
+    host, calls = _navigation_host('next_frame')
+    host.trackingKeepLockedIDs = Mock()
+    host.tracking = Mock()
+
+    host.next_frame()
+
+    host.trackingKeepLockedIDs.assert_called_once_with()
+    host.tracking.assert_not_called()
+
+
 def test_saving_asks_about_unapplied_preview_before_storing(app):
     src = inspect.getsource(G.saveData)
     assert (

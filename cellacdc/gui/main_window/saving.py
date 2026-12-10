@@ -736,6 +736,11 @@ class SaveDataGuiElements:
 
     @exception_handler
     def saveData(self, checked=False, finishedCallback=None, isQuickSave=False):
+        # The future frames visited with "Lock ID and annotate single object"
+        # are not visited: off first, else they would be saved as visited
+        if self.manualAnnotPastButton.isChecked():
+            self.manualAnnotPastButton.setChecked(False)
+
         self.setDisabled(True, keepDisabled=True)
 
         self.askLineageTreeChanges()
