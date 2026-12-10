@@ -248,6 +248,15 @@ class AutoSaveWorker(QObject):
                 continue
             
             if isAutoSaveAnnotON:
+                # Rows of the "Annotate one mother-bud pair at the time"
+                # tool in the frames annotated only by the tool: flagged,
+                # so that recovering restores them as the tool's rows
+                # instead of fully annotated frames
+                moth_bud_pairs_cca = data_dict.get('moth_bud_pairs_cca')
+                if moth_bud_pairs_cca is not None:
+                    acdc_df = table_utils.add_moth_bud_pairs_cca(
+                        acdc_df, moth_bud_pairs_cca
+                    )
                 acdc_df = load.pd_bool_and_float_to_int_to_str(
                     acdc_df, inplace=False, colsToCastInt=[]
                 )

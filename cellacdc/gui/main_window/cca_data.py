@@ -846,7 +846,14 @@ class CcaDataGuiElements:
             notEnoughG1Cells = False
             proceed = False
             return notEnoughG1Cells, proceed
-        
+
+        if automaticallyDividedIDs:
+            # `checkScellsGone` stored the division in the previous frame's
+            # table: read it again, else the cell whose relative is gone
+            # stays in S in this frame
+            acdc_df = posData.allData_li[posData.frame_i-1]['acdc_df']
+            prev_cca_df = acdc_df[self.cca_df_colnames].copy()
+
         if posData.cca_df is None:
             posData.cca_df = prev_cca_df[self.cca_df_colnames]
         else:
@@ -865,7 +872,21 @@ class CcaDataGuiElements:
             cca_df = pd.concat([posData.cca_df, *found_cca_df_IDs])
             unique_idx = ~cca_df.index.duplicated(keep='first')
             posData.cca_df = cca_df[unique_idx]
-        
+
+        # Assign a mother only to new cells not annotated yet or annotated as
+        # buds (`updateLostNewCurrentIDs` undid the filter of
+        # `isLastVisitedAgainCca`): a cell annotated with unknown history
+        # (e.g., entered the field of view) is also a G1 candidate below and
+        # was assigned to itself
+        posData.new_IDs = [
+            ID for ID in posData.new_IDs
+            if ID not in posData.cca_df.index
+            or (
+                posData.cca_df.at[ID, 'cell_cycle_stage'] == 'S'
+                and posData.cca_df.at[ID, 'is_history_known']
+            )
+        ]
+
         # If there are no new IDs we are done
         if not posData.new_IDs:
             proceed = True
@@ -1405,7 +1426,9 @@ class CcaDataGuiElements:
             posData.allData_li[i]['cca_df'] = cca_df.copy()
         
         if self.annotateSingleMotherBudPairButton.isChecked():
-            self.storeSingleMotherBudPairData(cca_df)
+            # The rows of the stored frame, not of the current one (e.g.,
+            # the frames corrected after annotating a division)
+            self.storeSingleMotherBudPairData(cca_df, frame_i=i)
 
         if autosave:
             self.enqAutosave()
