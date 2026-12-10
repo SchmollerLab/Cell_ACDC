@@ -424,23 +424,27 @@ def test_jumping_in_other_modes_shows_no_deletion_rois(app, mode):
     assert not host.ax1.isDelRoiItemPresent(roiB)
 
 
-def test_jumping_drops_a_poly_line_roi_being_drawn(app):
-    """Its drawing state stayed: the next click added a point to None."""
+@pytest.mark.parametrize('drawing', [True, False])
+def test_jumping_drops_a_poly_line_roi_being_drawn(app, drawing):
+    """Its drawing state stayed: the next click added a point to None. A
+    finished poly-line (moved on a later frame, `_createROIfromState`)
+    leaves the ruler alone."""
     host, roiA, roiB = _jump_host()
-    for name in (
-            'ax1_rulerPlotItem', 'ax1_rulerAnchorsItem',
-            'startPointPolyLineItem'
-        ):
-        setattr(host, name, Mock(name=name))
+    host.ax1_rulerPlotItem = Mock(name='ax1_rulerPlotItem')
+    host.ax1_rulerAnchorsItem = Mock(name='ax1_rulerAnchorsItem')
+    host.startPointPolyLineItem = pg.ScatterPlotItem()
     host.createDelPolyLineRoi()
     polyLineRoi = host.polyLineRoi
-    host.tempSegmentON = True
+    host.tempSegmentON = True  # also set by the ruler tool
+    if drawing:  # first click
+        host.startPointPolyLineItem.setData([5], [5])
 
     _jump(host, 'scroll bar released')
 
     assert host.polyLineRoi is None
-    assert not host.tempSegmentON
-    host.startPointPolyLineItem.setData.assert_called_once_with([], [])
+    assert host.tempSegmentON is not drawing
+    assert len(host.startPointPolyLineItem.getData()[0]) == 0
+    assert host.ax1_rulerPlotItem.setData.called is drawing
     assert polyLineRoi not in host.ax1.items
 
 

@@ -186,14 +186,19 @@ class DeleteRoisGuiElements:
                 continue
             if isinstance(item, pg.ROI) and hasattr(item, 'key'):
                 self.ax1.removeDelRoiItem(item)
-        # A poly-line not closed yet is dropped (removed above): also its
-        # drawing state, else the next click adds points to None
-        if getattr(self, 'polyLineRoi', None) is not None:
-            self.polyLineRoi = None
+        if getattr(self, 'polyLineRoi', None) is None:
+            return
+
+        # A poly-line not closed yet (its start point is shown) is dropped
+        # (removed above): also its drawing state, else the next click adds
+        # points to None. A finished one (`_createROIfromState`) leaves the
+        # ruler items alone
+        if len(self.startPointPolyLineItem.getData()[0]) > 0:
             self.tempSegmentON = False
             self.ax1_rulerPlotItem.setData([], [])
             self.ax1_rulerAnchorsItem.setData([], [])
             self.startPointPolyLineItem.setData([], [])
+        self.polyLineRoi = None
 
     def removeDelROI(self, event):
         posData = self.data[self.pos_i]
