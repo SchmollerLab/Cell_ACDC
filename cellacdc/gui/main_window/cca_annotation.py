@@ -1824,7 +1824,9 @@ class CcaManualAnnotationGuiElements:
                 f'Restoring view to frame n. {frame_to_restore+1}...'
             )
             posData.frame_i = frame_to_restore
-            self.get_data()
+            # A mode change turns the tool off when the combo box already
+            # shows the new mode: its init starts the lineage tree
+            self.get_data(lin_tree_init=False)
             self.addExistingDelROIs()
             self.updateAllImages()
             self.updateScrollbars()
@@ -1970,17 +1972,15 @@ class CcaManualAnnotationGuiElements:
         the frames are visited and tracked (`trackingKeepLockedIDs`). Every
         frame keeps its deletion ROIs. The locks last until the position is
         closed (they are not saved)."""
-        posData = self.data[self.pos_i]
-        first_i = last_tracked_i_to_restore + 1
-        # The stored frames, not the scroll bar (a mode change sets it)
-        visitedWithTool = (
-            first_i < posData.SizeT
-            and posData.allData_li[first_i]['labels'] is not None
-        )
-        if not visitedWithTool:
+        # The tool moved the maximum to each frame it visited (saving and
+        # mode changes turn it off before they change it). Frames stored
+        # past it ("save up to frame n") are reset, but not locked
+        last_tool_i = self.navigateScrollBar.maximum() - 1
+        if last_tool_i <= last_tracked_i_to_restore:
             return
 
-        for frame_i in range(first_i, posData.SizeT):
+        posData = self.data[self.pos_i]
+        for frame_i in range(last_tracked_i_to_restore+1, posData.SizeT):
             stored = posData.allData_li[frame_i]
             data_frame_i = table_utils.get_empty_stored_data_dict()
             for key in ('regionprops', 'delROIs_info', 'lockedIDs'):
@@ -1998,7 +1998,8 @@ class CcaManualAnnotationGuiElements:
                         )
                     ))
                 posData.segm_data[frame_i] = stored['labels']
-                data_frame_i['lockedIDs'].add(lockedID)
+                if frame_i <= last_tool_i:
+                    data_frame_i['lockedIDs'].add(lockedID)
                 posData.tracked_lost_centroids[frame_i] = set()
                 posData.acdcTracker2stepsAnnotInfo.pop(frame_i, None)
 

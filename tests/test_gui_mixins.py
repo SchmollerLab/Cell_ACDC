@@ -1130,13 +1130,14 @@ def test_lock_id_off_locks_the_id_and_goes_back_with_the_rois(
     ]
 
 
-@pytest.mark.parametrize('method', ['saveData', 'changeMode'])
-def test_lock_id_tool_is_turned_off_before_storing(app, method):
-    """The future frames visited with the tool would be saved, or used by
-    the new mode, as visited frames."""
-    src = inspect.getsource(getattr(gui_window.guiWin, method))
+def test_saving_turns_the_lock_id_tool_off_before_storing(app):
+    """The future frames visited with the tool would be saved as visited
+    frames. Turning it off stores the shown frame: after the question
+    about an unapplied post-processing preview."""
+    src = inspect.getsource(gui_window.guiWin.saveData)
     assert (
-        src.index('self.manualAnnotPastButton.setChecked(False)')
+        src.index('self.askPendingPostProcessData(')
+        < src.index('self.manualAnnotPastButton.setChecked(False)')
         < src.index('self.store_data(')
     )
 
@@ -1205,6 +1206,9 @@ def test_lock_id_off_leaves_the_future_frames_not_visited(app):
     counted as visited) and lost its deletion ROIs."""
     host = _LockIdFramesHost()
     posData = host.posData
+    # Stored (not tracked) by "save up to frame n" before using the tool
+    saved_lab = _lab_2d({4: np.s_[5:8, 0:3]})
+    posData.allData_li[4]['labels'] = saved_lab
     stored_rps = [data['regionprops'] for data in posData.allData_li]
 
     host.manualAnnotRestoreLastTrackedFrame(1, 7)
@@ -1215,8 +1219,10 @@ def test_lock_id_off_leaves_the_future_frames_not_visited(app):
         assert posData.allData_li[i]['lockedIDs'] == {7}
         assert posData.tracked_lost_centroids[i] == set()
         assert i not in posData.acdcTracker2stepsAnnotInfo
-    assert posData.allData_li[4]['lockedIDs'] == set()  # not visited
-    assert len(posData.segm_data) == 4
+    assert posData.allData_li[4]['labels'] is None
+    np.testing.assert_array_equal(posData.segm_data[4], saved_lab)
+    assert posData.allData_li[4]['lockedIDs'] == set()  # not visited with it
+    assert len(posData.segm_data) == 5
     for i, data in enumerate(posData.allData_li):
         assert data['delROIs_info'] is host.delROIs[i]
         assert data['regionprops'] is stored_rps[i]
@@ -1228,6 +1234,38 @@ def test_lock_id_off_leaves_the_future_frames_not_visited(app):
     # The view goes back to frame 1, then Next
     posData.frame_i = 2
     assert host.isFirstTimeOnNextFrame()
+
+
+def test_lock_id_off_without_future_frames_changes_nothing(app):
+    """Frames 2-3 were stored by "save up to frame n": the tool, used only
+    up to frame 1, leaves them alone."""
+    host = _LockIdFramesHost()
+    host.navigateScrollBar.setMaximum(2)
+    allData_li = list(host.posData.allData_li)
+
+    host.manualAnnotRestoreLastTrackedFrame(1, 7)
+
+    assert all(
+        new is old for new, old in zip(host.posData.allData_li, allData_li)
+    )
+    assert not any(data['lockedIDs'] for data in allData_li)
+    assert host.posData.last_tracked_i == 2
+
+
+def test_relabel_sequential_drops_the_locked_ids(app):
+    """Relabelling renumbers only the visited frames: a lock would give
+    the old ID to the object of a frame not visited yet."""
+    host = _LockIdFramesHost()
+    posData = host.posData
+    posData.ripIDs, posData.binnedIDs = set(), set()
+    posData.allData_li[3]['lockedIDs'] = {15}
+    host.keptIDsLineEdit = Mock()
+    host.keepIDsConfirmAction = Mock()
+    host.customAnnotDict = {}
+
+    gui_window.guiWin.updateAnnotatedIDs(host, [15], [3], logger=Mock())
+
+    assert not any(data['lockedIDs'] for data in posData.allData_li)
 
 
 @pytest.mark.parametrize('tracked', ['swap', 'new ID', 'same ID'])
