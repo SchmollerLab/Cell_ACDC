@@ -2446,9 +2446,11 @@ class loadData:
             self, 
             roiItem: 'widgets_plot_items.PlotCurveItem', 
             logger_func=print,
-            local_mask=None, bbox=None
+            local_mask=None, bbox=None, filepath=None
         ):
-        dataPrepFreeRoiPath = self.dataPrepFreeRoiPath()
+        if filepath is None:
+            filepath = self.dataPrepFreeRoiPath()
+        dataPrepFreeRoiPath = filepath
         
         logger_func(f'\nSaving free ROI to file "{dataPrepFreeRoiPath}"...')
         

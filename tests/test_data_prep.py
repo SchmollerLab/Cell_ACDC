@@ -1,6 +1,6 @@
 import os
 from types import MethodType, SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
@@ -152,6 +152,7 @@ def _free_roi_posData(images_path, bbox=None, local_mask=None):
     return posData
 
 
+@pytest.mark.parametrize('in_place', [True, False])
 @pytest.mark.parametrize('y_range, x_range', [
     ((10, 30), (20, 59)),  # inside, touching the crop's last column
     ((10, 44), (20, 60)),  # last row of the crop, one column past it
@@ -159,55 +160,84 @@ def _free_roi_posData(images_path, bbox=None, local_mask=None):
     ((10, 30), (65, 80)),  # right of the crop
 ])
 def test_cropped_free_roi_matches_the_cropped_image(
-        app, tmp_path, y_range, x_range
+        tmp_path, y_range, x_range, in_place
     ):
     # The saved mask was one column or row larger than the cropped image (the
     # free-hand ROI's bbox includes its last ones), and segmenting with it
-    # failed, or empty (ROI outside of the crop), and loading it failed
+    # failed, or empty (ROI outside of the crop), and loading it failed. A
+    # crop into a new Position got a copy of the uncropped ROI file
     (y0f, y1f), (x0f, x1f) = y_range, x_range
     full = np.zeros((60, 90), bool)
     rng = np.random.default_rng(0)
     full[y0f:y1f+1, x0f:x1f+1] = rng.random((y1f-y0f+1, x1f-x0f+1)) > 0.3
+    (tmp_path / 'Images').mkdir()
     posData = _free_roi_posData(
-        tmp_path, (y0f, x0f, y1f, x1f), full[y0f:y1f+1, x0f:x1f+1]
+        tmp_path / 'Images', (y0f, x0f, y1f, x1f), full[y0f:y1f+1, x0f:x1f+1]
     )
-    win = _free_roi_win(posData)
-    win.updateFreeRoiItem()
+    uncropped = open(posData.dataPrepFreeRoiPath(), 'rb').read()
+    if in_place:
+        crop = posData
+    else:
+        (tmp_path / 'crop').mkdir()
+        crop = _free_roi_posData(tmp_path / 'crop')
+        crop.basename = 'test_crop1_'
+    win = SimpleNamespace(logger=Mock())
 
-    assert data_prep_window.dataPrepWin.validateFreeRoi(win, posData, warn=False)
+    data_prep_window.dataPrepWin.saveCroppedFreeRoi(
+        win, posData, crop.images_path, posData.cropROIs[0], crop.basename
+    )
 
-    posData.loadDataPrepFreeRoi()
+    if not in_place:
+        # The source Position keeps its images and its ROI
+        assert open(posData.dataPrepFreeRoiPath(), 'rb').read() == uncropped
+    crop.loadDataPrepFreeRoi()
     expected = full[5:45, 10:60]
     if not expected.any():
-        assert not os.path.exists(posData.dataPrepFreeRoiPath())
-        assert len(posData.dataPrepFreeRoiPoints) == 0
-        assert win.freeRoiMask is None
+        assert not os.path.exists(crop.dataPrepFreeRoiPath())
+        assert len(crop.dataPrepFreeRoiPoints) == 0
         return
     roi = np.zeros(expected.shape, bool)
-    roi[posData.dataPrepFreeRoiSlice] = posData.dataPrepFreeRoiLocalMask
+    roi[crop.dataPrepFreeRoiSlice] = crop.dataPrepFreeRoiLocalMask
     assert np.array_equal(roi, expected)
 
 
-def test_crop_removing_another_positions_free_roi_keeps_the_shown_one(
-        app, tmp_path
-    ):
-    # The curve and mask of the shown Position were cleared, while its ROI
-    # file was kept
-    (tmp_path / 'pos1').mkdir()
-    (tmp_path / 'pos2').mkdir()
-    shown = _free_roi_posData(tmp_path / 'pos1', bbox=(20, 30, 30, 40))
-    other = _free_roi_posData(tmp_path / 'pos2', bbox=(20, 70, 30, 80))
-    win = _free_roi_win(shown, other)
-    win.updateFreeRoiItem()
-    curve = [list(coords) for coords in win.freeRoiItem.getData()]
+@pytest.mark.parametrize('num_crops', [1, 2])
+@pytest.mark.parametrize('answer', [True, False])
+def test_crop_questions_do_not_change_the_free_roi(tmp_path, num_crops, answer):
+    # The ROI file was cropped (or removed, with several crops) before the
+    # user chose where to save the crops: cancelling there, or saving again,
+    # left a shifted ROI on the uncropped images
+    posData = _free_roi_posData(tmp_path, bbox=(0, 5, 50, 70))
+    posData.cropROIs = posData.cropROIs * num_crops
+    saved = open(posData.dataPrepFreeRoiPath(), 'rb').read()
+    warn = Mock(return_value=answer)
+    win = SimpleNamespace(
+        logger=Mock(), warnFreeRoiOverlapsWithCropRoi=warn,
+        warnMultiCropsWithFreeRoi=warn
+    )
 
-    for posData in (shown, other):
-        data_prep_window.dataPrepWin.validateFreeRoi(win, posData, warn=False)
+    proceed = data_prep_window.dataPrepWin.validateFreeRoi(win, posData)
 
-    assert os.path.exists(shown.dataPrepFreeRoiPath())
-    assert not os.path.exists(other.dataPrepFreeRoiPath())
-    assert [list(coords) for coords in win.freeRoiItem.getData()] == curve
-    assert win.freeRoiMask is not None
+    assert proceed == answer
+    warn.assert_called_once_with()
+    assert open(posData.dataPrepFreeRoiPath(), 'rb').read() == saved
+
+
+def test_crop_folder_gets_no_copy_of_the_uncropped_free_roi(tmp_path):
+    # `saveCroppedFreeRoi` writes the cropped one, or none when the ROI is
+    # outside of the crop
+    (tmp_path / 'Images').mkdir()
+    (tmp_path / 'crop').mkdir()
+    posData = _free_roi_posData(tmp_path / 'Images', bbox=(10, 65, 30, 80))
+    (tmp_path / 'Images' / 'test_segmInfo.csv').write_text('')
+    posData.dataPrep_ROIcoords = MagicMock()
+    posData.dataPrep_ROIcoords.loc.__getitem__.side_effect = IndexError
+
+    data_prep_window.dataPrepWin.copyAdditionalFilesToCropFolder(
+        SimpleNamespace(), posData, str(tmp_path / 'crop'), 'test_crop1_'
+    )
+
+    assert sorted(os.listdir(tmp_path / 'crop')) == ['test_crop1_segmInfo.csv']
 
 
 def test_free_roi_keeps_the_z_slices_of_3D_segmentations():

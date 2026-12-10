@@ -1239,7 +1239,6 @@ class dataPrepWin(QMainWindow):
                 file.endswith('bkgrRoiData.npz')
                 or file.endswith('dataPrep_bkgrROIs.json')
                 or file.endswith('segmInfo.csv')
-                or file.endswith('dataPrepFreeRoi.npz')
             )
             is_metadata_file = file.endswith('metadata.csv')
             if not copy_file and not is_metadata_file:
@@ -1319,6 +1318,7 @@ class dataPrepWin(QMainWindow):
         self.copyAdditionalFilesToCropFolder(
             posData, subImagesPath, cropBasename, cropIdx=cropIdx
         )
+        self.saveCroppedFreeRoi(posData, subImagesPath, cropROI, cropBasename)
     
     def saveMasterFolderPathTxt(self, posData, subImagesPath, basename=None):
         subImagesPath = subImagesPath.replace('\\', '/')
@@ -1435,6 +1435,10 @@ class dataPrepWin(QMainWindow):
         print('')
     
     def saveMultiCrops(self, posData, cropDstPaths):        
+        # The user was warned that multiple crops remove the free-hand ROI
+        posData.removeDataPrepFreeRoi(logger_func=self.logger.info)
+        # The curve shows the current Position, maybe not this one
+        self.updateFreeRoiItem()
         basename = posData.basename
         for p, cropROI in enumerate(posData.cropROIs):
             parentSubPosPath = cropDstPaths[p]
@@ -1705,21 +1709,17 @@ class dataPrepWin(QMainWindow):
                     yield croppedShapes, posData, SizeZ, doCrop
     
     def validateFreeRoi(self, posData, warn=True):
+        # Only asks: the free-hand ROI is cropped with the data, once the user
+        # chose where to save it (`saveCroppedFreeRoi`)
+        if not warn:
+            return True
+
         posData.loadDataPrepFreeRoi(logger_func=self.logger.info)
         if len(posData.dataPrepFreeRoiPoints) == 0:
             return True
         
         if len(posData.cropROIs) > 1:
-            if warn:
-                proceed = self.warnMultiCropsWithFreeRoi()
-            else:
-                proceed = True
-                
-            if proceed:
-                posData.removeDataPrepFreeRoi()
-                # The curve shows the current Position, maybe not this one
-                self.updateFreeRoiItem()
-            return proceed
+            return self.warnMultiCropsWithFreeRoi()
         
         cropROI = posData.cropROIs[0]
         x0, y0 = [int(round(c)) for c in cropROI.pos()]
@@ -1733,37 +1733,48 @@ class dataPrepWin(QMainWindow):
         is_free_roi_in_crop_bounds = (
             x0f >= x0 and x1f < x1 and y0f >= y0 and y1f < y1
         )
-        if not is_free_roi_in_crop_bounds and warn:
-            proceed = self.warnFreeRoiOverlapsWithCropRoi()
-        else:
-            proceed = True
+        if is_free_roi_in_crop_bounds:
+            return True
 
-        if not proceed:
-            return False
+        return self.warnFreeRoiOverlapsWithCropRoi()
 
-        # Keep the part of the free-hand ROI inside the crop ROI
+    def saveCroppedFreeRoi(self, posData, subImagesPath, cropROI, cropBasename):
+        # Called from the crop worker: no widgets here
+        posData.loadDataPrepFreeRoi(logger_func=self.logger.info)
+        if len(posData.dataPrepFreeRoiPoints) == 0:
+            return
+
+        x0, y0 = [int(round(c)) for c in cropROI.pos()]
+        w, h = [int(round(c)) for c in cropROI.size()]
+
+        # Keep the part of the free-hand ROI inside the crop ROI. Its bbox
+        # includes its last row and column, the crop (`[y0:y0+h, x0:x0+w]`)
+        # does not
+        y0f, x0f, y1f, x1f = posData.dataPrepFreeRoiBbox
         cy0, cx0 = max(y0f, y0), max(x0f, x0)
-        cy1, cx1 = min(y1f, y1-1), min(x1f, x1-1)
+        cy1, cx1 = min(y1f, y0+h-1), min(x1f, x0+w-1)
         local_mask = np.zeros((0, 0), dtype=bool)
         if cy0 <= cy1 and cx0 <= cx1:
             local_mask = posData.dataPrepFreeRoiLocalMask[
                 cy0-y0f:cy1-y0f+1, cx0-x0f:cx1-x0f+1
             ]
 
+        filepath = os.path.join(
+            subImagesPath, f'{cropBasename}dataPrepFreeRoi.npz'
+        )
         if not local_mask.any():
-            # Nothing left inside the crop: an empty mask cannot be loaded
-            posData.removeDataPrepFreeRoi(logger_func=self.logger.info)
-            self.updateFreeRoiItem()
-            return proceed
+            # Nothing left inside the crop (an empty mask cannot be loaded):
+            # remove the uncropped ROI when the crop overwrites the Position
+            if os.path.exists(filepath):
+                os.remove(filepath)
+            return
 
         # Coordinates of the cropped image
         bbox = (cy0-y0, cx0-x0, cy1-y0, cx1-x0)
         posData.saveDataPrepFreeRoi(
-            self.freeRoiItem, logger_func=self.logger.info,
-            bbox=bbox, local_mask=local_mask
+            None, logger_func=self.logger.info,
+            bbox=bbox, local_mask=local_mask, filepath=filepath
         )
-    
-        return proceed
     
     def warnFreeRoiOverlapsWithCropRoi(self):
         txt = html_utils.paragraph(f"""
