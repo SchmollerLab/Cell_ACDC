@@ -522,7 +522,9 @@ def single_cell_seg(model, prev_lab, curr_lab, curr_img,
             if len(diameters) == 0:
                 diameter = None
             else:
-                diameter = np.mean(diameters)
+                # One-pixel objects measure 0 (= estimate with a size model,
+                # Cellpose 4 has none) --> None, no rescaling
+                diameter = float(np.mean(diameters)) or None
 
             model_kwargs['diameter'] = diameter
             

@@ -80,13 +80,26 @@
   since. When it differs from the committed module, its resources are
   replaced by those of the committed module for the session (in memory, no
   file is changed).
+- Tests never install packages: plugin packages (``models/<X>``,
+  ``trackers/<X>``, ...) install missing dependencies when imported, and the
+  watchdog above clicks OK on their install prompt, which once pip-installed
+  torch and cellpose into the development environment. Every subprocess that
+  would change an environment (``pip install``/``uninstall``, ``conda``/
+  ``mamba`` ``install``/``create``/``remove``/``update``) raises
+  ``PackageInstallRefused`` instead of starting (``subprocess.Popen``,
+  patched when this file is imported, so also during collection), and the
+  test that tried fails in the teardown of ``_abort_package_installs`` (also
+  when the installer caught the error). Tests that must install request the
+  ``allow_package_installs`` fixture (``test_all_model_environments.py``).
 - The ``dummy_processor`` fixture registers the test-only identity
   measurement processor ``'Dummy'`` (``tests/utils/measurement_processing.py``),
   which is not shipped with Cell-ACDC.
 """
 import gc
 import itertools
+import ntpath
 import os
+import subprocess
 import sys
 import time
 import warnings
@@ -103,6 +116,72 @@ if sys.platform.startswith('win'):
 GRACE_SECONDS = 0.3
 CHECK_INTERVAL_MS = 100
 MAX_ATTEMPTS = 2
+
+INSTALLER_NAMES = {'pip', 'pip3', 'conda', 'mamba', 'micromamba'}
+INSTALL_SUBCOMMANDS = {
+    'install', 'uninstall', 'create', 'remove', 'update', 'upgrade'
+}
+
+
+class PackageInstallRefused(RuntimeError):
+    pass
+
+
+def is_package_install_command(args):
+    """True if ``args`` (a ``Popen`` argument list or command string) runs
+    an installer subcommand that changes an environment, e.g.
+    ``[python, '-m', 'pip', 'install', 'cellpose']`` or
+    ``'conda install -y -c conda-forge numpy'``."""
+    if isinstance(args, (str, bytes, os.PathLike)):
+        args = os.fsdecode(args).split()
+    # ntpath splits at both / and \ on every OS (posixpath only at /)
+    names = [
+        ntpath.splitext(ntpath.basename(
+            os.fsdecode(arg).strip('"\'')
+        ))[0].lower()
+        for arg in args
+    ]
+    for i, name in enumerate(names):
+        if name not in INSTALLER_NAMES:
+            continue
+        # The subcommand is the first argument that is not an option
+        subcommand = next(
+            (arg for arg in names[i+1:] if not arg.startswith('-')), None
+        )
+        if subcommand in INSTALL_SUBCOMMANDS:
+            return True
+    return False
+
+
+class _PackageInstallGuard:
+    """Refuses installs in every subprocess started by the test process
+    (see the module docstring)."""
+    def __init__(self):
+        self.allowed = False
+        self.attempts = []
+        self._popen_init = subprocess.Popen.__init__
+        guard = self
+
+        def guarded_init(popen, args, *posargs, **kwargs):
+            command = args
+            if kwargs.get('shell') and isinstance(args, (list, tuple)):
+                # The shell parses the elements as one command line, e.g.
+                # ['conda install -y -c conda-forge "tensorflow"']
+                command = ' '.join(map(os.fsdecode, args))
+            if not guard.allowed and is_package_install_command(command):
+                guard.attempts.append(args)
+                raise PackageInstallRefused(
+                    f'Tests must not install packages, refused: {args}. '
+                    'Do not import plugin packages whose dependencies are '
+                    'missing (or patch their installers), see '
+                    'tests/CLAUDE.md.'
+                )
+            guard._popen_init(popen, args, *posargs, **kwargs)
+
+        subprocess.Popen.__init__ = guarded_init
+
+
+_package_install_guard = _PackageInstallGuard()
 
 
 class AutoAnsweredDialogWarning(UserWarning):
@@ -493,6 +572,61 @@ def pytest_runtest_protocol(item, nextitem):
     freezeSurvivingObjects()
 
 
+# Tests over these times need @pytest.mark.slow (tests/CLAUDE.md, "Writing
+# and marking tests"): listed at the end of the run, never failed, because
+# CI machines differ in speed
+SLOW_TEST_SECONDS = 0.5
+SLOW_PARAMETRIZED_SECONDS = 5.0
+_unmarkedTestSeconds = {}
+_judgedByCallOnly = set()
+_lastTestFile = [None]
+
+
+def pytest_runtest_makereport(item, call):
+    testFile = item.nodeid.split('::')[0]
+    if call.when == 'setup' and testFile != _lastTestFile[0]:
+        # Module fixtures (and the run's first whole-heap gc.collect in the
+        # teardown) are charged to a file's first test: judge it by its call
+        _lastTestFile[0] = testFile
+        _judgedByCallOnly.add(item.nodeid)
+    if item.get_closest_marker('slow') is not None or call.excinfo is not None:
+        return
+    if item.nodeid in _judgedByCallOnly and call.when != 'call':
+        return
+    _unmarkedTestSeconds[item.nodeid] = (
+        _unmarkedTestSeconds.get(item.nodeid, 0.0) + call.duration
+    )
+
+
+def pytest_terminal_summary(terminalreporter):
+    if len(_judgedByCallOnly) != 1:
+        # Runs over many files inflate the times (a full run listed about 90
+        # tests that take less than 0.5 s alone): list only for one file
+        return
+    lines = [
+        f'{seconds:.2f} s {nodeid}'
+        for nodeid, seconds in _unmarkedTestSeconds.items()
+        if seconds >= SLOW_TEST_SECONDS
+    ]
+    perFunction = {}
+    for nodeid, seconds in _unmarkedTestSeconds.items():
+        if '[' in nodeid:
+            function = nodeid.split('[')[0]
+            perFunction[function] = perFunction.get(function, 0.0) + seconds
+    lines += [
+        f'{seconds:.2f} s {function}[...] (all cases together)'
+        for function, seconds in perFunction.items()
+        if seconds >= SLOW_PARAMETRIZED_SECONDS
+    ]
+    if not lines:
+        return
+    terminalreporter.write_sep(
+        '=', 'tests without @pytest.mark.slow over the limit', yellow=True
+    )
+    for line in lines:
+        terminalreporter.write_line(line)
+
+
 # Module-level names that bind paths inside the user's settings folder,
 # mapped to the file/folder name used in the isolated settings folder
 USER_SETTINGS_PATHS = {
@@ -700,6 +834,36 @@ def _isolate_user_settings(tmp_path_factory, monkeypatch):
         redirection.active = False
         if finder in sys.meta_path:
             sys.meta_path.remove(finder)
+
+
+@pytest.fixture(autouse=True)
+def _abort_package_installs():
+    """Fail the test if it tried to install packages, also when the
+    installer caught `PackageInstallRefused`. Named to sort first: autouse
+    fixtures are set up in name order, so this teardown runs last and also
+    sees the event-loop pass of `_process_pending_events_of_test`."""
+    _package_install_guard.attempts.clear()
+    yield
+    failIfPackageInstallsAttempted()
+
+
+def failIfPackageInstallsAttempted():
+    attempts = list(_package_install_guard.attempts)
+    _package_install_guard.attempts.clear()
+    if attempts:
+        pytest.fail(
+            'The test tried to install packages (refused by the conftest): '
+            f'{attempts}', pytrace=False
+        )
+
+
+@pytest.fixture(scope='module')
+def allow_package_installs():
+    """Let the tests of the module install packages (e.g. real model
+    environments): module scope, so that module fixtures can use it."""
+    _package_install_guard.allowed = True
+    yield
+    _package_install_guard.allowed = False
 
 
 @pytest.fixture(autouse=True)

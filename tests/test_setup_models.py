@@ -1,11 +1,121 @@
 from unittest.mock import Mock
 from pathlib import Path
 
+import sys
+import types
+
 import pytest
 
-from cellacdc.service import setup_models
+from cellacdc import _run, config
+from cellacdc.service import environment, setup_models
 
 pytestmark = pytest.mark.models
+
+
+def _parse_acdc_args(monkeypatch, argv):
+    args, unknown = config.ap.parse_known_args(argv)
+    monkeypatch.setattr(config, 'parser_args', vars(args))
+    monkeypatch.setattr(config, 'unknown', unknown)
+
+
+def test_acdc_model_flags_set_up_the_environments(monkeypatch):
+    setup = Mock(return_value='model-python')
+    weights = Mock()
+    monkeypatch.setattr(environment, 'get_or_create_model_env', setup)
+    monkeypatch.setattr(_run, '_download_model_weights', weights)
+    _parse_acdc_args(
+        monkeypatch, ['-y', '--cellpose_v3', '--StarDist', '--cpModelsDownload']
+    )
+    _run.download_model_params()
+    assert [call.args[0] for call in setup.call_args_list] == [
+        'cellpose_v3', 'StarDist',
+    ]
+    handler = setup.call_args.kwargs['prompt_func'].__self__
+    assert handler.__class__.__name__ == 'AutoHandler'
+    # Only the old flags download the weights
+    assert [call.args for call in weights.call_args_list] == [
+        ('cellpose_v3', 'model-python'),
+    ]
+
+
+def test_acdc_without_model_flags_sets_up_nothing(monkeypatch):
+    setup = Mock()
+    monkeypatch.setattr(environment, 'get_or_create_model_env', setup)
+    _parse_acdc_args(monkeypatch, [])
+    _run.download_model_params()
+    setup.assert_not_called()
+
+
+def test_acdc_model_flag_failures_and_unknown_options_are_reported(
+        monkeypatch, capsys
+    ):
+    setup = Mock(side_effect=[RuntimeError('no internet'), 'model-python'])
+    monkeypatch.setattr(environment, 'get_or_create_model_env', setup)
+    # No abbreviations: --cellpose is ambiguous, --AllModelsDownload removed
+    _parse_acdc_args(monkeypatch, [
+        '--cellpose', '--AllModelsDownload', '--TrackastraModelsDownload',
+        '--YeaZ', '--DeepSea',
+    ])
+    _run.download_model_params()
+    assert [call.args[0] for call in setup.call_args_list] == [
+        'YeaZ', 'DeepSea',
+    ]
+    handler = setup.call_args.kwargs['prompt_func'].__self__
+    assert handler.__class__.__name__ == 'CliHandler'
+    out = capsys.readouterr().out
+    assert 'Unknown option "--cellpose"' in out
+    assert 'Unknown option "--AllModelsDownload"' in out
+    assert 'Trackastra cannot be installed in advance' in out
+    assert 'Failed to set up YeaZ: no internet' in out
+
+
+@pytest.mark.parametrize('model, fake_modules, expected', [
+    (
+        'cellpose_v3',
+        {
+            'cellpose.models': {'model_path': None, 'size_model_path': None},
+            'cellpose.denoise': {
+                'MODEL_NAMES': ['denoise_cyto3', 'oneclick_per_cyto2']
+            },
+        },
+        [
+            ('model_path', 'cyto'), ('size_model_path', 'cyto'),
+            ('model_path', 'cyto2'),  # fails, see below
+            ('model_path', 'cyto3'), ('size_model_path', 'cyto3'),
+            ('model_path', 'nuclei'), ('size_model_path', 'nuclei'),
+            ('model_path', 'denoise_cyto3'),
+        ],
+    ),
+])
+def test_old_flags_download_the_weights_in_the_model_environment(
+        monkeypatch, capsys, model, fake_modules, expected
+    ):
+    run = Mock()
+    monkeypatch.setattr(environment, 'run_streaming', run)
+    _run._download_model_weights(model, 'model-python')
+    python_exec, flag, code = run.call_args.args[0]
+    assert (python_exec, flag) == ('model-python', '-c')
+    # Run the code with fake cellpose modules: a failed weight is reported
+    calls = []
+    def fake_download(func):
+        def download(name):
+            calls.append((func, name))
+            if name == 'cyto2':
+                raise OSError('offline')
+        return download
+    monkeypatch.setitem(sys.modules, 'cellpose', types.ModuleType('cellpose'))
+    for name, attrs in fake_modules.items():
+        module = types.ModuleType(name)
+        for attr, value in attrs.items():
+            setattr(module, attr, fake_download(attr) if value is None else value)
+        setattr(sys.modules['cellpose'], name.split('.')[1], module)
+        monkeypatch.setitem(sys.modules, name, module)
+    exec(code, {})
+    assert calls == expected
+    if model == 'cellpose_v3':
+        assert 'Failed to download cyto2 model weights: offline' in (
+            capsys.readouterr().out
+        )
 
 
 def test_preselected_models_use_isolated_setup(monkeypatch):

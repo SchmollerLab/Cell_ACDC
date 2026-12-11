@@ -596,7 +596,7 @@ class SaveDataGuiElements:
         win = dialogs_file_selection.filenameDialog(
             basename=basename,
             hintText='Insert a <b>filename</b> for the segmentation file:<br>',
-            existingNames=existingFilenames
+            existingNames=existingFilenames, parent=self
         )
         win.exec_()
         if win.cancel:
@@ -747,6 +747,12 @@ class SaveDataGuiElements:
             self.setDisabled(False, keepDisabled=False)
             self.activateWindow()
             return True
+
+        # The future frames visited with "Lock ID and annotate single object"
+        # are not visited: turned off (it stores the shown frame) before they
+        # are saved as visited
+        if self.manualAnnotPastButton.isChecked():
+            self.manualAnnotPastButton.setChecked(False)
 
         self.store_data(autosave=False)
         self.store_data()

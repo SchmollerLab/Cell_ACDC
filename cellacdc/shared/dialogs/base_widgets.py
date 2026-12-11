@@ -1,7 +1,8 @@
-"""The non-modal QBaseDialog (was _base_widgets.py) that the QBaseDialog of
+"""The QBaseDialog (was _base_widgets.py) that the QBaseDialog of
 base.py and the message box myMessageBox (shared/widgets/message_box.py)
-subclass: exec_ shows the dialog and runs a local event loop, Escape is
-ignored and the window stays above its parent
+subclass: exec_ shows the dialog and runs a local event loop, blocking the
+parent window unless `blocksParent` is False (show() alone does not block),
+Escape is ignored and the window stays above its parent
 (shared/widgets/window_stacking.py). Foundation leaf: at module level it
 imports only Qt, window_stacking.py and printl of the package.
 """
@@ -18,12 +19,15 @@ class QBaseDialog(QDialog):
 
     def exec_(self, resizeWidthFactor=None):
         if resizeWidthFactor is not None:
+            # Before the first `show`, which is not blocking
+            _window_stacking.block_parent(self)
             self.show()
             self.resize(int(self.width()*resizeWidthFactor), self.height())
         self.show(block=True)
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
 
         try:

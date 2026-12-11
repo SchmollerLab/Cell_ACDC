@@ -2007,6 +2007,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         )
 
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show(block=False)
         self.selectAllButton.setMinimumHeight(self.okButton.height())
         screenWidth = self.screen().size().width()
