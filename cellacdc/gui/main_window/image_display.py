@@ -199,6 +199,7 @@ class ImageDisplayGuiElements:
         self.highLightIDLayerRightImage.clear()
         self.brushStrokesLayerImg1.clear()
         self.brushStrokesSelectedCellsLayerImg1.clear()
+        self.maskPromptsLayerImg1.clear()
         self.searchedIDitemLeft.clear()
         self.searchedIDitemRight.clear()
         self.ax1_contoursImageItem.clear()
@@ -839,6 +840,7 @@ class ImageDisplayGuiElements:
         self.drawPointsLayers(computePointsLayers=computePointsLayers)
         self.setBrushStrokesLayerImage()
         self.drawMagicPromptsBoxes()
+        self.drawMagicPromptsMaskPrompts()
         self.setManualBackgroundImage()
         self.annotateAssignedObjsAcdcTrackerSecondStep()
         

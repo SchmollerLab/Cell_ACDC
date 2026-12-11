@@ -205,14 +205,14 @@ cellacdc/                                    the package root; library modules (
       layout.py                       1.5k   window layout: bottom widgets, sliders, plots, image items, right image
       lineage_tree.py                 1.1k   lineage tree mode (backup, askLineageTreeChanges, resetLin_tree_future)
       loading.py                      2.0k   loading data: open file/folder, load worker, init after loading, recovery
-      magic_prompts.py                1.3k   magic prompts (promptable models) workflow
+      magic_prompts.py                1.4k   magic prompts (promptable models) workflow
       menus_actions.py                1.1k   menu bar, actions and connections, terminal widget, tooltips
       modes.py                         810   mode switching (changeMode) and tool button states
       mouse_events.py                 1.1k   mouse events except the left image: click helpers, right image
       mouse_left_image.py             1.8k   mouse press/drag/release on the left image (editing tools)
       object_editing.py               1.5k   edit ID, merge, delete, separate, propagate, Keep IDs
       points_layers.py                1.4k   points layers
-      prompt_annotations.py           1.3k   box and brush-stroke prompts of the magic prompts
+      prompt_annotations.py           1.8k   box, scribble/lasso and brush-stroke prompts of the magic prompts
       rois.py                         1.5k   deletion ROIs, label ROI / freehand region tool
       saving.py                       1.2k   save data and its prompts, autosave, Set measurements
       segmentation.py                 1.7k   repeat segmentation, model execution, post-processing, segment lost IDs
@@ -308,9 +308,9 @@ cellacdc/                                    the package root; library modules (
     arboretum.py                       130   napari-arboretum lineage tree viewer dialog
   precompiled/                               prebuilt Cython extensions (precompiled_functions)
   promptable_models/                         promptable model plugins, one folder per model (<name>/acdcPromptSegment.py)
-    micro_sam_base.py                  420   prompt handling shared by micro-sam_v1 and micro-sam_v2
+    micro_sam_base.py                  430   prompt handling shared by micro-sam_v1, micro-sam_v2 and nnInteractive
     saved_models.py                    420   registry of trained promptable models saved from the GUI
-    utils.py                           440   brush strokes, mask building and insertion of model outputs
+    utils.py                           620   brush strokes, scribble/lasso masks, mask building and insertion of model outputs
   resources/                                 icons (<name>.svg + <name>_dark.svg), logos, fonts
   scripts/                                   standalone user scripts, not imported
   segmentation_module/                       PART segmentation and tracking module (whole experiments, outside the GUI)

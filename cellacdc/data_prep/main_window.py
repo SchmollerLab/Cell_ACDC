@@ -1101,6 +1101,13 @@ class dataPrepWin(QMainWindow):
             self.freeRoiItem.addPoint(xdata, ydata)
     
     def saveFreeRoi(self):
+        if not self.freeRoiItem.mask().any():
+            # No region inside the curve (e.g., a straight drag): the press
+            # cleared the previous ROI
+            self.isFreeRoiDrag = False
+            self.removeFreeRoi()
+            return
+
         posData = self.data[self.pos_i]
         xx, yy = self.freeRoiItem.getData()
         self.freeRoiYXorigin = (yy.min(), xx.min())

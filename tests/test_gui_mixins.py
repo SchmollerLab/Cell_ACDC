@@ -24,11 +24,14 @@ from cellacdc.gui.main_window import (
     cca_annotation as gui_main_cca_annotation,
     constants as gui_main_constants,
     hover_cursors as gui_hover_cursors,
+    mouse_left_image as gui_mouse_left_image,
     object_editing as gui_object_editing,
+    rois as gui_rois,
     segmentation as gui_segmentation,
     tracking as gui_tracking,
     window as gui_window,
 )
+from cellacdc.gui.widgets import edit_toolbars as gui_widgets_edit_toolbars
 from cellacdc.gui.workers import (
     segmentation_tracking as gui_workers_segmentation_tracking,
 )
@@ -46,6 +49,7 @@ from cellacdc.shared.widgets import (
     item_views as widgets_item_views,
     message_box as widgets_message_box,
     numeric_inputs as widgets_numeric_inputs,
+    plot_items as widgets_plot_items,
     toolbars as widgets_toolbars,
 )
 from cellacdc.measurements_viewer.main_window.window import MeasurementsViewerWin
@@ -971,6 +975,158 @@ def test_text_annotations_survive_degenerate_view_zoom(app, scaling):
         assert item.cached_picture is None  # painted from the picture instead
     finally:
         win.close()
+
+
+def _merge_region():
+    freeRoiItem = widgets_plot_items.PlotCurveItem()
+    for x, y in [(1, 1), (8, 1), (8, 6), (1, 6)]:
+        freeRoiItem.addPoint(x, y)
+    return freeRoiItem
+
+
+def test_releases_off_the_images_keep_the_pending_merge_region(app):
+    # Timon (#1410): the app event filter cleared the merge region on any
+    # release while the cursor was off the images, e.g. in the dialog asking
+    # the ID of a region released on the background (or when the last hover
+    # had left the image), and merging it failed in `PlotCurveItem.bbox`
+    host = _PersistentShortcutsHost()
+    host.freeRoiItem = _merge_region()
+    host.mergeIDsButton = Mock(**{'isChecked.return_value': True})
+    host.xHoverImg = None
+    dialog = QWidget()
+    release = QMouseEvent(
+        QEvent.Type.MouseButtonRelease, QPointF(5, 5),
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier
+    )
+    try:
+        host.eventFilter(dialog, release)
+        assert host.freeRoiItem.mask().any()
+    finally:
+        host.deleteLater()
+        dialog.deleteLater()
+
+
+def test_merge_region_replaced_while_the_id_dialog_is_open_is_not_merged(app):
+    # The dialog asking the ID of a region released on the background is not
+    # modal: a click on the image meanwhile starts and merges another region,
+    # and OK then merged an empty one (the same AttributeError in `bbox`)
+    host = SimpleNamespace(
+        mergeIDsToolbar=Mock(), freeRoiItem=_merge_region(), logger=Mock(),
+        modeComboBox=Mock(**{'currentText.return_value': 'Segmentation'}),
+        applyTargetIDtoFreehandRegion=Mock(),
+    )
+
+    def clicked_id_in_dialog(*args, **kwargs):
+        host.freeRoiItem.clear()
+        return 3
+
+    host.getClickedID = clicked_id_in_dialog
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.RightButton,
+        'pos.return_value': QPointF(1, 6),
+    })
+
+    gui_rois.LabelRoiGuiElements.mergeObjsFreehandRegion(host, event)
+
+    host.applyTargetIDtoFreehandRegion.assert_not_called()
+
+
+class _PastBoundsCheck(Exception):
+    pass
+
+
+@pytest.mark.parametrize('x, y, dropped', [
+    (-3, 4, True), (12, 4, True), (4, 15, True),
+    # Just left of the image: `int` makes it pixel 0, merged as before
+    (-0.5, 4, False),
+])
+def test_free_hand_region_released_outside_the_image_is_dropped(
+        app, x, y, dropped
+    ):
+    # Issue #1170: the merge line stayed, and free-hand clear, whitelist and
+    # label ROI regions were joined to the next one. The image keeps the
+    # mouse grab, so its release handler gets the releases outside it
+    host = SimpleNamespace(
+        isBrushStrokeDragImg1=False, isBoxPromptDragImg1=False,
+        isMaskPromptDragImg1=False, isMouseDragImg1=True,
+        isMouseDragImg2=False, pos_i=0,
+        data=[SimpleNamespace(lab=np.zeros((10, 10), np.uint32))],
+        modeComboBox=Mock(**{
+            'currentText.return_value': 'Segmentation and Tracking'
+        }),
+        whitelistIDsButton=Mock(**{'isChecked.return_value': False}),
+        get_2Dlab=lambda lab, force_z=True: lab,
+        freeRoiItem=_merge_region(), updateAllImages=Mock(),
+        # Stops the handler right after the bounds check
+        scaleBar=Mock(**{'isHighlighted.side_effect': _PastBoundsCheck}),
+    )
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.LeftButton,
+        'pos.return_value': QPointF(x, y),
+    })
+    release = (
+        gui_mouse_left_image.LeftImageMouseGuiElements
+        .gui_mouseReleaseEventImg1.__wrapped__
+    )
+
+    if dropped:
+        release(host, event)
+    else:
+        with pytest.raises(_PastBoundsCheck):
+            release(host, event)
+
+    xx, _ = host.freeRoiItem.getData()
+    assert (xx is None or len(xx) == 0) == dropped
+    assert host.isMouseDragImg1 != dropped
+
+
+def test_merge_tip_is_cleared_by_the_next_region_and_after_a_while(app):
+    # The tip about a region without fully enclosed objects stayed on the
+    # merge toolbar after the next merges
+    win = QMainWindow()
+    toolbar = gui_widgets_edit_toolbars.MergeIDsToolbar(
+        'Merge multiple IDs controls', win, log_func=Mock()
+    )
+    win.addToolBar(toolbar)
+    win.show()
+    tip = 'None of the objects in the freehand region are fully enclosed'
+    freeRoiItem = widgets_plot_items.PlotCurveItem()
+    for x, y in [(1, 1), (5, 1), (5, 4)]:
+        freeRoiItem.addPoint(x, y)
+    host = SimpleNamespace(
+        mergeIDsToolbar=toolbar, freeRoiItem=freeRoiItem, logger=Mock(),
+        modeComboBox=Mock(**{'currentText.return_value': 'Segmentation'}),
+        applyTargetIDtoFreehandRegion=Mock(return_value=[1, 2]),
+    )
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.LeftButton,
+        'pos.return_value': QPointF(3, 3),
+    })
+    try:
+        toolbar.log(tip)
+        assert tip in toolbar._logLabel.text()
+        timer = toolbar._logClearTimer
+        assert timer.isActive()
+        assert timer.interval() == widgets_toolbars.LOG_MESSAGE_TIMEOUT_MS
+        timer.timeout.emit()
+        assert toolbar._logLabel.text() == ''
+
+        # Merged region: the tip of the earlier one goes
+        toolbar.log(tip)
+        gui_rois.LabelRoiGuiElements.mergeObjsFreehandRegion(host, event)
+        assert toolbar._logLabel.text() == '' and not timer.isActive()
+
+        # Region without fully enclosed objects: the tip is shown again
+        host.applyTargetIDtoFreehandRegion = Mock(
+            side_effect=lambda **kwargs: kwargs['logger_func'](tip)
+        )
+        gui_rois.LabelRoiGuiElements.mergeObjsFreehandRegion(host, event)
+        assert tip in toolbar._logLabel.text()
+    finally:
+        toolbar._logClearTimer.stop()
+        win.close()
+        win.deleteLater()
 
 
 class _ToggleButton:

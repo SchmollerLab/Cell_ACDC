@@ -6,7 +6,7 @@ ToolButtonCustomColor, GradientToolButton, PointsLayerToolButton,
 OverlayChannelToolButton).
 """
 import traceback
-from qtpy.QtCore import Signal, Qt, QPointF, QEvent, QObject
+from qtpy.QtCore import Signal, Qt, QPointF, QEvent, QObject, QTimer
 from qtpy.QtGui import (
     QColor, QPainter, QIcon, QLinearGradient, QLinearGradient
 )
@@ -162,6 +162,9 @@ def updateToolbarsOverflowShortcuts(window: QWidget):
     for toolbar in window.findChildren(ToolBar):
         toolbar.updateOverflowShortcuts()
 
+# How long `ToolBar.log` shows its message
+LOG_MESSAGE_TIMEOUT_MS = 10_000
+
 class ToolBar(QToolBar):
     """`QToolBar` with helpers to add widgets.
 
@@ -243,11 +246,17 @@ class ToolBar(QToolBar):
         self.addSeparator()
         self._logLabel = self.addLabel()
         self._logLabelAdded = True
+        # The message is about the last action: do not leave it forever
+        self._logClearTimer = QTimer(self)
+        self._logClearTimer.setSingleShot(True)
+        self._logClearTimer.setInterval(LOG_MESSAGE_TIMEOUT_MS)
+        self._logClearTimer.timeout.connect(self.clearLog)
         return super().showEvent(event)
 
     def log(self, msg):
         try:
             self._logLabel.setText(html_utils.span(msg, color='r'))   
+            self._logClearTimer.start()
         except Exception as err:
             pass
             
@@ -256,6 +265,11 @@ class ToolBar(QToolBar):
         except Exception as err:
             print(msg)
                  
+    def clearLog(self):
+        if self._logLabelAdded:
+            self._logLabel.setText('')
+            self._logClearTimer.stop()
+
     def addSeparator(self, width=5):
         separator = ToolBarSeparator(width=width, toolbar=self)
         return separator

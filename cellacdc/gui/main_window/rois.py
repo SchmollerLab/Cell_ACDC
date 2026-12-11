@@ -1126,6 +1126,9 @@ class LabelRoiGuiElements:
 
 
     def mergeObjsFreehandRegion(self, event):
+        # A tip about an earlier region (e.g., no object fully enclosed) would
+        # still show after this region is merged
+        self.mergeIDsToolbar.clearLog()
         modifiers = QGuiApplication.keyboardModifiers()
         alt = modifiers == Qt.AltModifier
         if alt:
@@ -1151,6 +1154,11 @@ class LabelRoiGuiElements:
             )
             if targetID is None:
                 self.freeRoiItem.clear()
+                return
+            xx, _ = self.freeRoiItem.getData()
+            if xx is None or len(xx) == 0:
+                # The ID dialog is not modal: a click on the image started
+                # (and merged) another region
                 return
         
         self.logger.info('Merging objects inside freehand region...')

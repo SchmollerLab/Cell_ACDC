@@ -265,7 +265,8 @@ class _FailingModel(_Model):
 @pytest.fixture
 def prompts_window(app, monkeypatch):
     """Factory of fake windows running the real magic prompts methods and
-    worker (in its thread) on z-stack data with a point and a box prompt"""
+    worker (in its thread) on z-stack data with a point, a box and a scribble
+    prompt"""
     monkeypatch.setattr(
         gui_main_magic_prompts.dialogs_generic, 'QDialogWorkerProgress', Mock()
     )
@@ -284,6 +285,10 @@ def prompts_window(app, monkeypatch):
             [(0, 2, 2, 6, 11, 12, 18)],
             columns=['frame_i', 'id', 'z', 'ymin', 'xmin', 'ymax', 'xmax']
         )
+        scribble = {
+            'type': 'scribble', 'id': 1, 'z': 2, 'y0': 6, 'x0': 11,
+            'mask': np.ones((2, 3), bool)
+        }
         window = _Window(
             data=[SimpleNamespace(
                 img_data=img_data, SizeZ=4, frame_i=0, lab=lab
@@ -299,6 +304,10 @@ def prompts_window(app, monkeypatch):
                 pointsLayerDf=Mock(return_value=df_points)
             ),
             getMagicPromptsBoxesDf=Mock(return_value=df_boxes),
+            getMagicPromptsMaskPromptsForModel=Mock(return_value=[scribble]),
+            describeMagicPromptsMaskPrompts=(
+                guiWin.describeMagicPromptsMaskPrompts
+            ),
             clipMagicPromptsBoxesToZoom=guiWin.clipMagicPromptsBoxesToZoom,
             ax1=Mock(viewRange=Mock(return_value=((10, 20), (5, 15)))),
             workerInitProgressbar=lambda *args: None,
@@ -366,12 +375,22 @@ def test_prompts_on_zstack_data_segment_the_masks_dimensions(
     image = posData.img_data[0] if masks3D else displayed
     assert np.array_equal(model.segmented, image)
     assert np.array_equal(kwargs['image'], image)
-    point, box = model.prompts
+    point, box, scribble = model.prompts
     if masks3D:
         assert point['prompt'][0] == 2 and box['prompt'][0] == 2
     else:
         # 2D prompts, as with 2D data
         assert np.isnan(point['prompt'][0]) and box['prompt'][0] is None
+    # Scribbles: masks with the shape of the prompts image, on their z-slice
+    # only with 3D masks
+    shape = (10, 10) if zoom else (20, 30)
+    expected = np.zeros((4, *shape) if masks3D else shape, bool)
+    y0, x0 = (1, 1) if zoom else (6, 11)
+    expected[..., y0:y0+2, x0:x0+3] = True
+    if masks3D:
+        expected[[0, 1, 3]] = False
+    assert scribble['prompt_type'] == 'scribble'
+    assert np.array_equal(scribble['prompt'], expected)
     if zoom:
         assert np.array_equal(point['image'], displayed[5:15, 10:20])
         assert point['prompt'][1:] == (2.0, 2.0)
