@@ -869,6 +869,9 @@ def test_roi_handles_stop_at_the_image_border(roi_win):
 
     assert _drag_handle(crop, (1, 1), 400, 300) == ((30, 20), (70, 80))
     assert _drag_handle(crop, (0, 0), -50, -60) == ((0, 0), (100, 100))
+    # Timon (#1412): crop ROIs have the other two corners too
+    assert _drag_handle(crop, (1, 0), 50, 30) == ((0, 30), (50, 70))
+    assert _drag_handle(crop, (0, 1), 10, 60) == ((10, 30), (40, 30))
     # Top-right corner
     assert _drag_handle(bkgr, (1, 0), 300, -40) == ((60, 0), (40, 71))
     # Inside the image as before

@@ -2274,6 +2274,8 @@ class dataPrepWin(QMainWindow):
         ## handles scaling both vertically and horizontally
         roi.addScaleHandle([1, 1], [0, 0])
         roi.addScaleHandle([0, 0], [1, 1])
+        roi.addScaleHandle([1, 0], [0, 1])
+        roi.addScaleHandle([0, 1], [1, 0])
         roi.movePoint = partial(movePointInsideBounds, roi)
 
     def init_data(self, user_ch_file_paths, user_ch_name):
