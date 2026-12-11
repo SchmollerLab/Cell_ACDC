@@ -7,11 +7,14 @@ import numpy as np
 import pyqtgraph as pg
 import pytest
 from qtpy.QtCore import QPointF, Qt
-from qtpy.QtWidgets import QAction, QApplication
+from qtpy.QtWidgets import (
+    QAction, QApplication, QComboBox, QMenu, QToolButton, QWidget
+)
 
 from cellacdc import load
 from cellacdc.data_prep import main_window as data_prep_window
 from cellacdc.myutils import filesystem
+from cellacdc.segmentation_module import main_window as segm_window
 from cellacdc.shared.widgets import plot_items as widgets_plot_items
 
 pytestmark = pytest.mark.gui
@@ -77,8 +80,13 @@ def _free_roi_win(*posDatas):
         freeRoiItem=widgets_plot_items.PlotCurveItem(), logger=Mock(),
         freeRoiAction=Mock(**{'isChecked.return_value': True}),
         removeFreeRoi=Mock(), dataPrepFreeRoiSaved=Mock(),
+        freeRoiMoveStart=None, isFreeRoiHighlighted=False,
+        updateFreeRoiButton=Mock(), img=pg.ImageItem(), wcLabel=Mock(),
     )
-    for name in ('saveFreeRoi', 'updateFreeRoiItem', 'isClickOnFreeRoi'):
+    for name in (
+            'saveFreeRoi', 'updateFreeRoiItem', 'isClickOnFreeRoi',
+            'isFreeRoiHovered', 'setFreeRoiHighlighted'
+        ):
         method = getattr(data_prep_window.dataPrepWin, name)
         setattr(win, name, MethodType(method, win))
     return win
@@ -117,9 +125,12 @@ def test_saved_free_roi_can_be_removed_and_is_redrawn_per_position(app):
     assert win.freeRoiMask is not None
     assert win.isClickOnFreeRoi(5, 3) and not win.isClickOnFreeRoi(9, 3)
 
+    win.updateFreeRoiButton.reset_mock()
     for pos_i in (1, 0, 0):
         win.pos_i = pos_i
         win.updateFreeRoiItem()
+    # Green or not for each Position
+    assert win.updateFreeRoiButton.call_count == 3
     assert [list(coords) for coords in win.freeRoiItem.getData()] == curve
     assert win.isClickOnFreeRoi(5, 3)
 
@@ -241,6 +252,14 @@ def test_crop_folder_gets_no_copy_of_the_uncropped_free_roi(tmp_path):
 
     assert sorted(os.listdir(tmp_path / 'crop')) == ['test_crop1_segmInfo.csv']
 
+    # No ROI coords (e.g. every crop ROI covers the image): AttributeError
+    posData.dataPrep_ROIcoords = None
+    (tmp_path / 'crop2').mkdir()
+    data_prep_window.dataPrepWin.copyAdditionalFilesToCropFolder(
+        SimpleNamespace(), posData, str(tmp_path / 'crop2'), 'test_crop1_'
+    )
+    assert sorted(os.listdir(tmp_path / 'crop2')) == ['test_crop1_segmInfo.csv']
+
 
 def test_free_roi_keeps_the_z_slices_of_3D_segmentations():
     # The objects outside the ROI were removed on the max projection, which
@@ -285,7 +304,7 @@ def test_rectangles_stay_shown_but_ignore_the_mouse_with_the_free_hand_tool(app)
             SimpleNamespace(cropROIs=[crop], bkgrROIs=[bkgr]),
             SimpleNamespace(bkgrROIs=[]),
         ],
-        addFreeRoiItem=Mock(), freeRoiAction=QAction(),
+        addFreeRoiItem=Mock(), freeRoiAction=QAction(), freeRoiItem=None,
     )
     win.freeRoiAction.setCheckable(True)
     # PyQt cannot hold a weak reference to a SimpleNamespace method
@@ -326,6 +345,7 @@ def test_any_crop_roi_but_the_last_one_can_be_removed(app, tmp_path):
     )
     win = SimpleNamespace(
         data=[posData], pos_i=0, freeRoiMask=None, ax1=Mock(),
+        isFreeRoiDrag=False, freeRoiMoveStart=None,
         freeRoiAction=Mock(**{'isChecked.return_value': False}),
         gui_raiseContextMenuRoi=Mock(), saveROIcoords=Mock(),
         addCropRoiActon=QAction(),
@@ -354,7 +374,8 @@ def test_any_crop_roi_but_the_last_one_can_be_removed(app, tmp_path):
     assert posData.cropROIs == [small]
     small.label.setText.assert_called_with('ROI n. 1')
     win.saveROIcoords.assert_called_once_with(False, posData)
-    assert right_click(55, 55) == []
+    # Its menu only resizes it (`gui_raiseContextMenuRoi`)
+    assert right_click(55, 55) == [small]
 
 
 def test_free_hand_tool_is_switched_off_once_the_data_is_cropped(app):
@@ -363,6 +384,7 @@ def test_free_hand_tool_is_switched_off_once_the_data_is_cropped(app):
     win = SimpleNamespace(
         data=[SimpleNamespace(cropROIs=[roi], bkgrROIs=[])],
         addFreeRoiItem=Mock(), freeRoiAction=QAction(), logger=Mock(),
+        freeRoiItem=None,
         addCropRoiActon=Mock(), addBkrgRoiActon=Mock(), cropTaction=Mock(),
     )
     win.freeRoiAction.setCheckable(True)
@@ -379,3 +401,315 @@ def test_free_hand_tool_is_switched_off_once_the_data_is_cropped(app):
 
     assert not win.freeRoiAction.isChecked()
     assert not roi.translatable and not roi.getHandles()
+
+
+def _mouse(win, handler, x, y, button=Qt.MouseButton.LeftButton):
+    event = Mock(**{'button.return_value': button, 'pos.return_value': QPointF(x, y)})
+    getattr(data_prep_window.dataPrepWin, handler)(win, event)
+
+
+def _hover(win, x, y, exit=False):
+    event = Mock(**{'isExit.return_value': exit, 'pos.return_value': (x, y)})
+    data_prep_window.dataPrepWin.gui_hoverEventImg(win, event)
+    color = win.freeRoiItem.opts['pen'].color().getRgb()[:3]
+    cursor = win.img.cursor().shape() if win.img.hasCursor() else None
+    return color, cursor
+
+
+def test_hovered_free_roi_is_yellow_with_a_size_all_cursor(app):
+    win = _free_roi_win(Mock(dataPrepFreeRoiPoints=[], bkgrROIs=[]))
+    for x, y in [(3, 2), (7, 2), (7, 5), (3, 5)]:
+        win.freeRoiItem.addPoint(x, y)
+    win.freeRoiItem.closeCurve()
+    win.saveFreeRoi()
+    yellow = ((255, 255, 0), Qt.CursorShape.SizeAllCursor)
+    red = ((255, 0, 0), None)
+
+    assert _hover(win, 5.5, 3.5) == yellow
+    assert _hover(win, 9.5, 3.5) == red
+    assert _hover(win, 5.5, 3.5, exit=True) == red
+    # While drawing a new ROI (the mask is the previous one) or with the tool off
+    win.isFreeRoiDrag = True
+    assert _hover(win, 5.5, 3.5) == red
+    win.isFreeRoiDrag = False
+    win.freeRoiAction.isChecked.return_value = False
+    assert _hover(win, 5.5, 3.5) == red
+    # While the ROI is dragged, also outside of the image
+    win.freeRoiMoveStart = (5, 3, *win.freeRoiItem.getData())
+    assert _hover(win, 5.5, 3.5, exit=True) == yellow
+
+
+def test_dragging_inside_the_free_roi_moves_it(app, tmp_path):
+    # A press inside the ROI removed it and started a new one
+    item = widgets_plot_items.PlotCurveItem()
+    for x, y in [(10, 10), (30, 12), (26, 30), (12, 25)]:
+        item.addPoint(x, y)
+    item.closeCurve()
+    posData = _free_roi_posData(tmp_path)
+    posData.saveDataPrepFreeRoi(item)
+    posData.loadDataPrepFreeRoi()
+    mask = posData.dataPrepFreeRoiLocalMask
+    y0, x0, y1, x1 = posData.dataPrepFreeRoiBbox
+    posData.img_data = np.zeros((3, 60, 90))
+    posData.bkgrROIs = []
+    win = _free_roi_win(posData)
+    win.updateFreeRoiItem()
+    xx0, yy0 = win.freeRoiItem.getData()
+
+    _mouse(win, 'gui_mousePressEventImg', 20, 20)
+    _mouse(win, 'gui_mouseDragEventImg', 25, 23)
+
+    xx, yy = win.freeRoiItem.getData()
+    assert np.array_equal(xx, xx0 + 5) and np.array_equal(yy, yy0 + 3)
+    assert not win.isFreeRoiDrag
+
+    # The ROI stops at the image border
+    _mouse(win, 'gui_mouseDragEventImg', 500, -500)
+    _mouse(win, 'gui_mouseReleaseEventImg', 500, -500)
+
+    win.dataPrepFreeRoiSaved.assert_not_called()
+    posData.loadDataPrepFreeRoi()
+    assert posData.dataPrepFreeRoiBbox == (0, 89 - (x1 - x0), y1 - y0, 89)
+    assert np.array_equal(posData.dataPrepFreeRoiLocalMask, mask)
+    assert win.freeRoiMoveStart is None
+    assert win.isClickOnFreeRoi(80, 5) and not win.isClickOnFreeRoi(20, 20)
+
+    # A click inside without a drag saves nothing
+    saved = open(posData.dataPrepFreeRoiPath(), 'rb').read()
+    os.remove(posData.dataPrepFreeRoiPath())
+    _mouse(win, 'gui_mousePressEventImg', 80, 5)
+    _mouse(win, 'gui_mouseReleaseEventImg', 80, 5)
+    assert not os.path.exists(posData.dataPrepFreeRoiPath())
+
+    # A Position change (Left/Right keys) ends the drag
+    _mouse(win, 'gui_mousePressEventImg', 80, 5)
+    win.updateFreeRoiItem()
+    _mouse(win, 'gui_mouseDragEventImg', 70, 10)
+    _mouse(win, 'gui_mouseReleaseEventImg', 70, 10)
+    assert not os.path.exists(posData.dataPrepFreeRoiPath())
+    open(posData.dataPrepFreeRoiPath(), 'wb').write(saved)
+
+    # A press outside draws a new one
+    _mouse(win, 'gui_mousePressEventImg', 20, 20)
+    assert win.isFreeRoiDrag and win.freeRoiMoveStart is None
+
+
+def test_free_roi_is_shown_only_while_the_tool_is_on(app, tmp_path):
+    # A saved ROI is shown, and can be removed, once the tool is on
+    posData = _free_roi_posData(tmp_path, bbox=(10, 20, 30, 40))
+    posData.cropROIs, posData.bkgrROIs = [], []
+    win = _free_roi_win(posData)
+    win.freeRoiItem, win.ax1 = None, Mock()
+    win.showRemoveFreeRoiContextMenu = Mock()
+    win.freeRoiAction = QAction()
+    win.freeRoiAction.setCheckable(True)
+    win.addFreeRoiItem = MethodType(data_prep_window.dataPrepWin.addFreeRoiItem, win)
+    # PyQt cannot hold a weak reference to a SimpleNamespace method
+    win.freeRoiAction.toggled.connect(
+        partial(data_prep_window.dataPrepWin.freeRoiActionToggled, win)
+    )
+
+    # Start
+    win.addFreeRoiItem()
+    assert not win.freeRoiItem.isVisible()
+
+    win.freeRoiAction.setChecked(True)
+
+    assert win.freeRoiItem.isVisible()
+    xx, yy = win.freeRoiItem.getData()
+    assert (xx.min(), yy.min(), xx.max(), yy.max()) == (20, 10, 40, 30)
+    _mouse(win, 'gui_mousePressEventImg', 30, 20, Qt.MouseButton.RightButton)
+    win.showRemoveFreeRoiContextMenu.assert_called_once()
+
+    win.freeRoiAction.setChecked(False)
+
+    assert not win.freeRoiItem.isVisible()
+    _mouse(win, 'gui_mousePressEventImg', 30, 20, Qt.MouseButton.RightButton)
+    win.showRemoveFreeRoiContextMenu.assert_called_once()
+
+
+def test_free_roi_button_is_green_while_the_roi_file_exists(app, tmp_path):
+    posData = _free_roi_posData(tmp_path)
+    win = _free_roi_win(posData)
+    win.freeRoiButton = QToolButton()
+    for name in ('updateFreeRoiButton', 'removeFreeRoi'):
+        method = getattr(data_prep_window.dataPrepWin, name)
+        setattr(win, name, MethodType(method, win))
+    win.updateFreeRoiButton()
+    assert win.freeRoiButton.styleSheet() == ''
+
+    for x, y in [(3, 2), (7, 2), (7, 5), (3, 5)]:
+        win.freeRoiItem.addPoint(x, y)
+    win.freeRoiItem.closeCurve()
+    win.saveFreeRoi()
+
+    assert 'background-color' in win.freeRoiButton.styleSheet()
+
+    win.removeFreeRoi()
+
+    assert win.freeRoiButton.styleSheet() == ''
+
+
+def test_crop_roi_1_can_be_resized_to_the_entire_image(app, monkeypatch):
+    shown = []
+
+    class _Menu(QMenu):
+        def exec_(self, *args):
+            actions = [a for a in self.actions() if not a.isSeparator()]
+            shown.append([action.text() for action in actions])
+            for action in actions:
+                if action.text() == 'Resize to entire image':
+                    action.trigger()
+
+    monkeypatch.setattr(data_prep_window, 'QMenu', _Menu)
+    roi1, roi2 = _rect_roi(), _rect_roi()
+    roi1.setPos([5, 5])
+    roi2.setPos([40, 40])
+    posData = SimpleNamespace(
+        cropROIs=[roi1], bkgrROIs=[], img_data=np.zeros((2, 60, 90))
+    )
+    win = QWidget()
+    win.data, win.pos_i, win.removeROI, win.removeAllROIs = [posData], 0, Mock(), Mock()
+    win.resizeCropRoiToImage = MethodType(
+        data_prep_window.dataPrepWin.resizeCropRoiToImage, win
+    )
+
+    def raise_menu(roi, is_bkgr_ROI=False):
+        data_prep_window.dataPrepWin.gui_raiseContextMenuRoi(
+            win, roi, Mock(), is_bkgr_ROI=is_bkgr_ROI
+        )
+        return shown[-1]
+
+    assert raise_menu(roi1) == ['Resize to entire image']
+    assert (tuple(roi1.pos()), tuple(roi1.size())) == ((0, 0), (90, 60))
+
+    posData.cropROIs.append(roi2)
+    assert raise_menu(roi2) == ['Remove crop ROI']
+    assert tuple(roi2.pos()) == (40, 40)
+    assert raise_menu(roi1) == ['Remove crop ROI', 'Resize to entire image']
+    assert raise_menu(roi2, is_bkgr_ROI=True) == [
+        'Remove background ROI', 'Remove ALL background ROIs'
+    ]
+
+    # The last entry of the "ROI standard shape" combo box
+    posData.cropROIs = [roi1]
+    roi1.setPos([5, 5])
+    roi1.setSize([10, 10])
+    data_prep_window.dataPrepWin.setStandardRoiShape(win, 'Entire image')
+    assert (tuple(roi1.pos()), tuple(roi1.size())) == ((0, 0), (90, 60))
+
+
+def test_moving_a_free_roi_keeps_its_saved_mask(app, tmp_path):
+    # The move saved the mask of the drawn outline, which has neither the
+    # holes nor the other parts that a crop can leave
+    mask = np.zeros((11, 21), bool)
+    mask[:, :5] = mask[:, 15:] = True
+    mask[4:7, 17:19] = False
+    posData = _free_roi_posData(tmp_path, bbox=(10, 30, 20, 50), local_mask=mask)
+    posData.img_data, posData.bkgrROIs = np.zeros((60, 90)), []
+    win = _free_roi_win(posData)
+    win.showRemoveFreeRoiContextMenu = Mock()
+    win.updateFreeRoiItem()
+    # Both parts, whichever is outlined
+    assert win.isClickOnFreeRoi(32, 15) and win.isClickOnFreeRoi(46, 15)
+    # Not in the gap or the hole
+    assert not win.isClickOnFreeRoi(40, 15) and not win.isClickOnFreeRoi(48, 15)
+
+    _mouse(win, 'gui_mousePressEventImg', 32, 15)
+    # A right-click while dragging opened a menu, which took the left release
+    _mouse(win, 'gui_mousePressEventImg', 32, 15, Qt.MouseButton.RightButton)
+    _mouse(win, 'gui_mouseReleaseEventImg', 32, 15, Qt.MouseButton.RightButton)
+    win.showRemoveFreeRoiContextMenu.assert_not_called()
+    assert win.freeRoiMoveStart is not None
+    _mouse(win, 'gui_mouseDragEventImg', 36, 17)
+    _mouse(win, 'gui_mouseReleaseEventImg', 36, 17)
+
+    posData.loadDataPrepFreeRoi()
+    assert posData.dataPrepFreeRoiBbox == (12, 34, 22, 54)
+    assert np.array_equal(posData.dataPrepFreeRoiLocalMask, mask)
+    assert win.isClickOnFreeRoi(50, 17) and not win.isClickOnFreeRoi(52, 17)
+
+    # The whole mask stays inside the image
+    _mouse(win, 'gui_mousePressEventImg', 50, 17)
+    _mouse(win, 'gui_mouseDragEventImg', 200, 17)
+    _mouse(win, 'gui_mouseReleaseEventImg', 200, 17)
+    posData.loadDataPrepFreeRoi()
+    assert posData.dataPrepFreeRoiBbox == (12, 69, 22, 89)
+
+    # A lost release (e.g. a dialog opened while the button was held): the
+    # next press puts the outline back on the saved mask
+    saved_outline = [list(coords) for coords in win.freeRoiItem.getData()]
+    _mouse(win, 'gui_mousePressEventImg', 71, 17)
+    _mouse(win, 'gui_mouseDragEventImg', 60, 17)
+    _mouse(win, 'gui_mousePressEventImg', 71, 17)
+    _mouse(win, 'gui_mouseReleaseEventImg', 71, 17)
+    assert [list(coords) for coords in win.freeRoiItem.getData()] == saved_outline
+    posData.loadDataPrepFreeRoi()
+    assert posData.dataPrepFreeRoiBbox == (12, 69, 22, 89)
+
+
+def test_roi_1_of_the_entire_image_reaches_the_saved_coords(app, tmp_path):
+    # The coords of the previous ROI n. 1 stayed (the segmentation went on
+    # using them) and, with more ROIs, roi_id 0 was missing (KeyError in the
+    # segmentation module, the CLI and saving several crops)
+    roi1, roi2 = _rect_roi(), _rect_roi()
+    roi1.setPos([5, 5])
+    roi2.setPos([40, 30])
+    path = tmp_path / 'test_dataPrepROIs_coords.csv'
+    posData = SimpleNamespace(
+        cropROIs=[roi1], dataPrep_ROIcoords=None,
+        dataPrepROI_coords_path=str(path), img_data=np.zeros((60, 90))
+    )
+    posData.isCropped = MethodType(load.loadData.isCropped, posData)
+    win = SimpleNamespace(
+        data=[posData], pos_i=0, img=SimpleNamespace(image=np.zeros((60, 90))),
+        logger=Mock(),
+    )
+    save = partial(data_prep_window.dataPrepWin.saveROIcoords, win, False, posData)
+    finished = []
+    roi1.sigRegionChangeFinished.connect(lambda roi: (finished.append(roi), save()))
+    save()
+    assert path.exists()
+
+    data_prep_window.dataPrepWin.resizeCropRoiToImage(win, roi1)
+
+    assert len(finished) == 1
+    assert not path.exists() and posData.dataPrep_ROIcoords is None
+
+    posData.cropROIs.append(roi2)
+    save()
+    df = posData.dataPrep_ROIcoords
+    assert list(df.loc[0, 'value']) == [0, 90, 0, 60, 0]
+    assert list(df.loc[1, 'value']) == [40, 50, 30, 40, 0]
+    # The segmentation module ignores it (it checked y1 twice: asked to
+    # segment only in it on images that are not square)
+    segm = SimpleNamespace(posData=SimpleNamespace(
+        dataPrepFreeRoiPoints=[], dataPrep_ROIcoords=df, img_data=posData.img_data
+    ))
+    assert segm_window.segmWin.askHowToHandleROI(segm) == (False, False, False)
+
+    # A crop record stays
+    data_prep_window.dataPrepWin.saveROIcoords(win, True, posData)
+    posData.cropROIs = [roi1]
+    save()
+    assert path.exists() and posData.isCropped()
+
+
+def test_roi_standard_shapes_end_with_the_entire_image(app):
+    win = SimpleNamespace(
+        img=SimpleNamespace(image=np.zeros((300, 400))), data=[],
+        ROIshapeComboBox=QComboBox(), setStandardRoiShape=Mock(),
+        addAndConnectCropROIs=Mock(), addBkrgRoiActon=Mock(),
+        addCropRoiActon=Mock(), addFreeRoiItem=Mock(), updateBkgrROIs=Mock(),
+    )
+
+    data_prep_window.dataPrepWin.addROIs(win)
+
+    combo = win.ROIshapeComboBox
+    items = [combo.itemText(i) for i in range(combo.count())]
+    assert items == ['32x32', '64x64', '128x128', '256x256', 'Entire image']
+    assert combo.currentText() == 'Entire image'
+    win.setStandardRoiShape.assert_not_called()
+    # Chosen again after resizing ROI n. 1 by hand
+    combo.textActivated.emit('Entire image')
+    win.setStandardRoiShape.assert_called_once_with('Entire image')
