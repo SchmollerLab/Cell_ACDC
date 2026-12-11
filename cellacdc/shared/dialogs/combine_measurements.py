@@ -36,6 +36,10 @@ from ..widgets import style as widgets_style
 
 
 class _CombineMetricsDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Equation editors: users read the data/plots while writing equations
+    blocksParent = False
+
     # Rows of `acdc_df` used by "Test equation" for row-wise equations
     TEST_DATA_MAX_ROWS = 1000
 

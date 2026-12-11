@@ -596,7 +596,7 @@ class SaveDataGuiElements:
         win = dialogs_file_selection.filenameDialog(
             basename=basename,
             hintText='Insert a <b>filename</b> for the segmentation file:<br>',
-            existingNames=existingFilenames
+            existingNames=existingFilenames, parent=self
         )
         win.exec_()
         if win.cancel:

@@ -932,7 +932,7 @@ class SegmentationGuiElements:
 
         posData = self.data[self.pos_i]
         win = gui_dialogs_segmentation.startStopFramesDialog(
-            posData.SizeT, currentFrameNum=posData.frame_i+1
+            posData.SizeT, currentFrameNum=posData.frame_i+1, parent=self
         )
         win.exec_()
         if win.cancel:
