@@ -1157,7 +1157,9 @@ class QDialogMetadataXML(QDialog):
         if invalidValues is not None:
             title, text = invalidValues
             msg = widgets_message_box.myMessageBox()
-            msg.critical(self, title, html_utils.paragraph(text))
+            msg.critical(self, title, html_utils.paragraph(
+                f'{text}<br><br>Thank you for your patience!'
+            ))
             return
 
         self.getValues()
@@ -1173,31 +1175,38 @@ class QDialogMetadataXML(QDialog):
 
     def checkInvalidValues(self):
         """Return (title, text) of the first entry that cannot be used for
-        the conversion, or None if all entries are valid."""
+        the conversion, or None if all entries are valid. The caller adds
+        the closing "Thank you for your patience!"."""
         from cellacdc.acdc_datastruct import errors, metadata
 
         saveChannels = [QCB.isChecked() for QCB in self.saveChannels_QCBs]
         if not any(saveChannels):
             return (
-                'No channel selected', 'Select at least one channel to save.'
+                'No channel selected',
+                'Please, select at least one channel to save.'
             )
 
         SizeC = self.SizeC_SB.value()
         if self.rawDataStruct == 2 and SizeC > self._numChannelTokens:
             return 'Invalid number of channels', (
                 'One file per channel: SizeC cannot exceed the '
-                f'{self._numChannelTokens} channels found in the file names.'
+                f'{self._numChannelTokens} channels found in the file '
+                f'names.<br><br>Please, set SizeC to '
+                f'{self._numChannelTokens} or less.'
             )
 
         # The time range is used only when its widget is shown (SizeT > 1)
         if self.timeRangeToSaveWidget.isVisibleTo(self):
+            SizeT = self.SizeT_SB.value()
             try:
                 metadata.validate_time_range(
-                    *self.timeRangeToSaveWidget.range(),
-                    self.SizeT_SB.value()
+                    *self.timeRangeToSaveWidget.range(), SizeT
                 )
             except errors.SettingsError as err:
-                return 'Invalid time range', err.message
+                return 'Invalid time range', (
+                    f'{err.message}<br><br>Please, select frames from 1 '
+                    f'to {SizeT}.'
+                )
 
         if hasattr(self, 'posSelector'):
             selectedPos = metadata.positions_from_gui_labels(
@@ -1206,7 +1215,7 @@ class QDialogMetadataXML(QDialog):
             if selectedPos is not None and not selectedPos:
                 return (
                     'No position selected',
-                    'Select at least one position to save.'
+                    'Please, select at least one position to save.'
                 )
 
         return None

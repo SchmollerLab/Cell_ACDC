@@ -74,6 +74,7 @@ def test_module0_registry_is_consistent():
     ) == []
 
 
+@pytest.mark.slow
 @conditions.requires_qt
 def test_cascade_golden_reproduces(tmp_path):
     golden = scenarios.load_golden('cascade')

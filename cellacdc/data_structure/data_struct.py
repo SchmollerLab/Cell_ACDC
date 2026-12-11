@@ -2200,7 +2200,8 @@ class createDataStructWin(QMainWindow):
             txt = html_utils.paragraph(
                 'The workflow file <b>could not be written</b> to the '
                 f'folder<br><br><code>{folder_path}</code><br><br>'
-                'Please choose another folder.'
+                'Please, choose another folder.<br><br>'
+                'Thank you for your patience!'
             )
             msg.warning(
                 self, 'Workflow file not saved', txt, detailsText=str(err)
