@@ -2446,9 +2446,11 @@ class loadData:
             self, 
             roiItem: 'widgets_plot_items.PlotCurveItem', 
             logger_func=print,
-            local_mask=None, bbox=None
+            local_mask=None, bbox=None, filepath=None
         ):
-        dataPrepFreeRoiPath = self.dataPrepFreeRoiPath()
+        if filepath is None:
+            filepath = self.dataPrepFreeRoiPath()
+        dataPrepFreeRoiPath = filepath
         
         logger_func(f'\nSaving free ROI to file "{dataPrepFreeRoiPath}"...')
         
@@ -2495,29 +2497,13 @@ class loadData:
         local_slice = self.dataPrepFreeRoiSlice
         delMask = np.ones(segm_data.shape[-2:], dtype=bool)
         delMask[local_slice][local_mask] = False
-        if is_timelapse:
-            for i, lab in enumerate(segm_data):
-                if lab.ndim == 3:
-                    lab = lab.max(axis=0)
-                rp = skimage.measure.regionprops(lab)
-                for obj in rp:
-                    if not np.any(delMask[obj.slice][obj.image]):
-                        continue
-                    
-                    lab[obj.slice][obj.image] = 0
-                segm_data[i] = lab
-        else:
-            lab = segm_data
-            if lab.ndim == 3:
-                lab = lab.max(axis=0)
-            rp = skimage.measure.regionprops(lab)
-            for obj in rp:
-                if not np.any(delMask[obj.slice][obj.image]):
-                    continue
-                
-                lab[obj.slice][obj.image] = 0
-            segm_data = lab
-        
+        labs = segm_data if is_timelapse else [segm_data]
+        for lab in labs:
+            # Remove the objects with pixels outside of the ROI (in any
+            # z-slice), in place
+            outside_IDs = np.unique(lab[..., delMask])
+            lab[np.isin(lab, outside_IDs[outside_IDs > 0])] = 0
+
         return segm_data
     
     def getSpotmaxSingleSpotsfiles(self):
