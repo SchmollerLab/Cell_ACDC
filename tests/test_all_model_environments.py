@@ -54,7 +54,7 @@ def sample_image():
 
 
 @pytest.fixture(scope="module", params=MODEL_NAMES)
-def model_spec(request):
+def model_spec(request, allow_package_installs):
     name = request.param
     print(f"\n[{name}] Preparing isolated environment", flush=True)
     try:

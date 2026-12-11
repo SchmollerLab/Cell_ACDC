@@ -512,20 +512,25 @@ def test_a_tracker_shows_frames_from_its_first_one_on(app):
     assert win.ETA_label.text() == '0:00 so far'
 
     # Like the CellACDC tracker: frames 2 and 3, none for frame 1
-    for _ in range(2):
-        now.t += 1
-        win.segmWorkerProgressBar(1)
+    now.t += 2
+    win.segmWorkerProgressBar(1)
     assert _texts(rows['track']) == (
-        'Frame 3 of 3: 0:00 so far, frames take about 1.0 s', '0:02',
-        'about 0:01 left', ''
+        'Frame 2 of 3: 0:00 so far, frames take about 2.0 s', '0:02',
+        'about 0:02 left', ''
     )
-    now.t += 1
+    now.t += 2
+    win.segmWorkerProgressBar(1)
+    # The tracker returned; what runs now (e.g. the lineage table) is no
+    # frame, so it is never slower than usual
+    now.t += 60
     steps.timer.timeout.emit()
-    assert rows['track'].left.text() == 'about 0:00 left'
+    assert _texts(rows['track']) == (
+        '3 frames, 2.0 s per frame', '1:04', 'about 0:00 left', ''
+    )
 
     steps.setStep('save')
     assert _texts(rows['track']) == (
-        '3 frames, 1.0 s per frame', '0:03', '', ''
+        '3 frames, 2.0 s per frame', '1:04', '', ''
     )
     win.close()
 
@@ -735,6 +740,63 @@ def test_an_error_stops_the_clock_before_its_dialog(app, monkeypatch):
     win.close()
 
 
+def test_an_error_shows_the_failed_step_and_no_position_done(
+        app, monkeypatch
+    ):
+    now = _Time()
+    win = _window(now, frames=(3, 3))
+    steps = win.stepsWidget
+    steps.setStep('load')
+    steps.setStep('segm')
+    now.t += 10
+    steps.setStep('save')
+    steps.setStep('load')
+    steps.setStep('segm')
+    now.t += 30
+    monkeypatch.setattr(
+        cellacdc, '_critical_exception_gui', lambda window, name: None
+    )
+    worker = types.SimpleNamespace(loop=QEventLoop())
+
+    win.workerCritical((worker, RuntimeError('a frame failed')))
+    # `processFinished` ends the run again
+    steps.endRun()
+
+    row = steps.rows['segm']
+    assert _texts(row) == ('Stopped by an error', '0:30', '', '')
+    assert segm_widgets.DOT_COLORS['failed'] in row.dot.styleSheet()
+    assert not row.isHidden()
+    assert steps.positionsLabel.text() == 'Position_1 done in 0:10'
+    win.close()
+
+
+def test_the_clock_stops_before_the_thread_timeout_warning(
+        app, monkeypatch
+    ):
+    stream = FakeTerminal()
+    monkeypatch.setattr(sys, '__stderr__', stream)
+    win = _window(_Time())
+    win.stepsWidget.setStep('load')
+    assert terminal_line.is_on()
+    seen = []
+
+    def warning():
+        clockLines = [
+            line for line in _lines(win.logTerminal)
+            if line.startswith('Position_1 |')
+        ]
+        seen.append((
+            win.stepsWidget.timer.isActive(), terminal_line.is_on(),
+            screen(stream), clockLines
+        ))
+
+    monkeypatch.setattr(win, 'warnSegmWorkerThreadTimeout', warning)
+
+    win.segmRunEnded('thread_timeout', 5)
+
+    assert seen == [(False, False, [''], [])]
+
+
 def test_several_positions_show_the_time_left_in_all(app):
     now = _Time()
     win = _window(now, frames=(3, 3))
@@ -808,11 +870,29 @@ def test_inner_bar_starts_again_at_the_first_tracked_frame(app):
 
     win.segmWorkerInnerProgressBar(1)
     assert win.innerQPbar.value() == 1
-    win.segmWorkerInnerProgressBar(1)
-    assert win.innerQPbar.value() == 2
 
-    # A tracker that doesn't report frame 1: full when the worker finishes
+    # A tracker that reports fewer frames (BayesianTracker skips frames
+    # without cells): full when the worker finishes
     win.segmWorkerFinished(types.SimpleNamespace(loop=QEventLoop()))
+    assert win.innerQPbar.value() == 3
+    win.close()
+
+
+def test_inner_bar_is_full_after_the_trackers_last_frame(app):
+    win = _window(_Time(), frames=(3, 3), tracker='CellACDC')
+    steps = win.stepsWidget
+    steps.setStep('load')
+    steps.setStep('segm')
+    win.reset_innerQPbar(3)
+    for _ in range(3):
+        win.segmWorkerInnerProgressBar(1)
+    win.segmWorkerProgressBar(1)
+    steps.setStep('track')
+
+    # Like the CellACDC tracker: frames 2 and 3, none for frame 1
+    for _ in range(2):
+        win.segmWorkerInnerProgressBar(1)
+
     assert win.innerQPbar.value() == 3
     win.close()
 

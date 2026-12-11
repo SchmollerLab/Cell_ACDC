@@ -326,6 +326,19 @@ def warnNoBoxPrompts(qparent=None):
     msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.warning(qparent, 'No box prompts', txt)
 
+def warnNoMaskPrompts(qparent=None):
+    from cellacdc.shared.widgets import message_box as widgets_message_box
+    txt = html_utils.paragraph(f"""
+        There are <b>no scribble or lasso prompts</b> on the current
+        frame!<br><br>
+        Paint a scribble on an object (prompt type "Scribbles") or draw a
+        closed contour around it (prompt type "Lasso") by left-clicking and
+        dragging on the image.<br><br>
+        Thank you for your patience!
+    """)
+    msg = widgets_message_box.myMessageBox(wrapText=False)
+    msg.warning(qparent, 'No scribble or lasso prompts', txt)
+
 def warnCannotAddRemovePointsProjection(qparent=None):
     from cellacdc.shared.widgets import message_box as widgets_message_box
     txt = html_utils.paragraph(f"""

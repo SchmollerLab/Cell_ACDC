@@ -4,7 +4,7 @@
 #   The job related-tests also runs the slow and flaky tests of the
 #   test files related to the changes (tests/related_tests.py), once.
 # - Pushes to main (merges) and every Monday: the full suite (the badges in
-#   README.rst show this status).
+#   README.md show this status).
 # Run the full suite of a pull request before merging it with the
 # "full tests" label (full-tests.yml). See "Running the tests" in
 # cellacdc/docs/source/contributing.rst.
@@ -52,7 +52,7 @@ jobs:
       env:
         EVENT_NAME: ${{ github.event_name }}
       # --durations lists the slowest tests run. In the fast tier these are
-      # the candidates for the slow marker (see CLAUDE.md, Testing)
+      # the candidates for the slow marker (see tests/CLAUDE.md)
       run: |
         if [ "$EVENT_NAME" = pull_request ]; then
           python -m pytest -m "(smoke or not slow) and not flaky" --durations=25

@@ -682,7 +682,7 @@ class segmWin(QMainWindow):
             win = dialogs_file_selection.filenameDialog(
                 basename=f'{self.posData.basename}segm',
                 hintText='Insert a <b>filename</b> for the segmentation file:<br>',
-                existingNames=segm_files
+                existingNames=segm_files, parent=self
             )
             win.exec_()
             if win.cancel:
@@ -958,6 +958,8 @@ class segmWin(QMainWindow):
             return
 
         if status == 'thread_timeout':
+            # Not behind the warning
+            self.stepsWidget.endRun()
             self.warnSegmWorkerThreadTimeout()
             self.close()
             return
@@ -1616,7 +1618,7 @@ class segmWin(QMainWindow):
         worker.is_done = True
         worker.loop.exit()
         # Not behind the error dialog
-        self.stepsWidget.endRun()
+        self.stepsWidget.endRun(failed=True)
         raise error
 
     def segmWorkerProgress(self, text):
@@ -1633,7 +1635,8 @@ class segmWin(QMainWindow):
     def segmWorkerInnerProgressBar(self, step):
         self.stepsWidget.addFrames(step)
         # Segmentation's frames, then tracking's from the first one on
-        self.innerQPbar.setValue(self.stepsWidget.clock.running.frames_done)
+        clock = self.stepsWidget.clock
+        self.innerQPbar.setValue(clock.bar_frames(clock.running))
 
     def segmWorkerFinished(self, worker):
         if self.innerPbar_available:

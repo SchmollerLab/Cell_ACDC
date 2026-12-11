@@ -1,7 +1,8 @@
 """Regression tests for GUI mixin methods shared by `gui.guiWin` and the
 measurements viewer, driven on minimal host objects."""
+import inspect
 import time
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import numpy as np
@@ -20,17 +21,21 @@ import cellacdc
 from cellacdc.gui import helpers as gui_helpers
 from cellacdc.gui.dialogs import segmentation as gui_dialogs_segmentation
 from cellacdc.gui.main_window import (
+    cca_annotation as gui_main_cca_annotation,
     constants as gui_main_constants,
     hover_cursors as gui_hover_cursors,
+    mouse_left_image as gui_mouse_left_image,
     object_editing as gui_object_editing,
+    rois as gui_rois,
     segmentation as gui_segmentation,
     tracking as gui_tracking,
     window as gui_window,
 )
+from cellacdc.gui.widgets import edit_toolbars as gui_widgets_edit_toolbars
 from cellacdc.gui.workers import (
     segmentation_tracking as gui_workers_segmentation_tracking,
 )
-from cellacdc.myutils import model_installs, segm_models
+from cellacdc.myutils import model_installs, segm_models, table_utils
 from cellacdc.shared.dialogs import (
     generic as dialogs_generic,
     model_selection as dialogs_model_selection,
@@ -44,6 +49,7 @@ from cellacdc.shared.widgets import (
     item_views as widgets_item_views,
     message_box as widgets_message_box,
     numeric_inputs as widgets_numeric_inputs,
+    plot_items as widgets_plot_items,
     toolbars as widgets_toolbars,
 )
 from cellacdc.measurements_viewer.main_window.window import MeasurementsViewerWin
@@ -718,6 +724,42 @@ _Segmentation = gui_segmentation.SegmentationGuiElements
 _ObjectEditing = gui_object_editing.ObjectEditingGuiElements
 
 
+@pytest.mark.parametrize('include_unvisited', [False, True])
+@pytest.mark.parametrize('segmSizeT, last_visited_i', [(3, 2), (3, 4), (5, 4)])
+def test_propagate_change_stops_at_the_last_visited_frame(
+        segmSizeT, last_visited_i, include_unvisited
+    ):
+    """With every segmented frame visited, applying a change (e.g. delete
+    ID) to future frames ends at the last visited frame, also when frames
+    after the segmentation were visited, not at SizeT - 1: visiting the
+    frames after the segmentation stored empty masks and moved the last
+    visited frame to the end (#1111). Unvisited frames after the
+    segmentation (no regionprops) stop it also when the user included
+    unvisited frames ('apply to all' remembered)."""
+    SizeT = 6
+    visited = {'labels': np.ones((4, 4), dtype=np.uint32),
+               'regionprops': SimpleNamespace(IDs_set={1})}
+    unvisited = {'labels': None, 'regionprops': None}
+    posData = SimpleNamespace(
+        frame_i=0, SizeT=SizeT,
+        includeUnvisitedInfo={'Delete ID': include_unvisited},
+        segm_data=np.ones((segmSizeT, 4, 4), dtype=np.uint32),
+        allData_li=(
+            [visited]*(last_visited_i + 1)
+            + [unvisited]*(SizeT - last_visited_i - 1)
+        ),
+    )
+    host = SimpleNamespace(data=[posData], pos_i=0)
+
+    _, applyFutFrames, endFrame_i, _ = _ObjectEditing.propagateChange(
+        host, 1, 'Delete ID', doNotShow=True,
+        UndoFutFrames=False, applyFutFrames=True
+    )
+
+    assert applyFutFrames
+    assert endFrame_i == last_visited_i
+
+
 class _BackgroundJobsHost(QWidget):
     """Runs the real start/finished methods of the background jobs, any
     other attribute is a mock."""
@@ -933,3 +975,560 @@ def test_text_annotations_survive_degenerate_view_zoom(app, scaling):
         assert item.cached_picture is None  # painted from the picture instead
     finally:
         win.close()
+
+
+def _merge_region():
+    freeRoiItem = widgets_plot_items.PlotCurveItem()
+    for x, y in [(1, 1), (8, 1), (8, 6), (1, 6)]:
+        freeRoiItem.addPoint(x, y)
+    return freeRoiItem
+
+
+def test_releases_off_the_images_keep_the_pending_merge_region(app):
+    # Timon (#1410): the app event filter cleared the merge region on any
+    # release while the cursor was off the images, e.g. in the dialog asking
+    # the ID of a region released on the background (or when the last hover
+    # had left the image), and merging it failed in `PlotCurveItem.bbox`
+    host = _PersistentShortcutsHost()
+    host.freeRoiItem = _merge_region()
+    host.mergeIDsButton = Mock(**{'isChecked.return_value': True})
+    host.xHoverImg = None
+    dialog = QWidget()
+    release = QMouseEvent(
+        QEvent.Type.MouseButtonRelease, QPointF(5, 5),
+        Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier
+    )
+    try:
+        host.eventFilter(dialog, release)
+        assert host.freeRoiItem.mask().any()
+    finally:
+        host.deleteLater()
+        dialog.deleteLater()
+
+
+def test_merge_region_replaced_while_the_id_dialog_is_open_is_not_merged(app):
+    # The dialog asking the ID of a region released on the background is not
+    # modal: a click on the image meanwhile starts and merges another region,
+    # and OK then merged an empty one (the same AttributeError in `bbox`)
+    host = SimpleNamespace(
+        mergeIDsToolbar=Mock(), freeRoiItem=_merge_region(), logger=Mock(),
+        modeComboBox=Mock(**{'currentText.return_value': 'Segmentation'}),
+        applyTargetIDtoFreehandRegion=Mock(),
+    )
+
+    def clicked_id_in_dialog(*args, **kwargs):
+        host.freeRoiItem.clear()
+        return 3
+
+    host.getClickedID = clicked_id_in_dialog
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.RightButton,
+        'pos.return_value': QPointF(1, 6),
+    })
+
+    gui_rois.LabelRoiGuiElements.mergeObjsFreehandRegion(host, event)
+
+    host.applyTargetIDtoFreehandRegion.assert_not_called()
+
+
+class _PastBoundsCheck(Exception):
+    pass
+
+
+@pytest.mark.parametrize('x, y, dropped', [
+    (-3, 4, True), (12, 4, True), (4, 15, True),
+    # Just left of the image: `int` makes it pixel 0, merged as before
+    (-0.5, 4, False),
+])
+def test_free_hand_region_released_outside_the_image_is_dropped(
+        app, x, y, dropped
+    ):
+    # Issue #1170: the merge line stayed, and free-hand clear, whitelist and
+    # label ROI regions were joined to the next one. The image keeps the
+    # mouse grab, so its release handler gets the releases outside it
+    host = SimpleNamespace(
+        isBrushStrokeDragImg1=False, isBoxPromptDragImg1=False,
+        isMaskPromptDragImg1=False, isMouseDragImg1=True,
+        isMouseDragImg2=False, pos_i=0,
+        data=[SimpleNamespace(lab=np.zeros((10, 10), np.uint32))],
+        modeComboBox=Mock(**{
+            'currentText.return_value': 'Segmentation and Tracking'
+        }),
+        whitelistIDsButton=Mock(**{'isChecked.return_value': False}),
+        get_2Dlab=lambda lab, force_z=True: lab,
+        freeRoiItem=_merge_region(), updateAllImages=Mock(),
+        # Stops the handler right after the bounds check
+        scaleBar=Mock(**{'isHighlighted.side_effect': _PastBoundsCheck}),
+    )
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.LeftButton,
+        'pos.return_value': QPointF(x, y),
+    })
+    release = (
+        gui_mouse_left_image.LeftImageMouseGuiElements
+        .gui_mouseReleaseEventImg1.__wrapped__
+    )
+
+    if dropped:
+        release(host, event)
+    else:
+        with pytest.raises(_PastBoundsCheck):
+            release(host, event)
+
+    xx, _ = host.freeRoiItem.getData()
+    assert (xx is None or len(xx) == 0) == dropped
+    assert host.isMouseDragImg1 != dropped
+
+
+def test_merge_tip_is_cleared_by_the_next_region_and_after_a_while(app):
+    # The tip about a region without fully enclosed objects stayed on the
+    # merge toolbar after the next merges
+    win = QMainWindow()
+    toolbar = gui_widgets_edit_toolbars.MergeIDsToolbar(
+        'Merge multiple IDs controls', win, log_func=Mock()
+    )
+    win.addToolBar(toolbar)
+    win.show()
+    tip = 'None of the objects in the freehand region are fully enclosed'
+    freeRoiItem = widgets_plot_items.PlotCurveItem()
+    for x, y in [(1, 1), (5, 1), (5, 4)]:
+        freeRoiItem.addPoint(x, y)
+    host = SimpleNamespace(
+        mergeIDsToolbar=toolbar, freeRoiItem=freeRoiItem, logger=Mock(),
+        modeComboBox=Mock(**{'currentText.return_value': 'Segmentation'}),
+        applyTargetIDtoFreehandRegion=Mock(return_value=[1, 2]),
+    )
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.LeftButton,
+        'pos.return_value': QPointF(3, 3),
+    })
+    try:
+        toolbar.log(tip)
+        assert tip in toolbar._logLabel.text()
+        timer = toolbar._logClearTimer
+        assert timer.isActive()
+        assert timer.interval() == widgets_toolbars.LOG_MESSAGE_TIMEOUT_MS
+        timer.timeout.emit()
+        assert toolbar._logLabel.text() == ''
+
+        # Merged region: the tip of the earlier one goes
+        toolbar.log(tip)
+        gui_rois.LabelRoiGuiElements.mergeObjsFreehandRegion(host, event)
+        assert toolbar._logLabel.text() == '' and not timer.isActive()
+
+        # Region without fully enclosed objects: the tip is shown again
+        host.applyTargetIDtoFreehandRegion = Mock(
+            side_effect=lambda **kwargs: kwargs['logger_func'](tip)
+        )
+        gui_rois.LabelRoiGuiElements.mergeObjsFreehandRegion(host, event)
+        assert tip in toolbar._logLabel.text()
+    finally:
+        toolbar._logClearTimer.stop()
+        win.close()
+        win.deleteLater()
+
+
+class _ToggleButton:
+    """Checkable button whose `toggled` slot runs at once (an exception in
+    a real Qt slot would abort the process)."""
+    def __init__(self, slot):
+        self._checked = False
+        self._slot = slot
+
+    def isChecked(self):
+        return self._checked
+
+    def setChecked(self, checked):
+        if checked != self._checked:
+            self._checked = checked
+            self._slot(checked)
+
+
+class _LockIdHost:
+    """Runs the real toggle of "Lock ID and annotate past frames", any other
+    attribute is a mock. No `manualAnnotState` yet: first use in a session."""
+    manualAnnotPast_cb = (
+        gui_main_cca_annotation.CcaManualAnnotationGuiElements
+        .manualAnnotPast_cb
+    )
+
+    def __init__(self):
+        self.data = [SimpleNamespace(frame_i=3)]
+        self.pos_i = 0
+        self.navigateScrollBar.maximum.return_value = 10
+        self.getLastHoveredID.return_value = 0  # asks for the ID to lock
+        self.manualAnnotPastButton = _ToggleButton(self.manualAnnotPast_cb)
+
+    def __getattr__(self, name):
+        if name.startswith('__') or name == 'manualAnnotState':
+            raise AttributeError(name)
+        mock = MagicMock(name=name)
+        setattr(self, name, mock)
+        return mock
+
+
+def _patch_lock_id_prompt(monkeypatch, on_exec, cancel=False):
+    class _Prompt:
+        def __init__(self, **kwargs):
+            self.cancel = cancel
+            self.EntryID = 5
+
+        def exec_(self):  # non-modal: the GUI keeps running meanwhile
+            on_exec()
+
+    monkeypatch.setattr(dialogs_generic, 'QLineEditDialog', _Prompt)
+    monkeypatch.setattr(gui_main_cca_annotation, 'QTimer', MagicMock())
+
+
+def test_lock_id_mode_has_frame_to_restore_while_starting(app, monkeypatch):
+    # #1176: unchecking the eraser (onEscape) and painting while the ID
+    # prompt is open redraw, and the redraw reads the frame to restore
+    host = _LockIdHost()
+    reads = []
+
+    def read_state(*args, **kwargs):
+        # As the redraws (`updateHighlightedAxis`, the title)
+        reads.append(host.manualAnnotState['frame_i_to_restore'])
+
+    host.onEscape.side_effect = read_state
+    _patch_lock_id_prompt(monkeypatch, read_state)
+
+    host.manualAnnotPastButton.setChecked(True)
+
+    assert reads == [3] * 4
+    assert host.manualAnnotState['frame_i_to_restore'] == 3
+    host.ax1.setHighlighted.assert_called_once_with(True, color='green')
+
+
+@pytest.mark.parametrize('cancel', [True, False])
+def test_lock_id_stale_prompt_leaves_a_newer_activation_alone(
+        app, monkeypatch, cancel
+    ):
+    # The first prompt is answered after Lock ID was turned off and on again
+    # (hovering a cell: no second prompt): the newer activation owns the mode
+    host = _LockIdHost()
+    button = host.manualAnnotPastButton
+
+    def turn_off_and_on():
+        button.setChecked(False)
+        host.getLastHoveredID.return_value = 7
+        button.setChecked(True)
+
+    _patch_lock_id_prompt(monkeypatch, turn_off_and_on, cancel=cancel)
+
+    button.setChecked(True)
+
+    assert button.isChecked()
+    assert host.manualAnnotState['frame_i_to_restore'] == 3
+    host.setManualAnnotModeEnabledTools.assert_called_with(True)
+    host.ax1.sigRangeChanged.connect.assert_called_once()
+    host.editIDspinbox.setValue.assert_called_with(7)
+
+
+@pytest.mark.parametrize('answer', ['cancel', 'uncheck'])
+def test_lock_id_mode_stays_off_after_the_id_prompt(app, monkeypatch, answer):
+    host = _LockIdHost()
+    button = host.manualAnnotPastButton
+    on_exec = (
+        (lambda: button.setChecked(False)) if answer == 'uncheck'
+        else (lambda: None)
+    )
+    _patch_lock_id_prompt(monkeypatch, on_exec, cancel=answer == 'cancel')
+
+    button.setChecked(True)
+
+    assert not button.isChecked()
+    host.ax1.sigRangeChanged.connect.assert_not_called()
+    if answer == 'uncheck':  # turned off while the prompt was open
+        host.manualAnnotRestoreLastTrackedFrame.assert_called_once()
+    else:
+        host.manualAnnotRestoreLastTrackedFrame.assert_not_called()
+
+
+class _SpinBox:
+    def __init__(self, value):
+        self._value = value
+
+    def value(self):
+        return self._value
+
+    def setValue(self, value):
+        self._value = value
+
+
+def test_lock_id_off_locks_the_id_and_goes_back_with_the_rois(
+        app, monkeypatch
+    ):
+    host = _LockIdHost()
+    host.editIDspinbox = _SpinBox(2)  # brush ID before the tool
+    _patch_lock_id_prompt(monkeypatch, lambda: None)  # locks ID 5
+    posData = host.data[0]
+    calls = []
+    for name in ('removeAlldelROIsCurrentFrame', 'get_data', 'addExistingDelROIs'):
+        getattr(host, name).side_effect = (
+            lambda *args, name=name, **kwargs:
+                calls.append((name, posData.frame_i))
+        )
+    button = host.manualAnnotPastButton
+
+    button.setChecked(True)  # at frame 3
+    posData.frame_i = 6  # Next three times
+    button.setChecked(False)
+
+    host.manualAnnotRestoreLastTrackedFrame.assert_called_once_with(9, 9, 5)
+    assert host.editIDspinbox.value() == 2
+    assert posData.frame_i == 3
+    # The ROIs of the shown future frame are replaced by those of frame 3
+    assert calls == [
+        ('removeAlldelROIsCurrentFrame', 6), ('get_data', 3),
+        ('addExistingDelROIs', 3)
+    ]
+
+
+def test_saving_turns_the_lock_id_tool_off_before_storing(app):
+    """The future frames visited with the tool would be saved as visited
+    frames. Turning it off stores the shown frame: after the question
+    about an unapplied post-processing preview."""
+    src = inspect.getsource(gui_window.guiWin.saveData)
+    assert (
+        src.index('self.askPendingPostProcessData(')
+        < src.index('self.manualAnnotPastButton.setChecked(False)')
+        < src.index('self.store_data(')
+    )
+
+
+def test_changing_mode_turns_the_lock_id_tool_off_first(app):
+    """Before the mode stores the shown frame and its init uses the future
+    frames visited with the tool as visited (the behaviour is tested in
+    tests/test_lineage_tree_mode_switch.py)."""
+    src = inspect.getsource(gui_window.guiWin.changeMode)
+    assert (
+        src.index('self.manualAnnotPastButton.setChecked(False)')
+        < src.index('self.store_data(')
+    )
+
+
+SHAPE_2D = (10, 10)
+
+
+def _lab_2d(boxes):
+    lab = np.zeros(SHAPE_2D, np.uint32)
+    for ID, box in boxes.items():
+        lab[box] = ID
+    return lab
+
+
+class _LockIdFramesHost:
+    """Frames of one position for the real methods of "Lock ID and annotate
+    single object" that reset and track them (2D, 5 frames, the
+    segmentation file has only frames 0-2). Frames 0-1 were visited before
+    the tool was turned on at frame 1, frames 2-3 visited with it (frame 3
+    is shown)."""
+    REAL_METHODS = (
+        'manualAnnotRestoreLastTrackedFrame', 'trackingKeepLockedIDs',
+        'updateLastCheckedFrameWidgets', 'isFirstTimeOnNextFrame',
+    )
+
+    def __init__(self):
+        self.lockLabs = {
+            2: _lab_2d({7: np.s_[0:4, 0:4], 3: np.s_[6:9, 6:9]}),
+            3: _lab_2d({7: np.s_[1:5, 1:5]}),
+        }
+        self.delROIs = [{'rois': [object()], 'state': [{}]} for _ in range(5)]
+        allData_li = []
+        for i in range(5):
+            data = table_utils.get_empty_stored_data_dict()
+            data['delROIs_info'] = self.delROIs[i]
+            if i < 2 or i in self.lockLabs:
+                data['labels'] = self.lockLabs.get(i, _lab_2d({}))
+                data['regionprops'] = Mock(name=f'rp{i}')
+            allData_li.append(data)
+        self.data = [SimpleNamespace(
+            frame_i=3, SizeT=5, last_tracked_i=2, allData_li=allData_li,
+            segm_data=np.zeros((3, *SHAPE_2D), np.uint32),
+            tracked_lost_centroids={2: {(1, 1)}, 3: {(2, 2)}},
+            acdcTracker2stepsAnnotInfo={2: 'info', 3: 'info'},
+        )]
+        self.pos_i = 0
+        self.navigateScrollBar = QScrollBar()
+        self.navigateScrollBar.setMaximum(4)  # shown frame 3 (n. 4)
+        self.navSpinBox = Mock()
+        self.lastTrackedFrameLabel = Mock()
+        self.lastFrameRanOnFirstVisitTools = 3
+        self.protected_new_IDs = {}
+        self.tracking = Mock()
+        self.update_rp = Mock()
+        self.setBrushID = Mock(return_value=20)
+        for name in self.REAL_METHODS:
+            setattr(self, name, MethodType(getattr(gui_window.guiWin, name), self))
+
+    @property
+    def posData(self):
+        return self.data[0]
+
+
+def test_lock_id_off_leaves_the_future_frames_not_visited(app):
+    """Turned off on a future frame: the next frame was not tracked (it
+    counted as visited) and lost its deletion ROIs."""
+    host = _LockIdFramesHost()
+    posData = host.posData
+    # Stored (not tracked) by "save up to frame n" before using the tool
+    saved_lab = _lab_2d({4: np.s_[5:8, 0:3]})
+    posData.allData_li[4]['labels'] = saved_lab
+    stored_rps = [data['regionprops'] for data in posData.allData_li]
+    # Lowered meanwhile (e.g. `removeDataFromFrame`): not the tool's frames
+    host.navigateScrollBar.setMaximum(2)
+
+    host.manualAnnotRestoreLastTrackedFrame(1, 3, 7)
+
+    for i in (2, 3):
+        assert posData.allData_li[i]['labels'] is None
+        np.testing.assert_array_equal(posData.segm_data[i], host.lockLabs[i])
+        assert posData.allData_li[i]['lockedIDs'] == {7}
+        assert posData.tracked_lost_centroids[i] == set()
+        assert i not in posData.acdcTracker2stepsAnnotInfo
+    assert posData.allData_li[4]['labels'] is None
+    np.testing.assert_array_equal(posData.segm_data[4], saved_lab)
+    assert posData.allData_li[4]['lockedIDs'] == set()  # not visited with it
+    assert len(posData.segm_data) == 5
+    for i, data in enumerate(posData.allData_li):
+        assert data['delROIs_info'] is host.delROIs[i]
+        assert data['regionprops'] is stored_rps[i]
+    assert posData.allData_li[1]['labels'] is not None
+    assert posData.last_tracked_i == 1
+    assert host.navigateScrollBar.maximum() == 2
+    assert host.lastFrameRanOnFirstVisitTools == 1
+
+    # The view goes back to frame 1, then Next
+    posData.frame_i = 2
+    assert host.isFirstTimeOnNextFrame()
+
+
+def test_lock_id_off_without_future_frames_changes_nothing(app):
+    """Frames 2-3 were stored by "save up to frame n": the tool, used only
+    up to frame 1, leaves them alone."""
+    host = _LockIdFramesHost()
+    allData_li = list(host.posData.allData_li)
+
+    host.manualAnnotRestoreLastTrackedFrame(1, 1, 7)
+
+    assert all(
+        new is old for new, old in zip(host.posData.allData_li, allData_li)
+    )
+    assert not any(data['lockedIDs'] for data in allData_li)
+    assert host.posData.last_tracked_i == 2
+
+
+def test_relabel_sequential_drops_the_locked_ids(app):
+    """Relabelling renumbers only the visited frames: a lock would give
+    the old ID to the object of a frame not visited yet."""
+    host = _LockIdFramesHost()
+    posData = host.posData
+    posData.ripIDs, posData.binnedIDs = set(), set()
+    posData.allData_li[3]['lockedIDs'] = {15}
+    host.keptIDsLineEdit = Mock()
+    host.keepIDsConfirmAction = Mock()
+    host.customAnnotDict = {}
+
+    gui_window.guiWin.updateAnnotatedIDs(host, [15], [3], logger=Mock())
+
+    assert not any(data['lockedIDs'] for data in posData.allData_li)
+
+
+@pytest.mark.parametrize('tracked', ['swap', 'new ID', 'same ID'])
+def test_tracking_keeps_the_locked_ids(app, tracked):
+    host = _LockIdFramesHost()
+    posData = host.posData
+    posData.frame_i = 2
+    posData.allData_li[2]['lockedIDs'] = {7}
+    posData.lab = host.lockLabs[2].copy()
+    posData.rp = SimpleNamespace(IDs_set={3, 7})
+    locked = posData.lab == 7
+    other = posData.lab == 3
+    tracked_lab = posData.lab.copy()
+    if tracked == 'swap':  # the tracker gave 7 to the other object
+        tracked_lab[locked], tracked_lab[other] = 9, 7
+    elif tracked == 'new ID':
+        tracked_lab[locked] = 12
+
+    def track(*args, **kwargs):
+        posData.lab = tracked_lab
+
+    host.tracking.side_effect = track
+
+    host.trackingKeepLockedIDs()
+
+    host.tracking.assert_called_once_with(storeUndo=True, wl_update=False)
+    assert (posData.lab[locked] == 7).all()
+    assert (posData.lab[other] == (9 if tracked == 'swap' else 3)).all()
+    assert host.update_rp.called == (tracked != 'same ID')
+    # Not deleted as a new object by the tools applied on new frames
+    assert host.protected_new_IDs == {2: {7}}
+
+
+def test_new_ids_skip_the_locked_ids(app):
+    """A new object drawn after the tool got an ID locked in a frame not
+    visited yet: on that frame the lock gave the ID to another object."""
+    host = _LockIdFramesHost()
+    posData = host.posData
+    posData.frame_i = 1
+    posData.IDs = [1]
+    posData.whitelist = None
+    posData.editID_info = []
+    for i in (2, 3):  # not visited
+        posData.allData_li[i]['labels'] = None
+    posData.allData_li[0]['regionprops'] = [SimpleNamespace(label=4)]
+    posData.allData_li[3]['lockedIDs'] = {15}
+    setBrushID = gui_window.guiWin.setBrushID
+
+    assert setBrushID(host, return_val=True) == 16
+
+
+def test_segmenting_frames_again_drops_their_locked_ids(app):
+    host = _LockIdFramesHost()
+    allData_li = host.posData.allData_li
+    for data in allData_li:
+        data['lockedIDs'] = {7}
+    for name in (
+            'extendSegmDataIfNeeded', 'removeDataFromFrame',
+            'reInitLastSegmFrame', 'removeAlldelROIsCurrentFrame'
+        ):
+        setattr(host, name, Mock(name=name))
+
+    gui_window.guiWin.prepareResegmentingFrames(host, 2, 4, True)
+
+    assert [data['lockedIDs'] for data in allData_li] == [
+        {7}, {7}, set(), set(), {7}
+    ]
+
+    # Magic prompts reset from the shown frame, before the segmented ones
+    for data in allData_li:
+        data['lockedIDs'] = {7}
+    gui_window.guiWin.prepareResegmentingFrames(
+        host, 1, 4, True, startFrame_i=3
+    )
+
+    assert [data['lockedIDs'] for data in allData_li] == [
+        {7}, {7}, {7}, set(), {7}
+    ]
+
+
+def test_manual_background_goes_to_the_next_larger_id(app):
+    """The next ID was read from `posData.IDs` (then in set order) at the
+    position of the object in the regionprops: the tool stayed on an ID or
+    skipped some."""
+    spinbox = Mock()
+    host = SimpleNamespace(
+        data=[SimpleNamespace(IDs=[33, 2, 5, 40, 9])], pos_i=0,
+        manualBackgroundToolbar=SimpleNamespace(spinboxID=spinbox)
+    )
+    visited = [2]  # the tool starts at the smallest ID
+    for _ in range(5):
+        host.manualBackgroundObj = SimpleNamespace(label=visited[-1])
+        spinbox.reset_mock()
+        gui_window.guiWin.setManualBackgrounNextID(host)
+        if spinbox.setValue.called:
+            visited.append(spinbox.setValue.call_args.args[0])
+
+    assert visited == [2, 5, 9, 33, 40]

@@ -192,9 +192,10 @@ def test_total_time_left_from_the_end_of_the_first_position():
 
     assert clock.position_time(0) == pytest.approx(2 + 3*90 + 25 + 1)
     # Position 2: 1 s of loading left, 3 frames, tracking and saving as
-    # in Position 1. Position 3: the same with 2 frames
+    # in Position 1. Position 3: the same loading, and the rest for 2 frames
+    # of 3
     rest_of_2 = 1 + 3*90 + 25 + 1
-    position_3 = 2 + 2*90 + 25 + 1
+    position_3 = 2 + 2*90 + (25 + 1)*2/3
     assert clock.total_left() == pytest.approx(rest_of_2 + position_3)
 
 
@@ -277,6 +278,24 @@ def test_clock_line_shows_the_models_own_work():
     assert segm_progress.line_parts(clock, _NAMES, model_bar=(40, 40)) == (
         _line(clock)
     )
+
+
+def test_clock_line_after_the_tracker_returned():
+    # Like the CellACDC tracker: frames 2 and 3, none for frame 1, then a
+    # minute for its lineage table
+    clock, now = _clock(keys=('load', 'segm', 'track', 'save'))
+    _segmentation(clock, now)
+    _frames(clock, now, 90, 90, 90)
+    clock.start_step('track')
+    _frames(clock, now, 1, 1)
+    now.t += 60
+
+    line = _line(clock)
+    assert line[:3] == [
+        'Position_1', 'Tracking 1:02', '100% [##########] 3/3'
+    ]
+    assert not any(part.startswith('frame ') for part in line)
+    assert 'slower than usual' not in line
 
 
 def test_clock_line_of_a_tracker_that_reports_no_frames():
@@ -374,3 +393,52 @@ def test_record_line_of_a_tracker_with_no_frames():
         'Position_1 done in 0:11: loading data 0:02, segmentation 0:05 '
         '(1 frame, 5.0 s per frame), tracking 0:03, saving 0:01'
     )
+
+
+def test_steps_without_frames_are_priced_by_the_frames():
+    """Stop frames 10, 300 and 300: post-processing and saving of Position_1
+    tell little about the 300 frames of the others, loading tells as much
+    (it reads the whole file)."""
+    clock, now = _clock(
+        keys=('load', 'segm', 'postprocess', 'save'), frames=(10, 300, 300)
+    )
+    _segmentation(clock, now)
+    _frames(clock, now, *[1]*10)
+    clock.start_step('postprocess')
+    now.t += 5
+    clock.start_step('save')
+    now.t += 2
+    clock.start_step('load')
+
+    # Position 2: loading as Position 1's, 300 frames of 1 s, and
+    # post-processing and saving 30 times Position 1's
+    position = 2 + 300 + 30*(5 + 2)
+    assert clock.total_left() == pytest.approx(2*position)
+
+
+def test_a_tracker_that_skips_the_first_frame_is_done_after_the_rest():
+    """After the frames it reports, the tracker has returned: the time after
+    it (e.g. the lineage table) is no frame, and never slow."""
+    clock, now = _clock(keys=('load', 'segm', 'track', 'save'), frames=(3,))
+    _segmentation(clock, now)
+    _frames(clock, now, 90, 90, 90)
+    clock.start_step('track')
+    _frames(clock, now, 1, 1)
+    now.t += 60
+
+    assert clock.frame_elapsed() is None
+    assert clock.time_left() == 0
+    assert not clock.is_slow()
+
+
+def test_an_error_ends_the_running_step_as_failed():
+    clock, now = _clock()
+    _segmentation(clock, now)
+    now.t += 30
+
+    clock.end_run(failed=True)
+    clock.end_run()
+
+    assert clock.failed is clock.step('segm')
+    assert clock.running is None
+    assert clock.elapsed(clock.failed) == 30

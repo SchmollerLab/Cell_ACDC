@@ -731,12 +731,14 @@ class LocalBackend:
     def _read_output(self):
         """Forward worker output live and retain recent lines for failures.
 
-        Marker lines of the worker's signals are emitted, not printed.
+        The markers of the worker's signals are emitted, not printed.
         """
         try:
             for line in iter(self.proc.stdout.readline, b""):
-                text = line.decode(errors="replace").rstrip()
-                if self.signal_relay.handle(text):
+                text = self.signal_relay.handle(
+                    line.decode(errors="replace").rstrip()
+                )
+                if text is None:
                     continue
                 self._output.append(text)
                 # Clears a terminal progress bar and draws it again below

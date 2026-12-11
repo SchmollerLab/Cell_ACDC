@@ -278,15 +278,13 @@ class AutoSaveWorker(QObject):
         self.stopSaving = False
     
     def _saveSegm(self, recovery_path, data):
-        try:
-            equalToSavedSegm = np.all(self.savedSegmData == data)
-        except Exception as err:
+        data = np.squeeze(data)
+        # Not equal if frames were added (e.g., past the segmented ones),
+        # snapshots are saved as (1, Y, X)
+        if np.array_equal(np.squeeze(self.savedSegmData), data):
             return
-        
-        if equalToSavedSegm:
-            return
-        else:
-            io.savez_compressed(recovery_path, np.squeeze(data))
+
+        io.savez_compressed(recovery_path, data)
     
     def _save_acdc_df(self, recovery_acdc_df: pd.DataFrame, posData):
         recovery_folderpath = posData.recoveryFolderpath()

@@ -31,6 +31,9 @@ last line of the log window and, when the window was started from a
 terminal, the terminal's last line (`terminal_line`). Both are redrawn
 with the rows and go at the end of the run, on an error and when the
 window closes.
+
+When the run ends with an error, the step that was running gets a red
+dot and stays in view, and its Position does not count as done.
 """
 import sys
 
@@ -52,7 +55,10 @@ STEP_NAMES = {
     'save': 'Saving',
     'measurements': 'Measurements',
 }
-DOT_COLORS = {'done': '#2b7649', 'running': '#2d6bb3', 'slow': '#e08a00'}
+DOT_COLORS = {
+    'done': '#2b7649', 'running': '#2d6bb3', 'slow': '#e08a00',
+    'failed': '#c0392b',
+}
 WAITING_COLOR = '#8a94a1'
 # Rows of the opened list of finished Positions before it scrolls
 POSITIONS_LIST_ROWS = 6
@@ -87,7 +93,7 @@ class StepRow(QWidget):
         layout.setColumnStretch(1, 1)
 
     def setTexts(self, status, name, detail='', time='', left='', warning=''):
-        """`status` is 'done', 'running', 'slow' or 'waiting'."""
+        """`status` is 'done', 'running', 'slow', 'failed' or 'waiting'."""
         if status == 'waiting':
             dotStyle = f'border: 2px solid {WAITING_COLOR};'
         else:
@@ -215,12 +221,14 @@ class SegmStepsWidget(QWidget):
         self.clock.add_frames(n)
         self.redraw()
 
-    def endRun(self):
+    def endRun(self, failed=False):
+        """Stop the clocks. With `failed` (an error), the running step
+        failed."""
         self.timer.stop()
         self.clearClockLine()
         if self.clock is None:
             return
-        self.clock.end_run()
+        self.clock.end_run(failed)
         self.redraw()
         for label in (self.etaLabel, self.innerEtaLabel):
             if label is not None:
@@ -273,7 +281,7 @@ class SegmStepsWidget(QWidget):
     def drawPositions(self):
         clock = self.clock
         done = len(clock.positions)
-        if clock.running is not None:
+        if clock.running is not None or clock.failed is not None:
             done -= 1
         if len(clock.frames) == 1:
             done = 0
@@ -314,7 +322,7 @@ class SegmStepsWidget(QWidget):
             finished[self.modelRow] = self.modelSeconds
         for key, row in self.rows.items():
             step = clock.step(key)
-            if step is not None and step is not clock.running:
+            if step not in (None, clock.running, clock.failed):
                 finished[row] = clock.elapsed(step)
         fold = len(finished) > 1
         self.stepsFold.setVisible(fold)
@@ -337,6 +345,10 @@ class SegmStepsWidget(QWidget):
             return
 
         time = segm_progress.clock_text(clock.elapsed(step))
+        if step is clock.failed:
+            row.setTexts('failed', name, 'Stopped by an error', time)
+            return
+
         if step is not clock.running:
             detail = segm_progress.frames_done_text(clock, step)
             row.setTexts('done', name, detail, time)

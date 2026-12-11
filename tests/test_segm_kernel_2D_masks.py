@@ -1,0 +1,61 @@
+"""2D segmentation masks of z-stack data with "Pass all z-slices to the
+model" (segmentation module, `use3DdataFor2Dsegm` of `acdc -p`): the kernel
+refuses 3D masks returned by the model instead of saving them (#1361)."""
+
+import numpy as np
+import pandas as pd
+import pytest
+import skimage.io
+
+from cellacdc import cli
+
+pytestmark = pytest.mark.models
+
+
+class _Model:
+    """Returns masks of the z-stack (as cellpose) or of a projection (as
+    BABY, which takes the z-stack and returns 2D masks)."""
+    def __init__(self, return_2D):
+        self.return_2D = return_2D
+
+    def segment(self, image, **kwargs):
+        shape = image.shape[-2:] if self.return_2D else image.shape
+        lab = np.zeros(shape, dtype=np.uint32)
+        lab[..., 2:5, 2:5] = 1
+        return lab
+
+
+def _run_kernel(tmp_path, SizeT, model):
+    images_path = tmp_path / 'exp' / 'Position_1' / 'Images'
+    images_path.mkdir(parents=True)
+    img_path = images_path / 's01_phase.tif'
+    shape = (SizeT, 4, 16, 16) if SizeT > 1 else (4, 16, 16)
+    skimage.io.imsave(
+        img_path, np.zeros(shape, dtype=np.uint16), check_contrast=False
+    )
+    pd.DataFrame({
+        'Description': ['SizeT', 'SizeZ', 'basename'],
+        'values': [SizeT, 4, 's01_'],
+    }).to_csv(images_path / 's01_metadata.csv', index=False)
+    kernel = cli.SegmKernel(None, None, is_cli=False)
+    kernel.init_args(
+        'phase', 'segm.npz', 'fake', False, False, True, None,
+        {}, {}, {}, False, False, None, True, {}, {}, SizeT, 4,
+        model=model, logger_func=lambda text: None,
+    )
+    kernel.run(str(img_path), SizeT)
+    return images_path / 's01_segm.npz'
+
+
+@pytest.mark.parametrize('SizeT', [1, 2])
+def test_3D_masks_are_refused_with_2D_masks(tmp_path, SizeT):
+    with pytest.raises(ValueError, match='Work with 3D segmentation masks'):
+        _run_kernel(tmp_path, SizeT, _Model(return_2D=False))
+
+    assert not (tmp_path / 'exp/Position_1/Images/s01_segm.npz').exists()
+
+
+def test_2D_masks_from_all_z_slices_are_saved(tmp_path):
+    segm_path = _run_kernel(tmp_path, 1, _Model(return_2D=True))
+
+    assert np.load(segm_path)['arr_0'].shape == (16, 16)
