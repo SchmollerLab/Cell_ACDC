@@ -1868,7 +1868,9 @@ class dataPrepWin(QMainWindow):
         if not cropPaths:
             return
         
-        win = data_prep_dialogs.DataPrepSubCropsPathsDialog(cropPaths=cropPaths)
+        win = data_prep_dialogs.DataPrepSubCropsPathsDialog(
+            cropPaths=cropPaths, parent=self
+        )
         win.exec_()
         if win.cancel:
             txt = 'Cropping cancelled.'

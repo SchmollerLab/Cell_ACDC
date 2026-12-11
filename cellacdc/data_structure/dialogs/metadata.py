@@ -355,6 +355,7 @@ class installJavaDialog(widgets_message_box.myMessageBox):
             )
 
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show(block=False)
         print(is_linux)
         if is_win:
@@ -1228,6 +1229,7 @@ class QDialogMetadataXML(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         self.setSize()
         if block:

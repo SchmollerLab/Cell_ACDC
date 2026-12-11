@@ -328,6 +328,33 @@ def normalize_loaded_acdc_df(posData):
     phase_translator.normalize_loaded_outputs(acdc_df)
 
 
+def copy_for_thread(df):
+    """Copy of `df` that a worker thread can read while the GUI thread
+    keeps using (and editing) `df`.
+
+    ``DataFrame.copy()`` copies the data but gives the copy a view of the
+    index whose cache is a shallow copy: both tables share the index's
+    lazily built hash engine, which is not thread safe. When both threads
+    build it at the same time (e.g. ``df.loc[...]`` on the GUI thread and
+    ``index.is_unique`` in the worker), one of them can see a half-built
+    engine (``is_unique`` False on a unique index, lookups failing). The
+    copy therefore gets an index rebuilt from the values (levels included,
+    their engines are lazy too), which shares no cache with `df`.
+    """
+    copied = df.copy()
+    index = df.index
+    if isinstance(index, pd.MultiIndex):
+        copied.index = pd.MultiIndex.from_arrays(
+            [index.get_level_values(i) for i in range(index.nlevels)],
+            names=index.names
+        )
+    else:
+        copied.index = pd.Index(
+            index.to_numpy(copy=True), dtype=index.dtype, name=index.name
+        )
+    return copied
+
+
 LAST_ANALYZED_CCA = 'cell cycle annotated'
 
 

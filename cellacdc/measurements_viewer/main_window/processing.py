@@ -275,7 +275,9 @@ class ViewerProcessingGuiElements:
         )
         worker = self.measurementProcessingWorker
         worker.setupJob(
-            df=self.acdc_df.copy(),
+            # The user keeps editing self.acdc_df meanwhile: the worker's
+            # copy must not share the index engine (not thread safe)
+            df=viewer_utils.copy_for_thread(self.acdc_df),
             cols=columns,
             recipe=recipe,
             new_colnames=saveNames,

@@ -682,7 +682,7 @@ class segmWin(QMainWindow):
             win = dialogs_file_selection.filenameDialog(
                 basename=f'{self.posData.basename}segm',
                 hintText='Insert a <b>filename</b> for the segmentation file:<br>',
-                existingNames=segm_files
+                existingNames=segm_files, parent=self
             )
             win.exec_()
             if win.cancel:
