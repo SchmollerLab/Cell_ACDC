@@ -4,9 +4,11 @@ from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import numpy as np
+import pandas as pd
 import pyqtgraph as pg
 import pytest
-from qtpy.QtCore import QPointF, Qt
+from qtpy.QtCore import QEvent, QPointF, QRect, QRectF, Qt
+from qtpy.QtGui import QFont
 from qtpy.QtWidgets import (
     QAction, QApplication, QComboBox, QMenu, QToolButton, QWidget
 )
@@ -323,6 +325,7 @@ def test_rectangles_stay_shown_but_ignore_the_mouse_with_the_free_hand_tool(app)
 
     # Adding a rectangle switches the tool off
     win.getDefaultBkgrROI, win.setBkgrROIprops = _rect_roi, Mock()
+    win.raiseSmallerRois = Mock()
     win.ax1, win.pos_i, win.saveBkgrROIs = Mock(), 0, Mock()
     win.bkgrROIMoving, win.bkgrROImovingFinished = Mock(), Mock()
     data_prep_window.dataPrepWin.addDefaultBkgrROI(win)
@@ -334,48 +337,35 @@ def test_rectangles_stay_shown_but_ignore_the_mouse_with_the_free_hand_tool(app)
         assert all(handle.isVisible() for handle in roi.getHandles())
 
 
-def test_any_crop_roi_but_the_last_one_can_be_removed(app, tmp_path):
+def test_any_crop_roi_but_the_last_one_can_be_removed(roi_win, tmp_path):
     # Timon (#1412): ROI n. 1 could never be removed
-    full, small = _rect_roi(), _rect_roi()
-    full.setSize([100, 100])
+    win = roi_win
+    posData = win.data[0]
+    posData.dataPrepBkgrROis_path = str(tmp_path / 'bkgr.json')
+    full, small = win.getDefaultROI(), win.getDefaultROI(shrinkFactor=0.1)
     small.setPos([50, 50])
-    posData = SimpleNamespace(
-        cropROIs=[full, small], bkgrROIs=[],
-        dataPrepBkgrROis_path=str(tmp_path / 'bkgr.json'),
-    )
-    win = SimpleNamespace(
-        data=[posData], pos_i=0, freeRoiMask=None, ax1=Mock(),
-        isFreeRoiDrag=False, freeRoiMoveStart=None,
-        freeRoiAction=Mock(**{'isChecked.return_value': False}),
-        gui_raiseContextMenuRoi=Mock(), saveROIcoords=Mock(),
-        addCropRoiActon=QAction(),
-    )
+    for n, roi in enumerate((full, small), start=1):
+        win.setROIprops(roi, roiNumber=n)
+        posData.cropROIs.append(roi)
+        win.addAndConnectROI(roi)
+    win.raiseSmallerRois(posData)
 
-    def right_click(x, y):
-        win.gui_raiseContextMenuRoi.reset_mock()
-        event = Mock(**{
-            'button.return_value': Qt.MouseButton.RightButton,
-            'pos.return_value': QPointF(x, y),
-        })
-        data_prep_window.dataPrepWin.gui_mousePressEventImg(win, event)
-        calls = win.gui_raiseContextMenuRoi.call_args_list
-        return [call.args[0] for call in calls]
-
-    assert right_click(55, 55) == [small]
-    assert right_click(20, 20) == [full]
+    assert _menu_target(win, 55, 55) is small
+    assert _menu_target(win, 20, 20) is full
     # Frozen by cropping: removing one rewrote the saved crop as not cropped
     win.addCropRoiActon.setEnabled(False)
-    assert right_click(55, 55) == right_click(20, 20) == []
+    assert _menu_target(win, 55, 55) is _menu_target(win, 20, 20) is None
     win.addCropRoiActon.setEnabled(True)
 
     win.roi_to_del = full
+    win.saveROIcoords.reset_mock()
     data_prep_window.dataPrepWin.removeROI(win, None)
 
     assert posData.cropROIs == [small]
-    small.label.setText.assert_called_with('ROI n. 1')
+    assert small.label.toPlainText() == 'ROI n. 1'
     win.saveROIcoords.assert_called_once_with(False, posData)
     # Its menu only resizes it (`gui_raiseContextMenuRoi`)
-    assert right_click(55, 55) == [small]
+    assert _menu_target(win, 55, 55) is small
 
 
 def test_free_hand_tool_is_switched_off_once_the_data_is_cropped(app):
@@ -401,6 +391,9 @@ def test_free_hand_tool_is_switched_off_once_the_data_is_cropped(app):
 
     assert not win.freeRoiAction.isChecked()
     assert not roi.translatable and not roi.getHandles()
+    # Not shown (another Position): its handles came back with it, without a
+    # ROI (`IndexError` in the right-click menu)
+    assert not roi.childItems()
 
 
 def _mouse(win, handler, x, y, button=Qt.MouseButton.LeftButton):
@@ -713,3 +706,170 @@ def test_roi_standard_shapes_end_with_the_entire_image(app):
     # Chosen again after resizing ROI n. 1 by hand
     combo.textActivated.emit('Entire image')
     win.setStandardRoiShape.assert_called_once_with('Entire image')
+
+
+@pytest.fixture
+def roi_win(app):
+    # A shown plot of a 100 x 100 image: pyqtgraph finds the ROI under the
+    # cursor by its position on screen
+    view = pg.GraphicsLayoutWidget()
+    win = QWidget()
+    win.view, win.ax1 = view, view.addPlot()
+    win.img = pg.ImageItem(np.zeros((100, 100)))
+    win.ax1.addItem(win.img)
+    view.resize(300, 300)
+    view.show()
+    win.ax1.setRange(xRange=(0, 100), yRange=(0, 100), padding=0)
+    win.data, win.pos_i, win.roiLabelFont = [SimpleNamespace(cropROIs=[], bkgrROIs=[])], 0, QFont()
+    win.freeRoiAction, win.addCropRoiActon = QAction(win), QAction(win)
+    win.freeRoiAction.setCheckable(True)
+    win.addBkrgRoiActon, win.startAction = QAction(win), QAction(win)
+    win.startAction.setEnabled(False)
+    win.onlySelectingZslice = False
+    win.ROIshapeComboBox, win.setStandardRoiShape = QComboBox(), Mock()
+    win.addFreeRoiItem = Mock()
+    win.isFreeRoiDrag, win.freeRoiMoveStart, win.freeRoiMask = False, None, None
+    win.saveROIcoords, win.saveBkgrROIs = Mock(), Mock()
+    win.updateCurrentRoiShape = Mock()
+    win.bkgrROIMoving, win.gui_raiseContextMenuRoi = Mock(), Mock()
+    for name in (
+            'getDefaultROI', 'setROIprops', 'addAndConnectROI', 'addCropROI',
+            'getDefaultBkgrROI', 'setBkgrROIprops', 'addDefaultBkgrROI',
+            'ROImovingFinished', 'bkgrROImovingFinished', 'raiseSmallerRois',
+            'addROIs', 'addAndConnectCropROIs', 'updateBkgrROIs',
+            'raiseContextMenuRoiIfEnabled'
+        ):
+        setattr(win, name, MethodType(getattr(data_prep_window.dataPrepWin, name), win))
+    yield win
+    view.close()
+    view.deleteLater()
+
+
+def _drag_target(win, x, y):
+    # The item that pyqtgraph gives a left drag starting at (x, y)
+    win.ax1.vb.updateMatrix()
+    pos = win.ax1.vb.mapViewToScene(QPointF(x, y))
+    # PyQt6 cannot make a QGraphicsSceneMouseEvent
+    event = Mock(Type=QEvent.Type, **{
+        'type.return_value': QEvent.Type.GraphicsSceneMouseMove,
+        'scenePos.return_value': pos, 'lastScenePos.return_value': pos,
+        'buttons.return_value': Qt.MouseButton.NoButton,
+    })
+    scene = win.view.scene()
+    scene.sendHoverEvents(event)
+    item = scene.lastHoverEvent.dragItems().get(Qt.MouseButton.LeftButton)
+    # A handle resizes its ROI
+    return item.rois[0] if isinstance(item, pg.graphicsItems.ROI.Handle) else item
+
+
+def _menu_target(win, x, y):
+    # The ROI whose menu a right-click at (x, y) opens, None for no menu
+    win.gui_raiseContextMenuRoi.reset_mock()
+    win.ax1.vb.updateMatrix()
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.RightButton,
+        'pos.return_value': QPointF(x, y),
+        'scenePos.return_value': win.img.mapToScene(QPointF(x, y)),
+    })
+    data_prep_window.dataPrepWin.gui_mousePressEventImg(win, event)
+    call = win.gui_raiseContextMenuRoi.call_args
+    return call.args[0] if call else None
+
+
+def test_a_roi_inside_another_one_stays_reachable(roi_win):
+    # Timon (#1412): ROI n. 2 covering ROI n. 1 took all its drags and menus
+    win = roi_win
+    posData = win.data[0]
+    roi1 = win.getDefaultROI()
+    win.setROIprops(roi1)
+    posData.cropROIs.append(roi1)
+    win.addAndConnectROI(roi1)
+    roi1.setSize([32, 32])
+    # 50 x 50 at the top-left corner
+    win.addCropROI()
+    roi2 = posData.cropROIs[1]
+    assert tuple(roi2.pos()) == (0, 0) and tuple(roi2.size()) == (50, 50)
+
+    assert _drag_target(win, 20, 20) is roi1 and _menu_target(win, 20, 20) is roi1
+    assert _drag_target(win, 40, 40) is roi2 and _menu_target(win, 40, 40) is roi2
+    # Next to ROI n. 1 but inside ROI n. 2 only: a drag moves ROI n. 2
+    assert _drag_target(win, 36, 20) is roi2 and _menu_target(win, 36, 20) is roi2
+    # On the handle of ROI n. 2 inside ROI n. 1: a drag resizes ROI n. 2
+    assert _drag_target(win, 25, 1) is roi2 and _menu_target(win, 25, 1) is roi2
+    # Near the border of a ROI only
+    assert _menu_target(win, 53, 20) is roi2
+
+    # 12 x 12 at the top-left corner
+    win.addDefaultBkgrROI()
+    bkgr = posData.bkgrROIs[0]
+    assert _drag_target(win, 5, 5) is bkgr and _menu_target(win, 5, 5) is bkgr
+    assert win.gui_raiseContextMenuRoi.call_args.kwargs == {'is_bkgr_ROI': True}
+    # On its corner handle, outside it
+    assert _drag_target(win, 13, 13) is bkgr and _menu_target(win, 13, 13) is bkgr
+    assert _drag_target(win, 20, 20) is roi1
+
+    # Made bigger, ROI n. 1 goes below
+    roi1.setSize([80, 80])
+    assert _drag_target(win, 20, 20) is roi2 and _menu_target(win, 20, 20) is roi2
+    assert _drag_target(win, 60, 60) is roi1 and _menu_target(win, 60, 60) is roi1
+    assert _drag_target(win, 5, 5) is bkgr
+
+    # The background ROI too, by area: wider than ROI n. 2 but smaller
+    bkgr.setSize([90, 90])
+    assert _drag_target(win, 5, 5) is roi2
+    bkgr.setSize([90, 20])
+    assert _drag_target(win, 45, 15) is bkgr and _menu_target(win, 45, 15) is bkgr
+
+    # Before Start, or after a cancelled one, the loaded background ROIs are
+    # not shown and have no label for the menu actions
+    win.data = [SimpleNamespace(bkgrROIs=[pg.ROI([40, 10], [10, 10])])]
+    assert _menu_target(win, 45, 15) is None
+
+
+def test_saved_rois_are_stacked_when_loaded(roi_win):
+    # A saved ROI n. 2 covering ROI n. 1 was on top again on the next Start
+    win = roi_win
+    posData = win.data[0]
+    posData.bkgrDataExists = False
+    posData.dataPrep_ROIcoords = pd.DataFrame({
+        'roi_id': [0]*4 + [1]*4,
+        'description': ['x_left', 'x_right', 'y_top', 'y_bottom']*2,
+        'value': [0, 32, 0, 32, 0, 50, 0, 50],
+    }).set_index(['roi_id', 'description'])
+
+    win.addROIs()
+
+    roi1, roi2 = posData.cropROIs
+    assert _drag_target(win, 20, 20) is roi1
+    assert _drag_target(win, 40, 40) is roi2
+
+
+def _drag_handle(roi, handle_pos, x, y):
+    handle = next(h['item'] for h in roi.handles if tuple(h['pos']) == handle_pos)
+    handle.movePoint(roi.parentItem().mapToScene(QPointF(x, y)))
+    return tuple(roi.pos()), tuple(roi.size())
+
+
+def test_roi_handles_stop_at_the_image_border(roi_win):
+    # Timon (#1412): a handle dragged out of the image left the ROI where the
+    # last step inside the image put it
+    win = roi_win
+    crop = win.getDefaultROI(shrinkFactor=0.5)
+    win.setROIprops(crop)
+    crop.setPos([30, 20])
+    # As `load.loadData` makes the saved background ROIs, at a fractional
+    # position as the default one (placed at the view's corner)
+    bkgr = pg.ROI(
+        [60.4, 60.6], [10, 10], maxBounds=QRectF(QRect(0, 0, 100, 100)),
+        scaleSnap=True, translateSnap=True
+    )
+    win.setBkgrROIprops(bkgr)
+    for roi in (crop, bkgr):
+        win.ax1.addItem(roi)
+
+    assert _drag_handle(crop, (1, 1), 400, 300) == ((30, 20), (70, 80))
+    assert _drag_handle(crop, (0, 0), -50, -60) == ((0, 0), (100, 100))
+    # Top-right corner
+    assert _drag_handle(bkgr, (1, 0), 300, -40) == ((60, 0), (40, 71))
+    # Inside the image as before
+    assert _drag_handle(bkgr, (1, 0), 90, 10) == ((60, 10), (30, 61))

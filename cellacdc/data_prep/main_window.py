@@ -20,10 +20,11 @@ import skimage
 import skimage.io
 from tqdm import tqdm
 from functools import partial, wraps
+from types import SimpleNamespace
 from tifffile.tifffile import TiffWriter, TiffFile
 
 from qtpy.QtCore import (
-    Qt, QFile, QEventLoop, QSize, QRect, QRectF,
+    Qt, QFile, QEventLoop, QSize, QRect, QRectF, QPointF,
     QObject, QThread, Signal, QSettings, QMutex, QWaitCondition
 )
 from qtpy.QtGui import (
@@ -88,6 +89,20 @@ class toCsvWorker(QObject):
         for posData in self.data:
             posData.segmInfo_df.to_csv(posData.segmInfo_df_csv_path)
         self.finished.emit()
+
+def movePointInsideBounds(
+        roi, handle, pos, modifiers=None, finish=True, coords='parent'
+    ):
+    # pyqtgraph refuses a whole resize step that leaves `maxBounds`, so a
+    # handle dragged out of the image stopped short of the image border
+    if coords == 'scene':
+        pos = roi.mapSceneToParent(pos)
+    bounds = roi.maxBounds
+    pos = QPointF(
+        min(max(pos.x(), bounds.left()), bounds.right()),
+        min(max(pos.y(), bounds.top()), bounds.bottom())
+    )
+    pg.ROI.movePoint(roi, handle, pos, modifiers, finish, coords='parent')
 
 class dataPrepWin(QMainWindow):
     sigClose = Signal(object)
@@ -317,9 +332,16 @@ class dataPrepWin(QMainWindow):
         )
         self.freeRoiAction.setToolTip(
             'Draw a freehand ROI.\n\n'
-            'The ROI is shown only while the tool is active. Drag it to move it.\n'
-            'To remove it, right-click on it and select "Remove free-hand ROI".\n\n'
-            'The button is green when the current Position has a saved free-hand ROI.\n\n'
+            'Press and drag the left button to draw it, and release to close it.\n'
+            'The ROI is saved right away, and drawing a new one replaces it.\n\n'
+            'The ROI turns yellow under the cursor: press inside it and drag to move\n'
+            'it. To remove it, right-click on it and select "Remove free-hand ROI".\n\n'
+            'Switching the tool off only hides the ROI:\n'
+            'it stays saved and it is still applied.\n\n'
+            'The button is green when the current Position has a saved\n'
+            'free-hand ROI (a file ending with "dataPrepFreeRoi.npz").\n\n'
+            'While the tool is on, the rectangular ROIs cannot\n'
+            'be dragged: switch it off to move or resize them.\n\n'
             'When running segmentation later in the segmentation module, the objects\n'
             'outside of this ROI will be automatically removed from the segmentation masks.'
         )
@@ -1108,25 +1130,6 @@ class dataPrepWin(QMainWindow):
                 self.showRemoveFreeRoiContextMenu(event)
                 return
         
-        handleSize = 7
-        # Check if right click on ROI
-        for r, roi in enumerate(posData.bkgrROIs):
-            x0, y0 = [int(c) for c in roi.pos()]
-            w, h = [int(c) for c in roi.size()]
-            x1, y1 = x0+w, y0+h
-            clickedOnROI = (
-                x>=x0-handleSize and x<=x1+handleSize
-                and y>=y0-handleSize and y<=y1+handleSize
-            )
-            raiseContextMenuRoi = right_click and clickedOnROI
-            dragRoi = left_click and clickedOnROI
-            if raiseContextMenuRoi:
-                self.gui_raiseContextMenuRoi(roi, event)
-                return
-            elif dragRoi and not freeRoiActive:
-                event.ignore()
-                return
-        
         if left_click and freeRoiActive:
             if self.freeRoiMask is not None and self.isClickOnFreeRoi(xdata, ydata):
                 # Drag the ROI instead of drawing a new one
@@ -1141,34 +1144,50 @@ class dataPrepWin(QMainWindow):
             self.freeRoiItem.addPoint(xdata, ydata)
             return
         
+        if not right_click:
+            return
+        
+        # Shown once Start made them (`addROIs`): before, or after a cancelled
+        # Start, the loaded background ROIs are hidden and have no label
         if not hasattr(posData, 'cropROIs'):
             return
         
-        if posData.cropROIs is None:
+        rois = posData.bkgrROIs + posData.cropROIs
+        if not rois:
             return
         
-        # The last added ROI is drawn on top
-        for cropROI in reversed(posData.cropROIs):
-            x0, y0 = [int(c) for c in cropROI.pos()]
-            w, h = [int(c) for c in cropROI.size()]
+        # The ROI that a left drag would move: the topmost ROI or ROI handle
+        # under the cursor, in pyqtgraph's order (`raiseSmallerRois`)
+        cursor = SimpleNamespace(scenePos=event.scenePos)
+        for item in self.ax1.scene().itemsNearEvent(cursor):
+            if isinstance(item, pg.graphicsItems.ROI.Handle):
+                item = item.rois[0]
+            if item in rois and self.raiseContextMenuRoiIfEnabled(item, event):
+                return
+        
+        # Else the topmost ROI near the cursor
+        handleSize = 7
+        rois = sorted(reversed(rois), key=lambda roi: roi.zValue(), reverse=True)
+        for roi in rois:
+            x0, y0 = [int(c) for c in roi.pos()]
+            w, h = [int(c) for c in roi.size()]
             x1, y1 = x0+w, y0+h
             clickedOnROI = (
                 x>=x0-handleSize and x<=x1+handleSize
                 and y>=y0-handleSize and y<=y1+handleSize
             )
-            dragRoi = left_click and clickedOnROI
-            if dragRoi:
-                event.ignore()
+            if clickedOnROI and self.raiseContextMenuRoiIfEnabled(roi, event):
                 return
-            # Until cropping froze them (removing or resizing one would
-            # overwrite the saved crop with `cropped=0`)
-            raiseContextMenuRoi = (
-                right_click and clickedOnROI
-                and self.addCropRoiActon.isEnabled()
-            )
-            if raiseContextMenuRoi:
-                self.gui_raiseContextMenuRoi(cropROI, event, is_bkgr_ROI=False)
-                return
+    
+    def raiseContextMenuRoiIfEnabled(self, roi, event):
+        posData = self.data[self.pos_i]
+        is_bkgr_ROI = roi in posData.bkgrROIs
+        if not is_bkgr_ROI and not self.addCropRoiActon.isEnabled():
+            # Crop ROIs until cropping froze them (removing or resizing one
+            # would overwrite the saved crop with `cropped=0`)
+            return False
+        self.gui_raiseContextMenuRoi(roi, event, is_bkgr_ROI=is_bkgr_ROI)
+        return True
     
     def gui_mouseDragEventImg(self, event):
         posData = self.data[self.pos_i]
@@ -2130,8 +2149,14 @@ class dataPrepWin(QMainWindow):
         for handle in roi.handles:
             item = handle['item']
             item.disconnectROI(roi)
-            if len(item.rois) == 0 and roi.scene() is not None:
+            if item.rois:
+                continue
+            if roi.scene() is not None:
                 roi.scene().removeItem(item)
+            else:
+                # ROI of a Position not shown: the handle would come back
+                # with it, without a ROI to resize
+                item.setParentItem(None)
         roi.handles = []
         roi.stateChanged()
     
@@ -2249,6 +2274,7 @@ class dataPrepWin(QMainWindow):
         ## handles scaling both vertically and horizontally
         roi.addScaleHandle([1, 1], [0, 0])
         roi.addScaleHandle([0, 0], [1, 1])
+        roi.movePoint = partial(movePointInsideBounds, roi)
 
     def init_data(self, user_ch_file_paths, user_ch_name):
         # Iterate pos and load_data
@@ -2725,6 +2751,7 @@ class dataPrepWin(QMainWindow):
             else:
                 for bkgrROI in posData.bkgrROIs:
                     self.setBkgrROIprops(bkgrROI)
+            self.raiseSmallerRois(posData)
 
         self.addFreeRoiItem()
         self.updateBkgrROIs()
@@ -2747,6 +2774,10 @@ class dataPrepWin(QMainWindow):
 
     def setBkgrROIprops(self, bkgrROI):
         bkgrROI.handleSize = 7
+        # On the pixel grid (the default one is placed at the view's corner):
+        # with snapping, a handle of a ROI at a fractional position never
+        # reaches the image border (`movePointInsideBounds`)
+        bkgrROI.setPos([round(c) for c in bkgrROI.pos()])
 
         xl, yt = [int(round(c)) for c in bkgrROI.pos()]
         bkgrROI.label = pg.TextItem('Bkgr. ROI', color=(255,255,255))
@@ -2767,6 +2798,7 @@ class dataPrepWin(QMainWindow):
         bkgrROI.addScaleHandle([0, 0], [1, 1])
         bkgrROI.addScaleHandle([1, 0], [0, 1])
         bkgrROI.addScaleHandle([0, 1], [1, 0])
+        bkgrROI.movePoint = partial(movePointInsideBounds, bkgrROI)
 
         # bkgrROI.sigRegionChanged.connect(self.bkgrROIMoving)
         # bkgrROI.sigRegionChangeFinished.connect(self.bkgrROImovingFinished)
@@ -2779,6 +2811,7 @@ class dataPrepWin(QMainWindow):
         self.setROIprops(cropROI, roiNumber=len(posData.cropROIs)+1)
         posData.cropROIs.append(cropROI)
         self.addAndConnectROI(cropROI)
+        self.raiseSmallerRois(posData)
 
     def addDefaultBkgrROI(self, checked=False):
         # The free-hand tool would make the new ROI ignore the mouse
@@ -2789,6 +2822,7 @@ class dataPrepWin(QMainWindow):
         self.ax1.addItem(bkgrROI.label)
         posData = self.data[self.pos_i]
         posData.bkgrROIs.append(bkgrROI)
+        self.raiseSmallerRois(posData)
         self.saveBkgrROIs(posData)
 
         bkgrROI.sigRegionChanged.connect(self.bkgrROIMoving)
@@ -2811,13 +2845,27 @@ class dataPrepWin(QMainWindow):
         idx = posData.bkgrROIs.index(roi)
         posData.bkgrROIs[idx] = roi
         self.saveBkgrROIs(posData)
+        self.raiseSmallerRois(posData)
 
     def ROImovingFinished(self, roi):
         txt = roi.label.toPlainText()
         roi.setPen(color='r')
         roi.label.setColor('r')
         # roi.label.setText(txt, color='r', size=self.roiLabelSize)
-        self.saveROIcoords(False, self.data[self.pos_i])
+        posData = self.data[self.pos_i]
+        self.saveROIcoords(False, posData)
+        self.raiseSmallerRois(posData)
+
+    def raiseSmallerRois(self, posData):
+        # A ROI inside another one stays reachable: drags and menus go to the
+        # topmost ROI (among equal z values, Qt puts the last added on top)
+        rois = getattr(posData, 'cropROIs', []) + posData.bkgrROIs
+        rois = sorted(
+            rois, key=lambda roi: roi.size()[0]*roi.size()[1], reverse=True
+        )
+        # 10 is the z value of pyqtgraph ROIs
+        for z, roi in enumerate(rois, start=10):
+            roi.setZValue(z)
 
     def updateCurrentRoiShape(self, roi):
         roi.setPen(color=(255,255,0))
