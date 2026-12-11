@@ -842,25 +842,27 @@ class FrameDataGuiElements:
             store_cca_df_copy=store_cca_df_copy
         )
 
-    def nearest_point_2Dyx(self, points, all_others):
-        """
-        Given 2D array of [y, x] coordinates points and all_others return the
-        [y, x] coordinates of the two points (one from points and one from all_others)
-        that have the absolute minimum distance
-        """
-        # Compute 3D array where each ith row of each kth page is the element-wise
-        # difference between kth row of points and ith row in all_others array.
-        # (i.e. diff[k,i] = points[k] - all_others[i])
-        diff = points[:, np.newaxis] - all_others
-        # Compute 2D array of distances where
-        # dist[i, j] = euclidean dist (points[i],all_others[j])
-        dist = np.linalg.norm(diff, axis=2)
-        # Compute i, j indexes of the absolute minimum distance
-        i, j = np.unravel_index(dist.argmin(), dist.shape)
-        nearest_point = all_others[j]
-        point = points[i]
-        min_dist = np.min(dist)
-        return min_dist, nearest_point
+    # Unused (#1350 item 25): commented out, delete later
+    # (the bud assignment uses core_labels.object_distances)
+    # def nearest_point_2Dyx(self, points, all_others):
+    #     """
+    #     Given 2D array of [y, x] coordinates points and all_others return the
+    #     [y, x] coordinates of the two points (one from points and one from all_others)
+    #     that have the absolute minimum distance
+    #     """
+    #     # Compute 3D array where each ith row of each kth page is the element-wise
+    #     # difference between kth row of points and ith row in all_others array.
+    #     # (i.e. diff[k,i] = points[k] - all_others[i])
+    #     diff = points[:, np.newaxis] - all_others
+    #     # Compute 2D array of distances where
+    #     # dist[i, j] = euclidean dist (points[i],all_others[j])
+    #     dist = np.linalg.norm(diff, axis=2)
+    #     # Compute i, j indexes of the absolute minimum distance
+    #     i, j = np.unravel_index(dist.argmin(), dist.shape)
+    #     nearest_point = all_others[j]
+    #     point = points[i]
+    #     min_dist = np.min(dist)
+    #     return min_dist, nearest_point
 
     def warnFrameNeverVisitedSegmMode(self):
         msg = widgets_message_box.myMessageBox()

@@ -90,15 +90,19 @@ class LineageTreeGuiElements:
     def getDistanceListMissingIDs(self, point, ID):
         posData = self.data[self.pos_i]
         frame_i = posData.frame_i
-        if self.getDistanceListMissingIDsCachedFrame != frame_i:
+        prev_rp = posData.allData_li[frame_i-1]['regionprops']
+        current_IDs = set(posData.IDs)
+        relevant_IDs = [
+            prev_ID for prev_ID in prev_rp.IDs if prev_ID not in current_IDs
+        ]
+        # The ranking of the first right click on an ID stays while the user
+        # cycles through it, until the frame or the lost IDs change
+        cacheKey = (frame_i, tuple(relevant_IDs))
+        if self.distanceListMissingIDsCacheKey != cacheKey:
             self.distanceListMissingIDs = dict()
-            self.getDistanceListMissingIDsCachedFrame = frame_i
+            self.distanceListMissingIDsCacheKey = cacheKey
 
         if ID not in self.distanceListMissingIDs.keys():
-            prev_rp = posData.allData_li[frame_i-1]['regionprops']
-            relevant_IDs = [
-                ID for ID in prev_rp.IDs if ID not in posData.IDs
-            ]
             len_relevant_IDs = len(relevant_IDs)
             if len_relevant_IDs == 0:
                 self.logger.info('No missing IDs found in previous frame.')

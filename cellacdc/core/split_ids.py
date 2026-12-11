@@ -1376,7 +1376,7 @@ def split_segm_masks_mother_bud_line(
             yc_m, xc_m = obj.centroid
             yc_b, xc_b = obj_bud.centroid
             
-            slope_mb = (yc_b - yc_m)/(xc_b - yc_b)
+            slope_mb = (yc_b - yc_m)/(xc_b - xc_m)
             if slope_mb != 0:
                 slope_perp = -1/slope_mb
                 interc_perp = yc_m - xc_m*slope_perp
@@ -1445,9 +1445,16 @@ def classify_points_plane_split_by_line(
     relative_p_arr = np.array([relative_to_p])
     a = np.array(p1)
     b = np.array(p2)
-    
-    class_relative_p = (np.cross(relative_p_arr-a, b-a) <= 0).astype(int)[0]
-    class_query_points = (np.cross(query_points-a, b-a) <= 0).astype(int)
+    ab = b - a
+
+    def cross_z(points):
+        # z of the cross product (points - a) x (b - a): numpy >= 2.5
+        # refuses 2D vectors in np.cross
+        ap = points - a
+        return ap[:, 0]*ab[1] - ap[:, 1]*ab[0]
+
+    class_relative_p = (cross_z(relative_p_arr) <= 0).astype(int)[0]
+    class_query_points = (cross_z(query_points) <= 0).astype(int)
     query_points_mask = class_query_points == class_relative_p
     
     return query_points_mask   

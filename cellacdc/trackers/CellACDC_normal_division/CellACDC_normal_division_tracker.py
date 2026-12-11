@@ -12,6 +12,7 @@ import scipy.optimize
 from cellacdc._types import NotGUIParam
 from cellacdc import printl, lineage_tree_cols, base_cca_dict
 from cellacdc.core.labels import lab_replace_values
+from cellacdc.core import labels as core_labels
 from cellacdc.myutils import terminal_line
 from cellacdc.myutils.table_utils import (
     LINEAGE_TREE_SHARED_CCA_COLS,
@@ -715,28 +716,18 @@ class normal_division_tracker:
         if not new_rp_mapper:
             return
 
-        ndim = lab.ndim
-        lost_IDs_coords = np.zeros((len(lost_rp_mapper), ndim))
-        lost_IDs_idx_to_obj_mapper = {}
-        for lost_idx, lost_obj in enumerate(lost_rp_mapper.values()):
-            lost_IDs_coords[lost_idx] = lost_obj.centroid
-            lost_IDs_idx_to_obj_mapper[lost_idx] = lost_obj
-
-        new_IDs_coords = np.zeros((len(new_rp_mapper), ndim))
-        new_IDs_idx_to_obj_mapper = {}
-        for new_idx, new_obj in enumerate(new_rp_mapper.values()):
-            new_IDs_coords[new_idx] = new_obj.centroid
-            new_IDs_idx_to_obj_mapper[new_idx] = new_obj
-            
-        if ndim == 3:
+        if lab.ndim == 3:
             voxel_size = self._voxel_zyx_size
         else:
             voxel_size = self._pixel_yx_size
 
-        diff = lost_IDs_coords[:, np.newaxis] - new_IDs_coords
-        diff_weighted = diff * voxel_size  # broadcasts over last axis
-
-        dist_matrix = np.linalg.norm(diff_weighted, axis=2)
+        # Rows = lost objects, columns = new objects, labelled by their IDs.
+        # The lost objects exclude `current_tracked_IDs`
+        dist = core_labels.object_distances(
+            lost_rp_mapper.values(), new_rp_mapper.values(),
+            spacing=voxel_size
+        )
+        dist_matrix = dist.to_numpy()
 
         row_ind, col_ind = scipy.optimize.linear_sum_assignment(dist_matrix)
         IDs_to_track = []
@@ -745,20 +736,16 @@ class normal_division_tracker:
             objs_to_track = []
             tracked_objs_2nd_step = []
         for i, j in zip(row_ind, col_ind):
-            dist = dist_matrix[i, j]
-            if dist > lost_IDs_search_range:
+            if dist_matrix[i, j] > lost_IDs_search_range:
                 continue
 
-            ID_to_track = new_IDs_idx_to_obj_mapper[j].label
-            tracked_ID = lost_IDs_idx_to_obj_mapper[i].label
-            if tracked_ID in current_tracked_IDs:
-                continue
-
-            IDs_to_track.append(ID_to_track)
-            tracked_IDs_2nd_step.append(tracked_ID)
+            lost_obj = lost_rp_mapper[dist.index[i]]
+            new_obj = new_rp_mapper[dist.columns[j]]
+            IDs_to_track.append(new_obj.label)
+            tracked_IDs_2nd_step.append(lost_obj.label)
             if self._annot_obj_2nd_step:
-                objs_to_track.append(new_IDs_idx_to_obj_mapper[j])
-                tracked_objs_2nd_step.append(lost_IDs_idx_to_obj_mapper[i])
+                objs_to_track.append(new_obj)
+                tracked_objs_2nd_step.append(lost_obj)
 
         if not IDs_to_track:
             return

@@ -23,10 +23,7 @@ pytestmark = pytest.mark.gui
 COVERED_MODULES = (gui_main_cca_data,)
 
 G = gui_window.guiWin
-REAL_METHODS = (
-    'autoCca_df', '_getCcaCostMatrix', 'getObjContours', 'nearest_point_2Dyx',
-    'isLastVisitedAgainCca',
-)
+REAL_METHODS = ('autoCca_df', 'isLastVisitedAgainCca')
 SHAPE = (40, 60)
 # Two cells in G1 far apart, each with its bud next to it
 MOTHERS = {2: np.s_[5:15, 5:15], 4: np.s_[25:35, 45:55]}
@@ -65,13 +62,15 @@ class _Host:
     unless `next_df` (the table of frame 2) is given."""
 
     def __init__(
-            self, boxes, curr_df=None, new_IDs_reversed=False, next_df=None
+            self, boxes, curr_df=None, new_IDs_reversed=False, next_df=None,
+            mothers=MOTHERS
         ):
+        self.mothers = mothers
         rp = acdcRegionprops(_lab(boxes), precache_centroids=False)
         posData = SimpleNamespace(
             frame_i=1, SizeT=2, rp=rp, IDs=rp.IDs, cca_df=None,
             allData_li=[
-                {'acdc_df': _cca_rows({ID: {} for ID in MOTHERS})},
+                {'acdc_df': _cca_rows({ID: {} for ID in mothers})},
                 {'acdc_df': curr_df, 'labels': rp.lab},
             ],
         )
@@ -103,7 +102,7 @@ class _Host:
     def updateLostNewCurrentIDs(self):
         # As the real one, in the order of the current IDs (or reversed)
         posData = self.data[0]
-        new_IDs = [ID for ID in posData.IDs if ID not in MOTHERS]
+        new_IDs = [ID for ID in posData.IDs if ID not in self.mothers]
         if self.newIDsReversed:
             new_IDs = new_IDs[::-1]
         posData.new_IDs = new_IDs
@@ -164,4 +163,28 @@ def test_new_bud_without_annotation_values_is_assigned(app):
     assert proceed and not notEnoughG1Cells
     assert cca_df.at[13, 'relative_ID'] == 2
     assert cca_df.at[2, 'cell_cycle_stage'] == 'S'
+    assert cca_df.at[4, 'cell_cycle_stage'] == 'G1'
+
+
+@pytest.mark.parametrize('new_IDs_reversed', [False, True])
+def test_buds_are_assigned_by_contour_not_centroid_distance(
+        app, new_IDs_reversed
+    ):
+    """Bud 13 touches the large cell 2 (2 pixels between the contours),
+    while the centroid of the small cell 4 is nearer to it. The cells in G1
+    are in set order, [9, 2, 4]: the nearest cells are not first."""
+    mothers = {
+        2: np.s_[5:35, 5:25], 4: np.s_[14:18, 34:38], 9: np.s_[28:34, 48:54]
+    }
+    buds = {13: np.s_[14:18, 26:30], 17: np.s_[36:39, 48:54]}
+    host = _Host(
+        {**mothers, **buds}, new_IDs_reversed=new_IDs_reversed,
+        mothers=mothers
+    )
+
+    notEnoughG1Cells, proceed = host.autoCca_df()
+
+    cca_df = host.data[0].cca_df
+    assert proceed and not notEnoughG1Cells
+    assert cca_df.loc[[13, 17], 'relative_ID'].tolist() == [2, 9]
     assert cca_df.at[4, 'cell_cycle_stage'] == 'G1'

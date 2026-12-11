@@ -1,7 +1,8 @@
 """Operations on label arrays (segmentation masks): replacing, relabelling
-and inserting object IDs, nearest objects and points, contours and
-dashed lines, filling holes, convex hulls, z-slice interpolation,
-stacking 2D masks to 3D and groups of touching objects.
+and inserting object IDs, nearest objects and points, distances between
+objects (`object_distances`), contours and dashed lines, filling holes,
+convex hulls, z-slice interpolation, stacking 2D masks to 3D and groups of
+touching objects.
 """
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -78,7 +79,8 @@ def nearest_nonzero_2D(a, y, x, max_dist=None, return_coords=False):
         else:
             return 0
     if max_dist is not None:
-        if dist.min() > max_dist:
+        # `dist` is squared
+        if dist.min() > max_dist**2:
             if return_coords:
                 return 0, 0, 0
             else:
@@ -170,6 +172,72 @@ def nearest_point_2Dyx(points, all_others):
     point = points[i]
     min_dist = np.min(dist)
     return min_dist, nearest_point
+
+def object_distances(row_objs, col_objs, metric='centroid', spacing=None):
+    """Distances between two groups of objects, labelled by their IDs.
+
+    Parameters
+    ----------
+    row_objs, col_objs : iterable of regionprops objects
+        Objects of the rows and of the columns, from the same frame or from
+        two frames. Their IDs are read from `obj.label` only.
+    metric : {'centroid', 'contour'}, optional
+        'centroid': Euclidean distance between the centroids
+        (`obj.centroid`), 2D or 3D. 'contour': minimum Euclidean distance
+        between the longest external contours (`get_obj_contours`), 2D
+        only. Default is 'centroid'
+    spacing : sequence of floats, optional
+        Pixel or voxel size, (y, x) or (z, y, x), that multiplies the
+        differences of the centroids ('centroid' only). None for pixels.
+        Default is None
+
+    Returns
+    -------
+    pandas.DataFrame
+        Distances, index = row IDs and columns = column IDs, in the order of
+        the objects. Map the rows and columns of e.g.
+        `scipy.optimize.linear_sum_assignment(dist.to_numpy())` back to IDs
+        through `dist.index` and `dist.columns`, never through another list
+        (#1416).
+
+    Raises
+    ------
+    ValueError
+        If an ID is repeated within one group, `metric` is unknown,
+        `metric='contour'` gets 3D objects or a `spacing`.
+    """
+    row_objs, col_objs = list(row_objs), list(col_objs)
+    row_IDs = [obj.label for obj in row_objs]
+    col_IDs = [obj.label for obj in col_objs]
+    for IDs in (row_IDs, col_IDs):
+        if len(set(IDs)) < len(IDs):
+            raise ValueError(f'Repeated object IDs: {IDs}')
+
+    if metric not in ('centroid', 'contour'):
+        raise ValueError(f'Unknown metric "{metric}"')
+    if metric == 'contour' and spacing is not None:
+        raise ValueError("`spacing` is not supported by metric='contour'")
+
+    if not row_objs or not col_objs:
+        dist = np.zeros((len(row_objs), len(col_objs)))
+    elif metric == 'centroid':
+        row_coords = np.array([obj.centroid for obj in row_objs], dtype=float)
+        col_coords = np.array([obj.centroid for obj in col_objs], dtype=float)
+        diff = row_coords[:, np.newaxis] - col_coords
+        if spacing is not None:
+            diff = diff * spacing
+        dist = np.linalg.norm(diff, axis=2)
+    else:
+        if any(len(obj.bbox) != 4 for obj in row_objs + col_objs):
+            raise ValueError("metric='contour' supports only 2D objects")
+        col_contours = [get_obj_contours(obj) for obj in col_objs]
+        dist = np.array([
+            [nearest_point_2Dyx(row_contour, col_contour)[0]
+             for col_contour in col_contours]
+            for row_contour in map(get_obj_contours, row_objs)
+        ])
+
+    return pd.DataFrame(dist, index=row_IDs, columns=col_IDs)
 
 def lab_replace_values(lab, rp, oldIDs, newIDs, in_place=True):
     if not in_place:
