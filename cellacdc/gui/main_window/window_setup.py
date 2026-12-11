@@ -653,8 +653,11 @@ class WindowGuiElements:
             If you proceed, the <b>other windows will be closed too.<br>
         """)
         msg = widgets_message_box.myMessageBox(wrapText=False)
+        # The other windows are children of this one: modal, it would block
+        # them, and users may want to save in them first
+        msg.blocksParent = False
         msg.warning(
-            self, 'Open windows', txt, 
+            self, 'Open windows', txt,
             buttonsTexts=('Cancel', 'Ok, close now')
         )
         return msg.cancel

@@ -52,7 +52,7 @@ jobs:
       env:
         EVENT_NAME: ${{ github.event_name }}
       # --durations lists the slowest tests run. In the fast tier these are
-      # the candidates for the slow marker (see CLAUDE.md, Testing)
+      # the candidates for the slow marker (see tests/CLAUDE.md)
       run: |
         if [ "$EVENT_NAME" = pull_request ]; then
           python -m pytest -m "(smoke or not slow) and not flaky" --durations=25

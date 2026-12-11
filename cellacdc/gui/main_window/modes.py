@@ -199,6 +199,10 @@ class ModesGuiElements:
             # Its segmentation edits (and their annotations warning) do
             # not belong in the other modes
             self.closePostProcessSegmWin()
+        if self.manualAnnotPastButton.isChecked():
+            # Before the new mode counts the future frames visited with the
+            # tool as visited (it is unchecked later, with the edit tools)
+            self.manualAnnotPastButton.setChecked(False)
         if prevMode != 'Viewer' and not self.isCancellingModeInit:
             self.store_data(autosave=True)
             

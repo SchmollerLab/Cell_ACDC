@@ -15,21 +15,26 @@ from unittest.mock import Mock
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication, QScrollBar
 
 from cellacdc import regionprops as acdc_regionprops
 from cellacdc.gui.main_window import (
+    exports as gui_main_exports,
     frame_data as gui_main_frame_data,
+    frame_navigation as gui_main_frame_navigation,
     object_editing as gui_main_object_editing,
     rois as gui_main_rois,
+    segmentation as gui_main_segmentation,
     window as gui_window,
 )
+from cellacdc.shared.widgets import plot_items as widgets_plot_items
 
 pytestmark = pytest.mark.gui
 
 # Modules of the tested methods (`tests/related_tests.py`)
 COVERED_MODULES = (
-    gui_main_frame_data, gui_main_object_editing, gui_main_rois
+    gui_main_exports, gui_main_frame_data, gui_main_frame_navigation,
+    gui_main_object_editing, gui_main_rois, gui_main_segmentation,
 )
 
 G = gui_window.guiWin
@@ -216,3 +221,283 @@ def test_removing_a_roi_restores_unvisited_frames_without_visiting_them(app):
     assert allData_li[2]['regionprops'].IDs_set == {1, 5}
     assert all(not frame['delROIs_info']['rois'] for frame in allData_li[1:])
     host.assertShowsFrame0()
+
+
+def _reset_host():
+    """Frames 0-2 visited with a ROI deleting object 5, frame 1 shown."""
+    deleted = np.s_[0:3, 13:15]  # touched by the ROI
+    frames = [_lab({1: np.s_[2:8, 2:8], 5: deleted}) for _ in range(4)]
+    host = _Host(frames, visited={0, 1, 2})
+    posData = host.posData
+    roi = _roi()
+    host.addRoiToDelRoiInfo(roi)
+    for i in (2, 0, 1):
+        posData.frame_i = i
+        host.get_data()
+        host.applyDelROI(roi, update_img=False)
+        host.store_data()
+    posData.last_tracked_i = 2
+    posData.tracked_lost_centroids = {}
+    posData.acdcTracker2stepsAnnotInfo = {}
+    posData.acdc_df = None
+    for name in (
+            'updateLastCheckedFrameWidgets', 'navigateScrollBar',
+            'navSpinBox', 'removeAlldelROIsCurrentFrame', 'updateAllImages',
+            'extendSegmDataIfNeeded', 'removeDataFromFrame'
+        ):
+        setattr(host, name, Mock(name=name))
+    for name in ('reInitLastSegmFrame', 'prepareResegmentingFrames'):
+        setattr(host, name, MethodType(getattr(G, name), host))
+    return host, roi
+
+
+def test_reset_last_segmented_frame_keeps_the_deletion_rois(app):
+    """"Reset last segmented frame" (also "Apply and re-initialize" of the
+    future frames prompt) dropped the deletion ROIs of the shown frame and
+    of the later ones, also from the view."""
+    host, roi = _reset_host()
+    posData = host.posData
+
+    host.reInitLastSegmFrame(force=True)  # as the button, on frame 1
+
+    allData_li = posData.allData_li
+    without_deleted = _lab({1: np.s_[2:8, 2:8]})
+    for i in (1, 2):
+        assert allData_li[i]['labels'] is None
+        np.testing.assert_array_equal(posData.segm_data[i], without_deleted)
+        assert allData_li[i]['delROIs_info']['rois'] == [roi]
+    assert allData_li[0]['delROIs_info']['rois'] == [roi]
+    host.removeAlldelROIsCurrentFrame.assert_not_called()
+
+    # Visited again: the ROI keeps the object deleted, moved away it
+    # restores it
+    posData.frame_i = 2
+    host.get_data()
+    host.applyDelROI(roi, update_img=False)
+    assert set(np.unique(posData.lab)) == {0, 1}
+    assert allData_li[2]['delROIs_info']['delIDsROI'] == [[5]]
+    roi.setPos((0, 12))
+    host.applyDelROI(roi, update_img=False)
+    assert set(np.unique(posData.lab)) == {0, 1, 5}
+
+
+@pytest.mark.parametrize('reset_first', [False, True])
+def test_segmenting_frames_again_drops_their_deletion_rois(app, reset_first):
+    """The new masks make the ROIs' backups of the deleted objects wrong:
+    a backup restored on a visit cut pixels of new objects. Also the frames
+    left not visited by a reset before (the reset keeps their ROIs)."""
+    host, roi = _reset_host()
+    posData = host.posData
+    if reset_first:
+        host.reInitLastSegmFrame(force=True)
+
+    host.prepareResegmentingFrames(1, 3, False)
+
+    rois = [data['delROIs_info']['rois'] for data in posData.allData_li]
+    assert rois == [[roi], [], [], [roi]]
+    host.removeAlldelROIsCurrentFrame.assert_called_once_with()
+
+
+def test_segmenting_later_frames_keeps_the_shown_frame_rois(app):
+    """Magic prompts reset from the shown frame (1) but segment from a
+    later one (3): the frames in between keep their masks and ROIs."""
+    host, roi = _reset_host()
+
+    host.prepareResegmentingFrames(1, 4, False, startFrame_i=3)
+
+    rois = [data['delROIs_info']['rois'] for data in host.posData.allData_li]
+    assert rois == [[roi], [roi], [roi], []]
+    host.removeAlldelROIsCurrentFrame.assert_not_called()
+
+
+def _jump_host():
+    """Frame 2 shown with ROI A (frames 2-3), ROI B only on frame 0, on a
+    real left image (the right one is hidden)."""
+    frames = [_lab({1: np.s_[2:8, 2:8]}) for _ in range(4)]
+    host = _Host(frames)
+    posData = host.posData
+    host.ax1 = widgets_plot_items.MainPlotItem()
+    host.ax2 = widgets_plot_items.MainPlotItem()
+    host.isSnapshot = False
+    host.modeComboBox = SimpleNamespace(
+        currentText=lambda: 'Segmentation and Tracking'
+    )
+    host.navigateScrollBar = QScrollBar()
+    host.navigateScrollBar.setRange(1, 4)
+    host.navigateScrollBarStartedMoving = True
+    for name in (
+            'updateLostNewCurrentIDs', 'updateAllImages', 'update3DViewer',
+            'updateFramePosLabel', 'updateViewerWindow', 'updateScrollbars',
+            'updateHighlightedAxis', 'updateTimestampFrame',
+            'resetNavigateFramesScrollbar'
+        ):
+        setattr(host, name, Mock(name=name))
+    for name in (
+            'showDelROIsOfFrame', 'removeAlldelROIsCurrentFrame',
+            'addExistingDelROIs', 'setDelRoiState', 'createDelROI',
+            'createDelPolyLineRoi', 'framesScrollBarMoved',
+            'framesScrollBarReleased', 'goToFrameNumber',
+            'restorePrevFrameIfNotProceed', 'exportToVideoFinished', 'findID'
+        ):
+        setattr(host, name, MethodType(getattr(G, name), host))
+    get_data = host.get_data
+    host.get_data = lambda *args, **kwargs: (get_data(), (True, False))[1]
+    host.delROImovingFinished = Mock(name='delROImovingFinished')
+    # As the GUI creates them (connected to the ROI slots)
+    (roiA, roiA.key), (roiB, roiB.key) = (
+        host.createDelROI(xl=12, yb=0, w=4, h=4),
+        host.createDelROI(xl=0, yb=10, w=4, h=4)
+    )
+    info = posData.allData_li[0]['delROIs_info']
+    info['rois'].append(roiB)
+    info['state'].append(roiB.getState())
+    for key in ('delMasks', 'delMasksCoords', 'delIDsROI'):
+        info[key].append([])
+    posData.frame_i = 2
+    host.addRoiToDelRoiInfo(roiA)
+    host.get_data()
+    host.addExistingDelROIs()
+    return host, roiA, roiB
+
+
+def _jump(host, jump):
+    """Go from the shown frame 2 to frame 0 (n. 1)"""
+    if jump == 'scroll bar released':
+        host.navigateScrollBar.setSliderPosition(1)
+        host.framesScrollBarReleased()
+    elif jump == 'scroll bar dragged':
+        host.framesScrollBarMoved(1)
+    elif jump == 'go to frame':
+        host.goToFrameNumber(1)
+    elif jump == 'end of video export':
+        # Back to the frame where the export started
+        host.progressWin = Mock()
+        host.exportToVideoPreferences = {'is_timelapse': True}
+        host.exportToVideoNavVarIdxToRestore = 0
+        host.isTransparent = True
+        host.navSpinBox = Mock()
+        host.setDisabled = Mock()
+        host.removeExportVideoPngFolder = Mock()
+        host.exportToVideoFinished(True)
+    else:  # ID search, found in frame 0
+        host.posData.lost_IDs = []
+        host.logger = Mock()
+        host.startSearchIDworker = Mock(return_value=0)
+        host.askGoToFrameFoundID = Mock(return_value=True)
+        host.goToObjectID = Mock()
+        host.findID(ID=9)
+
+
+@pytest.mark.parametrize('jump', [
+    'scroll bar released', 'scroll bar dragged', 'go to frame',
+    'end of video export', 'ID search'
+])
+def test_jumping_to_a_frame_shows_its_deletion_rois(
+        app, monkeypatch, jump
+    ):
+    """The ROIs of the frame left stayed on the view (and those of the new
+    frame were missing) after a jump with the scroll bar or the spin box,
+    to a frame found by the cell cycle checker, ...: only `next_frame` and
+    `prev_frame` updated them."""
+    monkeypatch.setattr(gui_main_exports, 'gui_dialogs_data_io', Mock())
+    monkeypatch.setattr(gui_main_exports, 'QTimer', Mock())
+    host, roiA, roiB = _jump_host()
+    assert host.ax1.isDelRoiItemPresent(roiA)
+
+    _jump(host, jump)
+
+    assert host.posData.frame_i == 0
+    assert host.ax1.isDelRoiItemPresent(roiB)
+    assert not host.ax1.isDelRoiItemPresent(roiA)
+    assert roiA not in host.ax1.items
+
+
+@pytest.mark.parametrize('mode', ['Viewer', 'Cell cycle analysis'])
+def test_jumping_in_other_modes_shows_no_deletion_rois(app, mode):
+    """The other modes hide the deletion ROIs (`changeMode`)."""
+    host, roiA, roiB = _jump_host()
+    host.modeComboBox = SimpleNamespace(currentText=lambda: mode)
+
+    _jump(host, 'scroll bar released')
+
+    assert not host.ax1.isDelRoiItemPresent(roiA)
+    assert not host.ax1.isDelRoiItemPresent(roiB)
+
+
+@pytest.mark.parametrize('drawing', [True, False])
+def test_jumping_drops_a_poly_line_roi_being_drawn(app, drawing):
+    """Its drawing state stayed: the next click added a point to None. A
+    finished poly-line (moved on a later frame, `_createROIfromState`)
+    leaves the ruler alone."""
+    host, roiA, roiB = _jump_host()
+    host.ax1_rulerPlotItem = Mock(name='ax1_rulerPlotItem')
+    host.ax1_rulerAnchorsItem = Mock(name='ax1_rulerAnchorsItem')
+    host.startPointPolyLineItem = pg.ScatterPlotItem()
+    host.createDelPolyLineRoi()
+    polyLineRoi = host.polyLineRoi
+    host.tempSegmentON = True  # also set by the ruler tool
+    if drawing:  # first click
+        host.startPointPolyLineItem.setData([5], [5])
+
+    _jump(host, 'scroll bar released')
+
+    assert host.polyLineRoi is None
+    assert host.tempSegmentON is not drawing
+    assert len(host.startPointPolyLineItem.getData()[0]) == 0
+    assert host.ax1_rulerPlotItem.setData.called is drawing
+    assert polyLineRoi not in host.ax1.items
+
+
+class _PositionsHost(_Host):
+    """Snapshots: the frame of the shown Position"""
+
+    @property
+    def posData(self):
+        return self.data[self.pos_i]
+
+
+def test_changing_position_shows_its_deletion_rois(app):
+    """Snapshots: a ROI of Position 1 stayed on view while dragging the
+    scroll bar to Position 2, and it was never shown again on Position 1
+    (`updatePos` only removed the ROIs)."""
+    lab = _lab({1: np.s_[2:8, 2:8]})
+    host = _PositionsHost([lab])
+    host.data.append(_Host([lab]).posData)
+    host.ax1 = widgets_plot_items.MainPlotItem()
+    host.ax2 = widgets_plot_items.MainPlotItem()
+    host.isSnapshot = True
+    host.modeComboBox = SimpleNamespace(currentText=lambda: 'Snapshot')
+    host.navigateScrollBarStartedMoving = False
+    host.delROImovingFinished = Mock(name='delROImovingFinished')
+    for name in (
+            'updateFramePosLabel', 'updateAllImages', 'setStatusBarLabel',
+            'clearUndoQueue', 'brushStrokesSelectCellsToolbar',
+            'checkManageVersions', 'resetManualBackgroundItems',
+            'pointsLayerLoadedDfsToData', 'flushDirtyPointsLayersAutosave',
+            'initContoursImage', 'initTextAnnot', 'postProcessing',
+            'updateScrollbars', 'updatePreprocessPreview',
+            'updateCombineChannelsPreview', 'computeSegm', 'zoomOut',
+            'restartZoomAutoPilot', 'initManualBackgroundObject',
+            'updateObjectCounts', 'updateItemsMousePos'
+        ):
+        setattr(host, name, Mock(name=name))
+    for name in (
+            'showDelROIsOfFrame', 'removeAlldelROIsCurrentFrame',
+            'addExistingDelROIs', 'setDelRoiState', 'createDelROI',
+            'PosScrollBarMoved', 'updatePos'
+        ):
+        setattr(host, name, MethodType(getattr(G, name), host))
+    get_data = host.get_data
+    host.get_data = lambda *args, **kwargs: (get_data(), (True, False))[1]
+    roi, roi.key = host.createDelROI(xl=12, yb=0, w=4, h=4)
+    host.addRoiToDelRoiInfo(roi)  # Position 1 only (one frame)
+    host.addExistingDelROIs()
+
+    host.PosScrollBarMoved(2)
+
+    assert not host.ax1.isDelRoiItemPresent(roi)
+
+    host.pos_i = 0  # as `prev_pos`
+    host.updatePos()
+
+    assert host.ax1.isDelRoiItemPresent(roi)

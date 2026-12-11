@@ -259,6 +259,7 @@ class QDialogListbox(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
 
         horizontal_sb = self.listBox.horizontalScrollBar()

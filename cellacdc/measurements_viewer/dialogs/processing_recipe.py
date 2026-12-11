@@ -121,6 +121,10 @@ class MeasurementProcessingParamsWidget(PreProcessParamsWidget):
 
 class MeasurementProcessingRecipeDialog(PreProcessRecipeDialogUtil):
     """Select measurement leaves by channel/type, with recursive fuzzy search."""
+    # Not window-modal (`window_stacking.block_parent`).
+    # Users look at the plots while choosing measurements (re-checked on OK)
+    blocksParent = False
+
     paramsWidgetClass = MeasurementProcessingParamsWidget
     selectionLabel = 'Select measurement(s) to process:'
     emptySuffixMessage = 'Enter a suffix for the output column(s).'

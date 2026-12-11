@@ -148,7 +148,9 @@ class KeyboardGuiElements:
         `eventFilter` still treats their key presses as the GUI's own (e.g.,
         Left/Right stepping the frames). The 3D viewer is a child of the
         launcher (`mainWin`, for its lifetime), but its frames follow the
-        GUI ("Sync frames with parent GUI"). None items are ignored.
+        GUI ("Sync frames with parent GUI"). None items are ignored. Not
+        while a prompt blocks the GUI (`qutils.has_open_modal_window`): Qt
+        does not block these windows.
 
         Progress windows parented to the launcher are not included: the GUI
         is disabled while they run.
