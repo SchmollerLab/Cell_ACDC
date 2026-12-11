@@ -538,6 +538,7 @@ class startStopFramesDialog(dialogs_base.QBaseDialog):
             self.close()
     
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show(block=False)
 
         self.resize(int(self.width()*1.5), self.height())
@@ -731,6 +732,10 @@ class randomWalkerDialog(QDialog):
 
 
 class PostProcessSegmDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Live preview: zoom and change frames to check the masks meanwhile
+    blocksParent = False
+
     sigClosed = Signal()
     sigValueChanged = Signal(object, object)
     sigEditingFinished = Signal()

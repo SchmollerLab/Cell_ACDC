@@ -190,7 +190,7 @@ class TrackingGuiElements:
     def repeatTrackingVideo(self, checked=False):
         posData = self.data[self.pos_i]
         win = gui_dialogs_segmentation.selectTrackerGUI(
-            posData.SizeT, currentFrameNo=posData.frame_i+1
+            posData.SizeT, currentFrameNo=posData.frame_i+1, parent=self
         )
         win.exec_()
         if win.cancel:
