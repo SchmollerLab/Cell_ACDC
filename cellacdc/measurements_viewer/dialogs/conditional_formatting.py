@@ -59,6 +59,9 @@ class ConditionalFormattingDialog(dialogs_base.QBaseDialog):
     condition (None if canceled). After `exec_`, `rules` holds the edited
     rules unless `cancel` is True.
     """
+    # Not window-modal (`window_stacking.block_parent`).
+    # The plot helps to choose the rules while it is open
+    blocksParent = False
 
     # Okabe-Ito colors (colorblind-friendly) without red, which is reserved
     # for the current frame line

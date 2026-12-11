@@ -166,7 +166,7 @@ class LoadDataGuiElements:
             win = dialogs_file_selection.filenameDialog(
                 basename=basename,
                 hintText='Insert a <b>filename</b> for the segmentation file:',
-                existingNames=existingEndNames
+                existingNames=existingEndNames, parent=self
             )
             win.exec_()
             if win.cancel:

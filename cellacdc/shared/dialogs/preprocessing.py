@@ -58,6 +58,10 @@ class ArgWidget:
 
 
 class FunctionParamsDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Live preview of the parameters on the parent's image
+    blocksParent = False
+
     sigValuesChanged = Signal(dict)
     
     def __init__(

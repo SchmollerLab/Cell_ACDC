@@ -154,6 +154,16 @@ class DeleteRoisGuiElements:
         x, y = event.pos().x(), event.pos().y()
         return xmin <= x <= xmax and ymin <= y <= ymax
 
+    def showDelROIsOfFrame(self):
+        """Show the deletion ROIs of the shown frame (or Position of
+        snapshots) instead of those of the one left, after a jump to it
+        (scroll bar, spin box, go to frame, search ID, end of a video export,
+        `updatePos`), as `next_frame`/`prev_frame` do around their change"""
+        self.removeAlldelROIsCurrentFrame()
+        mode = str(self.modeComboBox.currentText())
+        if mode == 'Segmentation and Tracking' or self.isSnapshot:
+            self.addExistingDelROIs()
+
     def removeAlldelROIsCurrentFrame(self):
         posData = self.data[self.pos_i]
         delROIs_info = posData.allData_li[posData.frame_i]['delROIs_info']
@@ -176,14 +186,19 @@ class DeleteRoisGuiElements:
                 continue
             if isinstance(item, pg.ROI) and hasattr(item, 'key'):
                 self.ax1.removeDelRoiItem(item)
-        # if self.polyLineRoi is shown also clear it
-        
-        if hasattr(self, 'polyLineRoi') and self.polyLineRoi is not None:
-            try:
-                self.polyLineRoi = None
-                # self.polyLineRoi.clearPoints()
-            except:
-                pass
+        if getattr(self, 'polyLineRoi', None) is None:
+            return
+
+        # A poly-line not closed yet (its start point is shown) is dropped
+        # (removed above): also its drawing state, else the next click adds
+        # points to None. A finished one (`_createROIfromState`) leaves the
+        # ruler items alone
+        if len(self.startPointPolyLineItem.getData()[0]) > 0:
+            self.tempSegmentON = False
+            self.ax1_rulerPlotItem.setData([], [])
+            self.ax1_rulerAnchorsItem.setData([], [])
+            self.startPointPolyLineItem.setData([], [])
+        self.polyLineRoi = None
 
     def removeDelROI(self, event):
         posData = self.data[self.pos_i]
@@ -1465,6 +1480,8 @@ class LabelRoiGuiElements:
         self.app.restoreOverrideCursor()
         # Ask which model
         self.initLabelRoiModelDialog = dialogs_model_selection.QDialogSelectModel(parent=self)
+        # Tools (e.g., the ruler) stay usable while it is open (`labelRoi_cb`)
+        self.initLabelRoiModelDialog.blocksParent = False
         self.initLabelRoiModelDialog.exec_()
         if self.initLabelRoiModelDialog.cancel:
             self.logger.info('Magic labeller aborted.')

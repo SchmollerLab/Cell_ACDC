@@ -569,6 +569,8 @@ class mainWin(QMainWindow):
         )
         self.utilsHelpWin.addTree(treeInfo)
         self.utilsHelpWin.sigItemDoubleClicked.connect(self._showUtilHelp)
+        # Modal, it would block the running utilities (launcher's children)
+        self.utilsHelpWin.blocksParent = False
         self.utilsHelpWin.exec_()
     
     def resetUserProfileFolderPath(self):

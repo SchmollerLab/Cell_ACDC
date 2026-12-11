@@ -28,6 +28,7 @@ class MainNavigationGuiElements:
         if not self.restorePrevFrameIfNotProceed(proceed_cca, prev_frame_i):
             return
 
+        self.showDelROIsOfFrame()
         self.updateAllImages()
         self.updateScrollbars()
 
@@ -270,9 +271,9 @@ class MainNavigationGuiElements:
         self.brushStrokesSelectCellsToolbar.resetSelection()
         self.setStatusBarLabel()
         self.checkManageVersions()
-        self.removeAlldelROIsCurrentFrame()
         self.resetManualBackgroundItems()
         proceed_cca, never_visited = self.get_data(debug=False)
+        self.showDelROIsOfFrame()
         self.pointsLayerLoadedDfsToData()
         self.flushDirtyPointsLayersAutosave()
         self.initContoursImage()
@@ -302,25 +303,7 @@ class MainNavigationGuiElements:
             self.pos_i = self.num_pos-1
         self.updatePos()
 
-    def checkIfFutureFrameManualAnnotPastFrames(self):
-        if not self.manualAnnotPastButton.isChecked():
-            return True
-        
-        posData = self.data[self.pos_i]
-        frame_to_restore = self.manualAnnotState.get('frame_i_to_restore')
-        if posData.frame_i <= frame_to_restore:
-            return True
-        
-        warn_txt = (
-            'WARNING: Cannot navigate to future frames while in '
-            'manual annotation mode.'
-        )
-        self.logger.info(warn_txt)
-        self.statusBarLabel.setText(f'<p style="color:red;">{warn_txt}</p>')
-        
-        return False
-
-    def next_frame(self, warn=True):        
+    def next_frame(self, warn=True):
         if self.editCcaWidget is not None:
             self.editCcaWidget.show()
             self.editCcaWidget.raise_()
@@ -331,10 +314,6 @@ class MainNavigationGuiElements:
             )
             return
 
-        proceed = self.checkIfFutureFrameManualAnnotPastFrames()
-        if not proceed:
-            return
-        
         proceed = self.askInitCcaFirstFrame()
         if not proceed:
             return
@@ -390,7 +369,7 @@ class MainNavigationGuiElements:
         self.updatePreprocessPreview()
         self.updateCombineChannelsPreview()
         self.postProcessing()
-        self.tracking(storeUndo=True, wl_update=False) 
+        self.trackingKeepLockedIDs()
         notEnoughG1Cells, proceed = self.attempt_auto_cca()
         if notEnoughG1Cells or not proceed:
             posData.frame_i -= 1
@@ -407,6 +386,10 @@ class MainNavigationGuiElements:
         self.updateViewerWindow()
         self.updateLastVisitedFrame(last_visited_frame_i=posData.frame_i-1)
         self.setNavigateScrollBarMaximum()
+        if self.manualAnnotPastButton.isChecked():
+            # The frames up to it are reset when the tool is turned off
+            state = self.manualAnnotState
+            state['last_tool_i'] = max(state['last_tool_i'], posData.frame_i)
         self.updateScrollbars()
         self.computeSegm()
         self.initGhostObject()
@@ -949,6 +932,7 @@ class MainNavigationGuiElements:
         self.pos_i = pos_n-1
         self.updateFramePosLabel()
         proceed_cca, never_visited = self.get_data()
+        self.showDelROIsOfFrame()
         self.updateAllImages()
         self.setStatusBarLabel()
         self.navigateScrollBarStartedMoving = False
@@ -1018,6 +1002,7 @@ class MainNavigationGuiElements:
             self.navigateScrollBarStartedMoving = False
             return
 
+        self.showDelROIsOfFrame()
         self.updateLostNewCurrentIDs()
         self.updateAllImages()
         self.updateFramePosLabel()
@@ -1047,6 +1032,7 @@ class MainNavigationGuiElements:
         if not self.restorePrevFrameIfNotProceed(proceed_cca, prev_frame_i):
             return
 
+        self.showDelROIsOfFrame()
         if do_store_data:
             self.updateLostNewCurrentIDs()
         self.updateLostNewCurrentIDs()

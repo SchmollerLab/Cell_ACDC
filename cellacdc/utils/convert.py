@@ -302,7 +302,8 @@ class convertFileFormatWin(QMainWindow):
             filename, ext = os.path.splitext(os.path.basename(newFilePath))
             win = dialogs_file_selection.filenameDialog(
                 basename=filename, ext=ext, allowEmpty=False,
-                hintText='Insert a <b>filename</b> for the new file:<br>'
+                hintText='Insert a <b>filename</b> for the new file:<br>',
+                parent=self
             )
             win.exec_()
             if win.cancel:
