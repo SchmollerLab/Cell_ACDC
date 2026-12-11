@@ -11,8 +11,8 @@ import ast
 import datetime
 from collections import Counter
 from natsort import natsorted
-import pandas as pd
 import json
+import html
 import tifffile
 from qtpy.QtGui import QRegularExpressionValidator, QPixmap
 from qtpy.QtCore import Qt, QRegularExpression
@@ -32,8 +32,6 @@ from cellacdc.shared.widgets import (
     push_buttons as widgets_push_buttons,
 )
 from cellacdc import urls
-from cellacdc.acdc_regex import is_alphanumeric_filename
-from cellacdc import io
 from cellacdc import path
 from cellacdc import restruct_files_recipes_path
 from cellacdc.shared.dialogs import base as dialogs_base
@@ -295,6 +293,8 @@ into a folder called <code>raw_microscopy_files</code> inside the destination fo
 
     @exception_handler
     def srcFolderPathSelected(self, srcFolderPath):
+        from cellacdc.acdc_datastruct import sources
+
         self.actionsFilesSourceFolder = {
             'files': [],
             'moveOtherFiles': False,
@@ -305,11 +305,7 @@ into a folder called <code>raw_microscopy_files</code> inside the destination fo
             self.warnSourceFolderNotSetupCorrectly()
             return
         
-        ls = natsorted(filesystem.listdir(srcFolderPath))
-        files = [
-            filename for filename in ls
-            if os.path.isfile(os.path.join(srcFolderPath, filename))
-        ]
+        files = sources.list_source_files(srcFolderPath)
         if not files:
             self.sourceFolderPathControl.setInvalid(True)
             self.warnSelectedPathEmpty(srcFolderPath)
@@ -318,11 +314,7 @@ into a folder called <code>raw_microscopy_files</code> inside the destination fo
         self.sourceFolderPathControl.setInvalid(False)
         filesystem.addToRecentPaths(srcFolderPath)
 
-        all_ext = [
-            os.path.splitext(filename)[1] for filename in ls
-            if os.path.isfile(os.path.join(srcFolderPath, filename))
-        ]
-        counter = Counter(all_ext)
+        counter = sources.extension_counts(files)
         unique_ext = list(counter.keys())
         is_ext_unique = len(unique_ext) == 1
         most_common_ext, _ = counter.most_common(1)[0]
@@ -369,13 +361,10 @@ into a folder called <code>raw_microscopy_files</code> inside the destination fo
         self.actionsFilesSourceFolder['files'] = files
 
     def checkFileNames(self, raw_filenames, raw_src_path):
-        allowed = (
-            '.ome.tif',
-        )
-        for file in raw_filenames:
-            if is_alphanumeric_filename(file, allowed=allowed):
-                continue
+        from cellacdc.acdc_datastruct import sources
 
+        # Ask what to do about the first invalid filename (if any)
+        for file in sources.find_invalid_filenames(raw_filenames):
             msg = widgets_message_box.myMessageBox(wrapText=False)
             txt = html_utils.paragraph(
                 f"""
@@ -407,40 +396,77 @@ into a folder called <code>raw_microscopy_files</code> inside the destination fo
                 return []
             
             if msg.clickedButton == renameWithUnderscoresButton:
-                self.logger_func(
-                    'Renaming files to replace invalid characters with "_"...'
-                )
-                renamed_filenames = io.rename_files_replace_invalid_chars(
-                    raw_filenames, raw_src_path, replacement_char='_'
-                )
-                return renamed_filenames
+                replacement = '_'
             elif msg.clickedButton == renameWithDashesButton:
-                self.logger_func(
-                    'Renaming files to replace invalid characters with "-"...'
-                )
-                renamed_filenames = io.rename_files_replace_invalid_chars(
-                    raw_filenames, raw_src_path, replacement_char='-'
-                )
-                return renamed_filenames
+                replacement = '-'
             else:
                 return []
             
+            return self.renameInvalidFilenames(
+                raw_filenames, raw_src_path, replacement
+            )
+
         return raw_filenames
 
-    def checkFilesExtensions(self, raw_filenames):
-        from cellacdc.acdc_bioio_bioformats._utils import (
-            get_supported_image_extensions
-        )
-        extensions = get_supported_image_extensions()
-        not_supported_files = []
-        for filename in raw_filenames:
-            _, ext = os.path.splitext(filename)
+    def renameInvalidFilenames(self, raw_filenames, raw_src_path, replacement):
+        """Rename the files like `acdc-data convert --rename-invalid`: plan
+        with `sources.plan_invalid_name_renames`, rename with
+        `writers.execute_source_mutations`. When a new name would overwrite
+        a file nothing is renamed and [] is returned (as Cancel)."""
+        from cellacdc.acdc_datastruct import errors, planning, sources, writers
 
-            if ext not in extensions:
-                not_supported_files.append(filename)
-        
+        try:
+            renames = sources.plan_invalid_name_renames(
+                raw_src_path, raw_filenames, replacement
+            )
+        except errors.SourceError as err:
+            self.warnRenameCollisions(err, raw_src_path)
+            return []
+
+        self.logger_func(
+            'Renaming files to replace invalid characters with '
+            f'"{replacement}"...'
+        )
+        src_dir = os.path.abspath(raw_src_path)
+        renamed_filenames = [renames.get(f, f) for f in raw_filenames]
+        mutations = planning.SourceMutations(
+            renames=tuple(
+                (os.path.join(src_dir, old), os.path.join(src_dir, new))
+                for old, new in renames.items()
+            ),
+            moves=(),
+            final_paths={
+                f: os.path.join(src_dir, new)
+                for f, new in zip(raw_filenames, renamed_filenames)
+            },
+        )
+        # Main logs only the line above, not one line per file
+        writers.execute_source_mutations(mutations, log=lambda *args: None)
+        return renamed_filenames
+
+    def warnRenameCollisions(self, error, raw_src_path):
+        # The collisions go to the details (a text box that wraps and
+        # scrolls), so that long file names do not widen the box
+        txt = html_utils.paragraph("""
+            Replacing the invalid characters would <b>overwrite files</b>
+            or give<br>two files the same name (see below).<br><br>
+            <b>No file was renamed</b>. Please, rename the files yourself
+            and try again.<br><br>
+            Thank you for your patience!
+        """)
+        detailsText = html.escape(error.message).replace('\n', '<br>')
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'Files not renamed', txt, path_to_browse=raw_src_path,
+            detailsText=detailsText
+        )
+
+    def checkFilesExtensions(self, raw_filenames):
+        from cellacdc.acdc_datastruct import sources
+
+        not_supported_files = sources.find_unsupported_files(raw_filenames)
         if not_supported_files:
-            self.warnExtensionNotSupported(filename)
+            self.warnExtensionNotSupported(not_supported_files)
             return False
         
         return True
@@ -583,8 +609,9 @@ into a folder called <code>raw_microscopy_files</code> inside the destination fo
         pass
 
     def dstFolderPathSelected(self, dstFolderPath):
-        pos_foldernames = filesystem.get_pos_foldernames(dstFolderPath)
-        if not pos_foldernames:
+        from cellacdc.acdc_datastruct import planning
+
+        if not planning.existing_position_numbers(dstFolderPath):
             self.actionsPosFoldersExisting = {
                 'overwrite': False,
                 'add_files': False,
@@ -604,8 +631,12 @@ into a folder called <code>raw_microscopy_files</code> inside the destination fo
 
 
     def setupActionPosFoldersExisting(self, *args):
+        from cellacdc.acdc_datastruct import planning
+
         dstFolderPath = self.dstFolderPathControl.path()
-        pos_foldernames = filesystem.get_pos_foldernames(dstFolderPath)
+        existing_pos_numbers = planning.existing_position_numbers(
+            dstFolderPath
+        )
         msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(
             'The selected destination folder <b>already contains Position folders</b>.<br><br>'
@@ -636,10 +667,12 @@ into a folder called <code>raw_microscopy_files</code> inside the destination fo
         add_files = addFilesButton == msg.clickedButton
         create_new = createNewButton == msg.clickedButton
         
-        start_pos_n = 1
-        if create_new:
-            pos_ns = [int(pos.split('_')[-1]) for pos in pos_foldernames]
-            start_pos_n = max(pos_ns) + 1
+        on_existing = planning.OnExisting.from_gui_flags(
+            overwrite=overwrite, add_files=add_files, create_new=create_new
+        )
+        start_pos_n = planning.start_position_number(
+            on_existing, existing_pos_numbers
+        )
         
         self.actionsPosFoldersExisting['overwrite'] = overwrite
         self.actionsPosFoldersExisting['add_files'] = add_files
@@ -1002,26 +1035,19 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
         'values', like the `metadata.csv` files saved by Cell-ACDC.
         `TimeIncrement` is converted to seconds (Cell-ACDC convention).
         """
+        from cellacdc.acdc_datastruct import restructure
+
         metadata = self.metadata()
-        TimeIncrementUnit = metadata['TimeIncrementUnit']
-        toSecondsFactor = {
-            'ms': 1e-3, 'seconds': 1.0, 'minutes': 60.0, 'hours': 3600.0
-        }[TimeIncrementUnit]
-        TimeIncrement = metadata['TimeIncrement']*toSecondsFactor
-
-        values = {
-            'TimeIncrement': TimeIncrement,
-            'PhysicalSizeZ': metadata['PhysicalSizeZ'],
-            'PhysicalSizeY': metadata['PhysicalSizeY'],
-            'PhysicalSizeX': metadata['PhysicalSizeX'],
-        }
-        for c, (nameLE, _) in enumerate(self.channelEntries):
-            values[f'channel_{c}_name'] = nameLE.text().strip()
-
-        df = pd.DataFrame({
-            'Description': list(values.keys()),
-            'values': list(values.values())
-        }).set_index('Description')
+        df = restructure.build_metadata_df(
+            physical_size_x=metadata['PhysicalSizeX'],
+            physical_size_y=metadata['PhysicalSizeY'],
+            physical_size_z=metadata['PhysicalSizeZ'],
+            time_increment=metadata['TimeIncrement'],
+            time_increment_unit=metadata['TimeIncrementUnit'],
+            channel_names=[
+                nameLE.text().strip() for nameLE, _ in self.channelEntries
+            ],
+        )
 
         return df
 
@@ -1228,6 +1254,8 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
         msg.warning(self, 'Invalid source folder', txt)
 
     def ok_cb(self):
+        from cellacdc.acdc_datastruct import errors, restructure
+
         sourceFolder = self.sourceFolderPathControl.path()
         destinationFolder = self.dstFolderPathControl.path()
 
@@ -1258,6 +1286,12 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
         self.selectedOptions['dimensions'] = dimensionOptions
         self.selectedOptions['metadata'] = self.metadata()
         self.selectedOptions['metadata_df'] = self.metadataDataFrame()
+
+        try:
+            restructure.normalize_restructure_options(self.selectedOptions)
+        except errors.RestructureOptionsError as err:
+            self._warn(html.escape(err.message))
+            return
 
         self.cancel = False
         self.close()
@@ -1411,6 +1445,8 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
         self.numberChannelsSpinBox.setValue(num_channels)
     
     def saveRecipe(self):
+        from cellacdc.acdc_datastruct import restructure
+
         os.makedirs(restruct_files_recipes_path, exist_ok=True)
         folder_content = filesystem.listdir(restruct_files_recipes_path)
         num_recipes = len(folder_content)
@@ -1418,7 +1454,8 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
 
         win = dialogs_file_selection.filenameDialog(
             title='Save recipe',
-            basename='datastruct_restructure_recipe',
+            # filenameDialog joins basename and entry with '_'
+            basename=restructure.RECIPE_PREFIX.rstrip('_'),
             ext='.json',
             allowEmpty=False,
             defaultEntry=default_text,
@@ -1434,9 +1471,9 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
         if dimensionOptions is None:
             return
 
-        recipe = {**dimensionOptions, 'metadata': self.metadata()}
-        with open(json_filepath, 'w') as f:
-            json.dump(recipe, f, indent=2)
+        restructure.save_recipe(
+            json_filepath, dimensionOptions, self.metadata()
+        )
         
         self.saveRecipeButton.confirmAction()
     
@@ -1454,24 +1491,12 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
         )
 
     def selectRecipeFilepath(self):
-        if not os.path.exists(restruct_files_recipes_path):
-            self.warnNoRecipesAvailable()
-            return
+        from cellacdc.acdc_datastruct import restructure
 
         availableRecipes = []
         displayNameToFilenameMapper = {}
-        for file in filesystem.listdir(restruct_files_recipes_path):
-            if not file.startswith('datastruct_restructure_recipe'):
-                continue
-
-            if not file.lower().endswith('.json'):
-                continue
-
-            parts = file.split(f'datastruct_restructure_recipe_', 1)
-            if len(parts) != 2:
-                continue
-
-            endname = parts[1]
+        for file in restructure.recipe_filenames(restruct_files_recipes_path):
+            endname = file[len(restructure.RECIPE_PREFIX):]
             filepath = os.path.join(restruct_files_recipes_path, file)
             modified_on = datetime.datetime.fromtimestamp(
                 os.path.getmtime(filepath)
@@ -1501,47 +1526,43 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
         return os.path.join(restruct_files_recipes_path, filename)
 
     def loadRecipe(self):
+        from cellacdc.acdc_datastruct import restructure
+
         filepath = self.selectRecipeFilepath()
         if filepath is None:
             return
 
-        with open(filepath, 'r') as f:
-            savedOptions  = json.load(f)
+        savedOptions = restructure.load_recipe(filepath)
         
         self.setDimensionOptions(savedOptions)
 
         self.loadRecipeButton.confirmAction()
     
     def loadLastParameters(self):
-        if not os.path.exists(restruct_files_recipes_path):
+        from cellacdc.acdc_datastruct import errors, restructure
+
+        try:
+            filepath = restructure.last_setup_path(
+                restruct_files_recipes_path
+            )
+        except errors.RestructureOptionsError:
             self.warnNoRecipesAvailable()
             return
 
-        if not filesystem.listdir(restruct_files_recipes_path):
-            self.warnNoRecipesAvailable()
-            return
-        
-        for file in filesystem.listdir(restruct_files_recipes_path):
-            if file.startswith('_last_setup'):
-                break
-        else:
-            self.warnNoRecipesAvailable()
-            return
-        
-        filepath = os.path.join(restruct_files_recipes_path, file)
-        with open(filepath, 'r') as f:
-            savedOptions  = json.load(f)
+        savedOptions = restructure.load_recipe(filepath)
         
         self.setDimensionOptions(savedOptions)
 
         self.loadLastParametersButton.confirmAction()
     
     def saveLastParameters(self, dimensionOptions):
+        from cellacdc.acdc_datastruct import restructure
+
         os.makedirs(restruct_files_recipes_path, exist_ok=True)
-        filepath = os.path.join(restruct_files_recipes_path, '_last_setup.json')
-        recipe = {**dimensionOptions, 'metadata': self.metadata()}
-        with open(filepath, 'w') as f:
-            json.dump(recipe, f, indent=2)
+        filepath = os.path.join(
+            restruct_files_recipes_path, restructure.LAST_SETUP_FILENAME
+        )
+        restructure.save_recipe(filepath, dimensionOptions, self.metadata())
 
     def dimensionOptions(self):
         dimensionOptions = {}

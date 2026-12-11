@@ -3,13 +3,13 @@ import configparser
 import pprint
 import os
 import json
-import sys
 
 from typing import get_type_hints 
 
 import re
 
 from . import printl, debug_true_filepath
+from ._entry_points import parses_own_args
 
 class ConfigParser(configparser.ConfigParser):
     def __init__(self, *args, **kwargs):
@@ -47,9 +47,15 @@ help_text = (
     'You can run Cell-ACDC both as a GUI or in the command line.\n'
     'To run the GUI type `acdc`. To run the command line type `acdc -p <path_to_params_file>`.\n'
     'The `<path_to_params_file>` must be a workflow INI file.\n'
-    'If you do not have one, use the GUI to set up the parameters.\n\n'
+    'If you do not have one, use the GUI to set up the parameters.\n'
+    'For headless data conversion run `acdc-data -h`.\n\n'
     'Enjoy!'
 )
+
+# Entry points with their own parser (e.g. `acdc-data`, `acdc-setup-models`)
+# skip the `acdc` argv parse entirely (see `_entry_points.parses_own_args`)
+_OWN_PARSER = parses_own_args()
+
 # Model folders (`models/<name>/acdcSegment.py`) offered by `acdc --<name>`
 # and `acdc-setup-models <name>`
 _models_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models')
@@ -61,15 +67,12 @@ segm_model_names = sorted(
 
 try:
     ap = argparse.ArgumentParser(
-        prog='acdc', description=help_text, 
+        prog='acdc', description=help_text,
         formatter_class=argparse.RawTextHelpFormatter,
         # cellacdc parses sys.argv on import: an abbreviation could match
         # (or be ambiguous with) an option of the importing program
         allow_abbrev=False,
-        add_help=not (
-            'acdc-setup-models' in os.path.basename(sys.argv[0])
-            or 'cellacdc.service.setup_models' in getattr(sys, 'orig_argv', [])
-        ),
+        add_help=not _OWN_PARSER,
     )
     
     ap.add_argument(
@@ -178,7 +181,7 @@ try:
     # Add dummy argument for stupid Jupyter
     # ap.add_argument('-f')
 
-    parser_args, unknown = ap.parse_known_args()
+    parser_args, unknown = ap.parse_known_args([] if _OWN_PARSER else None)
     parser_args = vars(parser_args)
     if os.path.exists(debug_true_filepath):
         parser_args['debug'] = True

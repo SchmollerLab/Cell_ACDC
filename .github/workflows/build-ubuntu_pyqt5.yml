@@ -59,6 +59,15 @@ jobs:
         else
           python -m pytest --durations=25
         fi
+    - name: Slow data structure tests (goldens through child processes)
+      # Tests gated by ACDC_SLOW_TESTS (tests/datastruct/conditions.py),
+      # skipped in the pytest runs above
+      if: matrix.python-version == '3.12'
+      shell: bash
+      env:
+        ACDC_SLOW_TESTS: '1'
+      run: |
+        python -m pytest tests/datastruct/test_golden_module0.py tests/datastruct/test_bioio_writer.py
 
   related-tests:
     # Not a required check: the full suite runs before merging anyway

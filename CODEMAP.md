@@ -105,27 +105,29 @@ contents of `docs/` and `bioformats/` (vendored) and the plugin folders
 <!-- codemap:tree:start -->
 ```
 cellacdc/                                    the package root; library modules (no program part) live here
-  __init__.py                          940   package globals: paths, settings files, GUI_INSTALLED, printl, exception_handler, disableWindow
+  __init__.py                         1.0k   package globals: paths, settings files, GUI_INSTALLED, printl, exception_handler, disableWindow
   __main__.py                          170   entry point run() of cellacdc/acdc/Cell-ACDC: launcher GUI, or headless CLI with --params
   _compat.py                           460   compat layer of old import paths: import hook OldPathFinder (install), MovedWarning, alias_module, moved_module, package_compat
   _compat_moves.py                    2.3k   GENERATED tables old module -> new home of every moved name (do not edit)
-  _equations.py                         65   input-token detection of pandas measurement equations (backtick names)
+  _entry_points.py                      68   entry points with their own command line parser (acdc-data, acdc-setup-models): config.py skips the acdc argv parse for them
+  _equations.py                        170   input-token detection of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
-  _palettes.py                         260   light/dark color palettes and text/highlight colors of the Qt app
-  _run.py                              820   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
+  _palettes.py                         270   light/dark color palettes and text/highlight colors of the Qt app
+  _run.py                              840   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
   _types.py                            110   typed parameter markers of model/function signatures (Vector, FolderPath, NotGUIParam, ...)
   acdc_regex.py                         96   regexes for floats, function names and alphanumeric names
   background_values.py                 410   SPEC (docstring): background intensity of channels and normalization constants
   cca_functions.py                    1.0k   cell cycle analysis of acdc_output tables (downstream data, relatives, per-phase)
-  cli.py                              2.9k   headless kernels: SegmKernel, ComputeMeasurementsKernel (Set measurements -> saved columns)
+  cli.py                              3.0k   headless kernels: SegmKernel, ComputeMeasurementsKernel (Set measurements -> saved columns)
   colors.py                            790   colormaps, gradients (gradient_state_to_setting), LUT helpers, color math
-  config.py                            300   ConfigParser and the preprocessing recipe <-> INI mappers
+  config.py                            320   ConfigParser and the preprocessing recipe <-> INI mappers
   data.py                              310   example datasets (_Data subclasses) used by tests and demos
+  data_cli.py                         2.2k   SPEC (docstring): acdc-data, the command line of the data structure core (metadata, convert, restructure, workflow files)
   debugutils.py                        660   benchmarks, call stacks, qt_debug_trace, check_unused_methods, lineage tree and mother-bud line debugging
   features.py                          210   feature-range filters, combined metrics and custom post-processing of acdc_df
   fonts.py                              14   default QFont objects
   html_utils.py                        580   HTML text helpers for message boxes (paragraph, tag, href_tag, rst_to_html); get_tooltips_from_docs reads docs/source/tooltips.rst
-  io.py                                370   file I/O helpers: measurement selections, image saving, file moves
+  io.py                                390   file I/O helpers: measurement selections, image saving, file moves
   lineage_tree_integrity.py           1.5k   SPEC (docstring): lineage tree column checks of acdc_output tables, CLI
   load.py                             4.9k   loadData (= posData, the per-Position container), paths, images, segm, acdc_output I/O
   measure.py                           160   rotational volume (rotational_volume, _calc_rotational_vol) and label separation
@@ -134,7 +136,7 @@ cellacdc/                                    the package root; library modules (
   plot.py                              820   plotting helpers: imshow (preview window), heatmaps, matplotlib LUTs
   preprocess.py                        780   image preprocessing functions (steps of preprocessing recipes)
   prompts.py                           320   Qt prompt of library code: channel selection (select_channel_name)
-  qutils.py                            620   Qt helpers: key event routing, QControlBlink, tool tip wrapping, setRetainSizePolicy, scoped Qt enums (PyQt5/PyQt6)
+  qutils.py                            650   Qt helpers: key event routing, QControlBlink, tool tip wrapping, setRetainSizePolicy, scoped Qt enums (PyQt5/PyQt6)
   regionprops.py                      1.3k   acdcRegionprops: lazy regionprops with 3D/projection extensions
   sam_embeddings.py                    240   persists SAM embeddings without PyTorch in the client
   timepoint_predictors.py             3.7k   SPEC (docstring): time point identifiers and predictors (CellEquation, filters, ...)
@@ -152,9 +154,27 @@ cellacdc/                                    the package root; library modules (
     _readers.py                        110   reader subprocess helpers
     _save_data.py                      190   saves the channels of a raw file as TIFFs
     _save_data_single_channel.py       190   saves one channel of a raw file
-    _utils.py                          350   argument parsing, file names, symlinks, supported extensions
-    install.py                          66   installs bioio-bioformats and the extra format packages
-    reader.py                          300   ImageReader and the OME metadata classes
+    _utils.py                          370   argument parsing, file names, symlinks, supported extensions
+    install.py                         160   installs bioio-bioformats and the extra format packages
+    raw_metadata.py                    230   child-side extraction of raw-file metadata into a JSON-safe dict (the legacy readMetadata expressions)
+    reader.py                          390   ImageReader and the OME metadata classes
+    writer.py                          210   writes the image files of one Position from raw microscopy files (save_position_images)
+  acdc_datastruct/                           SPEC (__init__ docstring: layering, imports): Qt-free core of the data structure module, Re-structure image files and acdc-data
+    _worker.py                         280   child entry point of the subprocess runner (python -m cellacdc.acdc_datastruct._worker JOB_JSON)
+    backends.py                        340   where the tasks that open raw files run: SubprocessBackend (worker children), InProcessBackend (tests, goldens)
+    callbacks.py                        73   headless replacement of the worker signals (ProgressCallbacks) and the reverse SignalsAdapter
+    convert.py                         790   conversion orchestrator of the data structure module, shared by the GUI worker and acdc-data convert
+    errors.py                          150   exception hierarchy of the core (UsageError: nothing was changed, exit code 2)
+    metadata.py                       1000   metadata model: RawFileMetadata, resolve_metadata (legacy defaults and warnings), confirmed settings
+    naming.py                           93   channel name sanitizing/validation and Cell-ACDC output file names
+    planning.py                        720   what to write where: existing Positions, raw-file renames and moves, one PositionJob per output Position, conflicts
+    restructure.py                    1.2k   core of Re-structure image files (loose TIFFs -> Position folders), shared by the dialog and acdc-data restructure
+    runner.py                          530   parent side of the subprocess runner: run_task runs one task in a worker child (no Java in the GUI process)
+    sources.py                         600   raw microscopy files: layouts, source folder listing and checks, one-file-per-channel names, metadata units
+    tasks.py                           400   tasks that open raw microscopy files (metadata, sample data, Position images), run in a worker child
+    units.py                            93   unit conversion of the frame interval (to seconds) and the pixel size (to micrometers)
+    workflow.py                        660   SPEC (docstring): data structure workflow files (Save and run later; acdc -p runs them as acdc-data convert)
+    writers.py                         190   file-system writes of a conversion: metadata.csv, metadataXML.txt, Images folders, raw-file renames and moves
   bioformats/                                vendored python-bioformats (contents not listed)
   core/                                      image analysis library by theme, imports without Qt (was core.py)
     combine_channels.py                550   channel combination (combine_channels_func, the Combine channels utility)
@@ -171,13 +191,13 @@ cellacdc/                                    the package root; library modules (
     workers.py                         270   data prep workers: align, save background data, crop
   data_structure/                            PART data structure module: raw files or loose TIFFs -> Position folders
     _process.py                         42   script: runs comma-separated commands in a separate process (data_struct.py)
-    data_restruct.py                   590   re-structuring loose TIFF files into Positions
-    data_struct.py                    2.4k   createDataStructWin: raw microscopy files -> Positions (Bio-Formats)
+    data_restruct.py                    85   re-structuring loose TIFF files into Positions: run and the worker of the dialog (core: acdc_datastruct/restructure.py)
+    data_struct.py                    2.8k   createDataStructWin: raw microscopy files -> Positions, front end of acdc_datastruct (run now or save a workflow file)
     helpers.py                         450   Java/Bio-Formats/javabridge install and checks, git check
     workers.py                          68   data structure workers (symlinked Positions)
     dialogs/                                 dialogs of the data structure module only
-      metadata.py                     1.5k   OME-XML metadata and Fiji macro conversion dialogs, installJavaDialog
-      setup.py                        1.6k   setup dialogs of data structure and TIFF re-structuring
+      metadata.py                     1.6k   OME-XML metadata and Fiji macro conversion dialogs, installJavaDialog
+      setup.py                        1.7k   setup dialogs of data structure and TIFF re-structuring
   docs/                                      Sphinx user docs (contents not listed; docs/source/tooltips.rst is read at runtime)
   fiji_macros/                               Fiji macros (.ijm)
     __init__.py                        190   running Fiji macros and the Fiji download/command helpers
@@ -186,19 +206,19 @@ cellacdc/                                    the package root; library modules (
     helpers.py                         250   non-UI helpers of guiWin only (border objects, ID formatting, distances)
     dialogs/                                 dialogs of guiWin only, by theme
       data_io.py                      1.1k   load, save, restore, export dialogs of the main GUI
-      editing.py                      2.1k   object and annotation editing dialogs (edit ID, cca table, ...) of the main GUI
-      points_layers.py                 780   AddPointsLayerDialog
-      segmentation.py                  990   segmentation/tracking dialogs of the main GUI (selectTrackerGUI, ...)
-      warning_boxes.py                 520   warning message boxes of the main GUI (warnTooManyItems, ...)
+      editing.py                      2.2k   object and annotation editing dialogs (edit ID, cca table, ...) of the main GUI
+      points_layers.py                 760   AddPointsLayerDialog
+      segmentation.py                 1.0k   segmentation/tracking dialogs of the main GUI (selectTrackerGUI, ...)
+      warning_boxes.py                 540   warning message boxes of the main GUI (warnTooManyItems, ...)
     main_window/                             guiWin (window.py) and its window-only <Topic>GuiElements mixins
-      cca_annotation.py               2.2k   manual cell cycle annotation: clicks in Cell cycle analysis mode
-      cca_data.py                     2.6k   cca tables: auto annotation, integrity checker, annotations after segm edits
+      cca_annotation.py               2.3k   manual cell cycle annotation: clicks in Cell cycle analysis mode
+      cca_data.py                     2.4k   cca tables: auto annotation, integrity checker, annotations after segm edits
       constants.py                      55   module constants of the main GUI (colors, sizes, _font: read/write as constants._font)
-      drawing_tools.py                1.5k   brush, eraser, magic wand, curvature, expand/move label, manual background
+      drawing_tools.py                1.6k   brush, eraser, magic wand, curvature, expand/move label, manual background
       exports.py                       560   exports of the current view, videos and images
       frame_data.py                   1.7k   store_data/get_data, labels, regionprops, undo/redo
       frame_navigation.py             1.1k   frame, Position and z-slice navigation of guiWin only
-      hover_cursors.py                1.0k   tool cursors and image hover handlers
+      hover_cursors.py                1.1k   tool cursors and image hover handlers
       image_display.py                1.2k   image and labels display, title label with IDs, status bar label
       image_processing.py             1.1k   preprocessing recipes and combine channels in the GUI (CombineGuiElements)
       keyboard.py                      640   key handling helpers, shortcut registry (reservedShortcuts, getHardcodedShortcuts)
@@ -210,24 +230,24 @@ cellacdc/                                    the package root; library modules (
       modes.py                         810   mode switching (changeMode) and tool button states
       mouse_events.py                 1.1k   mouse events except the left image: click helpers, right image
       mouse_left_image.py             1.8k   mouse press/drag/release on the left image (editing tools)
-      object_editing.py               1.5k   edit ID, merge, delete, separate, propagate, Keep IDs
+      object_editing.py               1.6k   edit ID, merge, delete, separate, propagate, Keep IDs
       points_layers.py                1.4k   points layers
       prompt_annotations.py           1.8k   box, scribble/lasso and brush-stroke prompts of the magic prompts
-      rois.py                         1.5k   deletion ROIs, label ROI / freehand region tool
-      saving.py                       1.2k   save data and its prompts, autosave, Set measurements
-      segmentation.py                 1.7k   repeat segmentation, model execution, post-processing, segment lost IDs
+      rois.py                         1.6k   deletion ROIs, label ROI / freehand region tool
+      saving.py                       1.3k   save data and its prompts, autosave, Set measurements
+      segmentation.py                 1.8k   repeat segmentation, model execution, post-processing, segment lost IDs
       toolbars.py                     1.6k   toolbars, controls toolbar, tool settings and right-click menus
       tracking.py                     2.0k   real-time and repeat tracking, lost/new objects, manual tracking
-      whitelist_ids.py                1.1k   Whitelist IDs tool (WhitelistGUIElements)
+      whitelist_ids.py                1.2k   Whitelist IDs tool (WhitelistGUIElements)
       window.py                       1.0k   class guiWin: bases, Signals, __init__, Qt overrides (keyPressEvent, eventFilter, ...)
-      window_setup.py                  640   run(), initGlobalAttr, session settings, help/about/log menus, progress callbacks
+      window_setup.py                  660   run(), initGlobalAttr, session settings, help/about/log menus, progress callbacks
     mixins/                                  mixins ALSO COMPOSED BY THE MEASUREMENTS VIEWER: changes affect both windows
       annotation_items.py             1.4k   text annotations of the images (IDs, cell cycle info), object tracks item
       annotations.py                  1.7k   annotation layers: contours, masks, IDs, cca and lineage tree texts
-      custom_annotations.py            920   custom annotations (CustomAnnotationsGuiElements) and their host hooks
-      dialogs.py                      2.3k   dialogs opened only from these mixins (customAnnotationDialog, ShortcutEditorDialog, ...)
+      custom_annotations.py            940   custom annotations (CustomAnnotationsGuiElements) and their host hooks
+      dialogs.py                      2.4k   dialogs opened only from these mixins (customAnnotationDialog, ShortcutEditorDialog, ...)
       navigation.py                    860   frames, z-slices, zoom to object, recent paths, LutGuiElements (per-channel LUT SPEC)
-      object_info.py                   950   cca table, object counts, search ID, hover info, region properties
+      object_info.py                   960   cca table, object counts, search ID, hover info, region properties
       overlay.py                      1.7k   overlay channels and overlay labels
       viewer_tools.py                  960   zoom, ruler, scale bar/timestamp, color scheme, labels cmap, slideshow, 3D viewer
       widgets.py                      1.5k   widgets reached from these mixins (FontSizeWidget, TimeWidget, ...)
@@ -235,11 +255,11 @@ cellacdc/                                    the package root; library modules (
     widgets/                                 widgets of guiWin only (old gui.widgets.X names forwarded for external code)
       edit_toolbars.py                1.4k   editing toolbars (manual tracking, copy lost object, whitelist, ...)
       main_window_items.py             460   ghost contour/mask items, label ROI items, clipSelemMask
-      points_layer_widgets.py         1.3k   points layers and magic prompts toolbars and widgets
+      points_layer_widgets.py         1.4k   points layers and magic prompts toolbars and widgets
     workers/                                 workers of guiWin only (old gui.workers.X names forwarded for external code)
-      annotation_checks.py             380   CcaIntegrityCheckerWorker
+      annotation_checks.py             430   CcaIntegrityCheckerWorker
       image_processing.py              270   preprocessing and combine-channels workers of the GUI
-      loading_saving.py                660   loadDataWorker, LazyLoader, autosave/state workers, are_acdc_dfs_equal
+      loading_saving.py                670   loadDataWorker, LazyLoader, autosave/state workers, are_acdc_dfs_equal
       segmentation_tracking.py        1.4k   segmWorker, segmVideoWorker, trackingWorker, magic prompts workers
   help/                                      help windows
     about.py                           260   About dialog and the version commands it shows
@@ -252,34 +272,34 @@ cellacdc/                                    the package root; library modules (
   measurement_processing/                    measurement processing plugins, one folder per step (<Name>/acdcProcess.py)
     __init__.py                        250   plugin loading (_load_processors) and apply_recipe
   measurements_viewer/                       PART measurements viewer (MeasurementsViewerWin)
-    __init__.py                        740   the viewer SPEC (docstring) + lazy compat of old names
+    __init__.py                        760   the viewer SPEC (docstring) + lazy compat of old names
     __main__.py                         10   python -m cellacdc.measurements_viewer [folder]
-    annotation_data.py                 630   AnnotationDataUtils: widget-free time points, annotations, predictors, phases
+    annotation_data.py                 640   AnnotationDataUtils: widget-free time points, annotations, predictors, phases
     custom_annotation_predictors.py    270   boolean per-cell annotation predictors (All/None/Most)
     phase_translator.py                900   time point boundaries -> phase / phase_<name> columns
-    position_data.py                   540   PositionDataUtils: widget-free per-position and per-frame data
+    position_data.py                   520   PositionDataUtils: widget-free per-position and per-frame data
     undo_history.py                    200   undo/redo steps (changed cells of the viewer's columns) and per-position history
-    viewer_utils.py                   1.8k   MeasurementsViewerUtils + module functions (load_position, signal_color, get_logger, ...)
-    widgets.py                         540   _TimeCoursePlotItem, extra y-axis view boxes, time point lines, _ShortcutAwareAction
+    viewer_utils.py                   1.9k   MeasurementsViewerUtils + module functions (load_position, signal_color, get_logger, ...)
+    widgets.py                         560   _TimeCoursePlotItem, extra y-axis view boxes, time point lines, _ShortcutAwareAction
     workers.py                          97   _ThreadTaskWorker (runInThread), MeasurementProcessingWorkerGUI
     dialogs/                                 dialogs of the viewer only
       conditional_formatting.py        330   conditional formatting dialogs and relative colors
       phase_translator_dialogs.py      500   PhaseTranslatorDialog and its rule dialog
       predictor_editors.py            1.8k   TimepointIdentifierDialog, predictor/filter equation editors, disabled_while_nested
       premade_setup.py                 500   setup dialog of premade configurations (placeholders, background values)
-      processing_recipe.py             270   measurement processing recipe dialog and parameter widgets
+      processing_recipe.py             280   measurement processing recipe dialog and parameter widgets
     main_window/                             MeasurementsViewerWin (window.py) and its Viewer<Topic>GuiElements mixins
-      columns.py                       360   Columns to plot list: colors (getSignalColor), y axes, conditional formatting
-      configuration.py                 990   configurations: save/select/load, premade templates (instantiatePremadeConfiguration)
-      custom_annotations.py            690   custom annotations of the viewer (hook overrides of gui/mixins/custom_annotations.py)
+      columns.py                       370   Columns to plot list: colors (getSignalColor), y axes, conditional formatting
+      configuration.py                1.1k   configurations: save/select/load, premade templates (instantiatePremadeConfiguration)
+      custom_annotations.py            700   custom annotations of the viewer (hook overrides of gui/mixins/custom_annotations.py)
       data_io.py                      1.0k   load/save/reload/export, runInThread, loading guards, unsaved-changes prompts
       image_panel.py                   870   image panel: images, text annotations, LUTs, viewer tools, status bar label
       navigation.py                    560   frame, z-slice, Cell ID navigation, arrow keys (navigateWithArrowKey)
       phases.py                        400   phase translator UI and phase evaluation scheduling
       plotting.py                      770   plotMeasurements, comparison scatter, extra y axes, autoscale, phase band
-      processing.py                    380   Process measurements and Combine measurements
+      processing.py                    390   Process measurements and Combine measurements
       timepoints.py                   1.2k   time point identifiers UI and predictor evaluation
-      ui_setup.py                     1.9k   builds the window: actions, menus, toolbars, widgets, docks
+      ui_setup.py                     2.0k   builds the window: actions, menus, toolbars, widgets, docks
       undo.py                          360   undo/redo actions, step recording, configuration steps (ViewerUndoGuiElements)
       window.py                        680   class MeasurementsViewerWin (bases, class attributes, Qt/super() overrides) and run()
     premade_configurations/                  premade configuration templates (*.json)
@@ -289,7 +309,7 @@ cellacdc/                                    the package root; library modules (
     _yeaz_v2_weights.py                 65   weights registry of YeaZ v2 and its parameter widget
     _cellpose_base/                          shared Cellpose model base of the cellpose plugins
       _directML.py                      82   DirectML device setup for Cellpose
-      acdcSegment.py                   750   Cellpose Model base class
+      acdcSegment.py                   820   Cellpose Model base class
   myutils/                                   helper library by theme, imports without Qt (cellacdc.myutils.X plugin API kept without warning)
     app_info.py                        590   version (read_version), git info, logging (setupLogger, Logger), log files
     downloads.py                       550   URL/zip helpers, model weights (get_model_path, download_model), manual, ffmpeg
@@ -300,46 +320,46 @@ cellacdc/                                    the package root; library modules (
     model_installs.py                  670   check_install_<model> functions, Cellpose versions, GPU checks
     model_modules.py                   290   Qt-free model module introspection (its own ArgSpec), import acdcSegment
     segm_models.py                     790   model/tracker registry and discovery, ArgSpec, import/init models and trackers
-    segm_progress.py                   370   step and frame times of a segmentation run and their texts (SegmRunClock; no Qt, also acdc -p)
+    segm_progress.py                   410   step and frame times of a segmentation run and their texts (SegmRunClock; no Qt, also acdc -p)
     table_utils.py                    1.0k   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df, data families that segmentation edits make wrong (acdc_df_data_families, blank_data_families_from_frames)
-    terminal_line.py                   140   live line at the bottom of the terminal under all other output (segmentation step clock)
-    torch_utils.py                     650   PyTorch install, wheel discovery, version checks, get_torch_device
+    terminal_line.py                   150   live line at the bottom of the terminal under all other output (segmentation step clock)
+    torch_utils.py                     570   PyTorch install, wheel discovery, version checks, get_torch_device
   napari_utils/                              napari plugins integration
     arboretum.py                       130   napari-arboretum lineage tree viewer dialog
   precompiled/                               prebuilt Cython extensions (precompiled_functions)
   promptable_models/                         promptable model plugins, one folder per model (<name>/acdcPromptSegment.py)
     micro_sam_base.py                  430   prompt handling shared by micro-sam_v1, micro-sam_v2 and nnInteractive
     saved_models.py                    420   registry of trained promptable models saved from the GUI
-    utils.py                           620   brush strokes, scribble/lasso masks, mask building and insertion of model outputs
+    utils.py                           630   brush strokes, scribble/lasso masks, mask building and insertion of model outputs
   resources/                                 icons (<name>.svg + <name>_dark.svg), logos, fonts
   scripts/                                   standalone user scripts, not imported
   segmentation_module/                       PART segmentation and tracking module (whole experiments, outside the GUI)
     dialogs.py                         530   stop frame and z-plane prompts of the module
     main_window.py                    1.8k   segmWin and its segmentation/tracking worker flow
-    widgets.py                         410   SegmStepsWidget: per-step clocks and time left under segmWin's bars
+    widgets.py                         430   SegmStepsWidget: per-step clocks and time left under segmWin's bars
   service/                                   model service: HTTP worker in a model env, client and env management
     __init__.py                         55   re-exports ModelClient, the backends and PROTOCOL_VERSION
     client.py                          880   ModelClient, LocalBackend, RemoteBackend (client side)
     environment.py                    1.4k   model environments: create, check (_check_environment_dependencies), repair
-    model_execution.py                 560   decides where a segmentation model runs and creates it
+    model_execution.py                 600   decides where a segmentation model runs and creates it
     payload.py                         270   encodes model call arguments for HTTP
     prompts.py                         290   client-side prompts (CliHandler)
-    protocol.py                         34   PROTOCOL_VERSION of client <-> worker
+    protocol.py                         41   PROTOCOL_VERSION of client <-> worker
     schema.py                           54   response schemas of the worker
-    setup_models.py                     46   acdc-setup-models: prepares model environments
+    setup_models.py                     43   acdc-setup-models: prepares model environments
     worker.py                         1.1k   HTTP worker that serves one model (python -m cellacdc.service.worker --server)
-    worker_output.py                   120   segment3DT signals of a worker model relayed as stdout marker lines (WorkerSignals, SignalRelay)
+    worker_output.py                   130   segment3DT signals of a worker model relayed as stdout marker lines (WorkerSignals, SignalRelay)
   shared/                                    SHARED code used by several parts, library modules or plugins
     dialogs/                                 shared dialogs, by theme
       autopilot.py                     120   AutoPilot: replays the dialog answers of the last loading (AutoPilotProfile)
       base.py                           13   QBaseDialog, base of the dialogs (foundation leaf: imports only Qt and base_widgets.py)
-      base_widgets.py                   47   QBaseDialog (non-modal exec_), leaf base of every dialog
+      base_widgets.py                   51   QBaseDialog (non-modal exec_), leaf base of every dialog
       combine_measurements.py         1.3k   _CombineMetricsDialog, CombineMetricsEquationDialog (equation editors)
       file_selection.py               1.3k   file/folder/Position selection (filenameDialog, SelectFoldersToAnalyse)
       generic.py                      1.4k   combobox, line edit, tree and progress dialogs (QDialogWorkerProgress, TreeSelectorDialog)
       image_tools.py                  1.3k   imageViewer (slideshow), crop tools, points/overlay appearance
       metadata.py                      640   QDialogMetadata
-      model_params.py                 2.4k   QDialogModelParams, post-processing and feature-range widgets, model prompts (init_segm_model_params)
+      model_params.py                 2.5k   QDialogModelParams, post-processing and feature-range widgets, model prompts (init_segm_model_params)
       model_selection.py              1.4k   QDialogSelectModel, downloadModel, InstallPyTorchDialog
       preprocessing.py                1.9k   FunctionParamsDialog, ArgWidget, preprocessing recipe dialogs
       set_measurements.py             2.2k   SetMeasurementsDialog, askDeleteUncheckedExistingMeasurements, _metricsQGBox
@@ -353,17 +373,17 @@ cellacdc/                                    the package root; library modules (
       item_views.py                    520   QDialogListbox (allowEmptySelection), listWidget, TreeWidget
       line_edits.py                   1.0k   validated line edits, path controls, forms, ShortcutLineEdit, is_mac key texts
       lut_items.py                    1.2k   histogram LUT items (baseHistogramLUTitem), colormap menus, gradient editors
-      message_box.py                   900   myMessageBox and its content helpers
+      message_box.py                   910   myMessageBox and its content helpers
       numeric_inputs.py                730   SpinBox/DoubleSpinBox, sliders, scroll bars, RangeSelector
       plot_items.py                   1.2k   MainPlotItem, image items (ParentImageItem), PlotCurveItem, ruler, scatter symbols (text_to_pg_scatter_symbol)
       push_buttons.py                 1.4k   PushButton family of icon buttons, getPushButton (icon by keyword), myColorButton
-      search_widgets.py                990   ButtonSearchWidget, fuzzy search completers
+      search_widgets.py               1.0k   ButtonSearchWidget, fuzzy search completers
       style.py                         150   style constants, fonts, colormap registry (cmaps, Gradients); run at import
-      toolbars.py                      650   ToolBar (overflow shortcuts), OverlayToolbar, tool buttons
-      window_stacking.py               280   keeps Cell-ACDC windows above their parents instead of above all apps
+      toolbars.py                      670   ToolBar (overflow shortcuts), OverlayToolbar, tool buttons
+      window_stacking.py               300   keeps Cell-ACDC windows above their parents instead of above all apps
     workers/                                 shared worker infrastructure and workers
       base.py                          340   worker_exception_handler, workerLogger, signals, SimpleWorker, AutoPilotWorker
-      saving.py                        400   saveDataWorker (main GUI and Compute measurements utility)
+      saving.py                        380   saveDataWorker (main GUI and Compute measurements utility)
   trackers/                                  tracker plugins, one folder per tracker (<Name>/<Name>_tracker.py)
   utils/                                     PART batch utilities: one module per utility with its dialogs and worker
     acdcOutputToCtcTable.py            140   acdc_output -> Cell Tracking Challenge table
@@ -371,11 +391,11 @@ cellacdc/                                    the package root; library modules (
     align.py                           350   align frames of Positions
     applyTrackFromTable.py             220   apply tracking info from a table
     applyTrackFromTrackMateXML.py      130   apply tracking info from TrackMate XML
-    base.py                           1.2k   NewThreadMultipleExpBaseUtil, BaseWorkerUtil, dialogs shared by utilities
+    base.py                           1.3k   NewThreadMultipleExpBaseUtil, BaseWorkerUtil, dialogs shared by utilities
     combineChannels.py                 290   combine channels utility
     compute.py                        1.1k   Compute measurements utility (ComputeMetricsWorker)
     computeBackgroundValues.py         890   background intensity utility (core: background_values.py)
-    computeMultiChannel.py             710   combine measurements of several channels/tables
+    computeMultiChannel.py             740   combine measurements of several channels/tables
     concat.py                         1.0k   Concatenate acdc_output tables (AllPos_*)
     convert.py                         700   convert file formats, images -> Positions
     countObjects.py                    120   count objects in segmentation files
@@ -389,7 +409,7 @@ cellacdc/                                    the package root; library modules (
     generateMothBudTotalTable.py       600   mother+bud total table
     rename.py                          360   rename files
     repeat.py                          500   repeat data prep
-    segm_workers.py                    550   workers of segmentation-file utilities whose names clash with their windows
+    segm_workers.py                    560   workers of segmentation-file utilities whose names clash with their windows
     splitVideoIntoFrameTiffs.py        250   split videos into per-frame TIFFs
     stack2Dinto3Dsegm.py                71   stack 2D segmentations into 3D
     toImageJroi.py                     180   segmentation -> ImageJ ROIs
@@ -463,6 +483,8 @@ cellacdc/                                    the package root; library modules (
 | model and tracker discovery, init | `myutils/segm_models.py::get_list_of_models`, `myutils/segm_models.py::init_tracker`, `myutils/model_modules.py` |
 | model environments and the model server | `service/environment.py::get_or_create_model_env`, `models/_env_config.py`, `service/worker.py`, `service/client.py::LocalBackend` |
 | Java and Bio-Formats | `data_structure/helpers.py`, `acdc_bioio_bioformats/` |
+| raw files or loose TIFFs -> Position folders (GUI and `acdc-data`) | `acdc_datastruct/` (Qt-free core: `acdc_datastruct/convert.py::convert`, `acdc_datastruct/restructure.py`, `acdc_datastruct/runner.py::run_task`), `data_cli.py` (command line), `data_structure/data_struct.py::createDataStructWin`, `data_structure/data_restruct.py` |
+| data structure workflow files (`acdc -p`) | `acdc_datastruct/workflow.py`, `_run.py::run_data_structure_workflow`, `data_cli.py::run_workflow_file` |
 | version, logging | `myutils/app_info.py::read_version`, `myutils/app_info.py::setupLogger` |
 | launcher actions and the Utilities menu | `launcher/main_window.py::mainWin` |
 | batch utility pattern | `utils/base.py::NewThreadMultipleExpBaseUtil`, `utils/base.py::BaseWorkerUtil`, `utils/computeBackgroundValues.py` (example), `launcher/utils_info.py::utilsInfo` |
@@ -649,6 +671,10 @@ such dropped imports too (`cellacdc.plot.core`, with a `MovedWarning`).
   `measurements_viewer/phase_translator.py`.
 - Background values: `background_values.py`. Lineage tree checks:
   `lineage_tree_integrity.py`.
+- Data structure core and `acdc-data`: `acdc_datastruct/__init__.py`
+  (layering and imports, checked by `tests/datastruct/test_qt_free_static.py`),
+  `acdc_datastruct/workflow.py` (workflow files), `data_cli.py`; user docs
+  `cellacdc/docs/source/data-cli.rst`.
 - Custom annotations in the main GUI: `cellacdc/code_structure.md`.
 - Compat layer: `_compat.py`. Model environments and the model server:
   `cellacdc/docs/source/model-environments.rst`.
