@@ -386,19 +386,21 @@ class ModesGuiElements:
             if button != sender:
                 button.setChecked(False)
 
-        isBrushStrokesOrBoxPromptON = (
+        isDrawingPromptsON = (
             self.magicPromptsToolButton.isChecked()
-            and self.magicPromptsToolbar.promptType() in ('brush_stroke', 'box')
+            and self.magicPromptsToolbar.promptType() in (
+                'brush_stroke', 'box', 'scribble', 'lasso'
+            )
         )
         isOtherTool = (
             sender is not None
             and sender is not self.magicPromptsToolButton
             and sender not in self.promptPointsLayerClickButtons()
         )
-        if isBrushStrokesOrBoxPromptON and isOtherTool:
+        if isDrawingPromptsON and isOtherTool:
             # Activating another left-click tool (e.g., brush) deactivates
-            # painting brush strokes or drawing box prompts (W is not a
-            # left-click button)
+            # painting brush strokes or drawing box, scribble and lasso
+            # prompts (W is not a left-click button)
             self.magicPromptsToolButton.setChecked(False)
 
         if button != self.labelRoiButton:
