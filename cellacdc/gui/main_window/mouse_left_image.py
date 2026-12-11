@@ -297,6 +297,11 @@ class LeftImageMouseGuiElements:
         x, y = event.pos().x(), event.pos().y()
         xdata, ydata = int(x), int(y)
         if not image_utils.is_in_bounds(xdata, ydata, X, Y):
+            # The image keeps the mouse grab, so it gets the releases outside
+            # it: the drag ends and a free-hand region is dropped (#1170)
+            if self.isMouseDragImg1:
+                self.isMouseDragImg1 = False
+                self.freeRoiItem.clear()
             self.isMouseDragImg2 = False
             self.updateAllImages()
             return

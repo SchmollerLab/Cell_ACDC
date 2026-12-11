@@ -1,5 +1,6 @@
 """GUI pieces of the scribble and lasso prompts of promptable models (e.g.,
-nnInteractive): the mask helpers of `promptable_models/utils.py`, the
+nnInteractive): the mask helpers of `promptable_models/utils.py` (the lasso
+fill is also the one of the free-hand ROIs, `PlotCurveItem.mask`), the
 "Scribbles" and "Lasso" prompt types of the magic prompts toolbar, drawing,
 erasing and undoing them (`MaskPromptsGuiElements` methods on a fake
 `self`), and the masks the worker sends to the model.
@@ -28,6 +29,7 @@ from cellacdc.gui.workers import (
 from cellacdc.promptable_models import utils as prompt_utils
 from cellacdc.service.client import ModelClient
 from cellacdc.shared.widgets import numeric_inputs as widgets_numeric_inputs
+from cellacdc.shared.widgets import plot_items as widgets_plot_items
 
 
 @pytest.fixture(scope='module')
@@ -71,6 +73,39 @@ def test_lasso_mask_fills_the_contour():
         [-5, -5, 20, 20], [-5, 30, 30, -5], (10, 12)
     )
     assert mask.all()
+
+    # Figure eight: the signed areas of its two lobes cancel out, both are
+    # filled
+    t = np.linspace(0, 2*np.pi, 60, endpoint=False)
+    mask = prompt_utils.lasso_mask(
+        10 + 5*np.sin(2*t), 15 + 12*np.sin(t), (20, 30)
+    )
+    assert mask[10, 9] and mask[10, 21]
+
+    # Near-straight drag whose curve crosses a pixel center that its contour
+    # pixels miss: no lasso
+    assert not prompt_utils.lasso_mask(
+        [7.1, 5.5, 2.9], [7.0, 8.3, 11.0], (20, 20)
+    ).any()
+
+
+def test_freehand_roi_mask_is_the_lasso_of_the_dragged_pixels(app):
+    # Free-hand ROIs of the main GUI and data prep: the points are the
+    # pixels under the cursor, all of them belong to the region
+    item = widgets_plot_items.PlotCurveItem()
+    for x, y in [(3, 2), (7, 2), (7, 5), (3, 5)]:
+        item.addPoint(x, y)
+    item.closeCurve()
+    assert item.bbox() == (2, 3, 5, 7)
+    mask = item.mask()
+    assert mask.shape == (4, 5) and mask.all()
+
+    # Straight drag: no region
+    item.clear()
+    item.addPoint(1, 1)
+    item.addPoint(4, 4)
+    item.closeCurve()
+    assert not item.mask().any()
 
 
 def test_crop_mask_and_full_size_array():

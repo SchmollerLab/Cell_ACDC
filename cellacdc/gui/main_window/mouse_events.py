@@ -34,16 +34,10 @@ from cellacdc.core import split_ids as core_split_IDs
 
 class MouseEventsGuiElements:
     """Mouse events except those of the left image: click helpers shared by
-    both images (pan, middle and macOS right clicks), the release hook
-    called by eventFilter and the press/drag/release handlers of the
-    right axis (labels image img2 and rightImageItem) with its LUT
-    context menu.
+    both images (pan, middle and macOS right clicks) and the
+    press/drag/release handlers of the right axis (labels image img2 and
+    rightImageItem) with its LUT context menu.
     """
-
-    def onMouseRelease(self):
-        if self.mergeIDsButton.isChecked() and self.xHoverImg is None:
-            # Mouse released outside of images --> clear free roi item
-            self.freeRoiItem.clear()
 
     def isPanImageClick(self, mouseEvent, modifiers):
         left_click = mouseEvent.button() == Qt.MouseButton.LeftButton

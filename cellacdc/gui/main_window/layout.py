@@ -935,6 +935,15 @@ class LayoutGuiElements:
             pen=pg.mkPen(color='r', width=2)
         )
         self.topLayerItems.append(self.freeRoiItem)
+        # The free-hand regions (merge, clear, label, ...) are drawn on the
+        # right image too, as the label ROI circle
+        self.freeRoiItemRight = widgets_plot_items.PlotCurveItem(
+            pen=pg.mkPen(color='r', width=2)
+        )
+        self.topLayerItemsRight.append(self.freeRoiItemRight)
+        self.freeRoiItem.sigPlotChanged.connect(
+            lambda item: self.freeRoiItemRight.setData(*item.getData())
+        )
         
         self.warnPairingItem = widgets_plot_items.PlotCurveItem(
             pen=pg.mkPen(color='r', width=5, style=Qt.DashLine),

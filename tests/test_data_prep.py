@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from cellacdc.data_prep import main_window as data_prep_window
@@ -39,3 +40,20 @@ def test_show_in_explorer_does_not_run_the_folder_name(monkeypatch):
 
     shown.assert_called_once_with(images_path)
     ran.assert_not_called()
+
+
+def test_free_roi_without_a_region_is_removed_not_saved():
+    # A straight drag encloses no pixel: an empty saved mask made loading the
+    # free ROI fail (`regionprops(mask)[0]`)
+    item = Mock(**{'mask.return_value': np.zeros((4, 4), bool)})
+    posData = Mock()
+    win = SimpleNamespace(
+        freeRoiItem=item, isFreeRoiDrag=True, removeFreeRoi=Mock(),
+        data=[posData], pos_i=0
+    )
+
+    data_prep_window.dataPrepWin.saveFreeRoi(win)
+
+    win.removeFreeRoi.assert_called_once_with()
+    posData.saveDataPrepFreeRoi.assert_not_called()
+    assert not win.isFreeRoiDrag
