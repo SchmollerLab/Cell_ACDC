@@ -161,6 +161,7 @@ from .segmentation import SegmentationGuiElements
 from .segmentation import SegForLostIDsGuiElements
 from .magic_prompts import MagicPromptsGuiElements
 from .prompt_annotations import BoxPromptsGuiElements
+from .prompt_annotations import MaskPromptsGuiElements
 from .prompt_annotations import BrushStrokesPromptsGuiElements
 from .tracking import TrackingGuiElements
 from .tracking import LostObjectsGuiElements
@@ -216,6 +217,7 @@ class guiWin(
         SegForLostIDsGuiElements,
         MagicPromptsGuiElements,
         BoxPromptsGuiElements,
+        MaskPromptsGuiElements,
         BrushStrokesPromptsGuiElements,
         TrackingGuiElements,
         LostObjectsGuiElements,
@@ -461,9 +463,6 @@ class guiWin(
             return super().eventFilter(obj, ev)
 
         evType = ev.type()
-        if evType == qutils.QEventTypeAttribute('MouseButtonRelease'):
-            self.onMouseRelease()
-
         if evType not in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             # Installed on the app (all events, e.g., ~40 per mouse move)
             # --> return early for the events that are not handled below

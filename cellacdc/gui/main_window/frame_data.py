@@ -341,10 +341,15 @@ class UndoRedoGuiElements:
         if isBoxPromptActive and self.undoMagicPromptsBoxes():
             return
 
+        isMaskPromptActive = self.isMaskPromptActive()
+        if isMaskPromptActive and self.undoMagicPromptsMaskPrompts():
+            return
+
         addPointsByClickingButton = self.buttonAddPointsByClickingActive()
-        # With box prompts the prompts points layer stays active, but clicks
-        # do not add points (nothing to undo there)
-        if addPointsByClickingButton is not None and not isBoxPromptActive:
+        # With box, scribble or lasso prompts the prompts points layer stays
+        # active, but clicks do not add points (nothing to undo there)
+        isDrawingPrompts = isBoxPromptActive or isMaskPromptActive
+        if addPointsByClickingButton is not None and not isDrawingPrompts:
             done = self.undoAddPoint(addPointsByClickingButton.action)
             if done:
                 return
@@ -405,6 +410,7 @@ class UndoRedoGuiElements:
             self.undoAddPointQueueMapper = defaultdict(list)
         self.brushStrokesUndo = {}
         self.magicPromptsBoxesUndo = {}
+        self.magicPromptsMaskPromptsUndo = {}
 
 
 class FrameDataGuiElements:
