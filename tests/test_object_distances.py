@@ -1,9 +1,11 @@
 """Distances between objects and from points to the nearest object."""
 import numpy as np
 import pytest
+import scipy.spatial
 
 from cellacdc.core import labels as core_labels
 from cellacdc import whitelist
+from cellacdc.regionprops import acdcRegionprops
 
 pytestmark = pytest.mark.core
 
@@ -42,3 +44,116 @@ def test_nearest_ID_to_centroid_needs_one_coordinate_per_axis():
 
     with pytest.raises(ValueError, match='Expected 3 coordinates'):
         whitelist.nearest_ID_to_centroid(lab, 7, 8)
+
+
+def _objs(lab, IDs):
+    """Regionprops objects of `lab` in the order of `IDs`."""
+    rp = acdcRegionprops(lab, precache_centroids=False)
+    return [rp.get_obj_from_ID(ID) for ID in IDs]
+
+
+def _lab(shape, boxes):
+    lab = np.zeros(shape, dtype=np.uint16)
+    for ID, box in boxes.items():
+        lab[box] = ID
+    return lab
+
+
+def test_object_distances_are_labelled_by_the_objects():
+    lab = _lab((20, 20), {
+        3: np.s_[0:2, 0:2], 1: np.s_[10:12, 0:2], 2: np.s_[0:2, 15:17],
+    })
+
+    dist = core_labels.object_distances(
+        _objs(lab, [3, 1]), _objs(lab, [2])
+    )
+
+    assert dist.index.tolist() == [3, 1]
+    assert dist.columns.tolist() == [2]
+    assert dist.at[3, 2] == 15
+    assert dist.at[1, 2] == pytest.approx(np.hypot(10, 15))
+
+
+def test_object_distances_between_two_frames_sharing_IDs():
+    prev_lab = _lab((20, 20), {1: np.s_[0:2, 0:2], 2: np.s_[10:12, 10:12]})
+    lab = _lab((20, 20), {1: np.s_[3:5, 0:2]})
+
+    dist = core_labels.object_distances(
+        _objs(prev_lab, [1, 2]), _objs(lab, [1])
+    )
+
+    assert dist[1].tolist() == pytest.approx([3, np.hypot(7, 10)])
+
+
+def test_object_distances_refuse_repeated_IDs():
+    lab = _lab((20, 20), {1: np.s_[0:2, 0:2]})
+    obj = _objs(lab, [1])[0]
+
+    with pytest.raises(ValueError, match='Repeated object IDs'):
+        core_labels.object_distances([obj, obj], [obj])
+
+
+@pytest.mark.parametrize('spacing', [None, (2.0, 0.5, 0.5)])
+def test_centroid_distances_in_3D_equal_the_trackers_formula(spacing):
+    lab = _lab((6, 20, 20), {
+        1: np.s_[0:2, 0:3, 0:2], 2: np.s_[3:6, 10:12, 4:9],
+        3: np.s_[1:4, 15:20, 15:17],
+    })
+    rows, cols = _objs(lab, [1, 2]), _objs(lab, [3, 2])
+
+    dist = core_labels.object_distances(rows, cols, spacing=spacing)
+
+    # The trackers' second step before object_distances
+    diff = (
+        np.array([obj.centroid for obj in rows])[:, np.newaxis]
+        - np.array([obj.centroid for obj in cols])
+    )
+    if spacing is not None:
+        diff = diff * spacing
+    assert (dist.to_numpy() == np.linalg.norm(diff, axis=2)).all()
+
+
+def test_contour_distances_are_the_minimum_pixel_distances():
+    # An L-shaped (concave) object and two objects in its corner and outside
+    lab = _lab((30, 30), {
+        1: np.s_[2:20, 2:6], 2: np.s_[12:16, 9:13], 3: np.s_[25:28, 20:28],
+    })
+    lab[16:20, 2:16] = 1
+    rows, cols = _objs(lab, [1, 2]), _objs(lab, [2, 3])
+
+    dist = core_labels.object_distances(rows, cols, metric='contour')
+
+    for row in rows:
+        for col in cols:
+            if row.label == col.label:
+                expected = 0
+            else:
+                expected = scipy.spatial.distance.cdist(
+                    row.coords, col.coords
+                ).min()
+            assert np.isclose(dist.at[row.label, col.label], expected)
+
+
+def test_contour_distances_refuse_3D_objects_and_spacing():
+    objs_3D = _objs(_lab((3, 10, 10), {1: np.s_[0:2, 0:2, 0:2]}), [1])
+    objs_2D = _objs(_lab((10, 10), {1: np.s_[0:2, 0:2]}), [1])
+
+    with pytest.raises(ValueError, match='only 2D objects'):
+        core_labels.object_distances(objs_3D, objs_3D, metric='contour')
+    with pytest.raises(ValueError, match='spacing'):
+        core_labels.object_distances(
+            objs_2D, objs_2D, metric='contour', spacing=(1, 1)
+        )
+
+
+@pytest.mark.parametrize('metric', ['centroid', 'contour'])
+def test_object_distances_of_empty_groups(metric):
+    lab = _lab((10, 10), {1: np.s_[0:2, 0:2], 2: np.s_[5:7, 5:7]})
+    objs = _objs(lab, [1, 2])
+
+    assert core_labels.object_distances(objs, [], metric=metric).shape == (
+        (2, 0)
+    )
+    assert core_labels.object_distances([], objs, metric=metric).shape == (
+        (0, 2)
+    )
