@@ -73,8 +73,8 @@ name = "Francesco Padovani and Benedikt Mairhoermann"
 email = "francesco.padovani@helmholtz-muenchen.de"
 
 [project.readme]
-file = "README.rst"
-content-type = "text/x-rst"
+file = "README.md"
+content-type = "text/markdown"
 
 [project.urls]
 "GitHub page" = "https://github.com/SchmollerLab/Cell_ACDC"
