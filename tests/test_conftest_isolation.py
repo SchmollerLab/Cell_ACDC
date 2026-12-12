@@ -147,6 +147,7 @@ def test_settings_paths_point_to_isolated_folder(_isolate_user_settings):
             (cellacdc, 'saved_promptable_models_path'),
             (saved_models, 'saved_promptable_models_path'),
             (cellacdc, 'promptable_models_list_file_path'),
+            (cellacdc, 'models_list_file_path'),
         ):
         assert _isInside(getattr(module, name), folderpath), (module, name)
     # Where the code reads them (the gui mixins' own methods: the viewer
@@ -169,6 +170,7 @@ def test_settings_paths_point_to_isolated_folder(_isolate_user_settings):
                 segm_models.get_list_of_promptable_models,
                 'promptable_models_list_file_path'
             ),
+            (segm_models.get_list_of_models, 'models_list_file_path'),
             (widgets_style.getCustomGradients, 'custom_cmaps_filepath'),
         ):
         assert _isInside(_readGlobal(function, name), folderpath), (

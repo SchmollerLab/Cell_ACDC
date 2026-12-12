@@ -56,6 +56,7 @@
   ``additional_metadata_path``, ``last_selected_measurements_ini_path``,
   ``recentPaths_path``, the saved and custom promptable models
   ``saved_promptable_models_path`` and ``promptable_models_list_file_path``,
+  the custom segmentation models ``models_list_file_path``,
   the colormaps saved by users ``custom_cmaps_filepath`` and the log folder
   ``logs_path`` (written and pruned by ``app_info.setupLogger``, e.g. when a
   utility window is created) (``USER_SETTINGS_PATHS``) of ``cellacdc`` and
@@ -646,6 +647,9 @@ USER_SETTINGS_PATHS = {
     # Custom promptable models (read by
     # segm_models.get_list_of_promptable_models)
     'promptable_models_list_file_path': 'custom_promptable_models_paths.ini',
+    # Custom segmentation models (read by segm_models.get_list_of_models and
+    # model_modules.import_segment_module)
+    'models_list_file_path': 'custom_models_paths.ini',
     # Colormaps saved by users from the LUT menus (read when the widgets
     # create their gradients, written when a colormap is saved or removed)
     'custom_cmaps_filepath': 'custom_colormaps.ini',
