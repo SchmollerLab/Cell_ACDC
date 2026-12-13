@@ -62,7 +62,7 @@ _UPDATE_ALL_IMAGES_MOCKS = (
     'setAllTextAnnotations', 'setAllContoursImages', 'drawAllMothBudLines',
     'highlightLostNew', 'doCustomAnnotation', 'annotate_rip_and_bin_IDs',
     'drawPointsLayers', 'setBrushStrokesLayerImage', 'drawMagicPromptsBoxes',
-    'setManualBackgroundImage', 'annotateAssignedObjsAcdcTrackerSecondStep',
+    'drawMagicPromptsMaskPrompts', 'setManualBackgroundImage', 'annotateAssignedObjsAcdcTrackerSecondStep',
     'highlightSearchedID', 'updateTimestampFrame', 'annotateAllObjectTracks',
 )
 

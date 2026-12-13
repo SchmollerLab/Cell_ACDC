@@ -1,6 +1,7 @@
-"""Prompt inputs of the magic prompts: box prompts and brush-strokes
-prompts. Mixins of guiWin (gui/main_window/window.py) only: the
-measurements viewer never composes them.
+"""Prompt inputs of the magic prompts: box prompts, scribble and lasso
+prompts, and brush-strokes prompts. Mixins of guiWin
+(gui/main_window/window.py) only: the measurements viewer never composes
+them.
 """
 from collections import deque
 import numpy as np
@@ -16,6 +17,12 @@ from ..mixins import widgets as gui_mixin_widgets
 from ..widgets import points_layer_widgets as gui_widgets_points_layer_widgets
 from ..dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc.promptable_models import utils as prompt_utils
+
+MASK_PROMPT_TYPES = gui_widgets_points_layer_widgets.MASK_PROMPT_TYPES
+# Colour of the negative scribbles and lassos (ID 0) and of the scribble
+# being drawn (its object ID is decided on release)
+NEGATIVE_MASK_PROMPT_RGB = (255, 255, 255)
+DRAWING_MASK_PROMPT_RGBA = (255, 255, 0, 230)
 
 
 class BoxPromptsGuiElements:
@@ -51,8 +58,19 @@ class BoxPromptsGuiElements:
                 return False
             if self.magicPromptsToolbar.promptType() != 'box':
                 return False
-            # The buttons of the prompts points layer stay checked with
-            # boxes (the points are displayed and combined with the boxes)
+        except AttributeError:
+            return False
+
+        return self.isOnlyMagicPromptsToolActive()
+
+    def isOnlyMagicPromptsToolActive(self):
+        """True if no tool other than Magic prompts is active, in a mode
+        where segmentation masks can be edited. The buttons of the prompts
+        points layer stay checked with the prompt types drawn on the image
+        (boxes, scribbles and lassos): the points are displayed, combined
+        with them, and their "Left-click ID" and "Right-click ID" are used
+        for them too."""
+        try:
             promptPointsButtons = self.promptPointsLayerClickButtons()
         except AttributeError:
             return False
@@ -82,7 +100,10 @@ class BoxPromptsGuiElements:
     def areMagicPromptsBoxesVisible(self):
         if not self.magicPromptsToolButton.isChecked():
             return False
-        if self.magicPromptsToolbar.promptType() not in ('point', 'box'):
+        # Displayed with all the prompt types of single objects (combined),
+        # editable only with boxes
+        objectPromptTypes = ('point', 'box', 'scribble', 'lasso')
+        if self.magicPromptsToolbar.promptType() not in objectPromptTypes:
             return False
         if getattr(self.magicPromptsToolbar, 'model', None) is None:
             # No model initialized yet: all the prompt types can be selected
@@ -136,18 +157,23 @@ class BoxPromptsGuiElements:
             rgb = lut[1 + (box_id-1) % (len(lut)-1)]
         return tuple(int(c) for c in rgb[:3])
 
-    def getNewBoxPromptId(self, right_click):
-        """ID of a new box: for right-click, the "Right-click ID" (or, without
-        prompts points layer, the ID of the last box added to the current
-        frame), otherwise the ID of a new object (the same logic as the
-        "Left-click ID" of the points)"""
+    def getNewBoxPromptId(self, right_click, lastIds=None, rightClickId=None):
+        """ID of a new box, scribble or lasso: for right-click, the
+        "Right-click ID" (`rightClickId` if given, e.g., read when the drag
+        started, or, without prompts points layer, the last ID of `lastIds`,
+        default the ID of the last box added to the current frame),
+        otherwise the ID of a new object (the same logic as the "Left-click
+        ID" of the points)"""
         button = self.magicPromptsPointsLayerButton()
         if right_click:
-            if button is not None:
+            if rightClickId is not None:
+                box_id = rightClickId
+            elif button is not None:
                 box_id = button.rightClickIDSpinbox.value()
             else:
-                boxes = self.getMagicPromptsBoxes()
-                box_id = boxes[-1]['id'] if boxes else None
+                if lastIds is None:
+                    lastIds = [box['id'] for box in self.getMagicPromptsBoxes()]
+                box_id = lastIds[-1] if lastIds else None
             if box_id:
                 return int(box_id)
 
@@ -535,6 +561,530 @@ class BoxPromptsGuiElements:
         ])
         df_boxes.insert(0, 'frame_i', posData.frame_i)
         return df_boxes
+
+
+class MaskPromptsGuiElements:
+    """Scribble and lasso prompts of the magic prompts (e.g., nnInteractive).
+
+    Like the point and box prompts, each scribble (thin brush stroke) or
+    lasso (closed freehand contour, filled on release) belongs to one object:
+    left-drag adds it to a new object (logic of the "Left-click ID"),
+    right-drag to the object of the "Right-click ID", and a drag with the
+    delete-object action (middle-click, Cmd+Click on macOS: the action of
+    the negative points) adds a negative prompt (ID 0, background of all
+    the objects). Shift+drag erases scribbles and lassos (both prompt
+    types), Ctrl+Z undoes the last change. "Brush size" is the radius of
+    the scribbles and of the eraser.
+
+    The prompts belong to the z-slice they are drawn on (None for 2D data)
+    and are stored per frame in `magicPromptsMaskPromptsData` as boolean
+    crops (see `window_setup.initGlobalAttr`). They are drawn and erased
+    only in "single z-slice" mode viewing the z-slices (projections show the
+    prompts of all the z-slices, display-only), and displayed with all the
+    prompt types of single objects (points, boxes, scribbles, lasso).
+    The model receives one mask per prompt with the spatial shape of the
+    segmented image (`prompt_utils.mask_prompt_to_array`, see
+    `MagicPromptsWorker`).
+    """
+    def isMaskPromptActive(self, prompt_type=None):
+        """True if Magic prompts is active with the 'scribble' or 'lasso'
+        prompt type (only `prompt_type` if given) in a mode where
+        segmentation masks can be edited"""
+        try:
+            if not self.magicPromptsToolButton.isChecked():
+                return False
+            current = self.magicPromptsToolbar.promptType()
+        except AttributeError:
+            return False
+
+        if prompt_type is None:
+            if current not in MASK_PROMPT_TYPES:
+                return False
+        elif current != prompt_type:
+            return False
+
+        return self.isOnlyMagicPromptsToolActive()
+
+    def isModelSupportingPromptType(self, prompt_type):
+        model = getattr(self.magicPromptsToolbar, 'model', None)
+        return prompt_type in tuple(getattr(model, 'prompt_types', ()))
+
+    def areMagicPromptsMaskPromptsVisible(self):
+        if not self.magicPromptsToolButton.isChecked():
+            return False
+        objectPromptTypes = ('point', 'box', *MASK_PROMPT_TYPES)
+        if self.magicPromptsToolbar.promptType() not in objectPromptTypes:
+            return False
+        if getattr(self.magicPromptsToolbar, 'model', None) is None:
+            # No model initialized yet: all the prompt types can be selected
+            return True
+        return any(
+            self.isModelSupportingPromptType(prompt_type)
+            for prompt_type in MASK_PROMPT_TYPES
+        )
+
+    def getMagicPromptsMaskPrompts(self, pos_i=None, frame_i=None, create=False):
+        """List of the scribble and lasso prompts (dicts) of position
+        `pos_i` and frame `frame_i` (default current ones)."""
+        if pos_i is None:
+            pos_i = self.pos_i
+        if frame_i is None:
+            frame_i = self.data[pos_i].frame_i
+        posPromptsData = self.magicPromptsMaskPromptsData.get(pos_i)
+        if posPromptsData is None:
+            if not create:
+                return []
+            posPromptsData = {}
+            self.magicPromptsMaskPromptsData[pos_i] = posPromptsData
+        prompts = posPromptsData.get(frame_i)
+        if prompts is None:
+            if not create:
+                return []
+            prompts = []
+            posPromptsData[frame_i] = prompts
+        return prompts
+
+    def isMagicPromptsMaskViewEditable(self):
+        """Scribbles and lassos are drawn and erased only in single z-slice
+        view of the z-slices of z-stacks"""
+        posData = self.data[self.pos_i]
+        if posData.SizeZ == 1:
+            return True
+        if self.zProjComboBox.currentText() != 'single z-slice':
+            return False
+        return self.getBrushStrokesDepthAxes() == 'z'
+
+    def warnMaskPromptsNotDrawable(self):
+        txt = (
+            'Scribbles and lassos can be drawn and erased only in "single '
+            'z-slice" mode viewing the z-slices (z-projections and other '
+            'planes are display-only).'
+        )
+        self.titleLabel.setText(txt, color='r')
+        if getattr(self, 'maskPromptsWarnedNotDrawable', False):
+            return
+        self.maskPromptsWarnedNotDrawable = True
+        self.logger.warning(f'[WARNING]: {txt}')
+
+    def getMaskPromptsDrawTarget(self):
+        """(pos_i, frame_i, z) the scribbles and lassos are drawn on"""
+        posData = self.data[self.pos_i]
+        return (self.pos_i, posData.frame_i, self.magicPromptsBoxesZ())
+
+    def magicPromptsMaskPromptColor(self, prompt_id):
+        if prompt_id == 0:
+            return NEGATIVE_MASK_PROMPT_RGB
+        return self.magicPromptsBoxColor(prompt_id)
+
+    def maskPromptsMousePress(self, event, right_click, negative, erase):
+        """Start drawing a scribble or a lasso (or erasing with `erase`)
+        on the displayed z-slice. The object ID is decided on release (like
+        the boxes), except for negative prompts (ID 0)."""
+        if not self.isMagicPromptsMaskViewEditable():
+            self.warnMaskPromptsNotDrawable()
+            return
+
+        x, y = event.pos().x(), event.pos().y()
+        Y, X = self.currentLab2D.shape
+        if not image_utils.is_in_bounds(int(x), int(y), X, Y):
+            return
+
+        prompt_type = self.magicPromptsToolbar.promptType()
+        mode = 'erase' if erase else prompt_type
+        # Hovering points during the drag changes the "Right-click ID"
+        button = self.magicPromptsPointsLayerButton()
+        rightClickId = None
+        if right_click and button is not None:
+            rightClickId = int(button.rightClickIDSpinbox.value())
+        drawing = {
+            'mode': mode, 'right_click': right_click,
+            # "Right-click ID" 0 adds negative prompts (as for points)
+            'negative': negative or rightClickId == 0,
+            'right_click_id': rightClickId,
+            'target': self.getMaskPromptsDrawTarget(), 'last_yx': None,
+        }
+        if mode == 'erase':
+            self.storeMagicPromptsMaskPromptsUndo()
+            drawing['changed'] = False
+        elif mode == 'scribble':
+            drawing['canvas'] = np.zeros((Y, X), dtype=bool)
+            drawing['rgba'] = self.renderMagicPromptsMaskPrompts()
+        else:
+            drawing['xx'], drawing['yy'] = [], []
+
+        self.magicPromptsDrawingMask = drawing
+        self.isMaskPromptDragImg1 = True
+        self.maskPromptsDragTo(x, y)
+
+    def maskPromptsDragTo(self, x, y):
+        drawing = self.magicPromptsDrawingMask
+        if drawing is None:
+            return
+
+        if self.getMaskPromptsDrawTarget() != drawing['target']:
+            # Frame, position or z-slice changed during the drag (e.g.,
+            # with the keyboard) --> drop the scribble or lasso (the erased
+            # pixels stay erased, the undo state was stored)
+            self.maskPromptsCancelDrag()
+            self.drawMagicPromptsMaskPrompts()
+            return
+
+        mode = drawing['mode']
+        if mode == 'lasso':
+            Y, X = self.currentLab2D.shape
+            drawing['xx'].append(min(max(float(x), 0), X))
+            drawing['yy'].append(min(max(float(y), 0), Y))
+            self.maskPromptsLassoItem.setData(drawing['xx'], drawing['yy'])
+            return
+
+        radius = self.magicPromptsToolbar.brushSizeSpinbox.value()
+        diskMask = self.getBrushStrokesDiskMask(radius)
+        if mode == 'erase':
+            eraseMask = np.zeros(self.currentLab2D.shape, dtype=bool)
+            prompt_utils.paint_brush_stroke(
+                eraseMask, y, x, True, radius, last_yx=drawing['last_yx'],
+                disk_mask=diskMask
+            )
+            if self.eraseMagicPromptsMaskPrompts(eraseMask, drawing['target'][2]):
+                drawing['changed'] = True
+                self.drawMagicPromptsMaskPrompts()
+        else:
+            canvas = drawing['canvas']
+            prompt_utils.paint_brush_stroke(
+                canvas, y, x, True, radius, last_yx=drawing['last_yx'],
+                disk_mask=diskMask
+            )
+            rgba = drawing['rgba']
+            rgba[canvas] = DRAWING_MASK_PROMPT_RGBA
+            self.drawMagicPromptsMaskPrompts(rgba=rgba)
+        drawing['last_yx'] = (y, x)
+
+    def maskPromptsCancelDrag(self):
+        """Stop drawing (the scribble or lasso being drawn is dropped).
+        Returns the drawing state (None if nothing was drawn)."""
+        drawing = getattr(self, 'magicPromptsDrawingMask', None)
+        self.magicPromptsDrawingMask = None
+        self.isMaskPromptDragImg1 = False
+        lassoItem = getattr(self, 'maskPromptsLassoItem', None)
+        if lassoItem is not None:
+            lassoItem.setData([], [])
+        return drawing
+
+    def maskPromptsEndDrag(self, event=None):
+        drawing = self.maskPromptsCancelDrag()
+        if drawing is None:
+            return
+
+        mode = drawing['mode']
+        if mode == 'erase':
+            if drawing['changed']:
+                self.logger.info('Erased part of the scribbles and lassos.')
+            else:
+                # Nothing erased --> drop the undo state stored on press
+                self.dropRedundantMagicPromptsMaskPromptsUndo()
+            return
+
+        if self.getMaskPromptsDrawTarget() != drawing['target']:
+            # Frame, position or z-slice changed after the last move (e.g.,
+            # with the keyboard) --> the prompt does not belong to the
+            # displayed image
+            self.drawMagicPromptsMaskPrompts()
+            return
+
+        Y, X = self.currentLab2D.shape
+        if mode == 'lasso':
+            mask = prompt_utils.lasso_mask(
+                drawing['yy'], drawing['xx'], (Y, X)
+            )
+        else:
+            mask = drawing['canvas']
+
+        if not mask.any():
+            self.drawMagicPromptsMaskPrompts()
+            return
+
+        if drawing['negative']:
+            prompt_id = 0
+        else:
+            lastIds = [
+                prompt['id'] for prompt in self.getMagicPromptsMaskPrompts()
+                if prompt['id'] > 0
+            ]
+            if not lastIds:
+                lastIds = None
+            prompt_id = self.getNewBoxPromptId(
+                drawing['right_click'], lastIds=lastIds,
+                rightClickId=drawing['right_click_id']
+            )
+        if prompt_id is None:
+            self.drawMagicPromptsMaskPrompts()
+            return
+
+        self.addMagicPromptsMaskPrompt(
+            mode, prompt_id, mask, drawing['target'][2]
+        )
+
+    def addMagicPromptsMaskPrompt(self, prompt_type, prompt_id, mask, z):
+        """Add the scribble or lasso `mask` (2D, displayed image shape) of
+        object `prompt_id` (0 for negative prompts) on z-slice `z` (None for
+        2D data)"""
+        cropped = prompt_utils.crop_mask(mask)
+        if cropped is None:
+            return
+        y0, x0, localMask = cropped
+        self.storeMagicPromptsMaskPromptsUndo()
+        prompts = self.getMagicPromptsMaskPrompts(create=True)
+        prompts.append({
+            'type': prompt_type, 'id': int(prompt_id), 'z': z,
+            'y0': int(y0), 'x0': int(x0), 'mask': localMask
+        })
+
+        button = self.magicPromptsPointsLayerButton()
+        if button is not None and prompt_id > 0:
+            # Right-click adds prompts to the same object
+            button.rightClickIDSpinbox.setValue(int(prompt_id))
+            next_id = self.getClickedPointNewId(
+                button.action, int(prompt_id), button.pointIdSpinbox,
+                isMagicPrompts=True
+            )
+            button.pointIdSpinbox.setValue(next_id, setLinkedWidget=False)
+
+        what = 'negative ' if prompt_id == 0 else ''
+        name = 'lasso' if prompt_type == 'lasso' else 'scribble'
+        obj = '' if prompt_id == 0 else f' for object ID {prompt_id}'
+        h, w = localMask.shape
+        self.logger.info(
+            f'Added {what}{name} prompt{obj} (x={x0}-{x0+w}, y={y0}-{y0+h}'
+            f'{"" if z is None else f", z-slice={z+1}"})'
+        )
+        self.drawMagicPromptsMaskPrompts()
+
+    def eraseMagicPromptsMaskPrompts(self, eraseMask, z):
+        """Remove the pixels of `eraseMask` (2D, displayed image shape) from
+        the scribbles and lassos of the current frame on z-slice `z` (the
+        empty ones are removed). Returns True if anything changed."""
+        prompts = self.getMagicPromptsMaskPrompts()
+        changed = False
+        kept = []
+        for prompt in prompts:
+            if prompt['z'] != z:
+                kept.append(prompt)
+                continue
+            localMask = prompt['mask']
+            h, w = localMask.shape
+            y0, x0 = prompt['y0'], prompt['x0']
+            localErase = eraseMask[y0:y0+h, x0:x0+w]
+            if not (localMask & localErase).any():
+                kept.append(prompt)
+                continue
+            changed = True
+            cropped = prompt_utils.crop_mask(localMask & ~localErase)
+            if cropped is None:
+                continue
+            cy0, cx0, croppedMask = cropped
+            prompt.update(y0=y0+cy0, x0=x0+cx0, mask=croppedMask)
+            kept.append(prompt)
+        prompts[:] = kept
+        return changed
+
+    @staticmethod
+    def copyMagicPromptsMaskPrompts(prompts):
+        return [{**prompt, 'mask': prompt['mask'].copy()} for prompt in prompts]
+
+    @staticmethod
+    def areSameMagicPromptsMaskPrompts(prompts, other):
+        if len(prompts) != len(other):
+            return False
+        keys = ('type', 'id', 'z', 'y0', 'x0')
+        for prompt, otherPrompt in zip(prompts, other):
+            if any(prompt[key] != otherPrompt[key] for key in keys):
+                return False
+            if not np.array_equal(prompt['mask'], otherPrompt['mask']):
+                return False
+        return True
+
+    def storeMagicPromptsMaskPromptsUndo(self):
+        posData = self.data[self.pos_i]
+        key = (self.pos_i, posData.frame_i)
+        undoQueue = self.magicPromptsMaskPromptsUndo.get(key)
+        if undoQueue is None:
+            undoQueue = deque(maxlen=50)
+            self.magicPromptsMaskPromptsUndo[key] = undoQueue
+        undoQueue.append(
+            self.copyMagicPromptsMaskPrompts(self.getMagicPromptsMaskPrompts())
+        )
+        self.undoAction.setEnabled(True)
+
+    def dropRedundantMagicPromptsMaskPromptsUndo(self):
+        """Remove the last undo state of the scribbles and lassos if it is
+        identical to the current ones (e.g., an eraser drag that did not
+        erase anything)."""
+        posData = self.data[self.pos_i]
+        undoQueue = self.magicPromptsMaskPromptsUndo.get(
+            (self.pos_i, posData.frame_i)
+        )
+        if not undoQueue:
+            return
+        current = self.getMagicPromptsMaskPrompts()
+        if not self.areSameMagicPromptsMaskPrompts(undoQueue[-1], current):
+            return
+        undoQueue.pop()
+        if not undoQueue:
+            self.undoAction.setEnabled(self.isMasksUndoAvailable())
+
+    def undoMagicPromptsMaskPrompts(self):
+        """Undo the last change to the scribbles and lassos of the current
+        frame. Returns False if there is nothing to undo."""
+        posData = self.data[self.pos_i]
+        key = (self.pos_i, posData.frame_i)
+        undoQueue = self.magicPromptsMaskPromptsUndo.get(key)
+        if not undoQueue:
+            return False
+        prompts = undoQueue.pop()
+        self.magicPromptsMaskPromptsData.setdefault(self.pos_i, {})[
+            posData.frame_i
+        ] = prompts
+        self.drawMagicPromptsMaskPrompts()
+        if not undoQueue:
+            # Nothing left to undo for the scribbles and lassos --> undo
+            # stays available only for the masks
+            self.undoAction.setEnabled(self.isMasksUndoAvailable())
+        return True
+
+    def magicPromptsClearMaskPrompts(self, toolbar, only_zoom=False):
+        """Remove the scribbles and lassos of the current frame (all the
+        z-slices), only the ones with pixels in the zoomed area if
+        `only_zoom` is True"""
+        prompts = self.getMagicPromptsMaskPrompts()
+        if not prompts:
+            return
+
+        if only_zoom:
+            ((xmin, xmax), (ymin, ymax)) = self.ax1.viewRange()
+            Y, X = self.currentLab2D.shape
+            xmin, xmax = int(max(0, xmin)), int(min(X, xmax))
+            ymin, ymax = int(max(0, ymin)), int(min(Y, ymax))
+            toRemove = [
+                prompt for prompt in prompts
+                if prompt_utils.clip_mask_prompts_to_zoom(
+                    [prompt], ymin, xmin, ymax, xmax
+                )
+            ]
+        else:
+            toRemove = list(prompts)
+
+        if not toRemove:
+            return
+
+        self.storeMagicPromptsMaskPromptsUndo()
+        prompts[:] = [
+            prompt for prompt in prompts
+            if not any(prompt is removed for removed in toRemove)
+        ]
+        self.drawMagicPromptsMaskPrompts()
+        where = 'in the zoomed area ' if only_zoom else ''
+        self.logger.info(
+            f'Scribbles and lassos {where}of current frame cleared.'
+        )
+
+    def getMagicPromptsMaskPromptsForModel(self, toolbar):
+        """Copies of the scribble and lasso prompts of the current frame for
+        the model (None if there are none). The prompt types that the model
+        does not support are ignored (with a warning)."""
+        prompts = self.getMagicPromptsMaskPrompts()
+        if not prompts:
+            return
+
+        supported = []
+        for prompt_type in MASK_PROMPT_TYPES:
+            typePrompts = [
+                prompt for prompt in prompts if prompt['type'] == prompt_type
+            ]
+            if not typePrompts:
+                continue
+            if not self.isModelSupportingPromptType(prompt_type):
+                name = 'lasso' if prompt_type == 'lasso' else 'scribble'
+                self.logger.warning(
+                    f'[WARNING]: The {name} prompts are ignored because the '
+                    f'model {toolbar.model_name} does not support them.'
+                )
+                continue
+            supported.extend(typePrompts)
+
+        if not supported:
+            return
+        return self.copyMagicPromptsMaskPrompts(supported)
+
+    @staticmethod
+    def describeMagicPromptsMaskPrompts(prompts):
+        """Table of the scribble and lasso prompts for the log"""
+        rows = []
+        for prompt in prompts:
+            h, w = prompt['mask'].shape
+            rows.append({
+                'type': prompt['type'], 'id': prompt['id'], 'z': prompt['z'],
+                'ymin': prompt['y0'], 'xmin': prompt['x0'],
+                'ymax': prompt['y0'] + h, 'xmax': prompt['x0'] + w,
+                'num_pixels': int(prompt['mask'].sum()),
+            })
+        return pd.DataFrame(rows)
+
+    def renderMagicPromptsMaskPrompts(self):
+        """RGBA image of the scribbles and lassos of the current frame on the
+        displayed z-slice (all the z-slices with z-projections)"""
+        prompts = self.getMagicPromptsMaskPrompts()
+        posData = self.data[self.pos_i]
+        z = None
+        if posData.SizeZ > 1 and self.isMagicPromptsMaskViewEditable():
+            z = self.magicPromptsBoxesZ()
+        colors = {
+            prompt['id']: self.magicPromptsMaskPromptColor(prompt['id'])
+            for prompt in prompts
+        }
+        return prompt_utils.render_mask_prompts(
+            prompts, self.currentLab2D.shape, colors, z=z
+        )
+
+    def drawMagicPromptsMaskPrompts(self, rgba=None):
+        """Display the scribbles and lassos of the current frame (`rgba` is
+        the image to display, e.g., with the scribble being drawn)"""
+        item = getattr(self, 'maskPromptsLayerImg1', None)
+        if item is None:
+            return
+
+        try:
+            isVisible = (
+                self.areMagicPromptsMaskPromptsVisible()
+                and self.getBrushStrokesDepthAxes() == 'z'
+            )
+        except AttributeError:
+            isVisible = False
+
+        if not isVisible:
+            item.clear()
+            item.setVisible(False)
+            return
+
+        if self.isMaskPromptActive():
+            # Keep the undo available when coming back to a frame
+            # (`get_data` disables the undo action if there are no masks
+            # undo states)
+            posData = self.data[self.pos_i]
+            undoQueue = self.magicPromptsMaskPromptsUndo.get(
+                (self.pos_i, posData.frame_i)
+            )
+            if undoQueue:
+                self.undoAction.setEnabled(True)
+
+        if rgba is None:
+            if not self.getMagicPromptsMaskPrompts():
+                item.clear()
+                item.setVisible(False)
+                return
+            rgba = self.renderMagicPromptsMaskPrompts()
+
+        item.setImage(rgba, autoLevels=False, levels=(0, 255))
+        item.setVisible(True)
 
 
 class BrushStrokesPromptsGuiElements:

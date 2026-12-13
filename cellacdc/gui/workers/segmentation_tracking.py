@@ -1145,7 +1145,7 @@ class MagicPromptsWorker(QObject):
     def __init__(
             self, posData, image, df_points, model, model_segment_kwargs,
             image_origin=(0, 0, 0), global_image=None, id_offset=0,
-            z_slice=None, df_boxes=None
+            z_slice=None, df_boxes=None, mask_prompts=None
         ):
         QObject.__init__(self)
 
@@ -1162,6 +1162,10 @@ class MagicPromptsWorker(QObject):
         # Box prompts (columns 'id', 'z', 'ymin', 'xmin', 'ymax', 'xmax'),
         # None if there are no boxes
         self.df_boxes = df_boxes
+        # Scribble and lasso prompts (dicts with keys 'type', 'id', 'z',
+        # 'y0', 'x0' and 'mask', see `MaskPromptsGuiElements`) in the
+        # coordinates of `image`, None if there are none
+        self.mask_prompts = mask_prompts
         self.image_origin = image_origin
         self.model = model
         self.model_segment_kwargs = model_segment_kwargs
@@ -1216,6 +1220,14 @@ class MagicPromptsWorker(QObject):
         if not os.path.isfile(module_path):
             return False
         return self._isPromptImageSegmentedImage()
+
+    def _maskPromptsShape(self):
+        """Spatial shape of the image of the prompts: (Z, Y, X) for
+        z-stacks, (Y, X) otherwise (also for RGB images)."""
+        shape = np.shape(self.image)
+        if getattr(self.posData, 'SizeZ', 1) > 1 and len(shape) >= 3:
+            return tuple(shape[:3])
+        return tuple(shape[:2])
 
     def _isPromptImageSegmentedImage(self):
         """True if the prompts refer to the image passed to `segment` (i.e.,
@@ -1276,6 +1288,33 @@ class MagicPromptsWorker(QObject):
                     prompt_type='box'
                 )
             edited_IDs.extend(self.df_boxes['id'].unique())
+
+        if self.mask_prompts:
+            # One mask with the spatial shape of the prompts image per
+            # scribble or lasso (like the brush strokes of ConvPaint)
+            shape = self._maskPromptsShape()
+            for prompt in self.mask_prompts:
+                prompt_id = int(prompt['id'])
+                prompt_type = prompt['type']
+                mask = utils.mask_prompt_to_array(prompt, shape)
+                if mask is None:
+                    print(
+                        f'[WARNING]: The {prompt_type} prompt with id = '
+                        f'{prompt_id} is outside of the image (ignored).'
+                    )
+                    continue
+                print(f'Adding {prompt_type} prompt with id = {prompt_id}...')
+                self.model.add_prompt(
+                    prompt=mask,
+                    prompt_id=prompt_id,
+                    parent_obj_id=0,
+                    image=prompt_image,
+                    image_origin=self.image_origin,
+                    prompt_type=prompt_type
+                )
+            edited_IDs.extend(
+                {int(prompt['id']) for prompt in self.mask_prompts} - {0}
+            )
 
         lab = self.posData.lab
         image = self.global_image

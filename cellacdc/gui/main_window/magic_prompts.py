@@ -22,6 +22,7 @@ from ..dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc import qutils
 from cellacdc.promptable_models import utils as prompt_utils
 from cellacdc.promptable_models import saved_models
+from ..widgets import points_layer_widgets as gui_widgets_points_layer_widgets
 
 
 class MagicPromptsGuiElements:
@@ -49,6 +50,8 @@ class MagicPromptsGuiElements:
             self.brushStrokesEndDrag()
             self.boxPromptsCancelDrag()
             self.drawMagicPromptsBoxes()
+            self.maskPromptsCancelDrag()
+            self.drawMagicPromptsMaskPrompts()
             self.resetCursors()
             # Stop selecting cells (hides the selection controls)
             self.magicPromptsToolbar.selectCellsAction.setChecked(False)
@@ -259,9 +262,14 @@ class MagicPromptsGuiElements:
             self.promptSegmentPointsLayerToolbar.isPointsLayerInit
         )
         df_boxes = self.getMagicPromptsBoxesDf(toolbar)
-        if not isPointsLayerInit and df_boxes is None:
+        mask_prompts = self.getMagicPromptsMaskPromptsForModel(toolbar)
+        if not isPointsLayerInit and df_boxes is None and mask_prompts is None:
             if toolbar.promptType() == 'box':
                 gui_dialogs_warning_boxes.warnNoBoxPrompts(qparent=self)
+            elif toolbar.promptType() in (
+                    gui_widgets_points_layer_widgets.MASK_PROMPT_TYPES
+                ):
+                gui_dialogs_warning_boxes.warnNoMaskPrompts(qparent=self)
             else:
                 gui_dialogs_warning_boxes.warnPromptSegmentPointsLayerNotInit(qparent=self)
             return
@@ -291,8 +299,13 @@ class MagicPromptsGuiElements:
         )
         if df_boxes is not None:
             self.logger.info(f'Box prompts:\n\n{df_boxes}')
+        if mask_prompts is not None:
+            self.logger.info(
+                'Scribble and lasso prompts:\n\n'
+                f'{self.describeMagicPromptsMaskPrompts(mask_prompts)}'
+            )
 
-        return image, df_points, df_boxes
+        return image, df_points, df_boxes, mask_prompts
 
     @disableWindow
     def magicPromptsComputeOnZoomTriggered(self, toolbar):
@@ -304,7 +317,7 @@ class MagicPromptsGuiElements:
             return
         
         posData = self.data[self.pos_i]
-        image, df_points, df_boxes = inputs
+        image, df_points, df_boxes, mask_prompts = inputs
 
         ((xmin, xmax), (ymin, ymax)) = self.ax1.viewRange()
         Y, X = image.shape[-2:]
@@ -338,6 +351,11 @@ class MagicPromptsGuiElements:
                 df_boxes, ymin, xmin, ymax, xmax
             )
 
+        if mask_prompts is not None:
+            mask_prompts = prompt_utils.clip_mask_prompts_to_zoom(
+                mask_prompts, ymin, xmin, ymax, xmax
+            )
+
         self.logger.info(
             f'Image origin = {image_origin}\n'
             f'Image shape = {image.shape}'
@@ -346,7 +364,7 @@ class MagicPromptsGuiElements:
         self.startMagicPromptsWorkerAndWait(
             image, df_points, toolbar.model, toolbar.model_segment_kwargs,
             image_origin=image_origin, zoom_slice=zoom_slice,
-            df_boxes=df_boxes
+            df_boxes=df_boxes, mask_prompts=mask_prompts
         )
 
     def magicPromptsInterpolateZsliceToggled(self, checked):
@@ -418,17 +436,17 @@ class MagicPromptsGuiElements:
             )
             return
 
-        image, df_points, df_boxes = inputs
+        image, df_points, df_boxes, mask_prompts = inputs
 
         self.startMagicPromptsWorkerAndWait(
             image, df_points, toolbar.model, toolbar.model_segment_kwargs,
-            df_boxes=df_boxes
+            df_boxes=df_boxes, mask_prompts=mask_prompts
         )
 
     def startMagicPromptsWorkerAndWait(
             self, image, df_points, model, model_segment_kwargs,
             image_origin=(0, 0, 0), zoom_slice=None, global_image=None,
-            id_offset=0, z_slice=None, df_boxes=None
+            id_offset=0, z_slice=None, df_boxes=None, mask_prompts=None
         ):
         desc = (
             'Running promptable segmentation model...'
@@ -452,7 +470,8 @@ class MagicPromptsGuiElements:
             global_image=global_image,
             id_offset=id_offset,
             z_slice=z_slice,
-            df_boxes=df_boxes
+            df_boxes=df_boxes,
+            mask_prompts=mask_prompts
         )
         
         self.magicPromptsWorker.moveToThread(
@@ -624,14 +643,21 @@ class MagicPromptsGuiElements:
             self.brushStrokesLayerImg1.setVisible(False)
             self.boxPromptsCancelDrag()
             self.drawMagicPromptsBoxes()
+            self.maskPromptsCancelDrag()
+            self.drawMagicPromptsMaskPrompts()
             return
 
         prompt_type = self.magicPromptsToolbar.promptType()
         if prompt_type != 'box':
             self.boxPromptsCancelDrag()
-        # Boxes are displayed with points and boxes prompt types (editable
-        # only with boxes)
+        maskPromptTypes = gui_widgets_points_layer_widgets.MASK_PROMPT_TYPES
+        if prompt_type not in maskPromptTypes:
+            self.maskPromptsCancelDrag()
+        # Boxes, scribbles and lassos are displayed with the prompt types of
+        # single objects (points, boxes, scribbles and lassos), editable
+        # only with their own type
         self.drawMagicPromptsBoxes()
+        self.drawMagicPromptsMaskPrompts()
         if prompt_type == 'brush_stroke':
             self.promptSegmentPointsLayerToolbar.setVisible(False)
             # Deactivate adding prompt points (e.g., middle-click would add
@@ -656,13 +682,19 @@ class MagicPromptsGuiElements:
         self.brushStrokesLayerImg1.setVisible(False)
         self.setHoverToolSymbolData([], [], brushCircles)
         self.reactivatePromptPointsLayerClickButtons()
-        if prompt_type == 'box':
-            # The points stay visible (they are combined with the boxes) and
-            # their "Left-click ID" and "Right-click ID" are used for the
-            # boxes too, but clicks draw boxes
+        if prompt_type == 'box' or prompt_type in maskPromptTypes:
+            # The points stay visible (they are combined with the boxes,
+            # scribbles and lassos) and their "Left-click ID" and
+            # "Right-click ID" are used for them too, but clicks draw
             self.promptSegmentPointsLayerToolbar.setVisible(
                 self.promptSegmentPointsLayerToolbar.isPointsLayerInit
             )
+            if prompt_type in maskPromptTypes:
+                # Neutral colours for the circle of the brush (scribbles)
+                # and of the eraser
+                for brushCircle in brushCircles:
+                    brushCircle.setPen(self.ax2_BrushCirclePen)
+                    brushCircle.setBrush(self.ax2_BrushCircleBrush)
             self.gui_refreshToolCursor()
             return
 
@@ -737,9 +769,13 @@ class MagicPromptsGuiElements:
         return buttons[0]
 
     def magicPromptsUsedPromptIds(self):
-        """IDs of the point and box prompts of the current frame"""
+        """IDs of the point, box, scribble and lasso prompts of the current
+        frame"""
         posData = self.data[self.pos_i]
         ids = {box['id'] for box in self.getMagicPromptsBoxes()}
+        ids.update(prompt['id'] for prompt in self.getMagicPromptsMaskPrompts())
+        # Negative scribbles and lassos
+        ids.discard(0)
         button = self.magicPromptsPointsLayerButton()
         if button is None:
             return ids

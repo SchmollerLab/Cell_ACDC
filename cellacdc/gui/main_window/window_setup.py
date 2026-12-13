@@ -335,6 +335,18 @@ class WindowGuiElements:
         self.magicPromptsDrawingBox = None
         self.isBoxPromptDragImg1 = False
 
+        # Scribble and lasso prompts (e.g., nnInteractive)
+        # {pos_i: {frame_i: [{'type', 'id', 'z', 'y0', 'x0', 'mask'}]}} where
+        # 'type' is 'scribble' or 'lasso', 'id' 0 is a negative prompt, 'z'
+        # is None for 2D data and 'mask' is the boolean crop of the prompt
+        # with top-left corner (y0, x0) on z-slice 'z'
+        self.magicPromptsMaskPromptsData = {}
+        # {(pos_i, frame_i): deque of copies of the frame scribbles/lassos}
+        self.magicPromptsMaskPromptsUndo = {}
+        # Scribble, lasso or erase stroke being drawn
+        self.magicPromptsDrawingMask = None
+        self.isMaskPromptDragImg1 = False
+
         self.cca_df_colnames = cca_df_colnames
         self.cca_df_dtypes = [
             str, int, int, str, int, int, bool, bool, int

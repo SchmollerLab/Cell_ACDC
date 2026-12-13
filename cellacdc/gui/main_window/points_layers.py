@@ -984,9 +984,13 @@ class PointsLayersGuiElements:
         if point_id in posData.rp.IDs:
             return False
 
-        # Used by a box prompt (e.g., micro-sam)
+        # Used by a box prompt (e.g., micro-sam) or by a scribble or lasso
+        # prompt (e.g., nnInteractive)
         boxes = self.getMagicPromptsBoxes()
         if any(box['id'] == point_id for box in boxes):
+            return False
+        maskPrompts = self.getMagicPromptsMaskPrompts()
+        if any(prompt['id'] == point_id for prompt in maskPrompts):
             return False
 
         is_ID = point_id in posData.rp.IDs

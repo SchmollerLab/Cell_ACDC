@@ -471,6 +471,11 @@ class PointsScatterPlotItem(pg.ScatterPlotItem):
         self.textItem.setVisible(visible)
 
 
+# Prompt types painted or drawn as masks of one object (e.g., nnInteractive),
+# see `gui/main_window/prompt_annotations.py` `MaskPromptsGuiElements`
+MASK_PROMPT_TYPES = ('scribble', 'lasso')
+
+
 class MagicPromptsToolbar(widgets_toolbars.ToolBar):
     sigPromptTypeChanged = Signal(object, str)
     sigComputeOnZoom = Signal(object)
@@ -492,17 +497,25 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
     sigLoadModel = Signal(object)
     sigClearBoxes = Signal(object)
     sigClearBoxesOnZoom = Signal(object)
+    sigClearMaskPrompts = Signal(object)
+    sigClearMaskPromptsOnZoom = Signal(object)
     sigSelectCellsToggled = Signal(object, bool)
     sigSelectAllCells = Signal(object)
 
     promptTypeTextToKey = {
         'Points': 'point',
         'Boxes': 'box',
+        'Scribbles': 'scribble',
+        'Lasso': 'lasso',
         'Brush strokes': 'brush_stroke',
     }
     promptTypeKeyToText = {
         key: text for text, key in promptTypeTextToKey.items()
     }
+    maskPromptTypes = MASK_PROMPT_TYPES
+    # Default "Brush size" of the brush strokes and of the scribbles (also
+    # the eraser of the lassos): nnInteractive prefers thin scribbles
+    defaultBrushSizes = {'brush_stroke': 4, 'mask': 1}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -549,10 +562,11 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
         self.promptTypeCombobox.setToolTip(
             'Type of prompts used by the promptable model.\n\n'
             'The available types depend on the selected model (e.g., '
-            'ConvPaint uses brush strokes).\n\n'
-            'Points and boxes can be combined (e.g., with micro-sam): switch '
-            'type to add the other kind of prompts. Prompts with the same ID '
-            'belong to the same object.'
+            'ConvPaint uses brush\nstrokes, while nnInteractive accepts '
+            'points, boxes, scribbles and lassos).\n\n'
+            'Points, boxes, scribbles and lassos can be combined: switch '
+            'type to add the\nother kinds of prompts. Prompts with the same '
+            'ID belong to the same object.'
         )
 
         self.addSeparator()
@@ -606,16 +620,37 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
             'Clear the box prompts in the zoomed area of the current frame'
         )
 
+        # Scribble and lasso prompts widgets (e.g., nnInteractive)
+        self.clearMaskPromptsAction = self.addButton(':clear-points.svg')
+        self.clearMaskPromptsAction.setToolTip(
+            'Clear all the scribbles and lassos of the current frame'
+        )
+
+        self.clearMaskPromptsOnZoomAction = self.addButton(
+            ':clear-points-zoom.svg'
+        )
+        self.clearMaskPromptsOnZoomAction.setToolTip(
+            'Clear the scribbles and lassos in the zoomed area of the '
+            'current frame'
+        )
+
         pointsActionsSeparator = self.addSeparator()
 
-        # Brush strokes widgets (e.g., ConvPaint)
+        # Brush strokes widgets (e.g., ConvPaint), also used to paint and
+        # erase scribbles (and to erase lassos)
         self.brushSizeSpinbox = self.addSpinBox(label='Brush size: ')
         self.brushSizeSpinbox.setMinimum(1)
         self.brushSizeSpinbox.setMaximum(200)
-        self.brushSizeSpinbox.setValue(4)
+        self.brushSizeSpinbox.setValue(self.defaultBrushSizes['brush_stroke'])
         self.brushSizeSpinbox.setToolTip(
-            'Radius in pixels of the brush used to paint the brush strokes'
+            'Radius in pixels of the brush used to paint the brush strokes '
+            'and\nthe scribbles (and to erase scribbles and lassos with '
+            'Shift+drag)'
         )
+        # Brush size of each group of prompt types (brush strokes or
+        # scribbles and lassos), restored when switching prompt type
+        self._brushSizes = dict(self.defaultBrushSizes)
+        self._brushSizeGroup = 'brush_stroke'
 
         brushSizeSeparator = self.addSeparator()
 
@@ -744,10 +779,17 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
             self.clearBoxesAction,
             self.clearBoxesOnZoomAction,
         ]
-        self._brushStrokesOnlyActions = [
+        self._maskPromptsOnlyActions = [
+            self.clearMaskPromptsAction,
+            self.clearMaskPromptsOnZoomAction,
+        ]
+        # Brush strokes, scribbles and lassos (eraser)
+        self._brushSizeActions = [
             self.brushSizeSpinbox.labelAction,
             self.brushSizeSpinbox.action,
             *brushSizeSeparator._actions,
+        ]
+        self._brushStrokesOnlyActions = [
             self.selectCellsAction,
             self.selectAllCellsAction,
             *selectCellsSeparator._actions,
@@ -795,6 +837,12 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
         self.clearBoxesAction.triggered.connect(self.emitSigClearBoxes)
         self.clearBoxesOnZoomAction.triggered.connect(
             self.emitSigClearBoxesOnZoom
+        )
+        self.clearMaskPromptsAction.triggered.connect(
+            self.emitSigClearMaskPrompts
+        )
+        self.clearMaskPromptsOnZoomAction.triggered.connect(
+            self.emitSigClearMaskPromptsOnZoom
         )
 
         self._updatePromptTypeActions('point')
@@ -868,19 +916,39 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
     def _updatePromptTypeActions(self, prompt_type):
         isBrushStrokes = prompt_type == 'brush_stroke'
         isBoxes = prompt_type == 'box'
-        isPoints = not isBrushStrokes and not isBoxes
+        isMaskPrompts = prompt_type in self.maskPromptTypes
+        isPoints = not isBrushStrokes and not isBoxes and not isMaskPrompts
         if not isBrushStrokes:
             # Selecting cells is only for brush strokes
             self.selectCellsAction.setChecked(False)
         self._setActionsVisible(self._pointsOnlyActions, isPoints)
+        # Compute buttons for points, boxes, scribbles and lassos
         self._setActionsVisible(
             self._pointsOrBoxesActions, not isBrushStrokes
         )
         self._setActionsVisible(self._boxesOnlyActions, isBoxes)
+        self._setActionsVisible(self._maskPromptsOnlyActions, isMaskPrompts)
+        self._setActionsVisible(
+            self._brushSizeActions, isBrushStrokes or isMaskPrompts
+        )
         self._setActionsVisible(self._brushStrokesOnlyActions, isBrushStrokes)
         self.segmentZstackAction.setVisible(
             isBrushStrokes and getattr(self, '_isZstackData', True)
         )
+        if isBrushStrokes:
+            self._restoreBrushSize('brush_stroke')
+        elif isMaskPrompts:
+            self._restoreBrushSize('mask')
+
+    def _restoreBrushSize(self, group):
+        """Keep the "Brush size" of brush strokes and of scribbles (and the
+        eraser of the lassos) separate: thick strokes are fine examples of
+        pixels for ConvPaint, while nnInteractive prefers thin scribbles."""
+        if group == self._brushSizeGroup:
+            return
+        self._brushSizes[self._brushSizeGroup] = self.brushSizeSpinbox.value()
+        self._brushSizeGroup = group
+        self.brushSizeSpinbox.setValue(self._brushSizes[group])
 
     def setZstackData(self, isZstack):
         """Show the "Segment z-stack" button (brush strokes) only if the
@@ -893,6 +961,12 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
 
     def emitSigClearBoxesOnZoom(self):
         self.sigClearBoxesOnZoom.emit(self)
+
+    def emitSigClearMaskPrompts(self):
+        self.sigClearMaskPrompts.emit(self)
+
+    def emitSigClearMaskPromptsOnZoom(self):
+        self.sigClearMaskPromptsOnZoom.emit(self)
 
     def emitSigTrain(self):
         self.sigTrain.emit(self)
@@ -972,7 +1046,8 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
 
             <b>Boxes (e.g., micro-sam)</b><br><br>
 
-            Some models (e.g., micro-sam) also accept <b>box prompts</b>.
+            Some models (e.g., micro-sam and nnInteractive) also accept
+            <b>box prompts</b>.
             Select "Boxes" in the "Prompt type" selector and:<br><br>
 
             - <b>Left-click and drag</b> to draw a box around a <b>new
@@ -994,6 +1069,37 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
             segmentation masks, micro-sam segments the z-slices with prompts
             and then propagates the masks to the other z-slices.<br><br>
 
+            Then click "<b>Compute on zoomed area</b>" or "<b>Compute on
+            whole image</b>" as for points.<br><br>
+
+            <b>Scribbles and lassos (e.g., nnInteractive)</b><br><br>
+
+            Some models (e.g., nnInteractive) also accept <b>scribbles</b>
+            (thin brush strokes on an object) and <b>lassos</b> (a closed
+            freehand contour around an object).<br>
+            Select "Scribbles" or "Lasso" in the "Prompt type" selector
+            and:<br><br>
+
+            - <b>Left-click and drag</b> to paint a scribble (or draw a
+            lasso) on a <b>new object</b><br>
+            - <b>Right-click and drag</b> for the object of the
+            "Right-click ID" (e.g., an object with point or box
+            prompts)<br>
+            - Drag with the same action you use to delete objects (default
+            is middle-click on Windows and Cmd+Click on MacOS)<br>
+            &nbsp;&nbsp;to add a <b>negative</b> scribble or lasso (i.e.,
+            background)<br>
+            - <b>Shift+drag</b> to <b>erase</b> scribbles and lassos<br>
+            - Set the thickness of the scribbles (and of the eraser) with
+            the "<b>Brush size</b>" control (thin scribbles work best)<br>
+            - Press <b>Ctrl+Z</b> to undo the last change to the scribbles
+            and lassos<br><br>
+
+            The lasso is filled when you release the mouse button. Each
+            scribble and lasso belongs to the z-slice it is drawn on (draw
+            them in "single z-slice" mode).<br>
+            Points, boxes, scribbles and lassos with the same ID are
+            combined (after drawing, its ID is set as "Right-click ID").
             Then click "<b>Compute on zoomed area</b>" or "<b>Compute on
             whole image</b>" as for points.<br><br>
 

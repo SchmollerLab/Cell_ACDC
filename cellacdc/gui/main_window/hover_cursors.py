@@ -130,7 +130,8 @@ class CursorsGuiElements:
                     and (magicPromptsON or pointsLayerON)
                     and addPointsByClickingButton.isChecked()
                     and not self.isBrushStrokesPromptActive()
-                    and not self.isBoxPromptActive()):
+                    and not self.isBoxPromptActive()
+                    and not self.isMaskPromptActive()):
                     return 'toggle_points_layer', tool.icon()
                 else:
                     continue
@@ -164,8 +165,10 @@ class CursorsGuiElements:
             center = 'curvature'
         elif 'polyline_deletion_roi' in active_tools:
             center = 'polyline'
-        elif 'magic_prompts' in active_tools and self.isBoxPromptActive():
-            # Drawing box prompts
+        elif 'magic_prompts' in active_tools and (
+                self.isBoxPromptActive() or self.isMaskPromptActive()
+            ):
+            # Drawing box, scribble or lasso prompts
             center = 'crosshair'
         elif 'toggle_points_layer' in active_tools:
             center = 'crosshair'
@@ -410,11 +413,20 @@ class CursorsGuiElements:
             and noModifier
             and not isBrushStrokesPromptActive
             and not self.isBoxPromptActive()
+            and not self.isMaskPromptActive()
         )
         setBrushStrokesCursor = (
             isBrushStrokesPromptActive and not event.isExit() and not alt
             and not setDelRoiCursor
             and not self.isBrushStrokesSelectCellsActive()
+        )
+        # Brush circle of the scribbles and of the eraser (Shift) of the
+        # scribbles and lassos
+        isScribblePromptActive = self.isMaskPromptActive('scribble')
+        isLassoPromptActive = self.isMaskPromptActive('lasso')
+        setBrushStrokesCursor = setBrushStrokesCursor or (
+            (isScribblePromptActive or (isLassoPromptActive and shift))
+            and not event.isExit() and not alt
         )
         overrideCursor = self.app.overrideCursor()
         setPanImageCursor = alt and not event.isExit()

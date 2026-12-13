@@ -1255,6 +1255,12 @@ class ToolbarsGuiElements:
         self.magicPromptsToolbar.sigClearBoxesOnZoom.connect(
             partial(self.magicPromptsClearBoxes, only_zoom=True)
         )
+        self.magicPromptsToolbar.sigClearMaskPrompts.connect(
+            partial(self.magicPromptsClearMaskPrompts, only_zoom=False)
+        )
+        self.magicPromptsToolbar.sigClearMaskPromptsOnZoom.connect(
+            partial(self.magicPromptsClearMaskPrompts, only_zoom=True)
+        )
         self.magicPromptsToolbar.sigSelectCellsToggled.connect(
             self.brushStrokesSelectCellsToggled
         )

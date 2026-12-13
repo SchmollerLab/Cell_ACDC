@@ -250,30 +250,19 @@ class tracker:
                 dont_return_tracked_lab,
             )
         
-        ndim = current_frame_lab.ndim
-        lost_IDs_coords = np.zeros((len(lost_rp_mapper), ndim))
-        lost_IDs_idx_to_obj_mapper = {}
-        for lost_idx, lost_obj in enumerate(lost_rp_mapper.values()):
-            lost_IDs_coords[lost_idx] = lost_obj.centroid # we have overwritten RP so its always cached
-            lost_IDs_idx_to_obj_mapper[lost_idx] = lost_obj
-        
-        new_IDs_coords = np.zeros((len(new_rp_mapper), ndim))
-        new_IDs_idx_to_obj_mapper = {}
-        for new_idx, new_obj in enumerate(new_rp_mapper.values()):
-            new_IDs_coords[new_idx] = new_obj.centroid # we have overwritten RP so its always cached
-            new_IDs_idx_to_obj_mapper[new_idx] = new_obj
-        
-        diff = lost_IDs_coords[:, np.newaxis] - new_IDs_coords
+        spacing = None
         if search_range_unit == 'micrometre':
             # Pixel sizes are in micrometre/pixel
-            if ndim == 3:
-                scaling = self._voxel_zyx_size
+            if current_frame_lab.ndim == 3:
+                spacing = self._voxel_zyx_size
             else:
-                scaling = self._pixel_yx_size
-            diff = diff * scaling
+                spacing = self._pixel_yx_size
 
-        # dist_matrix[i, j] = euclidean_dist(lost_IDs_coords[i], new_IDs_coords[j])
-        dist_matrix = np.linalg.norm(diff, axis=2)
+        # Rows = lost objects, columns = new objects, labelled by their IDs
+        dist = core_labels.object_distances(
+            lost_rp_mapper.values(), new_rp_mapper.values(), spacing=spacing
+        )
+        dist_matrix = dist.to_numpy()
         
         assignments = scipy.optimize.linear_sum_assignment(dist_matrix)
         IDs_to_track = []
@@ -282,15 +271,16 @@ class tracker:
             objs_to_track = []
             tracked_objs_2nd_step = []
         for i, j in zip(*assignments):
-            dist = dist_matrix[i, j]
-            if dist > lost_IDs_search_range:
+            if dist_matrix[i, j] > lost_IDs_search_range:
                 continue
             
-            IDs_to_track.append(new_IDs_idx_to_obj_mapper[j].label)
-            tracked_IDs_2nd_step.append(lost_IDs_idx_to_obj_mapper[i].label)
+            lost_obj = lost_rp_mapper[dist.index[i]]
+            new_obj = new_rp_mapper[dist.columns[j]]
+            IDs_to_track.append(new_obj.label)
+            tracked_IDs_2nd_step.append(lost_obj.label)
             if self._annot_obj_2nd_step:
-                objs_to_track.append(new_IDs_idx_to_obj_mapper[j])
-                tracked_objs_2nd_step.append(lost_IDs_idx_to_obj_mapper[i])
+                objs_to_track.append(new_obj)
+                tracked_objs_2nd_step.append(lost_obj)
         
         if not IDs_to_track:
             return _format_tracking_result(
