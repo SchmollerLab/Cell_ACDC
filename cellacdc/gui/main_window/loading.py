@@ -921,7 +921,7 @@ class LoadDataGuiElements:
 
         self.lineage_tree = None
         self.clearLineageTreeBackup()
-        self.distanceListMissingIDsCacheKey = None
+        self.getDistanceListMissingIDsCachedFrame = None
         self.isZmodifier = False
         self.zKeptDown = False
         self.askRepeatSegment3D = True

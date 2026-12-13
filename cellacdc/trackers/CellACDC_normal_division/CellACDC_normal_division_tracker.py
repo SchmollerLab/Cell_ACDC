@@ -472,10 +472,10 @@ class normal_division_tracker:
     cells.
     - segm_video (ndarray): The segmented video sequence.
     - tracked_video (ndarray): The tracked video sequence.
-    - assignments (dict): A dictionary mapping untracked cell IDs to tracked 
-    cell IDs. (Only NEW cells are in this dictionary, so things the tracker 
-    could not assign to a cell in the previous frame and was given a new unique 
-    ID.)
+    - assignments (dict): A dictionary mapping untracked cell IDs to tracked
+    cell IDs, for every cell whose ID changed: new cells and daughters (new
+    unique IDs) and cells tracked to another ID by overlap or by the 2nd
+    step. Always a dict after `track_frame`.
     - IDs_prev (list): A list mapping index from IoA matrix to IDs. (Index in 
     list = Index in IoA matrix)
     - rp (list): The region properties of the current frame.
@@ -538,8 +538,7 @@ class normal_division_tracker:
         self.tracked_video[0] = segm_video[0]
 
     def track_frame(self, frame_i, lab=None, prev_lab=None, rp=None, prev_rp=None,
-                    IDs=None, unique_ID=None, 
-                    return_assignments=False, specific_IDs=None, 
+                    IDs=None, unique_ID=None, specific_IDs=None,
                     dont_return_tracked_lab=False, lost_IDs_search_range=None,
                     ):
         """
@@ -641,7 +640,9 @@ class normal_division_tracker:
             mother_daughters=self.mother_daughters,
             unique_ID=unique_ID,
             specific_IDs=specific_IDs,
-            return_assignments=return_assignments,
+            # The 2nd step and the lineage tree (`self.assignments`) map the
+            # untracked IDs, e.g. of daughters, to the tracked ones
+            return_assignments=True,
             dont_return_tracked_lab=_dont_return_tracked_lab,
         )
         if _dont_return_tracked_lab:
@@ -1229,9 +1230,14 @@ class normal_division_lineage_tree:
             for daughter_ID in daughter_IDs:
                 daughter_IDs_copy = daughter_IDs.copy()
                 daughter_IDs_copy.remove(daughter_ID)
+                # Outside the GUI, as many sisters as the unknown cells get
+                # above (one daughter would have none)
+                num_sisters = (
+                    self.max_daughters_added if self.gui_mode
+                    else self.max_daughter - 1
+                )
                 daughter_IDs_copy = (daughter_IDs_copy + [-1] *
-                                     (self.max_daughters_added - 
-                                      len(daughter_IDs_copy)))
+                                     (num_sisters - len(daughter_IDs_copy)))
                 if not self.gui_mode:
                     added_lineage_tree.append((frame_i, daughter_ID, mother_ID, 
                                         mother_row['generation_num_tree'] + 1, 
@@ -1957,7 +1963,6 @@ class tracker:
             1,
             IDs=IDs,
             unique_ID=unique_ID,
-            return_assignments=return_assignments,
             specific_IDs=specific_IDs,
             dont_return_tracked_lab=dont_return_tracked_lab,
             lost_IDs_search_range=lost_IDs_search_range,

@@ -71,20 +71,19 @@ def nearest_nonzero_2D(a, y, x, max_dist=None, return_coords=False):
         else:
             return value
     r, c = np.nonzero(a)
-    dist = ((r - y)**2 + (c - x)**2)
-    if dist.size == 0:
+    sq_dist = (r - y)**2 + (c - x)**2
+    if sq_dist.size == 0:
         if return_coords:
             return 0, 0, 0
         else:
             return 0
     if max_dist is not None:
-        # `dist` is squared
-        if dist.min() > max_dist**2:
+        if sq_dist.min() > max_dist**2:
             if return_coords:
                 return 0, 0, 0
             else:
                 return 0
-    min_idx = dist.argmin()
+    min_idx = sq_dist.argmin()
     y_nearest, x_nearest = r[min_idx], c[min_idx]
     if return_coords:
         return a[y_nearest, x_nearest], y_nearest, x_nearest

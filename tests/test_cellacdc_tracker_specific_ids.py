@@ -180,6 +180,44 @@ def test_two_steps_search_range_in_micrometre_uses_the_pixel_size(
     assert (5 in tracked_lab[:, 10:]) == relinked
 
 
+@pytest.mark.parametrize('search_range', [0, 30])
+def test_normal_division_track_records_divisions_and_relinks_lost_cells(
+        search_range
+    ):
+    # Frame 1: cell 1 divides into 5 and 6, which get the new IDs 7 and 8.
+    # Frame 2: cell 2 jumps without overlap, so only the 2nd step re-links it
+    video = np.zeros((3, 40, 60), dtype=np.uint32)
+    video[0, :20, :20] = 1
+    video[0, 25:35, 40:55] = 2
+    video[1, :10, :20] = 5
+    video[1, 10:20, :20] = 6
+    video[1, 25:35, 40:55] = 2
+    video[2] = video[1]
+    video[2, 25:35, 40:55] = 0
+    video[2, 25:35, 20:35] = 9
+    tracker = NormalDivisionTracker()
+
+    tracked_video = tracker.track(video, lost_IDs_search_range=search_range)
+
+    parents = tracker.cca_dfs_auto[1]['parent_ID_tree'].to_dict()
+    assert parents == {2: -1, 7: 1, 8: 1}
+    assert (2 in tracked_video[2]) == bool(search_range)
+
+
+def test_normal_division_track_exports_single_daughter_divisions():
+    # With min_daughter=1, cell 1 divides into one smaller cell (raw 3)
+    video = np.zeros((2, 40, 60), dtype=np.uint32)
+    video[0, :20, :20] = 1
+    video[1, :10, :20] = 3
+    tracker = NormalDivisionTracker()
+
+    tracker.track(video, min_daughter=1, max_daughter=2)
+
+    daughter = tracker.cca_dfs_auto[1].iloc[0]
+    assert daughter['parent_ID_tree'] == 1
+    assert daughter['sister_ID_tree'] == -1
+
+
 def test_normal_division_specific_ids_preserve_division_context():
     prev_lab = np.array(
         [

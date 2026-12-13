@@ -219,6 +219,8 @@ class ModesGuiElements:
             finally:
                 self.lineage_tree = None
                 self.clearLineageTreeBackup()
+                # Segmentation edits in the other modes change the lost IDs
+                self.getDistanceListMissingIDsCachedFrame = None
             self.editLin_TreeBar.setVisible(False)
             self.uncheckAllButtonsFromButtonGroup(self.editLin_TreeGroup)
 

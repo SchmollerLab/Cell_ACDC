@@ -163,7 +163,7 @@ cellacdc/                                    the package root; library modules (
     lineage.py                         860   LineageTree, CcaIntegrityChecker, acdc_df -> CTC tables, lineage helpers
     preprocessing.py                   280   runs preprocessing recipes (steps in preprocess.py)
     segmentation.py                    610   model segmentation and tracking calls, segmentation post-processing, overlap helpers
-    split_ids.py                      1.5k   splitting merged objects (2D cuts, 3D convexity-defect planes, mother-bud line)
+    split_ids.py                      1.5k   splitting merged objects (2D cuts, 3D convexity-defect planes)
     tracking.py                        520   tracking helpers: sub-cellular objects, tracking from tables, tracked-ID mappers, velocities
   data_prep/                                 PART data prep module: z-slices, frames, crops, alignment, background ROIs
     dialogs.py                         310   data-prep-only dialogs (sub-crops paths, frame-range crop tool)
@@ -312,7 +312,7 @@ cellacdc/                                    the package root; library modules (
     saved_models.py                    420   registry of trained promptable models saved from the GUI
     utils.py                           440   brush strokes, mask building and insertion of model outputs
   resources/                                 icons (<name>.svg + <name>_dark.svg), logos, fonts
-  scripts/                                   standalone user scripts, not imported
+  scripts/                                   standalone user scripts, not imported by the package
   segmentation_module/                       PART segmentation and tracking module (whole experiments, outside the GUI)
     dialogs.py                         530   stop frame and z-plane prompts of the module
     main_window.py                    1.8k   segmWin and its segmentation/tracking worker flow
