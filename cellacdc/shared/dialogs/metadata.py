@@ -503,7 +503,8 @@ class QDialogMetadata(QDialog):
             <br><br>
             Please, choose whether you want to work with <b>2D segmentation
             masks</b> (one 2D mask per frame, e.g., of a z-slice or a
-            projection) or with <b>3D segmentation masks</b> (one mask per
+            projection)<br>
+            or with <b>3D segmentation masks</b> (one mask per
             frame with the same number of z-slices as the image).<br><br>
             <i>NOTE: the shape of the segmentation masks cannot be changed
             once the file is created.</i><br><br>
