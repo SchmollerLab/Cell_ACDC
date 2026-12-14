@@ -78,8 +78,9 @@ except:
         is_less_max_num_dots = len(re.findall(r'\.', text)) <= max_num_dots
         return bool(re.match(pattern, text)) and is_less_max_num_dots
     
-def get_non_alphanumeric_characters(text):
-    return re.findall(r'[^\w\-.]', text)
+# Unused (#1350 item 25): commented out, delete later
+# def get_non_alphanumeric_characters(text):
+#     return re.findall(r'[^\w\-.]', text)
 
 POINT_RE = re.compile(r'Point\(\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\)')
     

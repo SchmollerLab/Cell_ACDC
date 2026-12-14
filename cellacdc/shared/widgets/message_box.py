@@ -183,13 +183,6 @@ class myMessageBox(_base_widgets.QBaseDialog):
         self._layout.addWidget(copiableCommandWidget, self.currentRow, 1)
         self.currentRow += 1
     
-    def copyToClipboard(self):
-        cb = QApplication.clipboard()
-        cb.clear(mode=cb.Clipboard)
-        plain_text = html.unescape(self.sender()._command).replace("\xa0", " ")
-        cb.setText(plain_text, mode=cb.Clipboard)
-        print('Command copied!')
-
     def addButton(self, buttonText):
         if not isinstance(buttonText, str):
             # Passing button directly
@@ -617,15 +610,26 @@ class view_visualcpp_screenshot(QDialog):
 
 
 class CopiableCommandWidget(QGroupBox):
-    def __init__(self, command='', parent=None, font_size='13px'):
+    """Command (or path) shown in monospace with a button that copies it.
+
+    `command` is plain text by default: it is escaped for display and
+    copied as given, so pass e.g. ``pip install "torch>=2"``, never
+    ``&gt;`` (it would be shown literally, issue #1366). Pass
+    ``escape_html=False`` only for text that is already HTML: it is shown
+    as is and copied unescaped.
+    """
+    def __init__(
+            self, command='', parent=None, font_size='13px',
+            escape_html=True
+        ):
         super().__init__(parent)
-        
+
         layout = QHBoxLayout()
-        
+
         label = QLabel(self)
         self.label = label
         self._font_size = font_size
-        self.setCommand(command, font_size=font_size)
+        self.setCommand(command, font_size=font_size, escape_html=escape_html)
         label.setTextInteractionFlags(
             Qt.TextBrowserInteraction | Qt.TextSelectableByKeyboard
         )
@@ -644,19 +648,26 @@ class CopiableCommandWidget(QGroupBox):
     def copyToClipboard(self):        
         cb = QApplication.clipboard()
         cb.clear(mode=cb.Clipboard)
-        plain_command = html.unescape(self._command).replace("\xa0", " ")
-        cb.setText(plain_command, mode=cb.Clipboard)
+        cb.setText(self._command, mode=cb.Clipboard)
         print('Command copied!')
-    
+
     def setCommand(self, command, font_size=None, escape_html=True):
+        """Show `command` (plain text, or HTML with `escape_html=False`)."""
         if font_size is None:
             font_size = self._font_size
-        
-        self._command = command
-        
-        command = html.escape(command)
+
+        if escape_html:
+            command_html = html.escape(command)
+            plain_command = command
+        else:
+            command_html = command
+            plain_command = html.unescape(command)
+
+        # Non-breaking spaces (e.g., from `&nbsp;`) would break the command
+        self._command = plain_command.replace('\xa0', ' ')
+
         txt = html_utils.paragraph(
-            f'<code>{command}</code>', font_size=font_size
+            f'<code>{command_html}</code>', font_size=font_size
         )
         self.label.setText(txt)
     

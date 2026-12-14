@@ -40,6 +40,8 @@ Hooks that the inheriting class can override
 - `saveCustomAnnotPositionParams`: persist the annotations of a position.
 - `onCustomAnnotationChanged`, `onCustomAnnotationRemoved`: called after 
   an annotation is added/modified or removed.
+- `customAnnotButtonClicked`: a user click on an annotation button, after
+  it was (un)checked (nothing more in the main GUI).
 """
 import os
 import re
@@ -47,6 +49,7 @@ import html
 import json
 import traceback
 from collections import defaultdict
+from functools import partial
 
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QIcon, QColor, QKeySequence
@@ -182,7 +185,11 @@ class CustomAnnotationsGuiElements:
     
     def initCustomAnnotColumn(self, button, name):
         """Add a column of 0s called `name` to the acdc_df of each frame 
-        or initialize the annotated IDs from the existing column."""
+        or initialize the annotated IDs from the existing column.
+
+        NaN counts as not annotated (0): `doCustomAnnotation` creates the
+        column with NaN for the other objects on frames without it, and
+        tables saved without cell cycle columns are loaded with NaN."""
         allPosAnnotatedIDs = self.customAnnotDict[button]['annotatedIDs']
         for pos_i, posData in enumerate(self.data):
             for frame_i, data_dict in enumerate(posData.allData_li):
@@ -192,7 +199,7 @@ class CustomAnnotationsGuiElements:
                 if name not in acdc_df.columns:
                     acdc_df[name] = 0
                 else:
-                    acdc_df[name] = acdc_df[name].astype(int)
+                    acdc_df[name] = acdc_df[name].fillna(0).astype(int)
                     acdc_df_annot = acdc_df[acdc_df[name] == 1].reset_index()
                     annot_IDs = acdc_df_annot['Cell_ID'].to_list()
                     allPosAnnotatedIDs[pos_i][frame_i].extend(annot_IDs)
@@ -204,7 +211,9 @@ class CustomAnnotationsGuiElements:
                 posData.acdc_df[name] = 0
                 continue
             
-            posData.acdc_df[name] = posData.acdc_df[name].astype(int)
+            posData.acdc_df[name] = (
+                posData.acdc_df[name].fillna(0).astype(int)
+            )
             acdc_df_annot = (
                 posData.acdc_df[posData.acdc_df[name] == 1].reset_index()
             )
@@ -375,6 +384,9 @@ class CustomAnnotationsGuiElements:
         toolButton.name = annotName
         self.setCustomAnnotShortcut(toolButton, shortcut)
         toolButton.toggled.connect(self.customAnnotButtonToggled)
+        toolButton.clicked.connect(
+            partial(self.customAnnotButtonClicked, toolButton)
+        )
         toolButton.sigRemoveAction.connect(self.removeCustomAnnotButton)
         toolButton.sigKeepActiveAction.connect(self.customAnnotKeepActive)
         toolButton.sigHideAction.connect(self.customAnnotHide)
@@ -882,6 +894,10 @@ class CustomAnnotationsGuiElements:
             self.removeCustomAnnotItems(button)
             self.saveCustomAnnot(only_temp=True)
             self.onCustomAnnotationRemoved(button, state)
+
+    def customAnnotButtonClicked(self, button, checked=False):
+        """Hook: `button` was clicked by the user (and `checked` by
+        `customAnnotButtonToggled`). The main GUI only activates the tool."""
 
     def customAnnotButtonToggled(self, checked):
         if checked:

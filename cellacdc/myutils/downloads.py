@@ -237,13 +237,12 @@ def get_confirm_token(response):
 def download_url(
         url, dst, desc='', file_size=None, verbose=True, progress=None
     ):
-    import urllib3
-    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-    
     CHUNK_SIZE = 32768
     if verbose:
         print(f'Downloading {desc} to: {os.path.dirname(dst)}')
-    response = requests.get(url, stream=True, timeout=20, verify=False)
+    response = requests.get(url, stream=True, timeout=20)
+    # An error page must not be saved as the file
+    response.raise_for_status()
     if file_size is not None and progress is not None:
         progress.emit(file_size, -1)
     pbar = tqdm(

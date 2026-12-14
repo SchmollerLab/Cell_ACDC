@@ -1,10 +1,9 @@
 """Widget-free per-position and per-frame data of the measurements viewer:
 the PositionDataUtils mixin (a base of MeasurementsViewerUtils in
 measurements_viewer/viewer_utils.py), the frame masking helpers
-(analysis_last_frame, mask_frames), the acdc_output file stamp and the
-intensity rescaling texts. Imports no module that imports it (it is a
-base-class module of viewer_utils.py). Spec:
-measurements_viewer/__init__.py.
+(analysis_last_frame, mask_frames) and the intensity rescaling texts.
+Imports no module that imports it (it is a base-class module of
+viewer_utils.py). Spec: measurements_viewer/__init__.py.
 """
 import copy
 import os
@@ -12,7 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 from cellacdc.myutils import table_utils
-from cellacdc import settings_csv_path
+from cellacdc import load, settings_csv_path
 from cellacdc.timepoint_predictors import parse_flags
 from . import annotation_data as viewer_annotation_data
 
@@ -48,19 +47,6 @@ def mask_frames(df, last_frame):
     else:
         frames = df.index.get_level_values('frame_i').to_numpy()
     return df[frames <= last_frame]
-
-
-def acdc_df_file_stamp(filepath):
-    """(modification time, size) of an acdc_output file, None if missing.
-    Used to detect files changed on disk (e.g., by the main GUI) since they
-    were loaded or saved by the viewer."""
-    if not filepath:
-        return None
-    try:
-        stat = os.stat(filepath)
-    except OSError:
-        return None
-    return (stat.st_mtime_ns, stat.st_size)
 
 
 class PositionDataUtils:
@@ -123,7 +109,7 @@ class PositionDataUtils:
         if not hasattr(posData, 'acdcDfFileStamp'):
             return False
         filepath = getattr(posData, 'acdc_output_csv_path', None)
-        return acdc_df_file_stamp(filepath) != posData.acdcDfFileStamp
+        return load.acdc_df_file_stamp(filepath) != posData.acdcDfFileStamp
 
     @property
     def frame_i(self):

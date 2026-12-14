@@ -12,6 +12,7 @@ from qtpy.QtWidgets import QApplication, QLabel, QWidget
 
 from cellacdc.measurements_viewer import (
     annotation_data as viewer_annotation_data,
+    viewer_utils,
     workers as viewer_workers,
 )
 from cellacdc.measurements_viewer.dialogs import processing_recipe as viewer_dialogs_processing_recipe
@@ -361,6 +362,68 @@ def test_edits_during_processing_are_kept(viewer):
         viewer.acdc_df['area_copy'], viewer.acdc_df['area']
     )
     assert viewer.posData().acdc_df is viewer.acdc_df
+
+
+def _assert_shares_no_index_engine(copied, df):
+    """`copied` (a table given to a worker) and `df` (the GUI thread's
+    table, the same object, not a selection of it) share no index engine."""
+    # Build the original's engines (lazy), as `df.loc[...]` on the GUI
+    # thread does.
+    df.index.get_loc(df.index[0])
+    for level in getattr(df.index, 'levels', []):
+        level.get_loc(level[0])
+    assert copied.index._engine is not df.index._engine
+    for copied_level, level in zip(
+            getattr(copied.index, 'levels', []),
+            getattr(df.index, 'levels', [])):
+        assert copied_level._engine is not level._engine
+    pd.testing.assert_index_equal(copied.index, df.index)
+    assert copied.index.is_unique
+
+
+@pytest.mark.parametrize('multi_index', [True, False])
+def test_copy_for_thread_shares_no_index_engine(multi_index):
+    df = pd.DataFrame({
+        'frame_i': [0, 1, 2, 0, 1, 2],
+        'Cell_ID': [1, 1, 1, 2, 2, 2],
+        'area': [0.0, 0.0, 9.0, 100.0, 100.0, 100.0],
+    })
+    if multi_index:
+        df = df.set_index(['frame_i', 'Cell_ID'])
+    else:
+        df.index = pd.Index(np.arange(10, 16), name='row')
+    # DataFrame.copy() shares the engine (pandas 2.x): the GUI thread's
+    # lookups and the worker's `is_unique` raced on it ("Measurement frame
+    # and cell pairs must be unique." in test_edits_during_processing_are_kept)
+    copied = viewer_utils.copy_for_thread(df)
+    _assert_shares_no_index_engine(copied, df)
+    pd.testing.assert_frame_equal(copied, df)
+    copied.loc[copied.index[0], 'new'] = 1
+    assert 'new' not in df
+
+
+def test_processing_worker_gets_a_table_without_shared_index_engine(
+        viewer, monkeypatch):
+    received = []
+    setupJob = viewer_workers.MeasurementProcessingWorkerGUI.setupJob
+
+    def recordingSetupJob(worker, df, *args, **kwargs):
+        received.append((df, viewer.acdc_df))
+        setupJob(worker, df, *args, **kwargs)
+
+    monkeypatch.setattr(
+        viewer_workers.MeasurementProcessingWorkerGUI, 'setupJob',
+        recordingSetupJob
+    )
+    viewer.startMeasurementsProcessing(
+        ['area'], [{'method': 'Dummy', 'kwargs': {}}], ['area_copy']
+    )
+    wait_for_worker(viewer)
+    viewer.measurementProcessingWarning.assert_not_called()
+    (df, original), = received
+    assert df is not original
+    _assert_shares_no_index_engine(df, original)
+    pd.testing.assert_frame_equal(df, original[df.columns])
 
 
 def test_output_added_during_processing_is_not_overwritten(viewer):

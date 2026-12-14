@@ -51,7 +51,9 @@ The classes group stateless operations; no instances are required except for
   and detects row-wise ones (``is_row_wise``: no per-cell functions and no
   ``in``/``not in`` with a column on the right, which pandas evaluates as
   ``isin`` over all evaluated rows), which predictors evaluate once for all
-  cells instead of cell by cell.
+  cells instead of cell by cell. Every evaluated text is checked first by
+  ``_equations.check_equation`` (no ``@``, attributes, indexing or other
+  functions: equations come from shared configuration files).
 - ``CellFilter`` validates main/other-cell settings and supplies filter presets.
 - ``OtherCellMeasurements`` prepares filtered, windowed aggregate inputs.
 - ``CellTable`` normalizes table layouts, iterates cells (also as row ranges
@@ -102,7 +104,7 @@ from typing import Any, overload
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike, DTypeLike, NDArray
-from ._equations import equation_variable_spans
+from ._equations import check_equation, equation_variable_spans
 
 # Prefix of the boolean acdc_df columns that store time point identifiers.
 TIMEPOINT_PREFIX = 'timepoint_'
@@ -799,8 +801,11 @@ class CellEquation:
 
         Returns the scalar or per-row result from pandas. This method neither
         sorts nor groups rows: use CellTable.iter_cells() for per-cell scopes.
-        Invalid expressions and incompatible output dtypes raise exceptions.
+        Invalid expressions and incompatible output dtypes raise exceptions,
+        equations refused by ``_equations.check_equation`` (e.g. attribute
+        access, ``@``) an ``UnsafeEquationError``.
         """
+        check_equation(equation)
         resolvers = [CellEquation.resolver()]
         if variables:
             resolvers.append(dict(variables))

@@ -65,6 +65,7 @@ class ViewerProcessingGuiElements:
         )
         dialog.sigOk.connect(
             partial(
+                self.runUndoStep, 'combine measurements',
                 self.applyCombinedMeasurements, posData=posData,
                 source=source, lastFrame=self.analysisLastFrame(posData)
             )
@@ -274,7 +275,9 @@ class ViewerProcessingGuiElements:
         )
         worker = self.measurementProcessingWorker
         worker.setupJob(
-            df=self.acdc_df.copy(),
+            # The user keeps editing self.acdc_df meanwhile: the worker's
+            # copy must not share the index engine (not thread safe)
+            df=viewer_utils.copy_for_thread(self.acdc_df),
             cols=columns,
             recipe=recipe,
             new_colnames=saveNames,
@@ -282,7 +285,10 @@ class ViewerProcessingGuiElements:
         )
         worker.moveToThread(self.measurementProcessingThread)
         self.measurementProcessingThread.started.connect(worker.runJob)
-        worker.sigDone.connect(self.measurementProcessingDone)
+        worker.sigDone.connect(partial(
+            self.runUndoStep, 'process measurements',
+            self.measurementProcessingDone
+        ))
         worker.signals.critical.connect(self.measurementProcessingFailed)
         worker.signals.finished.connect(self.measurementProcessingThread.quit)
         worker.signals.finished.connect(worker.deleteLater)

@@ -26,7 +26,7 @@ import pyqtgraph as pg
 
 from cellacdc import exception_handler, disableWindow
 from cellacdc import graphLayoutBkgrColor, darkBkgrColor
-from cellacdc import load, html_utils
+from cellacdc import load, html_utils, _palettes
 from cellacdc.shared.dialogs import image_tools as dialogs_image_tools
 from . import dialogs as gui_mixin_dialogs
 from cellacdc import colors
@@ -403,8 +403,7 @@ class ColorSchemeGuiElements:
             f'<i>Restart {self._appName} for the change to take effect</i>', 
             font_color='red'
         ))
-        self.df_settings.at['colorScheme', 'value'] = self._colorScheme
-        self.df_settings.to_csv(settings_csv_path)
+        _palettes.save_color_scheme(self._colorScheme)
 
     def invertBw(self, checked, update=True):
         self.invertBwAlreadyCalledOnce = True

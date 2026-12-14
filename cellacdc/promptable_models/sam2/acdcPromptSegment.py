@@ -9,7 +9,7 @@ import cv2
 from sam2.build_sam import build_sam2
 from sam2.sam2_image_predictor import SAM2ImagePredictor
 
-from cellacdc.myutils import image_utils
+from cellacdc.myutils import image_utils, torch_utils
 from cellacdc.models.sam2 import model_types, sam_models_path
 
 
@@ -32,15 +32,7 @@ class Model:
         gpu : bool, optional
             Whether to run on GPU if available. Default is True.
         """
-        if gpu:
-            from cellacdc import is_mac_arm64
-
-            if is_mac_arm64:
-                device = "cpu"
-            else:
-                device = "cuda"
-        else:
-            device = "cpu"
+        device = torch_utils.get_cuda_or_cpu_device(gpu)
 
         config_file, sam_checkpoint = model_types[model_type]
         sam_checkpoint = os.path.join(sam_models_path, sam_checkpoint)

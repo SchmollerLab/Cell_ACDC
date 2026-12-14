@@ -157,13 +157,31 @@ def get_color_scheme():
         return 'light'
     else:
         return df_settings.at['colorScheme', 'value']
-    
-def lineedit_background_hex():
-    scheme = get_color_scheme()
-    if scheme == 'light':
-        return r'{background:#ffffff;}'
+
+def save_color_scheme(scheme):
+    """Save the color scheme of the next start, also in the settings table of
+    every open window: windows write their whole table to settings.csv (the
+    main GUI on every frame change), which would restore the old scheme."""
+    if os.path.exists(settings_csv_path):
+        df_settings = pd.read_csv(settings_csv_path, index_col='setting')
     else:
-        return r'{background:#242424;}'   
+        df_settings = pd.DataFrame(
+            {'setting': [], 'value': []}).set_index('setting')
+    df_settings.at['colorScheme', 'value'] = scheme
+    df_settings.to_csv(settings_csv_path)
+    from qtpy.QtWidgets import QApplication
+    for window in QApplication.topLevelWidgets():
+        windowSettings = getattr(window, 'df_settings', None)
+        if isinstance(windowSettings, pd.DataFrame):
+            windowSettings.at['colorScheme', 'value'] = scheme
+
+# Unused (#1350 item 25): commented out, delete later
+# def lineedit_background_hex():
+#     scheme = get_color_scheme()
+#     if scheme == 'light':
+#         return r'{background:#ffffff;}'
+#     else:
+#         return r'{background:#242424;}'
 
 def lineedit_invalid_entry_stylesheet():
     return (
@@ -239,9 +257,10 @@ def QProgressBarColor():
 def QProgressBarHighlightedTextColor():
     return QtGui.QColor(0, 0, 0, 255)
 
-def moduleLaunchedButtonRgb(self):
-    scheme = get_color_scheme()
-    if scheme == 'light':
-        return (241,221,0)
-    else:
-        return (241,221,0)
+# Unused (#1350 item 25): commented out, delete later
+# def moduleLaunchedButtonRgb(self):
+#     scheme = get_color_scheme()
+#     if scheme == 'light':
+#         return (241,221,0)
+#     else:
+#         return (241,221,0)

@@ -9,12 +9,12 @@ from collections import defaultdict
 from datetime import timedelta
 from functools import partial
 from qtpy.QtCore import Qt
-from qtpy.QtGui import QFont, QIcon
+from qtpy.QtGui import QFont, QIcon, QKeySequence
 from qtpy.QtWidgets import (
     QWidget, QLabel, QGridLayout, QVBoxLayout, QHBoxLayout, QGroupBox,
     QSplitter, QLineEdit, QCheckBox, QComboBox, QAbstractItemView, QAction,
     QApplication, QToolButton, QPushButton, QActionGroup, QWidgetAction,
-    QTreeView, QSizePolicy
+    QTreeView, QSizePolicy, QDoubleSpinBox
 )
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
@@ -379,6 +379,16 @@ class ViewerSetupGuiElements:
         self.widgetsWithShortcut['Evaluate phases on displayed cell'] = (
             self.applyPhasesCellAction
         )
+        # Fixed keys (listed in `getHardcodedShortcuts`): the shortcuts
+        # editor clears its field on Delete/Backspace
+        self.deleteTimepointAction = QAction('Delete hovered time point', self)
+        self.deleteTimepointAction.setShortcuts(
+            [QKeySequence('Delete'), QKeySequence('Backspace')]
+        )
+        self.deleteTimepointAction.setShortcutContext(
+            Qt.ShortcutContext.WindowShortcut
+        )
+        self.addAction(self.deleteTimepointAction)
         self.maskUnanalyzedFramesAction = QAction(
             'Ignore frames after the last analyzed frame', self
         )
@@ -554,7 +564,7 @@ class ViewerSetupGuiElements:
             self.normalizeQActionGroup.addAction(action)
         
         self.zoomToObjsAction = QAction(
-            'Zoom to objects  (Shortcut: H key)', self
+            'Zoom to objects', self
         )
         self.zoomOutAction = QAction(
             'Zoom out  (Shortcut: double press H key)', self
@@ -634,6 +644,9 @@ class ViewerSetupGuiElements:
         fileMenu.addAction(self.exitAction)
         
         editMenu = self.menuBar().addMenu('&Edit')
+        editMenu.addAction(self.undoAction)
+        editMenu.addAction(self.redoAction)
+        editMenu.addSeparator()
         editMenu.addAction(self.editShortcutsAction)
         editMenu.addAction(self.editOverlayColorAction)
         # enableAutoZoomToCellsAction is not in the menu: the viewer always
@@ -843,11 +856,14 @@ class ViewerSetupGuiElements:
         self.openFileAction.triggered.connect(self.openFile)
         self.showInExplorerAction.triggered.connect(self.showInExplorer_cb)
         self.reloadAction.triggered.connect(self.reloadButtonClicked)
-        self.phaseTranslatorAction.triggered.connect(
-            self.configurePhaseTranslator
-        )
+        self.phaseTranslatorAction.triggered.connect(partial(
+            self.runUndoStep, 'edit phase rules', self.configurePhaseTranslator
+        ))
         self.applyPhasesCellAction.triggered.connect(
             self.applyPhasesOnDisplayedCell
+        )
+        self.deleteTimepointAction.triggered.connect(
+            self.deleteHoveredTimepoint
         )
         self.maskUnanalyzedFramesAction.toggled.connect(
             self.maskUnanalyzedFramesToggled
@@ -860,9 +876,10 @@ class ViewerSetupGuiElements:
         self.saveTablesAction.triggered.connect(self.saveTables)
         self.saveConfigurationAction.triggered.connect(self.saveConfiguration)
         self.saveConfigurationAsAction.triggered.connect(self.saveConfigurationAs)
-        self.addTimepointIdentifierAction.triggered.connect(
+        self.addTimepointIdentifierAction.triggered.connect(partial(
+            self.runUndoStep, 'add time point identifier',
             self.addTimepointIdentifier
-        )
+        ))
         self.reevaluateAllTimepointsAction.triggered.connect(
             self.reevaluateAllTimepoints
         )
@@ -1064,8 +1081,9 @@ class ViewerSetupGuiElements:
         actions = (
             self.openFolderAction, self.reloadAction, self.saveTablesAction,
             self.saveConfigurationAction, self.saveConfigurationAsAction,
+            self.undoAction, self.redoAction,
             self.focusOnSearchAction, self.editShortcutsAction, 
-            self.viewCcaTableAction, 
+            self.viewCcaTableAction, self.deleteTimepointAction,
             self.shuffleCmapAction, self.greedyShuffleCmapAction,
             self.slideshowButton, self.countObjsButton
         )
@@ -1600,6 +1618,9 @@ class ViewerSetupGuiElements:
     def gui_createMeasurementsPanel(self):
         # Extra y axes of the time course on the right (`timeCourseYAxes`)
         self.measurementsPlot = pg.PlotWidget(plotItem=viewer_widgets._TimeCoursePlotItem())
+        self.measurementsPlot.getViewBox().rightClickHandler = (
+            self.removeTimepointLineNear
+        )
         self.disableUnsupportedPlotTransforms()
         self.disableUnsupportedPlotDownsampling()
         if self.invertBwAction.isChecked():
@@ -1677,12 +1698,26 @@ class ViewerSetupGuiElements:
         self.columnsSearchLineEdit = QLineEdit()
         self.columnsSearchLineEdit.setPlaceholderText('Search column...')
         self.columnsSearchLineEdit.setClearButtonEnabled(True)
+        self.columnsFuzzySpinBox = QDoubleSpinBox()
+        self.columnsFuzzySpinBox.setRange(0.0, 1.0)
+        self.columnsFuzzySpinBox.setSingleStep(0.05)
+        self.columnsFuzzySpinBox.setPrefix('Fuzzy: ')
+        self.columnsFuzzySpinBox.setValue(self._get_setting_value(
+            'columnsFuzzyThreshold', 0.5, cast=float
+        ))
+        self.columnsFuzzySpinBox.setToolTip(
+            'Fuzzy search threshold\n\n'
+            'Fuzzy matches (misspelled search text) are shown only when no column\n'
+            'contains the typed text. This is the minimum similarity (0-1) of the\n'
+            'fuzzy matches: 1 shows only columns that contain the text.'
+        )
         
         self.columnsModel = viewer_widgets.MeasurementTreeModel(self)
         self.columnsSearchProxy = widgets_search_widgets.MeasurementTreeSearchProxy(self)
         self.columnsSearchProxy.setSourceModel(self.columnsModel)
         self.columnsSearchProxy.setDynamicSortFilter(True)
         self.columnsSearchProxy.sort(0, Qt.AscendingOrder)
+        self.columnsSearchProxy.FUZZY_THRESHOLD = self.columnsFuzzySpinBox.value()
 
         self.columnsListWidget = QTreeView()
         self.columnsListWidget.setHeaderHidden(True)
@@ -1772,7 +1807,10 @@ class ViewerSetupGuiElements:
         timeCourseLayout = QVBoxLayout()
         timeCourseLayout.setContentsMargins(0, 0, 0, 0)
         timeCourseLayout.addWidget(QLabel('Columns to plot:'))
-        timeCourseLayout.addWidget(self.columnsSearchLineEdit)
+        searchLayout = QHBoxLayout()
+        searchLayout.addWidget(self.columnsSearchLineEdit, 1)
+        searchLayout.addWidget(self.columnsFuzzySpinBox)
+        timeCourseLayout.addLayout(searchLayout)
         timeCourseLayout.addWidget(self.columnsListWidget)
         self.timeCourseColumnsWidget = QWidget()
         self.timeCourseColumnsWidget.setLayout(timeCourseLayout)
@@ -1929,6 +1967,9 @@ class ViewerSetupGuiElements:
             self.currentFrameLineMoved
         )
         self.columnsSearchLineEdit.textChanged.connect(self.filterColumns)
+        self.columnsFuzzySpinBox.valueChanged.connect(
+            self.columnsFuzzyThresholdChanged
+        )
         self.columnsModel.itemChanged.connect(self.measurementColumnChanged)
         self.columnsListWidget.customContextMenuRequested.connect(
             self.showColumnsContextMenu

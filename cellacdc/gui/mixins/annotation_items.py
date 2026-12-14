@@ -39,8 +39,11 @@ font_bold_path = os.path.join(
 )
 
 ZOOM_BUCKET_PERC_CHANGE_THRESHOLD = 0.1 # 0.5 would be the lowest 
-# percentage where it would do something (every second step), but IDK if its 
+# percentage where it would do something (every second step), but IDK if its
 # really worth it
+# Larger text caches are skipped (painted from the picture instead): at deep
+# zoom their font-sized padding exhausts memory or overflows QImage sizes
+MAX_TEXT_CACHE_PIXELS = 1 << 26
 
 def get_obj_text_label_annot(
         obj, add_num_zslices: bool
@@ -459,7 +462,10 @@ class TextAnnotationsScatterItem(pg.GraphicsObject):
         viewbox = self.getViewBox()
         if viewbox is None:
             return None
-        return viewbox.viewPixelSize()[0]
+        zoom = viewbox.viewPixelSize()[0]
+        # pyqtgraph gives 0 or NaN for a singular view transform (view box
+        # without width, e.g. the hidden right image, or an overflowed range)
+        return zoom if 0 < zoom < math.inf else None
 
     def _draw_pos_for(self, painter, objData, text):
         x, y = objData['pos']
@@ -615,11 +621,6 @@ class TextAnnotationsScatterItem(pg.GraphicsObject):
         device_rect = painter.worldTransform().mapRect(draw_rect)
         logical_width = abs(device_rect.width())
         logical_height = abs(device_rect.height())
-        if logical_width <= 0 or logical_height <= 0:
-            self.cached_picture = None
-            self._cached_view_rect = QRectF()
-            self._zoomBucket = None
-            return
 
         device = painter.device()
         if device is not None and hasattr(device, 'devicePixelRatioF'):
@@ -627,6 +628,20 @@ class TextAnnotationsScatterItem(pg.GraphicsObject):
         else:
             dpr = 1.0
         dpr = max(dpr, 1.0)
+
+        # max(.., 1): each side is at least 1 px; the > 0 checks reject NaN
+        cache_pixels = (
+            max(logical_width * dpr, 1) * max(logical_height * dpr, 1)
+        )
+        isCacheable = (
+            logical_width > 0 and logical_height > 0
+            and cache_pixels <= MAX_TEXT_CACHE_PIXELS
+        )
+        if not isCacheable:
+            self.cached_picture = None
+            self._cached_view_rect = QRectF()
+            self._zoomBucket = None
+            return
 
         width = max(int(round(logical_width * dpr)), 1)
         height = max(int(round(logical_height * dpr)), 1)
@@ -742,7 +757,7 @@ class TextAnnotationsScatterItem(pg.GraphicsObject):
                 return
 
         viewbox = self.getViewBox()
-        target_zoom = viewbox.viewPixelSize()[0] if viewbox is not None else None
+        target_zoom = self._currentViewZoom()
         zoom_bucket = self._zoomBucketFor(target_zoom)
         bucket_changed = (
             self._scaling

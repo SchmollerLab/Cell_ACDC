@@ -498,7 +498,7 @@ def apply_trackedIDs_mapper_to_acdc_df(
             df_renamed = df_renamed.rename(index=first_pass, level=1)
             if 'relative_ID' in df_renamed.columns:
                 relIDs = df_renamed['relative_ID']
-                df_renamed['relative_ID'] = relIDs.replace(tracked_IDs_mapper)
+                df_renamed['relative_ID'] = relIDs.replace(first_pass)
             
         second_pass = mapper_i.get('second_pass')
         if second_pass is not None:
@@ -507,7 +507,7 @@ def apply_trackedIDs_mapper_to_acdc_df(
             df_renamed = df_renamed.rename(index=second_pass, level=1)
             if 'relative_ID' in df_renamed.columns:
                 relIDs = df_renamed['relative_ID']
-                df_renamed['relative_ID'] = relIDs.replace(tracked_IDs_mapper)
+                df_renamed['relative_ID'] = relIDs.replace(second_pass)
         
         acdc_dfs_renamed.append(df_renamed)
     

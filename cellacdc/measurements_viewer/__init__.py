@@ -78,7 +78,10 @@ and categorical inputs, channel-specific cell/background/custom measurements,
 size measurements, region properties, and other numerical inputs. Plotting
 lists only numerical and boolean columns. Search keeps matching leaves and
 their ancestors visible; group headings cannot be selected for plotting or
-processing.
+processing. Fuzzy (misspelled) matches are shown only when no leaf contains
+the search text (`MeasurementTreeSearchProxy`); the "Columns to plot"
+search has a spin box for their minimum similarity (user setting
+`columnsFuzzyThreshold`, default 0.5, 1 = literal matches only).
 
 The window loads data on its own (menu `File --> Load Folder...`, 
 `Open Image File...` or `Open Recent`) and it shares only GUI elements with 
@@ -124,7 +127,7 @@ the main GUI (`guiWin`) through the mixins in:
 - `gui_custom_annotations`: custom annotations of the objects.
 
 Open it from the launcher (button "Launch measurements viewer..." in the
-"Measurements visualisation" box, or Utilities > Measurements > Measurements
+"Downstream analysis" box, or Utilities > Measurements > Measurements
 viewer..., both `launcher_window.mainWin.launchMeasurementsViewer`) or run it with
 `python -m cellacdc.measurements_viewer [folder_path]`.
 After data is loaded (on the first event loop pass after `setData`, i.e.
@@ -211,7 +214,15 @@ prompts for a saved input or a new experiment (which reuses the configured
 channel, segmentation and overlays when every position has them, asks for
 replacements otherwise, and offers unused channels as extra overlays; the base
 channel is shown when no configured visible channel remains), then asks whether to calculate
-the measurement steps. Calculating replays them in their original order on all
+the measurement steps. The folder picked for a new experiment (also for a
+premade template) is added to the recent paths
+(`selectExperimentImagesPaths`). An experiment (Images folders, channel,
+segmentation) loaded with a configuration, or opened as a folder while a
+configuration file is loaded, that the file does not list yet is appended
+to the file's `input_options` right after loading
+(`addLoadedInputToConfigurationFile`; nothing else of the file changes),
+because the loaded input is part of the saved snapshot and would never be
+offered for saving. Calculating replays them in their original order on all
 positions (overwriting their previous outputs) before lazy per-cell
 prediction; using existing values requires every output column to be present
 in every position. Each output column is produced by exactly one recorded
@@ -224,6 +235,11 @@ overlap a recorded step's outputs are refused before running. A replacement
 that reads outputs of later steps moves after all steps, or is refused
 before running when other recorded steps read its outputs. Version 1 files remain
 loadable; their viewed-cell lists are migrated to the table's visited column.
+Equations that `_equations.check_equation` refuses (``@``, attributes,
+indexing, unknown functions: pandas eval could run code with them) are
+listed in a warning with the file when loading (`warnRefusedEquations`) and
+never evaluated: the rest loads, refused step outputs stay NaN, refused
+predictors and formatting rules fail like other evaluation errors.
 
 Partially analyzed videos: when a table is read (`load_position`, Reload
 table), `last_analyzed_frame` finds the last frame analyzed in the main GUI
@@ -434,7 +450,10 @@ dragged like the
 current frame line and are drawn above it (z-value 11 over 10, so a time
 point added at the current frame is visible through the dashes; a drag at
 that frame moves the time point, not the current frame);
-right-click a line to remove it, or right-click an identifier action to edit,
+right-click a line to remove it (also within `TIMEPOINT_LINE_TOLERANCE`
+pixels: `_TimeCourseViewBox.rightClickHandler`, else the plot menu opens),
+or hover it and press the fixed Delete/Backspace keys
+(`deleteTimepointAction`), or right-click an identifier action to edit,
 re-evaluate its predictor, clear or remove it. Automatic predictions require
 the identifier's ``autoApply`` flag and run only when a cell is first viewed.
 Viewed Cell_IDs are tracked in the boolean ``measurements_viewer_visited``
@@ -460,14 +479,21 @@ conditions and recorded steps that read it, and drops the column's color
 and conditional formatting). Each annotation has a
 keyboard shortcut (defaults A, D, F, ...) that annotates/un-annotates the
 selected cell across its entire video history, while ``Shift+shortcut``
-re-evaluates its predictor on the selected cell. Alternatively, activate the
-toolbar button and RIGHT-click on a cell. The symbols of all annotations are
-drawn, also of inactive buttons: as in the main GUI, ``setData`` checks the
-eye action ``Show all custom annotations`` (``viewAllCustomAnnotAction``);
-unchecked, only the active annotation and those whose ``Hide annotations``
-option (``isHideChecked``, kept per annotation name as the user setting
-``<name>_annotation_hidden``, which wins over the configuration) is off are
-drawn. Like time points, annotations can
+re-evaluates its predictor on the selected cell. Unlike the main GUI there
+is no active annotation tool: the toolbar buttons are checked when the
+selected cell has the annotation (`isCellCustomAnnotated`, the same in
+every frame; `syncCustomAnnotButtons`, run by `doCustomAnnotation` on every
+redraw, also several buttons at once), and clicking a button
+annotates/un-annotates the selected cell as the shortcut does
+(`customAnnotButtonClicked`, a hook of the shared mixin; without a selected
+cell the click is undone). A RIGHT-click on a cell does not annotate it.
+The symbols of all annotations are drawn: as in the main GUI, ``setData``
+checks the eye action ``Show all custom annotations``
+(``viewAllCustomAnnotAction``); unchecked, only the annotations whose
+``Hide annotations`` option (``isHideChecked``, kept per annotation name as
+the user setting ``<name>_annotation_hidden``, which wins over the
+configuration) is off are drawn (`customAnnotButtonsToDraw`: a checked
+button does not draw). Like time points, annotations can
 have a predictor (equation or ``predictor(df)`` from a Python file, see 
 ``custom_annotation_predictors``) that must return booleans (one per row, 
 or one for all rows of the cell). ``All`` (default), ``None`` or ``Most``
@@ -657,6 +683,44 @@ the order of ``phase_translator.phase_names``: the rule phases first, then
 the names of the annotations overriding phases (so these do not shift the
 rule phase colors), then other phases found in the table (`phaseColorMap`).
 
+Undo/redo (Edit menu, Ctrl+Z / Ctrl+Y, `ViewerUndoGuiElements`, library
+`undo_history`): the methods that edit a table record their changes as one
+step (`recordUndoStep`; nested edits belong to the outermost step): adding,
+removing, moving (`timepointLineMoved`) and clearing time points, toggling
+and clearing custom annotations, re-evaluating predictors (one step per run)
+and evaluating phases (`applyPhaseTranslator` unless quiet). The deferred
+automatic phase re-evaluation that an edit schedules is added to its step
+(`mergeIntoUndoStep`); automatic predictions and phases of newly viewed
+cells are not recorded. A step stores only the changed cells of the columns
+the viewer edits (`undoColumns`: time points, custom annotations, visited,
+phases, measurement step outputs; whole columns when removed or retyped,
+names of added columns), never a copy of the table, and undo writes back
+only these cells (matched by (frame_i, Cell_ID)), so edits of other cells
+made in between are kept. Each position has its own history (undo/redo act
+on the displayed position, the menu names the step, at most
+`undo_history.MAX_STEPS_PER_POSITION` steps per position); a new edit drops
+the redo steps of its position. The history is session-only: kept when
+saving (undo then makes the table unsaved again, compared with the saved
+snapshot), cleared by `setData` (loading data or a configuration) and, for
+its position, by `reloadAcdcDfFile`. Configuration changes are global
+steps (`runUndoStep`, recorded from the start of the action, its dialog
+included): adding/editing/removing time point identifiers (toolbar action,
+context menu) and custom annotations (the window's overrides of
+`addCustomAnnotation`, `loadCustomAnnotations`, `customAnnotModify` and, when
+asked, `removeCustomAnnotButton`), the phase translator dialog, measurement
+processing results and combined measurements. They store the tables of all
+positions and the configuration before the change (`undoConfigurationState`:
+identifiers with their uid, custom annotations, phase rules and options,
+measurement steps and their last frames, column colors, conditional
+formatting, y axes); `restoreUndoConfiguration` rebuilds the toolbars as
+loading a configuration does but keeps the tables (the rebuild's changes are
+reverted) and the session's prediction/manual-edit tracking (re-added
+identifiers and annotations are seeded from the visited cells). A global
+step is undone/redone only when no step of another position follows it in
+its list, never while measurement processing runs, and undo/redo are refused
+while a step records (e.g. its dialog is open); clearing the history while a
+step records (loading data) discards that step (`_undoGeneration`).
+
 User actions (loading/saving folders, files, configurations and tables, the
 button chosen in the ``Save changes?`` prompt, plotting/removing columns, plot
 mode, colors, conditional formatting, toggles, selected Cell ID, position,
@@ -680,6 +744,7 @@ annotations, phases and measurement processing.
   annotation predictors and the phase translation. The time point
   predictors stay in the top-level timepoint_predictors.py, which shared
   and library code also use.
+- undo_history.py: the undo/redo steps and history (no Qt).
 - premade_configurations/: the premade configuration templates (JSON
   files).
 - __main__.py: runs the viewer with python -m on this package,

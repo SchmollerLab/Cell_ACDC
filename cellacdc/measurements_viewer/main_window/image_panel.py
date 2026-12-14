@@ -765,10 +765,6 @@ class ViewerImagePanelGuiElements:
             highlightedItem.mousePressed(x, y)
             return
         
-        if right_click and self.customAnnotButton is not None:
-            self.annotateClickedObject(xdata, ydata)
-            return
-        
         if right_click:
             screenPos = event.screenPos()
             self.imgGradShowContextMenu(screenPos.x(), screenPos.y())

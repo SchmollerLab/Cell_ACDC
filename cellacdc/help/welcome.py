@@ -376,7 +376,7 @@ class welcomeWin(QWidget):
             Cell-ACDC is made of the following main modules, grouped in the
             launcher into <b>Image preprocessing</b>,
             <b>Segmentation and tracking</b> and
-            <b>Measurements visualisation</b>:
+            <b>Downstream analysis</b>:
             <ul>
                 <li>
                     <b>Data Prep</b>: used for selection of z-slice of z-projection,
@@ -908,7 +908,7 @@ class welcomeWin(QWidget):
         msg = widgets_message_box.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(f"""
             After clicking "Ok" on this dialogue, the Cell-ACDC GUI
-            (launcher button "Correction: launch GUI...") will open.<br><br>
+            (launcher button "Correct segmentation/tracking and annotate: launch GUI...") will open.<br><br>
             You will then be asked to select an image file (e.g., .tif or .png), 
             or a video file (e.g., .avi). 
         """)

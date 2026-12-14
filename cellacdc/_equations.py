@@ -1,8 +1,36 @@
-"""Shared input-token detection for pandas measurement equations."""
+"""Shared input-token detection and safety check for pandas measurement
+equations."""
 
+import ast
+import functools
 import keyword
 import tokenize
 from io import StringIO
+
+# Functions that equations may call: the per-cell functions of
+# `timepoint_predictors.CELL_FUNCTIONS` (checked by
+# test_safe_functions_include_the_cell_functions) and the math functions
+# of pandas eval (`pandas.core.computation.ops.MATHOPS`).
+SAFE_FUNCTIONS = frozenset({
+    'MIN', 'MAX', 'MEAN', 'AVERAGE', 'MEDIAN', 'SUM', 'STD', 'FIRST', 'LAST',
+    'COUNT', 'NUNIQUE', 'DIFF', 'SHIFT', 'any', 'all', 'ANY', 'ALL',
+    'abs', 'sqrt', 'exp', 'expm1', 'log', 'log10', 'log1p', 'floor', 'ceil',
+    'sin', 'cos', 'tan', 'arcsin', 'arccos', 'arctan', 'arctan2',
+    'sinh', 'cosh', 'tanh', 'arcsinh', 'arccosh', 'arctanh',
+})
+
+_SAFE_FUNCTIONS_UPPER = {name.upper() for name in SAFE_FUNCTIONS}
+
+_SAFE_NODES = (
+    ast.Expression, ast.BoolOp, ast.BinOp, ast.UnaryOp, ast.Compare,
+    ast.Call, ast.keyword, ast.Name, ast.Constant, ast.List, ast.Tuple,
+    ast.Load, ast.boolop, ast.operator, ast.unaryop, ast.cmpop,
+)
+
+
+class UnsafeEquationError(ValueError):
+    """An equation that pandas eval could use to run code (see
+    check_equation)."""
 
 
 def _equation_tokens(equation: str, offsets: list[int]) -> list:
@@ -63,3 +91,76 @@ def equation_variable_spans(equation: str) -> list[tuple[str, int, int]]:
             ):
                 spans.append((token.string, start, end))
     return spans
+
+
+def _is_safe_function(name: str) -> bool:
+    # Any case and the legacy MEAN_OTHER(x) form: predictors rewrite
+    # mean(x_other) and MEAN_OTHER(x) before evaluation
+    # (`timepoint_predictors.OtherCellMeasurements.prepare_inputs`)
+    name = name.upper()
+    return (
+        name in _SAFE_FUNCTIONS_UPPER
+        or name.removesuffix('_OTHER') in _SAFE_FUNCTIONS_UPPER
+    )
+
+
+@functools.lru_cache(maxsize=4096)
+def _unsafe_reason(equation: str) -> str:
+    """Why ``equation`` is refused by check_equation(), '' if allowed."""
+    if not equation.strip():
+        # pandas reports empty equations
+        return ''
+    if len([line for line in equation.splitlines() if line.strip()]) > 1:
+        # pandas evaluates every line as a separate expression
+        return 'it must be written on one line'
+    parts = []
+    last = 0
+    for name, start, end in equation_variable_spans(equation):
+        if equation[start] == '`':
+            # Quoted names are column names for pandas
+            parts.extend((equation[last:start], '_quoted_name'))
+            last = end
+    parts.append(equation[last:])
+    try:
+        tree = ast.parse(''.join(parts).strip(), mode='eval')
+    except (SyntaxError, ValueError) as err:
+        if '@' in equation:
+            return '"@" (Python variables) is not allowed'
+        return f'it is not a valid expression ({getattr(err, "msg", err)})'
+    for node in ast.walk(tree):
+        if isinstance(node, ast.MatMult):
+            return '"@" (Python variables) is not allowed'
+        if isinstance(node, ast.Attribute):
+            return f'attribute access (".{node.attr}") is not allowed'
+        if isinstance(node, ast.Subscript):
+            return 'indexing with [...] is not allowed'
+        if isinstance(node, ast.Name) and node.id.startswith('__'):
+            return f'"{node.id}" is not allowed (name starting with "__")'
+        if isinstance(node, ast.Call) and not (
+                isinstance(node.func, ast.Name)
+                and _is_safe_function(node.func.id)):
+            name = getattr(node.func, 'id', ast.unparse(node.func))
+            return f'"{name}" is not a supported function'
+        if not isinstance(node, _SAFE_NODES):
+            return f'{type(node).__name__} expressions are not allowed'
+    return ''
+
+
+def check_equation(equation: str) -> None:
+    """Raise UnsafeEquationError if ``equation`` can do more than compute
+    with columns, numbers, text, lists, operators and SAFE_FUNCTIONS (any
+    case, also the legacy ``MEAN_OTHER(x)`` form).
+
+    pandas ``eval``/``query`` resolve ``@name`` (and pandas' internal
+    ``__pd_eval_local_`` names) in the caller's namespace and allow
+    attribute access and calls of any callable they reach (e.g.
+    ``MIN.__globals__``), so equations read from files (configurations,
+    ini files) could run programs. Call this before every evaluation of
+    an equation. Backtick-quoted names are column names and always
+    allowed.
+    """
+    reason = _unsafe_reason(equation)
+    if reason:
+        raise UnsafeEquationError(
+            f'The equation "{equation}" is not allowed: {reason}.'
+        )

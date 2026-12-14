@@ -60,6 +60,7 @@ class TrackingGuiElements:
 
     @exception_handler
     def trackingWorkerFinished(self):
+        self.setDisabled(False)
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
             self.progressWin.close()
@@ -250,6 +251,10 @@ class TrackingGuiElements:
         info_txt = f'Tracking from frame n. {start_n} to {stop_n}...'
         self.logger.info(info_txt)
 
+        # A second job would replace the running QThread (crash): re-enabled in
+        # trackingWorkerFinished or workerCritical. Disabled before creating
+        # the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Tracking', parent=self, pbarDesc=info_txt
         )
@@ -259,12 +264,17 @@ class TrackingGuiElements:
 
     def askRemoveAnnotationsRepeatTrackingVideo(self, start_n):
         """Before repeating tracking on the video from frame n. `start_n`,
-        warn if the re-tracked frames have cell cycle or lineage tree
-        annotations and, if the user continues, remove them from frame n.
-        `start_n` (index `start_n-1`) to the end.
+        warn if the frames from the first re-tracked one to the end have
+        annotations, measurements or data derived from them
+        (`dataFamiliesFromFrame`, scope 'ids') and, if the user continues,
+        remove them from frame n. `start_n` (index `start_n-1`) to the end
+        (`removeDataFromFrame`), before the tracking worker stores the
+        tables of the trackers that output annotations.
 
-        The first re-tracked frame counts as changed although it gets the
-        IDs it had before tracking back
+        Removing is required to repeat tracking (two-button dialog): the
+        tracking changes the IDs of the objects, so their data would be
+        attached to other objects. The first re-tracked frame counts as
+        changed although it gets the IDs it had before tracking back
         (`trackingWorker._relabel_first_frame_labels`): trackers that
         output annotations (normal division lineage tree, Trackastra,
         DeepSea) write their own table into it, where every object starts
@@ -281,33 +291,19 @@ class TrackingGuiElements:
         bool
             False if the user stopped tracking.
         """
-        last_cca_i, last_lin_tree_i = self.getLastAnnotatedFrames()
         first_changed_i = start_n - 1
-        remove_cca = last_cca_i >= first_changed_i
-        remove_lin_tree = last_lin_tree_i >= first_changed_i
-        if not remove_cca and not remove_lin_tree:
+        families = self.dataFamiliesFromFrame(first_changed_i, scope='ids')
+        if not families:
             return True
 
-        annot_names = []
-        if remove_cca:
-            annot_names.append('cell cycle')
-        if remove_lin_tree:
-            annot_names.append('lineage tree')
-        # `warnRepeatTrackingVideoWithAnnotations` takes 1-based frames
-        proceed = self.warnRepeatTrackingVideoWithAnnotations(
-            max(last_cca_i, last_lin_tree_i), first_changed_i+1,
-            annotations=f'{" and ".join(annot_names)} annotations'
-        )
+        proceed = self.warnRepeatTrackingVideoWithAnnotations(start_n)
         if not proceed:
             return False
 
-        self.logger.info(
-            f'Removing annotations from frame n. {first_changed_i+1}.'
+        # Logs what it removed
+        self.removeDataFromFrame(
+            first_changed_i, scope='ids', families=families
         )
-        if remove_cca:
-            self.resetCcaFuture(first_changed_i)
-        if remove_lin_tree:
-            self.resetLin_tree_future(from_frame_i=first_changed_i)
         return True
 
     def warnTrackerInputNotValid(self, trackerName, warningText):
@@ -442,7 +438,16 @@ class TrackingGuiElements:
         if posData.rp.get_obj_from_ID(trackedID, warn=False) is not None:
             # Tracked ID already exists --> do not track to avoid merging
             return None, assignments
-        
+
+        isTrackedIDassignedToOtherID = any(
+            ID == trackedID for old_ID, ID in assignments.items()
+            if old_ID != newID
+        )
+        if isTrackedIDassignedToOtherID:
+            # Another added object gets this ID (not in the stale rp yet)
+            # --> do not track to avoid merging (duplicated IDs)
+            return None, assignments
+
         # update assignments
         assignments = {
             old_ID: _tracked_ID for old_ID, _tracked_ID in assignments.items()
@@ -467,53 +472,33 @@ class TrackingGuiElements:
                 last_tracked_i = posData.segmSizeT-1
         return last_tracked_i
 
-    def warnRepeatTrackingVideoOnVisitedFrames(self, last_tracked_i, start_n):
+    def warnRepeatTrackingVideoWithAnnotations(self, start_n):
+        """Warn that repeating tracking from frame n. `start_n` (1-based)
+        requires removing the annotations, measurements and the data
+        derived from them from that frame to the end.
+
+        Returns
+        -------
+        bool
+            True if the user continues (the data must then be removed).
+        """
         msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(
-            'You are repeating tracking on frames that <b>have already '
-            'been visited/tracked before</b>.<br><br>'
-            'This will very likely make the <b>annotations wrong</b>.<br><br>'
-            'If you really want to repeat tracking on the frames before '
-            f'{last_tracked_i+1} the <b>annotations from frame '
-            f'{start_n} to frame {last_tracked_i+1} '
-            'will be removed</b>.<br><br>'
+            'You are repeating tracking on frames that <b>have annotations, '
+            'measurements or data derived from them</b> (e.g., measurements '
+            'viewer time points and phases).<br><br>'
+            'Tracking changes the IDs of the objects, which makes this '
+            '<b>data wrong</b>.<br><br>'
+            'If you really want to repeat tracking, the <b>annotations, '
+            f'measurements and derived data from frame {start_n} to the '
+            'end will be removed</b>.<br><br>'
             'Do you want to continue?'
         )
         noButton, yesButton = msg.warning(
             self, 'Repating tracking with annotations!', txt,
             buttonsTexts=(
-                '  No, stop tracking and keep annotations.',
-                '  Yes, repeat tracking and DELETE annotations.' 
-            )
-        )
-        if msg.cancel:
-            return False
-
-        if msg.clickedButton == noButton:
-            return False
-        else:
-            return True
-
-    def warnRepeatTrackingVideoWithAnnotations(
-            self, last_tracked_i, start_n,
-            annotations='cell cycle annotations'
-        ):
-        msg = widgets_message_box.myMessageBox()
-        txt = html_utils.paragraph(
-            'You are repeating tracking on frames that <b>have '
-            f'{annotations}</b>.<br><br>'
-            'This will very likely make the <b>annotations wrong</b>.<br><br>'
-            'If you really want to repeat tracking on the frames before '
-            f'{last_tracked_i+1} the <b>annotations from frame '
-            f'{start_n} to frame {last_tracked_i+1} '
-            'will be removed</b>.<br><br>'
-            'Do you want to continue?'
-        )
-        noButton, yesButton = msg.warning(
-            self, 'Repating tracking with annotations!', txt,
-            buttonsTexts=(
-                '  No, stop tracking and keep annotations.',
-                '  Yes, repeat tracking and DELETE annotations.' 
+                '  No, stop tracking and keep the data.',
+                '  Yes, repeat tracking and DELETE the data.'
             )
         )
         if msg.cancel:
@@ -1257,6 +1242,10 @@ class LostObjectsGuiElements:
             self.ax1.setCenter(pos)
 
     def skipForwardToNewID(self):
+        # A second job would replace the running QThread (crash): re-enabled in
+        # findNextNewIdWorkerFinished or workerCritical. Disabled before
+        # creating the progress window, so that stays enabled
+        self.setDisabled(True)
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title='Searching the next frame with a new object', parent=self,
             pbarDesc=f'Searching the next frame with a new object...'
@@ -1296,6 +1285,7 @@ class LostObjectsGuiElements:
         self._thread.start()
 
     def findNextNewIdWorkerFinished(self, next_frame_i):
+        self.setDisabled(False)
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
             self.progressWin.close()
@@ -1334,6 +1324,11 @@ class LostObjectsGuiElements:
         lab2D[mask] = ID
         self.lostObjImage[mask] = 0
         self.set_2Dlab(lab2D)
+        if np.any(mask):
+            # Read by `copyAllLostObjects`
+            self.numCopiedLostObjects = (
+                getattr(self, 'numCopiedLostObjects', 0) + 1
+            )
 
     def _copyAllLostObjects_navigateToFrame(self, frame_i):
         posData = self.data[self.pos_i]
@@ -1363,8 +1358,22 @@ class LostObjectsGuiElements:
     def _copyAllLostObjects_refreshRp(self):
         self.update_rp(draw=False, wl_update=False) # need to change this when merging with opt.
 
-    @disableWindow
     def copyAllLostObjects(self, for_future_frame_n, max_overlap_perc):
+        """Copy the lost objects (`_copyAllLostObjects`), then ask about the
+        data they make wrong once the window is enabled again."""
+        from_frame_i = self.data[self.pos_i].frame_i
+        # Counted by `copyLostObjectMask`
+        self.numCopiedLostObjects = 0
+        self._copyAllLostObjects(for_future_frame_n, max_overlap_perc)
+        if self.numCopiedLostObjects == 0:
+            return
+        self.warnEditingWithCca_df(
+            'Copy lost objects', from_frame_i=from_frame_i,
+            update_images=False
+        )
+
+    @disableWindow
+    def _copyAllLostObjects(self, for_future_frame_n, max_overlap_perc):
         if not self.copyLostObjButton.isChecked():
             return
 

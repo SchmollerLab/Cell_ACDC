@@ -90,7 +90,9 @@ from cellacdc.service.schema import (
     VersionResponse,
 )
 from cellacdc.service.protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
+from cellacdc.service import worker_output
 from cellacdc._model_startup import startup_timer
+from cellacdc.service.protocol import EXIT_WITH_PARENT_ENV
 
 # Endpoints that clients of any protocol version may call: the version check
 # itself, liveness, shutdown and FastAPI's documentation pages.
@@ -766,6 +768,10 @@ def create_app(
         ):
         """Like `/segment`, but for a whole time-lapse via `model.segment3DT`.
 
+        With `worker_output.RELAY_KWARG` in the kwargs, the model gets
+        `signals` whose emits are printed as marker lines, followed by the
+        end marker (see `worker_output`).
+
         HTTP 400 if the model has no `segment3DT` method.
         """
         if not hasattr(model, "segment3DT"):
@@ -777,9 +783,18 @@ def create_app(
             p = await _read_kwargs(params)
             content = await image.read()
             arr = np.load(io.BytesIO(content))
-            out = await run_in_threadpool(
-                call_model_method_with_files, "segment3DT", arr, **p
-            )
+            inner_pbar_available = p.pop(worker_output.RELAY_KWARG, None)
+            if inner_pbar_available is not None:
+                p['signals'] = (
+                    worker_output.WorkerSignals(), inner_pbar_available
+                )
+            try:
+                out = await run_in_threadpool(
+                    call_model_method_with_files, "segment3DT", arr, **p
+                )
+            finally:
+                if inner_pbar_available is not None:
+                    worker_output.print_end_marker()
             return _npy_response(out)
         except Exception as e:
             import traceback
@@ -984,6 +999,32 @@ def create_app(
 
     return app
 
+def _exit_when_stdin_closes():
+    """Exit the process when its standard input reaches end of file.
+
+    `LocalBackend` starts the worker with `EXIT_WITH_PARENT_ENV` and keeps
+    its stdin pipe open without writing to it. The operating system closes
+    the pipe when the client exits, also when it crashes or is killed: the
+    worker then frees its RAM and GPU memory instead of running on.
+    """
+    # Read a private copy of the pipe and give the process an empty stdin:
+    # on Windows, starting a subprocess (it inherits the standard handles)
+    # waits for a read pending on the same pipe in another thread (a hang)
+    pipe = os.dup(0)
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(devnull, 0)
+    os.close(devnull)
+
+    def wait_for_end_of_file():
+        while os.read(pipe, 1024):  # the client never writes
+            pass
+        # shortcut: skips the cleanup of uploaded model files (`/shutdown`
+        # runs it), leaving them in the temp folder; call it here if needed
+        os._exit(0)
+
+    threading.Thread(target=wait_for_end_of_file, daemon=True).start()
+
+
 def main():
     """Command-line entry point: parse arguments, build the app, serve it.
 
@@ -1027,6 +1068,8 @@ def main():
     )
 
     args = parser.parse_args()
+    if os.environ.get(EXIT_WITH_PARENT_ENV) == "1":
+        _exit_when_stdin_closes()
     import cellacdc
     if args.debug is not None:
         from cellacdc.config import parser_args

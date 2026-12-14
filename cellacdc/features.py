@@ -20,39 +20,37 @@ def add_rotational_volume_regionprops(
     return rp
 
 def filter_acdc_df_by_features_range(features_range, acdc_df):
-    queries = [] 
+    # Masks, not `query`: feature names come from workflow files and must
+    # never be evaluated as code
+    keep = pd.Series(True, index=acdc_df.index)
     for feature_name, thresholds in features_range.items():
         if feature_name not in acdc_df.columns:
-            pass
+            continue
         _min, _max = thresholds
         if _min is not None:
-            queries.append(f'({feature_name} > {_min})')
+            keep &= acdc_df[feature_name] > _min
         if _max is not None:
-            queries.append(f'({feature_name} < {_max})')
-    if not queries:
-        return acdc_df
-    
-    query = ' & '.join(queries)
+            keep &= acdc_df[feature_name] < _max
+    return acdc_df[keep]
 
-    return acdc_df.query(query)
-
-def _eval_equation_df(df, new_col_name, expression):
-    try:
-        df[new_col_name] = df.eval(expression)
-    except Exception as error:
-        traceback.print_exc()
-
-def _add_combined_metrics_acdc_df(posData, df):
-    # Add channel specifc combined metrics (from equations and 
-    # from user_path_equations sections)
-    config = posData.combineMetricsConfig
-    for chName in posData.loadedChNames:
-        posDataEquations = config['equations']
-        userPathChEquations = config['user_path_equations']
-        for newColName, equation in posDataEquations.items():
-            _eval_equation_df(df, newColName, equation)
-        for newColName, equation in userPathChEquations.items():
-            _eval_equation_df(df, newColName, equation)
+# Unused (no caller left), commented out for now (#1350 item 19).
+# def _eval_equation_df(df, new_col_name, expression):
+#     try:
+#         df[new_col_name] = df.eval(expression)
+#     except Exception as error:
+#         traceback.print_exc()
+#
+# def _add_combined_metrics_acdc_df(posData, df):
+#     # Add channel specifc combined metrics (from equations and
+#     # from user_path_equations sections)
+#     config = posData.combineMetricsConfig
+#     for chName in posData.loadedChNames:
+#         posDataEquations = config['equations']
+#         userPathChEquations = config['user_path_equations']
+#         for newColName, equation in posDataEquations.items():
+#             _eval_equation_df(df, newColName, equation)
+#         for newColName, equation in userPathChEquations.items():
+#             _eval_equation_df(df, newColName, equation)
 
 def get_acdc_df_features(
         posData, grouped_features, lab, foregr_img, frame_i, filename,

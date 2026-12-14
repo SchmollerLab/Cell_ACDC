@@ -364,14 +364,15 @@ class WhitelistGUIElements:
         track_og_curr=False, new_frame:bool=False,
         IDs_to_add:List[int] | Set[int]=None,
         IDs_to_remove:List[int]|Set[int]=None,
-        ): 
+        restore_frame:bool=True, redraw:bool=True,
+        ):
         # this should also work for 3D i think...
         """Updates the displayed lab based on the whitelist.
 
         Parameters
         ----------
         frame_i : int, optional
-            frame which should be updated. If not provided, 
+            frame which should be updated. If not provided,
             uses posData.frame_i, by default None
         track_og_curr : bool, optional
             if True, will track the original current IDs, by default False
@@ -381,6 +382,17 @@ class WhitelistGUIElements:
             IDs to add to the whitelist, by default None
         IDs_to_remove : list, optional
             IDs to remove from the whitelist, by default None
+        restore_frame : bool, optional
+            If False and `frame_i` is not the current frame, the data of
+            `frame_i` stays loaded as the current frame (`posData.frame_i`
+            is `frame_i`) instead of loading the previous current frame
+            again: the caller updates several frames in a row and loads its
+            frame once at the end (`whitelistPropagateIDs`). The frame index
+            is restored anyway when the data of `frame_i` was not loaded.
+            By default True.
+        redraw : bool, optional
+            If False, the images are not redrawn (the caller redraws once
+            after updating several frames), by default True
         """
         got_data = False
         benchmark = False
@@ -459,10 +471,11 @@ class WhitelistGUIElements:
         
         ###
         if not missing_IDs and not to_be_removed_IDs: # nothing to do
-            if og_frame_i != frame_i:
+            if og_frame_i != frame_i and (restore_frame or not got_data):
+                # Never leave `frame_i` as current frame without its data
                 posData.frame_i = og_frame_i
-            if got_data and og_frame_i != frame_i:
-                self.get_data()
+                if got_data:
+                    self.get_data()
             if benchmark:
                 print('No IDs to add/remove')
                 ts.append(time.perf_counter())
@@ -531,12 +544,13 @@ class WhitelistGUIElements:
 
         if benchmark:
             ts.append(time.perf_counter())
-        if og_frame_i != frame_i:
+        if og_frame_i != frame_i and restore_frame:
             posData.frame_i = og_frame_i
             self.get_data()
-        
-        self.updateAllImages()
-        self.setAllTextAnnotations()
+
+        if redraw:
+            self.updateAllImages()
+            self.setAllTextAnnotations()
 
         if benchmark:
             ts.append(time.perf_counter())
@@ -971,10 +985,30 @@ class WhitelistGUIElements:
         if store_data:
             self.store_data(autosave=False)
 
-        for frame_i, IDs_to_add, IDs_to_remove, new_frame in update_frames:
-            self.whitelistUpdateLab(frame_i=frame_i, track_og_curr=track_og_curr, 
-                                    new_frame=new_frame, IDs_to_add=IDs_to_add, 
-                                    IDs_to_remove=IDs_to_remove, )
+        if not update_frames:
+            return
+
+        # Update the labels of all the frames first and load the current
+        # frame and redraw only once at the end: a change of a long-lived
+        # ID behind the last visited frame updates every later visited
+        # frame, and loading the current frame again and redrawing after
+        # each of them froze the GUI for seconds (e.g. on Left after
+        # deleting an ID)
+        og_frame_i = posData.frame_i
+        try:
+            for upd_frame_i, add_IDs, remove_IDs, is_new_frame in update_frames:
+                self.whitelistUpdateLab(
+                    frame_i=upd_frame_i, track_og_curr=track_og_curr,
+                    new_frame=is_new_frame, IDs_to_add=add_IDs,
+                    IDs_to_remove=remove_IDs, restore_frame=False,
+                    redraw=False
+                )
+        finally:
+            if posData.frame_i != og_frame_i:
+                posData.frame_i = og_frame_i
+                self.get_data()
+        self.updateAllImages()
+        self.setAllTextAnnotations()
 
     def whitelistIDs_cb(self, checked:bool):
         """Callback for when the whitelist IDs button is checked or unchecked.

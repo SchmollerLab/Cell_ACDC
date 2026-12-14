@@ -593,7 +593,23 @@ class MainThreadSinglePosUtilBase(QDialog):
         for handler in handlers:
             handler.close()
             self.logger.removeHandler(handler)
-    
+
+    def selectSegmFileLoadData(self, posPath):
+        """End name of the segmentation file to use ('' if cancelled)."""
+        images_path = os.path.join(posPath, 'Images')
+        basename, _ = filesystem.getBasenameAndChNames(images_path)
+        endnames = load.get_endnames(
+            basename, load.get_segm_files(images_path)
+        )
+        if len(endnames) == 1:
+            return endnames[0]
+
+        win = dialogs_file_selection.SelectSegmFileDialog(
+            endnames, posPath, parent=self, basename=basename
+        )
+        win.exec_()
+        return '' if win.cancel else win.selectedItemText
+
     def runWorker(self, worker):
         self.progressWin = dialogs_generic.QDialogWorkerProgress(
             title=self.progressDialogueTitle, parent=self,
@@ -603,7 +619,7 @@ class MainThreadSinglePosUtilBase(QDialog):
         self.progressWin.show(self.app)
 
         self._thread = QThread()
-        self.worker.moveToThread(self.thread)
+        self.worker.moveToThread(self._thread)
 
         self.worker.signals.finished.connect(self._thread.quit)
         self.worker.signals.finished.connect(self.worker.deleteLater)
@@ -624,16 +640,16 @@ class MainThreadSinglePosUtilBase(QDialog):
         self._thread.start()
     
     def workerCritical(self, error):
+        # `worker_exception_handler` emits `(worker, error)`
+        _, error = error
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
+            self.progressWin.close()
 
         try:
             raise error
-        except:
-            self.traceback_str = traceback.format_exc()
-            print('='*20)
-            self.worker.logger.log(self.traceback_str)
-            print('='*20)
+        except Exception:
+            _critical_exception_gui(self, f'{self.progressDialogueTitle} utility')
 
     def workerFinished(self, worker):
         if self.progressWin is not None:
@@ -1129,6 +1145,49 @@ The last annotated frame is the maximum `frame_i` present in the "cell_cycle_sta
         self.close()
 
 
+class AnswerWaitCondition(QWaitCondition):
+    """Wait condition of a worker that asks the GUI and waits for the answer.
+
+    The worker asks with `mutex.lock()`, `<question signal>.emit(...)`,
+    `waitCond.wait(mutex)`, `mutex.unlock()` (`mutex` is a `QuestionMutex`
+    of this wait condition) and the slot answers with `waitCond.wakeAll()`.
+    A plain QWaitCondition loses an answer given before the worker reaches
+    `wait` (the slot can run as soon as the worker thread releases the GIL
+    after the emit, e.g. when the slot answers without asking the user), and
+    the worker then waits forever. Here `wakeAll` is remembered until the
+    worker asks again (`mutex.lock()`), and `wait` checks it at short
+    intervals, so it returns at the latest `POLL_MS` after an early answer.
+    A `wakeAll` before the question is still ignored.
+    """
+    POLL_MS = 100
+
+    def __init__(self):
+        super().__init__()
+        self._answered = False
+
+    def newQuestion(self):
+        self._answered = False
+
+    def wakeAll(self):
+        self._answered = True
+        super().wakeAll()
+
+    def wait(self, mutex):
+        while not self._answered:
+            super().wait(mutex, self.POLL_MS)
+        return True
+
+class QuestionMutex(QMutex):
+    """Mutex of a worker using `AnswerWaitCondition`: `lock()` starts a new
+    question (answers given before it are not taken)."""
+    def __init__(self, waitCond: AnswerWaitCondition):
+        super().__init__()
+        self._waitCond = waitCond
+
+    def lock(self):
+        super().lock()
+        self._waitCond.newQuestion()
+
 class BaseWorkerUtil(QObject):
     progressBar = Signal(int, int, float)
 
@@ -1138,8 +1197,10 @@ class BaseWorkerUtil(QObject):
         self.abort = False
         self.skipExp = False
         self.logger = workers_base.workerLogger(self.signals.progress)
-        self.mutex = QMutex()
-        self.waitCond = QWaitCondition()
+        # The GUI answers questions with `waitCond.wakeAll()`, possibly
+        # before the worker waits: see `AnswerWaitCondition`
+        self.waitCond = AnswerWaitCondition()
+        self.mutex = QuestionMutex(self.waitCond)
         self.mainWin = mainWin
 
     def emitSelectSegmFiles(self, exp_path, pos_foldernames):

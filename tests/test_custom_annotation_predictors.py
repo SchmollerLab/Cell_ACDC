@@ -718,41 +718,6 @@ def test_hide_annotations_option_is_a_user_setting_per_annotation(
     assert checked == {'Big': False, 'Small': True}
 
 
-@pytest.mark.parametrize('hide', [False, True])
-@pytest.mark.parametrize('show_all', [False, True])
-def test_annotation_visibility_after_deactivation(viewer, monkeypatch, hide, show_all):
-    state = annot_state()
-    state['isHideChecked'] = hide
-    viewer.setCustomAnnotations([state])
-    viewer.viewAllCustomAnnotAction.setChecked(show_all)
-    button = viewer.customAnnotButtonByName('Big')
-    button.setChecked(True)
-    clear = Mock()
-    monkeypatch.setattr(viewer, 'clearScatterPlotCustomAnnotButton', clear)
-    button.setChecked(False)
-    if hide and not show_all:
-        clear.assert_called_once_with(button)
-    else:
-        clear.assert_not_called()
-        assert button in viewer.customAnnotButtonsToDraw()
-
-
-def test_switching_annotation_tools_keeps_nonhidden_annotations(viewer, monkeypatch):
-    state = annot_state()
-    state['isHideChecked'] = False
-    viewer.setCustomAnnotations([state, annot_state('Small', 'S')])
-    first = viewer.customAnnotButtonByName('Big')
-    second = viewer.customAnnotButtonByName('Small')
-    first.setChecked(True)
-    clear = Mock()
-    monkeypatch.setattr(viewer, 'clearScatterPlotCustomAnnotButton', clear)
-    second.setChecked(True)
-    assert not first.isChecked()
-    assert second.isChecked()
-    assert first in viewer.customAnnotButtonsToDraw()
-    assert not any(call.args == (first,) for call in clear.call_args_list)
-
-
 def test_default_shortcut_skips_reserved(viewer):
     viewer.setCustomAnnotations([annot_state()])
     kwargs = viewer.customAnnotationDialogKwargs()
@@ -893,16 +858,61 @@ def test_shortcut_toggles_selected_cell_for_entire_video(viewer):
     assert annotated(viewer, 'Big') == []
 
 
-def test_right_click_annotation_with_active_button(viewer):
+def test_clicking_annotation_button_toggles_selected_cell(viewer):
+    """The button shows the selected cell's annotation and a click sets it;
+    there is no active tool for right-clicks."""
     viewer.setCustomAnnotations([annot_state()])
     button = viewer.customAnnotButtonByName('Big')
-    button.setChecked(True)
-    assert viewer.customAnnotButton is button
-    viewer.posData().lab = viewer.data[0].segm_data[0]
-    viewer.annotateClickedObject(21, 16)
-    assert annotated(viewer, 'Big') == [(frame, 2) for frame in range(4)]
-    viewer.setUncheckedAllCustomAnnotButtons()
+    viewer.setSelectedID(2)
+    button.click()
+    assert button.isChecked()
     assert viewer.customAnnotButton is None
+    assert annotated(viewer, 'Big') == [(frame, 2) for frame in range(4)]
+    button.click()
+    assert not button.isChecked()
+    assert annotated(viewer, 'Big') == []
+    # Without a selected cell the click is undone
+    viewer.selectedID = None
+    button.click()
+    assert not button.isChecked()
+    assert annotated(viewer, 'Big') == []
+
+
+def test_annotation_buttons_follow_selected_cell_and_frame(viewer):
+    viewer.setCustomAnnotations([
+        annot_state(), annot_state(name='Small', shortcut='D')
+    ])
+    big = viewer.customAnnotButtonByName('Big')
+    small = viewer.customAnnotButtonByName('Small')
+    viewer.setSelectedID(2)
+    big.click()
+    small.click()
+    # Not exclusive: a cell can have several annotations
+    assert big.isChecked() and small.isChecked()
+    # `updateImages` (mocked here) redraws on selection/frame changes
+    viewer.setSelectedID(1)
+    viewer.doCustomAnnotation(0)
+    assert not big.isChecked() and not small.isChecked()
+    viewer.setSelectedID(2)
+    viewer.frame_i = 3
+    viewer.doCustomAnnotation(0)
+    assert big.isChecked() and small.isChecked()
+
+
+@pytest.mark.parametrize('hide', [False, True])
+@pytest.mark.parametrize('show_all', [False, True])
+def test_checked_buttons_do_not_change_drawn_annotations(
+        viewer, hide, show_all
+    ):
+    state = annot_state()
+    state['isHideChecked'] = hide
+    viewer.setCustomAnnotations([state])
+    viewer.viewAllCustomAnnotAction.setChecked(show_all)
+    button = viewer.customAnnotButtonByName('Big')
+    for checked in (True, False):
+        button.setChecked(checked)
+        drawn = button in viewer.customAnnotButtonsToDraw()
+        assert drawn == (show_all or not hide)
 
 
 def test_shortcut_annotates_cell_absent_from_current_frame(viewer):

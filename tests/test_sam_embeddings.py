@@ -165,4 +165,6 @@ def test_non_zip_legacy_file_uses_available_torch(tmp_path, monkeypatch):
     torch_load = Mock(return_value=embeddings)
     monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(load=torch_load))
     assert sam_embeddings.load(path) is embeddings
-    torch_load.assert_called_once_with(path, map_location='cpu')
+    torch_load.assert_called_once_with(
+        path, map_location='cpu', weights_only=True
+    )

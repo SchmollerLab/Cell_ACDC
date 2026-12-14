@@ -219,6 +219,10 @@ def test_measurement_selection_search_matches_viewer_search(app):
             reference.index(row, 0).data()
             for row in range(reference.rowCount())
         ]
+        # Fuzzy matches only when no name contains the text (#1317)
+        expected = [
+            name for name in expected if query.casefold() in name.casefold()
+        ] or expected
         assert actual == expected
         assert dialog.measurementsHighlightDelegate._filterText == query.strip()
     assert actual == names

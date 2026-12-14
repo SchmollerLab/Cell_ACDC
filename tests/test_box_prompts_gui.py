@@ -145,6 +145,14 @@ def test_frame_change_keeps_box_prompts(app):
     assert boxRoi in gui.ax1.items and drawingRoi in gui.ax1.items
     assert gui.labelRoiItem in gui.ax1.items
 
+    # Issue #1326: loading switches to "Viewer" mode before the label ROI
+    # item exists
+    del gui.labelRoiItem
+    delRoi3 = pg.ROI((1, 1), (5, 5))
+    gui.ax1.addDelRoiItem(delRoi3, 'del3')
+    guiWin.removeAlldelROIsCurrentFrame(gui)
+    assert delRoi3 not in gui.ax1.items
+
 
 def test_clip_boxes_to_zoom():
     df_boxes = pd.DataFrame(

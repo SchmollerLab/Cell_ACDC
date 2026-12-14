@@ -11,7 +11,7 @@ from qtpy.QtGui import QBrush, QColor, QPen, QPainter
 
 from .. import settings_csv_path
 from .. import user_data_folderpath
-from .. import workers
+from ..shared.workers import base as workers
 
 class ScreenRecorderFrame(QFrame):
     def __init__(self, app, parent=None):

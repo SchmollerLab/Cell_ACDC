@@ -15,6 +15,7 @@ from cellacdc.shared.widgets import (
 from .base import NewThreadMultipleExpBaseUtil
 import os
 import re
+import html
 from qtpy.QtGui import QColor
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
@@ -23,6 +24,7 @@ from qtpy.QtWidgets import (
 )
 from cellacdc import config
 from cellacdc import _palettes
+from cellacdc import _equations
 from cellacdc import fonts
 from cellacdc.shared.dialogs import base as dialogs_base
 from cellacdc.shared.dialogs import combine_measurements as dialogs_combine_measurements
@@ -417,6 +419,7 @@ class CombineMetricsMultiDfsSummaryDialog(dialogs_base.QBaseDialog):
         lists = {}
         nonMatchingLists = {}
         groupsDescr = {}
+        refused = []
         
         for section in cp.sections():
             # Tag acdc_output names with <code> html and table(\d+) with html bold tag
@@ -425,7 +428,14 @@ class CombineMetricsMultiDfsSummaryDialog(dialogs_base.QBaseDialog):
                 for s in section.split(';')
             ])
             listName = listName.replace(';', ' ; ')
-            children = [f'{opt} = {cp[section][opt]}' for opt in cp[section]]
+            children = []
+            for opt in cp[section]:
+                try:
+                    _equations.check_equation(cp[section][opt])
+                except _equations.UnsafeEquationError as err:
+                    refused.append(f'{opt}: {err}')
+                    continue
+                children.append(f'{opt} = {cp[section][opt]}')
             if section == sectionToMatch:
                 groupsDescr[listName] = (
                     'Equations that were calculated from the <b>same '
@@ -442,6 +452,9 @@ class CombineMetricsMultiDfsSummaryDialog(dialogs_base.QBaseDialog):
                 # # would require an additional widget where the user sets 
                 # # what df1 and df2 are.
                 # trees[treeName] = children
+
+        if refused:
+            self.warnRefusedEquations(file_path, refused)
 
         if not lists:
             msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
@@ -472,6 +485,18 @@ class CombineMetricsMultiDfsSummaryDialog(dialogs_base.QBaseDialog):
                 metricName, expression = equation.split(' = ')
                 self.addEquation(metricName, expression)
         
+
+    def warnRefusedEquations(self, file_path, refused):
+        msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
+        txt = html_utils.paragraph(
+            'Some equations of the selected file are <b>not allowed</b> '
+            'and were not loaded (see the reasons below):<br><br>'
+            f'<code>{html.escape(file_path)}</code>'
+        )
+        msg.warning(self, 'Equations not allowed', txt, showDialog=False)
+        msg.setDetailedText('\n'.join(refused), visible=True)
+        msg.addShowInFileManagerButton(os.path.dirname(file_path))
+        msg.exec_()
 
     def ok_cb(self):
         self.cancel = False
@@ -654,6 +679,7 @@ class ComputeMetricsMultiChannelWorker(utils_base.BaseWorkerUtil):
 
             newAcdcDf = pd.DataFrame(index=combined_df.index)
             for newColname, equation in self.equations.items():
+                _equations.check_equation(equation)
                 newAcdcDf[newColname] = combined_df.eval(equation)
             
             newAcdcDfPath = os.path.join(

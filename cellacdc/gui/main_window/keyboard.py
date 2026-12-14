@@ -369,9 +369,6 @@ class KeyboardGuiElements:
             'Ctrl+K': (
                 'Customize keyboard shortcuts', self.editShortcutsAction
             ),
-            'Ctrl+M': (
-                'Show mirrored cursor on images', self.showMirroredCursorAction
-            ),
             'Ctrl+Shift+P': (
                 'Edit cell cycle annotations', self.manuallyEditCcaAction
             ),

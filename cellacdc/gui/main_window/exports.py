@@ -46,12 +46,16 @@ class ExportsGuiElements:
             partial(self.exportCurrentViewToolbar.setInfoText, '')
         )
 
-    @disableWindow
     def exportCurrentView(self, isOnNext=False):
         if isOnNext and not self.exportCurrentViewToolbar.isAutoExportOnNext():
-            # Automatic export on next disabled --> do not export
+            # Automatic export on next disabled --> do not export. Checked
+            # before disabling the window: this runs on every frame change
             return
 
+        self._exportCurrentView()
+
+    @disableWindow
+    def _exportCurrentView(self):
         dstFolderPath = self.exportCurrentViewToolbar.dstFolderPath()
         if not dstFolderPath or not os.path.exists(dstFolderPath):
             self.setDisabled(False)

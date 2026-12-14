@@ -23,6 +23,9 @@ from cellacdc.timepoint_predictors import (
 from ..annotation_data import VISITED_COLUMN
 from .. import widgets as viewer_widgets
 
+# Pixels around a time point line where a right-click or Delete removes it
+TIMEPOINT_LINE_TOLERANCE = 10
+
 
 class ViewerTimepointsGuiElements:
     """Time point identifiers: adding, editing and removing them, their
@@ -494,7 +497,10 @@ class ViewerTimepointsGuiElements:
             self.timepointActions[uid]
         )
         menu = QMenu(button)
-        menu.addAction('Edit...', partial(self.editTimepointIdentifier, uid))
+        menu.addAction('Edit...', lambda checked=False: self.runUndoStep(
+            f'edit time point identifier "{identifier.name}"',
+            self.editTimepointIdentifier, uid
+        ))
         hasPredictor = (
             identifier.predictor['type'] != timepoint_predictors.PREDICTOR_NONE
         )
@@ -515,7 +521,10 @@ class ViewerTimepointsGuiElements:
             partial(self.clearTimepoints, uid)
         )
         menu.addSeparator()
-        menu.addAction('Remove', partial(self.removeTimepointIdentifier, uid))
+        menu.addAction('Remove', lambda checked=False: self.runUndoStep(
+            f'remove time point identifier "{identifier.name}"',
+            self.removeTimepointIdentifier, uid
+        ))
         menu.exec_(button.mapToGlobal(pos))
 
     def editTimepointIdentifier(self, uid):
@@ -637,7 +646,9 @@ class ViewerTimepointsGuiElements:
             f'Clearing time points "{self.timepointIdentifier(uid).name}" '
             'of all cells'
         )
-        self.replaceTimepoints(uid, {}, self.timepointCellIDs(uid))
+        with self.recordUndoStep(
+                f'clear time points "{self.timepointIdentifier(uid).name}"'):
+            self.replaceTimepoints(uid, {}, self.timepointCellIDs(uid))
         self.editedTimepointCells()[uid] = set()
         self.refreshPlotForColumns(
             [self.timepointColumn(self.timepointIdentifier(uid))]
@@ -763,11 +774,13 @@ class ViewerTimepointsGuiElements:
         columns = [
             self.timepointColumn(self.timepointIdentifier(uid)) for uid in uids
         ]
+        cells = 'all cells' if IDs is None else f'Cell ID(s) {list(IDs)}'
         self.logger.info(
-            f'Re-evaluating time points {", ".join(columns)} of '
-            + ('all cells' if IDs is None else f'Cell ID(s) {list(IDs)}')
+            f'Re-evaluating time points {", ".join(columns)} of {cells}'
         )
-        return self.evaluatePredictorColumns(columns, IDs, posData)
+        with self.recordUndoStep(
+                f're-evaluate {", ".join(columns)} of {cells}', [posData]):
+            return self.evaluatePredictorColumns(columns, IDs, posData)
 
     def reevaluateAllTimepoints(self, checked=False):
         return self.reevaluateTimepoints()
@@ -855,7 +868,10 @@ class ViewerTimepointsGuiElements:
             f'Adding time point "{identifier.name}" at frame n. {frame_i+1} '
             f'for Cell ID {ID}'
         )
-        self.replaceTimepoints(uid, {ID: cellTimepoints + [frame_i]}, [ID])
+        with self.recordUndoStep(
+                f'add time point "{identifier.name}" at frame n. '
+                f'{frame_i+1} of Cell ID {ID}'):
+            self.replaceTimepoints(uid, {ID: cellTimepoints + [frame_i]}, [ID])
         self.markTimepointEdited(uid, ID)
         self.refreshPlotForColumns([self.timepointColumn(identifier)])
         self.statusBar().showMessage(
@@ -866,7 +882,10 @@ class ViewerTimepointsGuiElements:
 
     def removeTimepoint(self, uid, ID, frame_i):
         frames = [f for f in self.cellTimepoints(uid, ID) if f != frame_i]
-        self.replaceTimepoints(uid, {ID: frames}, [ID])
+        with self.recordUndoStep(
+                f'remove time point "{self.timepointIdentifier(uid).name}" '
+                f'at frame n. {frame_i+1} of Cell ID {ID}'):
+            self.replaceTimepoints(uid, {ID: frames}, [ID])
 
     def timepointLineRemoveRequested(self, line):
         self.logger.info(
@@ -878,6 +897,44 @@ class ViewerTimepointsGuiElements:
         self.refreshPlotForColumns(
             [self.timepointColumn(self.timepointIdentifier(line.uid))]
         )
+
+    def timepointLineNear(self, scenePos):
+        """The time point line closest to `scenePos` (scene coordinates) in
+        the measurements plot area, within `TIMEPOINT_LINE_TOLERANCE`
+        pixels, or None. Thin lines are easy to miss with a right-click."""
+        viewBox = self.measurementsPlot.getViewBox()
+        if not viewBox.sceneBoundingRect().contains(scenePos):
+            return None
+        x = viewBox.mapSceneToView(scenePos).x()
+        pixelWidth = viewBox.viewPixelSize()[0]
+        # The last drawn line is on top
+        lines = list(reversed(self.timepointLines))
+        line = min(lines, key=lambda line: abs(line.value() - x), default=None)
+        if line is None:
+            return None
+        if abs(line.value() - x) / pixelWidth > TIMEPOINT_LINE_TOLERANCE:
+            return None
+        return line
+
+    def removeTimepointLineNear(self, scenePos):
+        """Remove the time point line near `scenePos` (right-click in the
+        plot). Return True if one was removed."""
+        line = self.timepointLineNear(scenePos)
+        if line is None:
+            return False
+        self.timepointLineRemoveRequested(line)
+        return True
+
+    def deleteHoveredTimepoint(self, checked=False):
+        """Remove the time point line under the mouse cursor (Delete key)."""
+        plot = self.measurementsPlot
+        pos = plot.mapFromGlobal(QCursor.pos())
+        if not (self.data and plot.isVisible() and plot.rect().contains(pos)
+                and self.removeTimepointLineNear(plot.mapToScene(pos))):
+            self.statusBar().showMessage(
+                'Hover over a time point line in the plot and press Delete '
+                'to remove it.', 5000
+            )
 
     def timepointLineMoved(self, line):
         new_frame_i = self.clipFrame(int(round(line.value())) - 1)
@@ -891,11 +948,15 @@ class ViewerTimepointsGuiElements:
                 f'{line.ID} from frame n. {line.frame_i+1} to '
                 f'{new_frame_i+1}'
             )
-            self.removeTimepoint(line.uid, line.ID, line.frame_i)
-            frames = self.cellTimepoints(line.uid, line.ID)
-            self.replaceTimepoints(
-                line.uid, {line.ID: frames + [new_frame_i]}, [line.ID]
-            )
+            with self.recordUndoStep(
+                    'move time point '
+                    f'"{self.timepointIdentifier(line.uid).name}" of Cell '
+                    f'ID {line.ID} to frame n. {new_frame_i+1}'):
+                self.removeTimepoint(line.uid, line.ID, line.frame_i)
+                frames = self.cellTimepoints(line.uid, line.ID)
+                self.replaceTimepoints(
+                    line.uid, {line.ID: frames + [new_frame_i]}, [line.ID]
+                )
             self.markTimepointEdited(line.uid, line.ID)
             editedColumns.append(
                 self.timepointColumn(self.timepointIdentifier(line.uid))

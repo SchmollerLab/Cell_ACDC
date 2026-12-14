@@ -311,6 +311,28 @@ def test_time_course_click_navigates_to_measurement(viewer, app):
     )
 
 
+def test_zoom_key_over_image_zooms_to_selected_cell(viewer, monkeypatch):
+    """H once zooms to the selected cell, to all objects without it in the
+    frame, and H twice zooms out (#1317)."""
+    # No real double-press timer (it would fire in a later test)
+    monkeypatch.setattr(viewer_window, 'QTimer', Mock())
+    monkeypatch.setattr(viewer.img1, 'isUnderMouse', lambda: True)
+    monkeypatch.setattr(viewer.measurementsPlot, 'underMouse', lambda: False)
+    monkeypatch.setattr(viewer, 'zoomToCells', Mock())
+    monkeypatch.setattr(viewer.ax1, 'autoRange', Mock())
+    QTest.keyClick(viewer, viewer.zoomOutKeyValue)
+    viewer.setViewRangeToObjBbox.assert_called_once_with(
+        (2, 3, 5, 7), padding=10
+    )
+    viewer.zoomToCells.assert_not_called()
+    QTest.keyClick(viewer, viewer.zoomOutKeyValue)
+    viewer.ax1.autoRange.assert_called_once()
+    viewer.selectedID = 2  # Not in frame 0
+    QTest.keyClick(viewer, viewer.zoomOutKeyValue)
+    viewer.zoomToCells.assert_called_once_with(enforce=True)
+    assert viewer.setViewRangeToObjBbox.call_count == 1
+
+
 @pytest.mark.slow
 def test_right_click_does_not_navigate(viewer, app):
     item = comparison(viewer)

@@ -359,39 +359,40 @@ def _determine_common_prefix(filenames):
     return basename
 
 
-def _auto_rescale_intensity(img, perc=0.01, clip_min=False):
-    """
-    function to clip outliers to the given percentiles and scale afterwards.
-
-    use skimage.exposure.rescale_intensity for clipping all images in the
-    given percentiles to the percentile border.
-
-    Parameters
-    ----------
-    img: np.array
-        image to eliminate outliers from
-    perc: float
-        percentage of pixels which are considered as outliers.
-        Example: given 0.01, the lowest and highest 1% of pixels are considered
-        as outliers and clipped to the 1- and 99-percentile respectively.
-
-    Returns
-    -------
-    scaled_img: np.array
-        image, where outlier pixels are set to 1- and 99-percentiles and which is
-        scaled to [0,1] afterwards
-    """
-    if perc > 0:
-        vmin, vmax = np.percentile(img, q=(perc, 100-perc))
-        clip_min_indices = img < vmin
-        clip_max_indices = img > vmax
-        if clip_min:
-            img[clip_min_indices] = vmin
-        img[clip_max_indices] = vmax
-    else:
-        vmin, vmax = img.min(), img.max()
-    scaled_img = (img-vmin)/(vmax-vmin)
-    return scaled_img
+# Unused (#1350 item 25): commented out, delete later
+# def _auto_rescale_intensity(img, perc=0.01, clip_min=False):
+#     """
+#     function to clip outliers to the given percentiles and scale afterwards.
+#
+#     use skimage.exposure.rescale_intensity for clipping all images in the
+#     given percentiles to the percentile border.
+#
+#     Parameters
+#     ----------
+#     img: np.array
+#         image to eliminate outliers from
+#     perc: float
+#         percentage of pixels which are considered as outliers.
+#         Example: given 0.01, the lowest and highest 1% of pixels are considered
+#         as outliers and clipped to the 1- and 99-percentile respectively.
+#
+#     Returns
+#     -------
+#     scaled_img: np.array
+#         image, where outlier pixels are set to 1- and 99-percentiles and which is
+#         scaled to [0,1] afterwards
+#     """
+#     if perc > 0:
+#         vmin, vmax = np.percentile(img, q=(perc, 100-perc))
+#         clip_min_indices = img < vmin
+#         clip_max_indices = img > vmax
+#         if clip_min:
+#             img[clip_min_indices] = vmin
+#         img[clip_max_indices] = vmax
+#     else:
+#         vmin, vmax = img.min(), img.max()
+#     scaled_img = (img-vmin)/(vmax-vmin)
+#     return scaled_img
 
 def load_acdc_output_only(
         file_names,
@@ -884,22 +885,32 @@ def get_IDs_gen_num_will_divide(cca_df):
         List of (ID, gen_num) of cells that require `will_divide`>0
     """
     
-    cca_df_buds = cca_df.query('relationship == "bud"')
+    # Masks, not `query`: values interpolated in a query are evaluated
+    cca_df_buds = cca_df[cca_df['relationship'] == 'bud']
     IDs_gen_num_will_divide = []
     for budID, bud_cca_df in cca_df_buds.groupby('Cell_ID'):
-        all_gen_nums = cca_df.query(f'Cell_ID == {budID}')['generation_num']
+        all_gen_nums = cca_df.loc[cca_df['Cell_ID'] == budID, 'generation_num']
         if not (all_gen_nums > 0).any():
             # bud division is annotated in the future
             continue        
         
+        IDs_gen_num_will_divide.append((budID, 0))
         mothID = int(bud_cca_df['relative_ID'].iloc[0])
         first_frame_bud = bud_cca_df['frame_i'].iloc[0]
-        gen_num_moth = cca_df.query(
-            f'(frame_i == {first_frame_bud}) & (Cell_ID == {mothID})'
-        )['generation_num'].iloc[0]
+        moth_mask = (
+            (cca_df['frame_i'] == first_frame_bud) 
+            & (cca_df['Cell_ID'] == mothID)
+        )
+        moth_gen_nums = cca_df.loc[moth_mask, 'generation_num']
+        if moth_gen_nums.empty:
+            warnings.warn(
+                f'The mother ID {mothID} of bud ID {budID} is not annotated '
+                f'at frame_i {first_frame_bud}: `will_divide` of the mother '
+                'is not set.'
+            )
+            continue
         
-        IDs_gen_num_will_divide.append((mothID, gen_num_moth))
-        IDs_gen_num_will_divide.append((budID, 0))
+        IDs_gen_num_will_divide.append((mothID, moth_gen_nums.iloc[0]))
         
     return IDs_gen_num_will_divide
     

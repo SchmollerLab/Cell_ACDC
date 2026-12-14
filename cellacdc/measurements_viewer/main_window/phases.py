@@ -105,7 +105,9 @@ class ViewerPhasesGuiElements:
         )
         if not IDs:
             return False
-        return self.applyPhaseTranslator(IDs=IDs, quiet=True)
+        # Part of the undo step of the edit that scheduled it, if any
+        with self.mergeIntoUndoStep():
+            return self.applyPhaseTranslator(IDs=IDs, quiet=True)
 
     def configurePhaseTranslator(self, checked=False):
         posData = self.posData() if self.data else None
@@ -229,8 +231,13 @@ class ViewerPhasesGuiElements:
                 + ')...'
             )
         previousDtypes = list(self.acdc_df.dtypes.items())
+        undoText = None if quiet else (
+            'evaluate phases of '
+            + ('all cells' if IDs is None else f'Cell ID(s) {list(IDs)}')
+        )
         try:
-            evaluation = self.evaluatePositionPhases(posData, IDs, rules)
+            with self.recordUndoStep(undoText):
+                evaluation = self.evaluatePositionPhases(posData, IDs, rules)
         except Exception as err:
             self.logger.exception('Phase evaluation failed')
             warn('Phase evaluation failed', str(err))

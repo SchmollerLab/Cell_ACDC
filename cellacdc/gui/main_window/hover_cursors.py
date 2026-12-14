@@ -292,33 +292,6 @@ class CursorsGuiElements:
         )
         self.setHoverToolSymbolData([], [], eraserCursors)
 
-    def activeEraserCircleCursors(self, isHoverImg1):
-        if self.showMirroredCursorAction.isChecked():
-            return self.ax1_EraserCircle, self.ax2_EraserCircle
-        
-        if isHoverImg1:
-            return self.ax1_EraserCircle,
-        else:
-            return self.ax2_EraserCircle,
-
-    def activeEraserXCursors(self, isHoverImg1):
-        if self.showMirroredCursorAction.isChecked():
-            return self.ax1_EraserX, self.ax2_EraserX
-        
-        if isHoverImg1:
-            return self.ax1_EraserX,
-        else:
-            return self.ax2_EraserX,
-
-    def activeBrushCircleCursors(self, isHoverImg1):
-        if self.showMirroredCursorAction.isChecked():
-            return self.ax1_BrushCircle, self.ax2_BrushCircle
-        
-        if isHoverImg1:
-            return self.ax1_BrushCircle,
-        else:
-            return self.ax2_BrushCircle,
-
     def gui_add_ax_cursors(self):
         try:
             self.ax1.removeItem(self.ax1_cursor)
@@ -547,7 +520,7 @@ class CursorsGuiElements:
         
         self.lastHoverID = hoverID
 
-    def updateBrushCursor(self, x, y, isHoverImg1=True):
+    def updateBrushCursor(self, x, y):
         if x is None:
             return
 
@@ -559,13 +532,10 @@ class CursorsGuiElements:
             return
 
         size = self.brushSizeSpinbox.value()*2
-        self.setHoverToolSymbolData(
-            [x], [y], self.activeBrushCircleCursors(isHoverImg1),
-            size=size
-        )
+        brushCircles = (self.ax1_BrushCircle, self.ax2_BrushCircle)
+        self.setHoverToolSymbolData([x], [y], brushCircles, size=size)
         self.setHoverToolSymbolColor(
-            xdata, ydata, self.ax2_BrushCirclePen,
-            self.activeBrushCircleCursors(isHoverImg1),
+            xdata, ydata, self.ax2_BrushCirclePen, brushCircles,
             self.brushButton, brush=self.ax2_BrushCircleBrush
         )
 
@@ -600,7 +570,7 @@ class CursorsGuiElements:
         if not self.isMovingLabel:
             self.highlightSearchedID(ID)
 
-    def updateEraserCursor(self, x, y, xyLocked=None, isHoverImg1=True):
+    def updateEraserCursor(self, x, y, xyLocked=None):
         if x is None:
             return
 
@@ -612,13 +582,10 @@ class CursorsGuiElements:
             return
 
         size = self.brushSizeSpinbox.value()*2
+        eraserCircles = (self.ax1_EraserCircle, self.ax2_EraserCircle)
+        self.setHoverToolSymbolData([x], [y], eraserCircles, size=size)
         self.setHoverToolSymbolData(
-            [x], [y], self.activeEraserCircleCursors(isHoverImg1),
-            size=size
-        )
-        self.setHoverToolSymbolData(
-            [x], [y], self.activeEraserXCursors(isHoverImg1),
-            size=int(size/2)
+            [x], [y], (self.ax1_EraserX, self.ax2_EraserX), size=int(size/2)
         )
 
         isMouseDrag = (
@@ -631,8 +598,7 @@ class CursorsGuiElements:
             xdata, ydata = xyLocked
 
         self.setHoverToolSymbolColor(
-            xdata, ydata, self.eraserCirclePen,
-            self.activeEraserCircleCursors(isHoverImg1),
+            xdata, ydata, self.eraserCirclePen, eraserCircles,
             self.eraserButton, hoverRGB=None
         )
 
@@ -665,10 +631,7 @@ class HoverEventsGuiElements:
             self.resetCursors()
 
         self.gui_hoverEventImg1(event, isHoverImg1=False)
-        setMirroredCursor = (
-            not event.isExit() and self.showMirroredCursorAction.isChecked()
-        )
-        if setMirroredCursor:
+        if not event.isExit():
             x, y = event.pos()
             self.ax1_cursor.setData([x], [y])
 
@@ -692,10 +655,7 @@ class HoverEventsGuiElements:
         if not event.isExit() and self.slideshowWin is not None:
             self.slideshowWin.setMirroredCursorPos(*event.pos())
 
-        setMirroredCursor3D = (
-            not event.isExit() and self.showMirroredCursorAction.isChecked()
-        )
-        if setMirroredCursor3D:
+        if not event.isExit():
             x, y = event.pos()
             self.update3DViewerCursor((x, y))
         else:
@@ -768,13 +728,12 @@ class HoverEventsGuiElements:
         # Draw eraser circle
         if cursorsInfo['setEraserCursor']:
             x, y = event.pos()
-            self.updateEraserCursor(x, y, isHoverImg1=isHoverImg1)
+            self.updateEraserCursor(x, y)
             self.hideItemsHoverBrush(xy=(x, y))
         elif self.eraserButton.isChecked() and not event.isExit():
             if self.xyOnCtrlPressedFirstTime is not None:
                 self.updateEraserCursor(
-                    x, y, xyLocked=self.xyOnCtrlPressedFirstTime, 
-                    isHoverImg1=isHoverImg1
+                    x, y, xyLocked=self.xyOnCtrlPressedFirstTime
                 )
                 self.hideItemsHoverBrush(xy=(x, y))
         else:
@@ -789,12 +748,12 @@ class HoverEventsGuiElements:
             x, y = event.pos()
             radius = self.magicPromptsToolbar.brushSizeSpinbox.value()
             self.setHoverToolSymbolData(
-                [x], [y], self.activeBrushCircleCursors(isHoverImg1),
+                [x], [y], (self.ax1_BrushCircle, self.ax2_BrushCircle),
                 size=2*radius
             )
         elif cursorsInfo['setBrushCursor']:
             x, y = event.pos()
-            self.updateBrushCursor(x, y, isHoverImg1=isHoverImg1)
+            self.updateBrushCursor(x, y)
             self.hideItemsHoverBrush(xy=(x, y))
         elif cursorsInfo['setAddPointCursor']:
             x, y = event.pos()
@@ -828,11 +787,7 @@ class HoverEventsGuiElements:
         if drawSpline:
             self.hoverEventDrawSpline(event)
         
-        setMirroredCursor = (
-            not event.isExit() and isHoverImg1
-            and self.showMirroredCursorAction.isChecked()
-        )
-        if setMirroredCursor:
+        if not event.isExit() and isHoverImg1:
             x, y = event.pos()
             self.ax2_cursor.setData([x], [y])
         else:
@@ -958,7 +913,7 @@ class HoverEventsGuiElements:
         # Draw eraser circle
         if setEraserCursor:
             x, y = event.pos()
-            self.updateEraserCursor(x, y, isHoverImg1=False)
+            self.updateEraserCursor(x, y)
         else:
             self.setHoverToolSymbolData(
                 [], [], (self.ax1_EraserCircle, self.ax2_EraserCircle,
@@ -968,7 +923,7 @@ class HoverEventsGuiElements:
         # Draw Brush circle
         if setBrushCursor:
             x, y = event.pos()
-            self.updateBrushCursor(x, y, isHoverImg1=False)
+            self.updateBrushCursor(x, y)
         else:
             self.setHoverToolSymbolData(
                 [], [], (self.ax2_BrushCircle, self.ax1_BrushCircle),

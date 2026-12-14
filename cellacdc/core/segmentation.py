@@ -320,14 +320,16 @@ def get_box_coords(rps, prev_lab_shape, ID, padding):
 
     return box_x_min, box_x_max, box_y_min, box_y_max
 
-def find_overlapping_bboxs(IDs, bboxs, order=1):
+def find_overlapping_bboxs(IDs, bboxs):
     """
-    Finds and merges overlapping bounding boxes by considering chained overlaps.
+    Merges overlapping bounding boxes until no two boxes overlap.
+
+    A merged box can overlap a box checked before it, so passes are repeated
+    until one merges nothing. Overlapping cutouts cut cells (issue #1335).
     
     Parameters:
     - IDs: List of IDs corresponding to the bounding boxes.
     - bboxs: List of bounding boxes (x_min, x_max, y_min, y_max).
-    - order: Number of times to perform the merging process.
     
     Returns:
     - new_bboxs: List of merged bounding boxes.
@@ -350,7 +352,7 @@ def find_overlapping_bboxs(IDs, bboxs, order=1):
         
     IDs =  [[ID] for ID in IDs]
 
-    for _ in range(order):
+    while True:
         merged = [False] * len(bboxs)  # Keep track of whether a box has been merged
         new_bboxs = []
         new_IDs = []

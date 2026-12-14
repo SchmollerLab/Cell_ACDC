@@ -18,13 +18,16 @@ from . import printl
 from . import load
 from . import error_up_str
 from . import issues_url
-from cellacdc.myutils import filesystem, misc, segm_models, table_utils
+from cellacdc.myutils import (
+    filesystem, misc, segm_models, table_utils, terminal_line
+)
 from . import config
 from cellacdc.core import (
     segmentation as core_segmentation,
     tracking as core_tracking,
 )
 from . import features
+from . import _equations
 from . import measurements
 from . import io
 from . import favourite_func_metrics_csv_path
@@ -44,6 +47,52 @@ class ProgressCliSignal:
     def emit(self, text):
         self.logger_func(text)
 
+class CallbackCliSignal:
+    def __init__(self, func):
+        self.func = func
+
+    def emit(self, *args):
+        self.func(*args)
+
+class TerminalProgressBar:
+    """The bar that a model's `segment3DT` opens with the `create_tqdm`,
+    `progress_tqdm` and `signal_close_tqdm` signals, for its frames or for
+    its own work before or after them (preprocessing, labelling). It is
+    drawn in the terminal unless the step clock's line is on
+    (`terminal_line`), which shows its `count`."""
+    def __init__(self):
+        self.pbar = None
+        self.n = 0
+        # 0 while no bar is open
+        self.total = 0
+
+    def create(self, total):
+        self.close()
+        self.n = 0
+        self.total = total
+        if terminal_line.is_on():
+            return
+        # No fixed width: a line wider than the terminal wraps, and every
+        # redraw then leaves a line behind
+        self.pbar = tqdm(total=total, unit='frame')
+
+    def update(self, step):
+        self.n += step
+        if self.pbar is not None:
+            self.pbar.update(step)
+
+    def close(self):
+        if self.pbar is not None:
+            self.pbar.close()
+        self.pbar = None
+        self.total = 0
+
+    def count(self):
+        """`(done, total)` of the open bar, or None."""
+        if not self.total:
+            return None
+        return self.n, self.total
+
 class KernelCliSignals:
     def __init__(self, logger_func):
         self.finished = HeadlessSignal(float)
@@ -51,9 +100,11 @@ class KernelCliSignals:
         self.progressBar = HeadlessSignal(int)
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
-        self.progress_tqdm = HeadlessSignal(int)
-        self.signal_close_tqdm = HeadlessSignal()
-        self.create_tqdm = HeadlessSignal(int)
+        self.sigStep = HeadlessSignal(str)
+        self.modelBar = TerminalProgressBar()
+        self.progress_tqdm = CallbackCliSignal(self.modelBar.update)
+        self.signal_close_tqdm = CallbackCliSignal(self.modelBar.close)
+        self.create_tqdm = CallbackCliSignal(self.modelBar.create)
         self.debug = HeadlessSignal(object)
         self.critical = HeadlessSignal(object)
 
@@ -558,6 +609,17 @@ class SegmKernel(_WorkflowKernel):
         )
     
     @exception_handler_cli
+    def start_model(self, img_path):
+        """Start the model before the first Position (`img_path`), as
+        `segmWin` does. Started in `run`, it counts as the first
+        Position's loading, and the time left in all charges it again to
+        every Position after it."""
+        posData = load.loadData(img_path, self.user_ch_name)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        self.init_segm_model(posData)
+
+    @exception_handler_cli
     def init_tracker(
             self, do_tracking, track_params, tracker_name='', tracker=None
         ):
@@ -601,6 +663,7 @@ class SegmKernel(_WorkflowKernel):
         ):    
         posData = load.loadData(img_path, self.user_ch_name)
 
+        self.signals.sigStep.emit('load')
         self.logger_func(f'Loading {posData.relPath}...')
 
         posData.getBasenameAndChNames()
@@ -809,6 +872,7 @@ class SegmKernel(_WorkflowKernel):
             return
         
         """Segmentation routine"""
+        self.signals.sigStep.emit('segm')
         self.logger_func(f'\nSegmenting with {self.model_name}...')
         t0 = time.perf_counter()
         if posData.SizeT > 1:
@@ -834,7 +898,11 @@ class SegmKernel(_WorkflowKernel):
                     self.signals.progressBar.emit(1)
             else:
                 lab_stack = []
-                pbar = tqdm(total=len(img_data), ncols=100)
+                # The step clock's line shows the frames when it is on
+                pbar = tqdm(
+                    total=len(img_data), ncols=100,
+                    disable=terminal_line.is_on()
+                )
                 for t, img in enumerate(img_data):
                     if self.second_channel_name is not None:
                         img = self.model.second_ch_img_to_stack(
@@ -882,8 +950,12 @@ class SegmKernel(_WorkflowKernel):
             )
         
         if self.do_postprocess:
+            self.signals.sigStep.emit('postprocess')
             if posData.SizeT > 1:
-                pbar = tqdm(total=len(lab_stack), ncols=100)
+                pbar = tqdm(
+                    total=len(lab_stack), ncols=100,
+                    disable=terminal_line.is_on()
+                )
                 for t, lab in enumerate(lab_stack):
                     lab_cleaned = core_segmentation.post_process_segm(
                         lab, **self.standard_postrocess_kwargs
@@ -910,6 +982,7 @@ class SegmKernel(_WorkflowKernel):
                     )
 
         if posData.SizeT > 1 and self.do_tracking:     
+            self.signals.sigStep.emit('track')
             self.logger_func(f'\nTracking with {self.tracker_name} tracker...')       
             if self.do_save:
                 # Since tracker could raise errors we save the not-tracked 
@@ -937,22 +1010,13 @@ class SegmKernel(_WorkflowKernel):
             posData.fromTrackerToAcdcDf(self.tracker, tracked_stack, save=True)
         else:
             tracked_stack = lab_stack
-            try:
-                if self.innerPbar_available:
-                    self.signals.innerProgressBar.emit(stop_frame_n)
-                else:
-                    self.signals.progressBar.emit(stop_frame_n)
-            except AttributeError:
-                if self.innerPbar_available:
-                    self.signals.innerProgressBar.emit(1)
-                else:
-                    self.signals.progressBar.emit(1)
 
         if isROIactive:
             self.logger_func(f'Padding with zeros {pad_info}...')
             tracked_stack = np.pad(tracked_stack, pad_info, mode='constant')
 
         if self.do_save:
+            self.signals.sigStep.emit('save')
             self.logger_func(f'Saving {posData.relPath}...')
             io.savez_compressed(posData.segm_npz_path, tracked_stack)
 
@@ -1884,7 +1948,11 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             if saveDataWorker is not None:
                 stop = saveDataWorker.checkAbort()
                 if stop:
-                    break
+                    # Saving the frames computed so far would delete the
+                    # rows of the other frames
+                    self._bkgr_archive_cache = None
+                    self._unselected_existing_cache = None
+                    return
                 
             lab = posData.segm_data[frame_i]            
             if not np.any(lab):
@@ -2019,7 +2087,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         all_frames_acdc_df = pd.concat(
             acdc_df_li, keys=keys, names=['frame_i', 'time_seconds', 'Cell_ID']
         )
-        
+        loaded_acdc_df = getattr(posData, 'acdc_df', None)
+        if loaded_acdc_df is not None:
+            # Loaded column order, new columns last: frames read without
+            # their all-NaN columns (`clean_loaded_frame_acdc_df`) would
+            # move them to the end
+            cols = all_frames_acdc_df.columns
+            all_frames_acdc_df = all_frames_acdc_df[list(dict.fromkeys([
+                *loaded_acdc_df.columns.intersection(cols, sort=False), *cols
+            ]))]
+
         if save_metrics:
             self._add_combined_metrics(
                 posData, all_frames_acdc_df, saveDataWorker=saveDataWorker
@@ -2038,6 +2115,10 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             all_frames_acdc_df
         )
         all_frames_acdc_df = load._fix_will_divide(all_frames_acdc_df)
+        if saveDataWorker is None and posData.acdc_df is not None:
+            all_frames_acdc_df = self._add_rows_after_stop_frame(
+                all_frames_acdc_df, posData, stop_frame_n, save_metrics
+            )
         custom_annot_columns = posData.getCustomAnnotColumnNames()
         self.log(
             f'Saving acdc_output to: "{posData.acdc_output_csv_path}"'
@@ -2066,6 +2147,27 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             f'"{df_count_endname}"'
         )
     
+    def _add_rows_after_stop_frame(
+            self, all_frames_acdc_df, posData, stop_frame_n, save_metrics
+        ):
+        """The Compute measurements utility and headless runs compute only
+        the frames before the stop frame: keep the later rows of the
+        loaded table, without the measurements the user chose to delete."""
+        frames = posData.acdc_df.index.get_level_values('frame_i')
+        later_rows = posData.acdc_df[frames >= stop_frame_n]
+        if later_rows.empty:
+            # concat would add back the deleted columns
+            return all_frames_acdc_df
+
+        if save_metrics:
+            later_rows = self._drop_unselected_existing_measurements(
+                later_rows, posData
+            )
+        later_rows = load.pd_bool_and_float_to_int_to_str(
+            later_rows, inplace=False, colsToCastInt=[]
+        )
+        return pd.concat([all_frames_acdc_df, later_rows])
+
     def _remove_deprecated_rows(self, df):
         v1_2_4_rc25_deprecated_cols = [
             'editIDclicked_x', 'editIDclicked_y',
@@ -2091,11 +2193,13 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             last_cca_frame_i=None
         ):
         try:
-            if saveDataWorker is not None:
-                load.store_copy_acdc_df(
-                    posData, posData.acdc_output_csv_path, 
-                    log_func=saveDataWorker.progress.emit
-                )
+            log_func = (
+                self.log if saveDataWorker is None
+                else saveDataWorker.progress.emit
+            )
+            load.store_copy_acdc_df(
+                posData, posData.acdc_output_csv_path, log_func=log_func
+            )
             load.save_acdc_df_file(
                 all_frames_acdc_df, posData.acdc_output_csv_path, 
                 custom_annot_columns=custom_annot_columns,
@@ -2104,23 +2208,34 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             posData.acdc_df = all_frames_acdc_df
         except PermissionError as error:
             traceback_str = traceback.format_exc()
+            if computeMetricsWorker is None and saveDataWorker is None:
+                # Headless run: nobody can close the file
+                raise
+
             if computeMetricsWorker is not None:
                 computeMetricsWorker.emitSigPermissionErrorAndSave(
-                    posData, traceback_str, all_frames_acdc_df, 
+                    posData, traceback_str, all_frames_acdc_df,
                     custom_annot_columns
                 )
-            
+
             if saveDataWorker is not None:
                 saveDataWorker.emitSigPermissionErrorAndSave(
                     all_frames_acdc_df, posData.acdc_output_csv_path,
                     custom_annot_columns
                 )
         except Exception as error:
-            if saveDataWorker is not None:
-                saveDataWorker.mutex.lock()
-                saveDataWorker.critical.emit(error)
-                saveDataWorker.waitCond.wait(saveDataWorker.mutex)
-                saveDataWorker.mutex.unlock()
+            if saveDataWorker is None:
+                raise
+            saveDataWorker.mutex.lock()
+            saveDataWorker.critical.emit(error)
+            saveDataWorker.waitCond.wait(saveDataWorker.mutex)
+            saveDataWorker.mutex.unlock()
+            return
+        
+        # The file was written (also by a successful "close the file"
+        # retry), so it no longer holds the removed data: the autosave
+        # may take its columns again (`AutoSaveWorker`)
+        posData.dataRemovedFromFrame = {}
         
     def _load_channel_data(self, channel_path):
         self.log(f'Loading fluorescence image data from "{channel_path}"...')
@@ -2757,15 +2872,31 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 if not all([col in df.columns for col in cols]):
                     continue
             self._df_eval_equation(
-                df, newColName, equation, saveDataWorker=saveDataWorker
+                df, newColName, equation, saveDataWorker=saveDataWorker,
+                source=getattr(posData, 'custom_combine_metrics_path', '')
             )
 
-    def _df_eval_equation(self, df, newColName, expr, saveDataWorker=None):
+    def _df_eval_equation(
+            self, df, newColName, expr, saveDataWorker=None, source=''
+        ):
         # Yes/no columns as bool, as in the dialog's test (`~` = logical not)
         evalDf = load.bool_cols_as_plain_bool(df)
         try:
+            _equations.check_equation(expr)
             df[newColName] = evalDf.eval(expr)
             return
+        except _equations.UnsafeEquationError as error:
+            # Equations come from files (e.g. a shared experiment folder)
+            warning = f'{error} File: "{source}"'
+            if saveDataWorker is not None:
+                saveDataWorker.sigCombinedMetricsMissingColumn.emit(
+                    warning, newColName
+                )
+            else:
+                self.log(
+                    f'[WARNING]: {warning}. Combined measurement '
+                    f'"{newColName}" was skipped.'
+                )
         except pd.errors.UndefinedVariableError as error:
             if saveDataWorker is not None:
                 saveDataWorker.sigCombinedMetricsMissingColumn.emit(

@@ -161,7 +161,7 @@ def add_cca_info_from_parentID_col(
                 parentID = -1
             
             parentGenNum = None
-            if parentID > 1:
+            if parentID > 0:
                 prev_acdc_df = acdc_dfs[frame_i-1]
                 try:
                     parentGenNum = prev_acdc_df.at[parentID, 'generation_num']

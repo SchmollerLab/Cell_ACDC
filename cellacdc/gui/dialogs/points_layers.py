@@ -11,8 +11,10 @@ import re
 import numpy as np
 import traceback
 import pandas as pd
-import html
-from qtpy.QtGui import QKeySequence
+# Unused here, kept for the old path cellacdc.apps.html/QKeySequence
+# (`_compat_moves.NAME_MOVES` points there)
+import html  # noqa: F401
+from qtpy.QtGui import QKeySequence  # noqa: F401
 from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import (
     QLabel, QVBoxLayout, QHBoxLayout, QCheckBox, QGridLayout, QGroupBox,
@@ -48,7 +50,10 @@ class NumericCommaLineEdit(QLineEdit):
         return vals
 
 
-class AddPointsLayerDialog(dialogs_base.QBaseDialog):
+class AddPointsLayerDialog(
+        dialogs_image_tools.PointsLayerShortcutCheck,
+        dialogs_base.QBaseDialog
+    ):
     sigClosed = Signal()
     sigCriticalReadTable = Signal(str)
     sigLoadedTable = Signal(object, str)
@@ -613,29 +618,8 @@ class AddPointsLayerDialog(dialogs_base.QBaseDialog):
             return
         self.zColName.setCurrentText('None')
 
-    def warnShortcutAlreadyUsed(self, shortcut, usedBy):
-        msg = widgets_message_box.myMessageBox(wrapText=False)
-        msg.warning(
-            self, 'Shortcut already used', html_utils.paragraph(
-                f'The shortcut "{html.escape(shortcut)}" is already used by '
-                f'"{html.escape(usedBy)}". Choose a different shortcut.'
-            )
-        )
-
-    def reservedShortcuts(self):
-        """Current {key sequence text: used by} (see `__init__`)."""
-        reserved = self._reservedShortcuts
-        return dict((reserved() if callable(reserved) else reserved) or {})
-
     def ok_cb(self):
-        shortcut = self.appearanceGroupbox.shortcutWidget.widget.text().strip()
-        usedBy = None
-        if shortcut:
-            usedBy = self.reservedShortcuts().get(
-                QKeySequence(shortcut).toString()
-            )
-        if usedBy is not None:
-            self.warnShortcutAlreadyUsed(shortcut, usedBy)
+        if self.isShortcutRefused():
             return
 
         self.pointsData = {}

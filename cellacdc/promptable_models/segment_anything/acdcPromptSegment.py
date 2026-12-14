@@ -8,7 +8,7 @@ import cv2
 
 from segment_anything import sam_model_registry, SamPredictor
 
-from cellacdc.myutils import image_utils
+from cellacdc.myutils import image_utils, torch_utils
 from cellacdc.models.segment_anything import model_types, sam_models_path
 
 
@@ -31,15 +31,7 @@ class Model:
         gpu : bool, optional
             Whether to run on GPU if available. Default is False.
         """
-        if gpu:
-            from cellacdc import is_mac_arm64
-
-            if is_mac_arm64:
-                device = "cpu"
-            else:
-                device = "cuda"
-        else:
-            device = "cpu"
+        device = torch_utils.get_cuda_or_cpu_device(gpu)
 
         model_key, sam_checkpoint = model_types[model_type]
         sam_checkpoint = os.path.join(sam_models_path, sam_checkpoint)

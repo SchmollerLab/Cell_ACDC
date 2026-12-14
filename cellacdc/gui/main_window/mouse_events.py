@@ -527,15 +527,28 @@ class MouseEventsGuiElements:
 
                 if (shift and isZslice) and self.isSegm3D:
                     curr_z = self.zSliceScrollBar.sliderPosition()
-                    posData.lab[curr_z][obj.slice][localFill] = ID
+                    fill_lab = posData.lab[curr_z][obj.slice]
                 else:
-                    posData.lab[obj.slice][localFill] = ID
+                    fill_lab = posData.lab[obj.slice]
 
-                # here it is impossible that hole filling overwrites an ID which
-                # otuches border
-                
-                self.update_rp(use_bbox=True, specific_IDs=ID)
-                self.updateAllImages()
+                holes = np.logical_and(localFill, ~obj.image)
+                if np.any(holes):
+                    # Objects inside the holes are overwritten (it is
+                    # impossible that hole filling overwrites an ID which
+                    # touches the border)
+                    enclosedIDs = set(np.unique(fill_lab[holes]).tolist())
+                    enclosedIDs.difference_update({0, ID})
+                    fill_lab[localFill] = ID
+
+                    self.update_rp(
+                        use_bbox=True, specific_IDs=[ID, *enclosedIDs]
+                    )
+                    self.warnEditingWithCca_df(
+                        'Fill holes', scope='ids' if enclosedIDs else 'shape'
+                    )
+                else:
+                    # No holes: nothing changed, nothing to ask
+                    self.logger.info(f'Object ID {ID} has no holes to fill.')
 
                 if not self.fillHolesToolButton.findChild(QAction).isChecked():
                     self.fillHolesToolButton.setChecked(False)
@@ -580,12 +593,31 @@ class MouseEventsGuiElements:
                 else:
                     hull_lab = posData.lab[obj.slice]
 
-                IDs_overwritten = np.unique(hull_lab[localHull])
-                IDs_overwritten = IDs_overwritten[IDs_overwritten != 0]
-                hull_lab[localHull] = ID
+                if np.any(np.logical_and(localHull, ~obj.image)):
+                    IDs_overwritten = np.unique(hull_lab[localHull])
+                    IDs_overwritten = IDs_overwritten[IDs_overwritten != 0]
+                    hull_lab[localHull] = ID
 
-                self.update_rp(use_bbox=True, specific_IDs=IDs_overwritten)
-                self.updateAllImages()
+                    self.update_rp(
+                        use_bbox=True, specific_IDs=IDs_overwritten
+                    )
+                    # Neighbours inside the hull are overwritten entirely
+                    deletedIDs = [
+                        overwrittenID for overwrittenID in IDs_overwritten
+                        if overwrittenID != ID and posData.rp.get_obj_from_ID(
+                            overwrittenID, warn=False
+                        ) is None
+                    ]
+                    self.warnEditingWithCca_df(
+                        'Replace object with hull contour',
+                        scope='ids' if deletedIDs else 'shape'
+                    )
+                else:
+                    # Convex object: nothing changed, nothing to ask
+                    self.logger.info(
+                        f'Object ID {ID} is already equal to its hull '
+                        'contour.'
+                    )
 
                 if not self.hullContToolButton.findChild(QAction).isChecked():
                     self.hullContToolButton.setChecked(False)
@@ -872,7 +904,11 @@ class MouseEventsGuiElements:
                 self.fixCcaDfAfterEdit('Annotate ID as dead')
                 self.updateAllImages()
             else:
-                self.warnEditingWithCca_df('Annotate ID as dead')
+                # No mask or ID change: only the cell cycle and lineage
+                # tree annotations are offered for removal
+                self.warnEditingWithCca_df(
+                    'Annotate ID as dead', scope='annotations'
+                )
 
             if not self.ripCellButton.findChild(QAction).isChecked():
                 self.ripCellButton.setChecked(False)
@@ -990,10 +1026,12 @@ class MouseEventsGuiElements:
             # Update data (rp, etc)
             self.update_rp() # IDK can I do optimization here?
 
-            # Repeat tracking
-            self.tracking(enforce=True, assign_unique_new_IDs=False)
-
-            self.updateAllImages()
+            # Repeat tracking (None if skipped)
+            assignments = self.tracking(
+                enforce=True, assign_unique_new_IDs=False,
+                return_assignments=True
+            ) or {}
+            self.warnMovedObject(assignments)
 
             if not self.moveLabelToolButton.findChild(QAction).isChecked():
                 self.moveLabelToolButton.setChecked(False)

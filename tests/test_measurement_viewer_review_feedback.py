@@ -1352,10 +1352,13 @@ def test_custom_annotations_of_inactive_buttons_are_shown(app, tmp_path):
         scatter = window.customAnnotDict[button]['scatterPlotItem']
         assert len(scatter.getData()[0]) == 1
 
-        # Without "Show all", only the active annotation is shown
+        # Without "Show all", only annotations without "Hide annotations"
+        # are shown: a checked button only shows the selected cell's state
         window.viewAllCustomAnnotAction.setChecked(False)
         assert len(scatter.getData()[0]) == 0
         button.setChecked(True)
+        assert len(scatter.getData()[0]) == 0
+        button.hideAction(False)
         assert len(scatter.getData()[0]) == 1
     finally:
         window.deleteLater()

@@ -164,7 +164,8 @@ def load(filepath):
             f'Legacy SAM embeddings at {filepath!r} use an unsupported old '
             'PyTorch format. Install PyTorch once to load and resave them.'
         ) from err
-    return torch.load(filepath, map_location='cpu')
+    # weights_only (default from torch 2.6): a planted file must not run code
+    return torch.load(filepath, map_location='cpu', weights_only=True)
 
 
 class _StorageType:

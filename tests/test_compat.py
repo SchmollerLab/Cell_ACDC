@@ -410,9 +410,13 @@ errors = []
 checked = 0
 forwarded = 0
 # Names that the old module defined only with one Qt binding (QtScoped.py:
-# `if not PYQT6:`): with the other binding neither the old path nor the
-# home has them
-QT_BINDING_NAMES = {'cellacdc.QtScoped.mouse_button_names_mapper'}
+# `if not PYQT6:`) or on one platform (gui.py: `if os.name == 'nt':`):
+# elsewhere neither the old path nor the home has them
+CONDITIONAL_NAMES = {
+    'cellacdc.QtScoped.mouse_button_names_mapper',
+    'cellacdc.gui.ctypes',
+    'cellacdc.gui.myappid',
+}
 
 
 def moves(record):
@@ -455,7 +459,7 @@ for old, names in sorted(NAME_MOVES.items()):
             try:
                 value = getattr(old_module, name)
             except BaseException as err:
-                if what in QT_BINDING_NAMES and isinstance(
+                if what in CONDITIONAL_NAMES and isinstance(
                         err, AttributeError) and not hasattr(
                         importlib.import_module(home), attr):
                     checked += 1

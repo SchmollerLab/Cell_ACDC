@@ -102,7 +102,6 @@ def test_settings_paths_point_to_isolated_folder(_isolate_user_settings):
     for function, name in (
             (MeasurementsViewerWin.loadSettings, 'settings_csv_path'),
             (colorScheme.onToggleColorScheme, 'settings_csv_path'),
-            (hoverInfo.showMirroredCursorToggled, 'settings_csv_path'),
             (shortcuts.initShortcuts, 'shortcut_filepath'),
             (customAnnots.saveCustomAnnot, 'custom_annot_path'),
             (

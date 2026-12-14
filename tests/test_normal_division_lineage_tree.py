@@ -9,6 +9,7 @@ import pytest
 
 from cellacdc.regionprops import acdcRegionprops
 from cellacdc import base_cca_dict, load
+from cellacdc.myutils import table_utils
 from cellacdc.trackers.CellACDC_normal_division.CellACDC_normal_division_tracker import (
     normal_division_lineage_tree, is_lineage_tree_annotated,
     init_lineage_tree_cols_of_added_IDs, has_lineage_tree_values,
@@ -315,7 +316,7 @@ def test_lineage_tree_columns_include_extra_sister_columns():
         'root_ID_tree', 'sister_ID_tree', 'sister_ID_tree_0',
         'sister_ID_tree_1', 'Cell_ID_tree', 'emerg_frame_i', 'phase_G1'
     ])
-    assert lineage_tree_columns(df) == [
+    assert table_utils.lineage_tree_columns(df) == [
         'generation_num_tree', 'parent_ID_tree', 'root_ID_tree',
         'sister_ID_tree', 'sister_ID_tree_0', 'sister_ID_tree_1',
         'Cell_ID_tree'

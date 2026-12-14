@@ -3,11 +3,9 @@ import os
 import sys
 import shutil
 
-import subprocess
-
 from natsort import natsorted
 
-from . import is_mac, is_linux, is_win
+from . import is_win
 from . import printl
 from cellacdc.myutils import filesystem
 
@@ -51,17 +49,18 @@ def newfilepath(file_path, appended_text: str=None):
             return new_filepath, f'{appended_text}_{i+1}'
         i += 1
 
-def show_in_file_manager(path):
-    if is_mac:
-        args = ['open', fr'{path}']
-    elif is_linux:
-        args = ['xdg-open', fr'{path}']
-    else:
-        if os.path.isfile(path):
-            args = ['explorer', '/select,', os.path.realpath(path)]
-        else:
-            args = ['explorer', os.path.realpath(path)]
-    subprocess.run(args)
+# Unused (#1350 item 25): commented out, delete later
+# def show_in_file_manager(path):
+#     if is_mac:
+#         args = ['open', fr'{path}']
+#     elif is_linux:
+#         args = ['xdg-open', fr'{path}']
+#     else:
+#         if os.path.isfile(path):
+#             args = ['explorer', '/select,', os.path.realpath(path)]
+#         else:
+#             args = ['explorer', os.path.realpath(path)]
+#     subprocess.run(args)
 
 def copy_or_move_tree(
         src: os.PathLike, dst: os.PathLike, copy=False,

@@ -466,6 +466,8 @@ class ViewerNavigationGuiElements:
         self.zSliceScrollBar.setSliderPosition(int(z))
 
     def zoomToSelectedID(self, goToZslice=False, force=False):
+        """Zoom the image to the selected cell (only with "Follow cell"
+        checked, unless `force`). Return True if it zoomed."""
         ID = self.selectedID
         if ID is None:
             return
@@ -493,6 +495,7 @@ class ViewerNavigationGuiElements:
         rows, cols = np.nonzero(objMask)
         obj_bbox = (rows.min(), cols.min(), rows.max()+1, cols.max()+1)
         self.setViewRangeToObjBbox(obj_bbox, padding=10)
+        return True
 
     def stepID(self, step):
         if not self.IDs:

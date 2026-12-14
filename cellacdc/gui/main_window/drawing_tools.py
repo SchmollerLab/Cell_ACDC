@@ -32,6 +32,45 @@ class DrawingToolsGuiElements:
     temporary brush layers.
     """
 
+    def warnExpandLabelEdited(self):
+        """Ask about the data of the object expanded or shrunk with the
+        expand label tool (`expandLabel`) once the Up/Down key is released
+        (`guiWin.keyReleaseEvent`, also before loading), not at every step."""
+        if not getattr(self, 'isExpandLabelEditPending', False):
+            return
+        self.isExpandLabelEditPending = False
+        self.warnEditingWithCca_df(
+            'Expand/shrink object', update_images=False, scope='shape'
+        )
+
+    def warnMovedObject(self, assignments, update_images=True):
+        """At the mouse release of the move label tool, ask about the data
+        that the move makes wrong (`warnEditingWithCca_df`): scope 'ids' if
+        other objects were erased entirely (the moved object erases the
+        pixels it passes over) or the tracking changed IDs (`assignments`,
+        {old ID: new ID}), else 'shape'. Nothing is asked if the labels did
+        not change since `startMovingLabel` (e.g. a click without drag)."""
+        posData = self.data[self.pos_i]
+        startLab, self.movingLabStart = self.movingLabStart, None
+        retracked = any(old != new for old, new in assignments.items())
+        erased = False
+        # Other shape: the position changed during the drag (Left/Right on
+        # snapshots), unknown start
+        if startLab.shape == posData.lab.shape:
+            changedMask = startLab != posData.lab
+            if not changedMask.any() and not retracked:
+                if update_images:
+                    self.updateAllImages()
+                return
+
+            touchedIDs = set(np.unique(startLab[changedMask]).tolist())
+            touchedIDs.difference_update({0, self.movingID})
+            erased = any(not np.any(posData.lab == ID) for ID in touchedIDs)
+        self.warnEditingWithCca_df(
+            'Move object', update_images=update_images,
+            scope='ids' if erased or retracked else 'shape'
+        )
+
     def resetExpandLabel(self):
         self.expandingID = -1
 
@@ -119,6 +158,9 @@ class DrawingToolsGuiElements:
             self.img2.setImage(img=self.currentLab2D, autoLevels=False)
 
         self.setTempImgExpandLabel(prevCoords, expandedObjCoords)
+        # Prompt about the data once the key is released
+        # (`warnExpandLabelEdited`)
+        self.isExpandLabelEditPending = True
 
     def startMovingLabel(self, xPos, yPos):
         posData = self.data[self.pos_i]
@@ -131,6 +173,11 @@ class DrawingToolsGuiElements:
 
         posData = self.data[self.pos_i]
         self.isMovingLabel = True
+        # Labels before the move, compared at the mouse release
+        # (`warnMovedObject`): moving erases the pixels of the other
+        # objects it passes over, even when the object ends where it
+        # started
+        self.movingLabStart = posData.lab.copy()
 
         self.searchedIDitemRight.setData([], [])
         self.searchedIDitemLeft.setData([], [])
@@ -423,6 +470,8 @@ class DrawingToolsGuiElements:
 
     def brushReleased(self):
         posData = self.data[self.pos_i]
+        # IDs before the stroke (the regionprops are updated below)
+        prevIDs = set(posData.IDs)
         do_auto_fill = self.brushAutoFillCheckbox.isChecked()
         self.fillHolesID(posData.brushID, sender='brush', enabled=do_auto_fill)
         
@@ -448,8 +497,14 @@ class DrawingToolsGuiElements:
             else:
                 self.warnEditingWithCca_df(editTxt)
         else:
-            self.updateAllImages()
-        
+            # Stroke on an existing object: its shape changed (a power
+            # brush can also paint over other objects entirely)
+            deletedIDs = prevIDs.difference(posData.IDs)
+            self.warnEditingWithCca_df(
+                'Edit object shape with brush',
+                scope='ids' if deletedIDs else 'shape'
+            )
+
         self.isNewID = False
 
     def brushSize_cb(self, value):
@@ -510,6 +565,8 @@ class DrawingToolsGuiElements:
             gui_dialogs_warning_boxes.warnCannotInterpolateZVolume(self, ID)
             return
 
+        # Before the interpolation (it fills `local_mask_volume` in place)
+        prevArea = np.count_nonzero(local_mask_volume)
         local_mask_filled, _ = core_labels.interpolate_unlabelled_z_slices(
             local_mask_volume, labelled_z_slices
         )
@@ -519,7 +576,13 @@ class DrawingToolsGuiElements:
         local_mask_filled[existing_objs_mask] = False
         posData.lab[obj.slice][local_mask_filled] = ID
         self.update_rp(specific_IDs=ID, preloaded_bbox=obj.bbox)
-        self.updateAllImages()
+        if np.count_nonzero(posData.lab[obj.slice] == ID) > prevArea:
+            self.warnEditingWithCca_df(
+                'Interpolate object in z', scope='shape'
+            )
+        else:
+            # No z-slice to fill between the labelled ones: nothing to ask
+            self.updateAllImages()
 
         button = self.brushEraserToolBar.widgetForAction(
             self.interpZConfirmAction
@@ -987,25 +1050,40 @@ class DrawingToolsGuiElements:
         )
 
     def checkWarnDeletedIDwithEraser(self):
+        """After an eraser stroke, ask about the data that the edit makes
+        wrong: every annotation if an object was deleted, the measurements
+        and the data derived from them if objects only lost pixels
+        (`warnEditingWithCca_df`).
+
+        Returns
+        -------
+        bool
+            True if the images were updated (False: nothing was erased).
+        """
         posData = self.data[self.pos_i]
-        
-        for ID in self.erasedIDs:
-            if ID == 0:
-                continue
+
+        erasedIDs = [ID for ID in self.erasedIDs if ID != 0]
+        for ID in erasedIDs:
             if posData.rp.get_obj_from_ID(ID, warn=False) is not None:
                 continue
-            
+
             self.instructHowDeleteID()
-            
+
             if self.isSnapshot:
                 self.fixCcaDfAfterEdit('Delete ID with eraser')
                 self.updateAllImages()
             else:
                 self.warnEditingWithCca_df('Delete ID with eraser')
-            
+
             return True
-        
-        return False
+
+        if not erasedIDs:
+            return False
+
+        self.warnEditingWithCca_df(
+            'Edit object shape with eraser', scope='shape'
+        )
+        return True
 
     def initFloodMaskImage(self):
         posData = self.data[self.pos_i]

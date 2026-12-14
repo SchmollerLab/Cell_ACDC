@@ -219,6 +219,19 @@ described below. The following syntax is available:
     * - ``MAX(x)``, ``DIFF(x)``, ``any(c)``, ...
       - Per-cell functions (see `Per-cell functions`_)
 
+Nothing else is allowed. Besides the functions above, equations may call the
+other math functions of pandas (``sin``, ``cos``, ``tan``, ``arcsin``,
+``arccos``, ``arctan``, ``arctan2``, ``sinh``, ``cosh``, ``tanh``,
+``arcsinh``, ``arccosh``, ``arctanh``, ``expm1``, ``log1p``, ``floor``,
+``ceil``). Equations with ``@``, attributes or methods (``x.sum()``),
+indexing (``x[0]``), names starting with ``__``, other functions, or more
+than one line are refused with "The equation ... is not allowed", also when
+they are read from a file (measurements viewer configurations, the
+``custom_combine_metrics.ini`` of a Position, equation files of the combine
+utility), because such equations could run programs on your computer. A
+configuration with refused equations still loads: a warning lists them, and
+their results stay empty.
+
 Writing conditions ("if")
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -752,6 +765,12 @@ Troubleshooting
     Only the functions listed on this page are available (e.g. there is no
     ``where``). Multiply by a condition instead (see
     `Writing conditions ("if")`_).
+
+**"The equation ... is not allowed: ...".**
+    The equation uses something that could run a program (``@``, an
+    attribute or method such as ``x.sum()``, indexing, a function not listed
+    on this page, see `Writing equations`_). Use the per-cell functions
+    instead, e.g. ``SUM(x)``.
 
 **"Other-cell inputs ... are not available in conditional formatting."**
     Conditional formatting sees only the selected cell. Calculate the value

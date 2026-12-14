@@ -104,7 +104,7 @@ class CountObjectsInSegm(utils_base.BaseWorkerUtil):
                     load_metadata=True,
                     end_filename_segm=endFilenameSegm
                 )
-                if posData.segm_data.ndim == 3:
+                if posData.SizeT == 1:
                     posData.segm_data = posData.segm_data[np.newaxis]
                 
                 self.logger.log('Counting objects...')

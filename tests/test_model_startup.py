@@ -1,5 +1,7 @@
 from unittest.mock import Mock
 import sys
+import threading
+import time
 
 import pytest
 
@@ -144,6 +146,8 @@ def test_startup_timing_reports_elapsed_and_preserves_errors(monkeypatch, fails)
 def test_existing_environment_combined_check_preserves_repair_and_setup(
     monkeypatch, tmp_path, healthy
 ):
+    # The setup lock file goes next to the venv folder of the user profile
+    monkeypatch.setattr(environment, "user_profile_path", str(tmp_path))
     python = tmp_path / "python.exe"
     python.write_text("")
     monkeypatch.setattr(
@@ -177,6 +181,57 @@ def test_existing_environment_combined_check_preserves_repair_and_setup(
     else:
         setup.assert_not_called()
 
+
+
+def test_concurrent_setups_of_one_environment_run_one_at_a_time(
+    monkeypatch, tmp_path
+):
+    # Issue #1350 item 15: two callers (windows, processes) installed into
+    # the same environment folder at the same time
+    python = tmp_path / "_acdc_test" / "python.exe"
+    created = []
+    running = []
+
+    def create(model_name, **kwargs):
+        running.append(model_name)
+        time.sleep(0.1)
+        python.parent.mkdir(exist_ok=True)
+        python.write_text("")
+        created.append(len(running))
+        running.pop()
+        return str(python)
+
+    monkeypatch.setattr(
+        environment, "get_model_python_exec",
+        lambda *args, **kwargs: str(python) if python.exists() else None,
+    )
+    monkeypatch.setattr(environment, "create_model_env", create)
+    monkeypatch.setattr(environment, "link_cellacdc_to_env", Mock())
+    monkeypatch.setattr(
+        environment, "_check_environment_dependencies", Mock(return_value=True)
+    )
+    monkeypatch.setattr(environment, "_ensure_model_setup_steps", Mock())
+    monkeypatch.setattr(environment, "load_model_env_config", lambda name: {})
+    monkeypatch.setattr(environment, "_SETUP_LOCK_POLL_SECONDS", 0.02)
+    results = []
+    logs = []
+
+    def setup():
+        results.append(environment.get_or_create_model_env(
+            "test", install_method="venv", env_root=str(tmp_path),
+            logger_func=logs.append,
+        ))
+
+    threads = [threading.Thread(target=setup) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    # Created once, by one caller at a time; the other one found it
+    assert created == [1]
+    assert results == [str(python)] * 2
+    assert any("Waiting for another process" in log for log in logs)
 
 @pytest.mark.slow
 @pytest.mark.parametrize("packages, healthy", [

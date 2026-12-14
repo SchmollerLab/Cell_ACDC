@@ -454,7 +454,8 @@ class Model(CellposeBaseModel):
 
         init_imgs_segment3DT_eval = init_imgs if self.denoiseModel is None else False
         labels = self.segment3DT_eval(
-            video_data, eval_kwargs, init_imgs=init_imgs_segment3DT_eval, **kwargs
+            video_data, eval_kwargs, init_imgs=init_imgs_segment3DT_eval,
+            signals=signals, **kwargs
         )
 
         self.img_shape = None

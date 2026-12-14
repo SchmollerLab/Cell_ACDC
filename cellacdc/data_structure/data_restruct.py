@@ -24,7 +24,7 @@ from qtpy.QtCore import QThread
 from qtpy.QtWidgets import QFileDialog
 
 from cellacdc import html_utils, printl
-from cellacdc.myutils import filesystem, image_utils
+from cellacdc.myutils import filesystem
 from cellacdc.shared.workers import base as workers_base
 from .dialogs import setup as data_structure_dialogs_setup
 from cellacdc import exception_handler
@@ -35,12 +35,13 @@ if TYPE_CHECKING:
 def fail(message):
     raise ValueError(message)
 
-def mode_for(key, dimensions):
-    mode = dimensions[key].get('mode')
-    allowed = {'not_present', 'per_file', 'in_file'}
-    if mode not in allowed:
-        fail(f'Unsupported mode {mode!r} for {key}.')
-    return mode
+# Unused (#1350 item 25): commented out, delete later
+# def mode_for(key, dimensions):
+#     mode = dimensions[key].get('mode')
+#     allowed = {'not_present', 'per_file', 'in_file'}
+#     if mode not in allowed:
+#         fail(f'Unsupported mode {mode!r} for {key}.')
+#     return mode
 
 def tiff_stem(path):
     name = path.name
@@ -532,8 +533,9 @@ def create_datastruct_from_restruct_tiff_dialogue_options(
 
     return out
 
-def _log(mainWin, text):
-    mainWin.log(text)
+# Unused (#1350 item 25): commented out, delete later
+# def _log(mainWin, text):
+#     mainWin.log(text)
 
 @exception_handler
 def run(mainWin: '_main.mainWin'):
@@ -582,7 +584,8 @@ def run(mainWin: '_main.mainWin'):
 
     return True
 
-def saveTiff(filePath, data, waitCond):
-    image_utils.to_tiff(filePath, data)
-    waitCond.wakeAll()
-    del data
+# Unused (#1350 item 25): commented out, delete later
+# def saveTiff(filePath, data, waitCond):
+#     image_utils.to_tiff(filePath, data)
+#     waitCond.wakeAll()
+#     del data

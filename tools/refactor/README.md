@@ -558,7 +558,8 @@ Remaining issues (none blocks the PR):
   <-> shared/widgets/imshow_window.py stays.
 - Dead code carried over, follow-up deletions: cellacdc/record.py (a
   relative import beyond the top-level package, never imported) and
-  cellacdc/syntax.py stay in cellacdc/; `_deprecated/filters.py` has
+  cellacdc/syntax.py stay in cellacdc/ (since moved to
+  `cellacdc/_deprecated/`, #1350 item 19); `_deprecated/filters.py` has
   relative imports that only resolve from `cellacdc/` itself (excluded
   from the import sweeps); the rewriter reports both as
   `unresolved_relative_import`.

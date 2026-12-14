@@ -587,6 +587,16 @@ class AnnotationDataUtils:
             return []
         return [int(ID) for ID in values.index[parse_flags(values).to_numpy()]]
 
+    def isCellCustomAnnotated(self, name, ID):
+        """Whether Cell `ID` of the displayed position has the custom
+        annotation `name`: one value for its entire history
+        (`ensureCustomAnnotColumn`), so also in frames where it is absent."""
+        acdc_df = self.timepointsDf()
+        if ID is None or acdc_df is None or name not in acdc_df.columns:
+            return False
+        rows = acdc_df.index.get_level_values('Cell_ID') == ID
+        return bool(rows.any() and parse_flags(acdc_df.loc[rows, name]).any())
+
     def hasPhaseColumn(self):
         return self.acdc_df is not None and 'phase' in self.acdc_df.columns
 

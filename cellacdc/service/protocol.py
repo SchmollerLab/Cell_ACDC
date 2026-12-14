@@ -28,6 +28,13 @@ PROTOCOL_VERSION = 2
 
 PROTOCOL_HEADER = 'X-Cell-ACDC-Protocol'
 
+# Set to "1" by `LocalBackend` for the workers it starts: they exit when their
+# standard input reaches end of file, i.e. when the client exits, also when it
+# crashes or is killed (`worker._exit_when_stdin_closes`). Not an argument:
+# a worker of an older Cell-ACDC must start (and be repaired after
+# `GET /version`) instead of failing on an unknown argument.
+EXIT_WITH_PARENT_ENV = 'CELLACDC_EXIT_WITH_PARENT'
+
 
 def headers():
     """HTTP headers that the client sends with every request."""
