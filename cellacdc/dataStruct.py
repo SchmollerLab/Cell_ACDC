@@ -1,5 +1,6 @@
 import sys
 import os
+import logging
 
 from typing import Literal
 
@@ -40,12 +41,12 @@ from . import exception_handler
 from . import apps, myutils, widgets, html_utils, printl
 from . import load, settings_csv_path
 from . import _palettes
-from . import recentPaths_path, cellacdc_path, settings_folderpath
 from . import urls
 from . import acdc_fiji_path
 from . import fiji_macros
 from . import acdc_regex
 from . import io
+from . import workers
 
 if os.name == 'nt':
     try:
@@ -73,7 +74,7 @@ class bioFormatsWorker(QObject):
     progressPbar = Signal(int)
     initPbar = Signal(int)
     criticalError = Signal(str, str, str)
-    filesExisting = Signal(str)
+    sigMoveRawMicrFilesFailed = Signal(str)
     confirmMetadata = Signal(
         str, float, int, int, int, int,
         float, str, float, float, float,
@@ -86,7 +87,9 @@ class bioFormatsWorker(QObject):
             self, raw_src_path, rawFilenames, exp_dst_path,
             mutex, waitCond, rawDataStruct, 
             bioformats_backend: Literal['bioio', 'python-bioformats'],
-            lazy_load=True, move_raw_microscopy_files=True
+            lazy_load=True, move_raw_microscopy_files=True,
+            overwrite=False, add_files=False, create_new=False,
+            start_pos_n=1
         ):
         QObject.__init__(self)
         self.raw_src_path = raw_src_path
@@ -98,9 +101,11 @@ class bioFormatsWorker(QObject):
         self.overWriteMetadata = False
         self.trustMetadataReader = False
         self.rawDataStruct = rawDataStruct
-        self.overwritePos = False
-        self.addFiles = False
+        self.overwritePos = overwrite
+        self.addFiles = add_files
+        self.createNew = create_new
         self.cancel = False
+        self.start_pos_n = start_pos_n
         self.bioformats_backend = bioformats_backend
         self.lazy_load = lazy_load
         self.move_raw_microscopy_files = move_raw_microscopy_files
@@ -505,7 +510,7 @@ class bioFormatsWorker(QObject):
             self.PhysicalSizeZ = PhysicalSizeZ
             # self.chNames = chNames
             self.emWavelens = emWavelens
-            return
+            return False
 
         sampleImgData = None
         while True:
@@ -525,7 +530,7 @@ class bioFormatsWorker(QObject):
 
             if self.metadataWin.cancel:
                 return True
-
+            
             if not self.metadataWin.requestedReadingSampleImageDataAgain:
                 break
             LensNA = self.metadataWin.LensNA
@@ -563,42 +568,44 @@ class bioFormatsWorker(QObject):
         self.saveChannels = self.metadataWin.saveChannels
         self.emWavelens = self.metadataWin.emWavelens
         self.addImageName = self.metadataWin.addImageName
+        
+        return False
 
     def saveToPosFolder(
-            self, p, raw_src_path, exp_dst_path, filename, series, p_idx=0
+            self, p, raw_src_path, exp_dst_path, filename, series, pos_n,
+            p_idx=0,
         ):
         rawFilePath = os.path.join(raw_src_path, filename)
 
         if os.path.basename(raw_src_path) == 'raw_microscopy_files':
             raw_src_path = os.path.dirname(raw_src_path)
-        
-        pos_name = f'Position_{p+1}'
+
+        in_file_pos_name = f'Position_{p+1}'
         savePos = (
-            'All Positions' in self.selectedPos or pos_name in self.selectedPos
+            'All Positions' in self.selectedPos 
+            or in_file_pos_name in self.selectedPos
         )
+        
         if not savePos:
+            self.progressPbar.emit(self.SizeC)
             return False
 
-        pos_path = os.path.join(exp_dst_path, f'Position_{p+1}')
+        pos_path = os.path.join(exp_dst_path, f'Position_{pos_n}')
         images_path = os.path.join(pos_path, 'Images')
-
-        if os.path.exists(images_path) and self.askReplacePosFiles:
-            self.askReplacePosFiles = False
-            self.mutex.lock()
-            self.filesExisting.emit(pos_path)
-            self.waitCond.wait(self.mutex)
-            self.mutex.unlock()
-            if self.cancel:
-                return True
 
         if os.path.exists(images_path) and self.overwritePos:
             shutil.rmtree(images_path)
         
+        if os.path.exists(images_path) and self.createNew:
+            images_path = re.sub(
+                r'Position_\d+', f'Position_{pos_n}', images_path
+            )
+        
         if not os.path.exists(images_path):
             os.makedirs(images_path, exist_ok=True)
-
+        
         self.saveData(
-            images_path, rawFilePath, filename, p, series, p_idx=p_idx
+            images_path, rawFilePath, filename, p, series, pos_n, p_idx=p_idx,
         )
         
         return False
@@ -693,6 +700,7 @@ class bioFormatsWorker(QObject):
             self, reader, series, images_path, filenameNOext, s0p, chName,
             ch_idx, idxs, SizeZ
         ):
+        savedSizeT = self.timeRangeToSave[1] - self.timeRangeToSave[0] + 1
         if self.to_h5:
             filename = self.getFilename(
                 filenameNOext, s0p, chName, series, '.h5'
@@ -707,7 +715,7 @@ class bioFormatsWorker(QObject):
             imgData = reader.read(
                 c=ch_idx, z=0, t=0, series=series, rescale=False
             )
-            shape = (self.SizeT, self.SizeZ, *imgData.shape)
+            shape = (savedSizeT, SizeZ, *imgData.shape)
             chunks = (1,1,*imgData.shape)
             imgData_ch = h5f.create_dataset(
                 'data', shape, dtype=imgData.dtype,
@@ -732,12 +740,12 @@ class bioFormatsWorker(QObject):
             ncols=100, 
             desc=f'Reading image (z 0/{SizeZ}, t 0/{numFrames})'
         )
-        for t in framesRange:
+        for out_t, t in enumerate(framesRange):
             imgData_z = []
             dimsIdx['t'] = t
             for z in range(SizeZ):
                 pbar.set_description(
-                    f'Reading image (z {z+1}/{SizeZ}, t {t+1}/{numFrames})'
+                    f'Reading image (z {z+1}/{SizeZ}, t {out_t+1}/{numFrames})'
                 )
                 dimsIdx['z'] = z
                 if self.rawDataStruct != 2:
@@ -749,7 +757,7 @@ class bioFormatsWorker(QObject):
                     index=idx
                 )
                 if self.to_h5:
-                    imgData_ch[t, z] = imgData
+                    imgData_ch[out_t, z] = imgData
                 else:
                     imgData_z.append(imgData)
                 
@@ -764,7 +772,7 @@ class bioFormatsWorker(QObject):
             imgData_ch = np.squeeze(np.array(imgData_ch, dtype=imgData.dtype))
             myutils.to_tiff(
                 filePath, imgData_ch, 
-                SizeT=self.SizeT,
+                SizeT=savedSizeT,
                 SizeZ=self.SizeZ,
                 TimeIncrement=self.TimeIncrement,
                 PhysicalSizeZ=self.PhysicalSizeZ,
@@ -776,16 +784,19 @@ class bioFormatsWorker(QObject):
             shutil.move(tempFilepath, filePath)
             shutil.rmtree(tempDir)
 
-    def saveData(self, images_path, rawFilePath, filename, p, series, p_idx=0):
+    def saveData(
+            self, images_path, rawFilePath, filename, p, series, pos_n,
+            p_idx=0
+        ):
         if self.bioformats_backend == 'bioio':
             from cellacdc import acdc_bioio_bioformats as bioformats
         else:
             import javabridge
             from cellacdc import bioformats
-            
-        s0p = str(p+1).zfill(self.numPosDigits)
+        
+        s0p = str(pos_n).zfill(self.numPosDigits)
         self.progress.emit(
-            f'Position {p+1}/{self.numPos}: saving data to {images_path}...'
+            f'Position {pos_n}/{self.numPos}: saving data to {images_path}...'
         )
         filenameNOext, ext = os.path.splitext(filename)
 
@@ -801,9 +812,12 @@ class bioFormatsWorker(QObject):
             return_basename=True
         )
         metadata_csv_path = os.path.join(images_path, metadata_filename)
+        savedSizeT = (
+            self.timeRangeToSave[1] - self.timeRangeToSave[0] + 1
+        )
         df = pd.DataFrame({
             'LensNA': self.LensNA,
-            'SizeT': self.SizeT,
+            'SizeT': savedSizeT,
             'SizeZ': self.SizeZ,
             'TimeIncrement': self.TimeIncrement,
             'PhysicalSizeZ': self.PhysicalSizeZ,
@@ -898,6 +912,9 @@ class bioFormatsWorker(QObject):
                 
                 if not self.lazy_load:
                     command = f'{command}, -a'
+                
+                if self.useSymLink:
+                    command = f'{command}, -u'
                     
                 args = [sys.executable, _process.__file__, '-c', command]
                 subprocess.run(args)
@@ -920,7 +937,7 @@ class bioFormatsWorker(QObject):
                 if not saveCh:
                     continue
 
-                rawFilename = f'{basename}{p+1}_{chName}'
+                rawFilename = f'{basename}{pos_n}_{chName}'
                 pos_rawFilenames.append(rawFilename)
                 raw_src_path = os.path.dirname(rawFilePath)
                 rawFilePath = [
@@ -966,6 +983,9 @@ class bioFormatsWorker(QObject):
                     if self.to_h5:
                         command = f'{command}, -to_h5'
                     
+                    if self.useSymLink:
+                        command = f'{command}, -u'
+                    
                     args = [sys.executable, _process.__file__, '-c', command]
                     subprocess.run(args)
                     
@@ -981,7 +1001,7 @@ class bioFormatsWorker(QObject):
             if self.moveOtherFiles or self.copyOtherFiles:
                 # Move the other files present in the folder if they
                 # contain "otherFilename" in the name
-                otherFilename = f'{basename}{p+1}'
+                otherFilename = f'{basename}{pos_n}'
                 rawFilePath = set()
                 for f in myutils.listdir(raw_src_path):
                     notRawFile = all(
@@ -1012,11 +1032,11 @@ class bioFormatsWorker(QObject):
                             shutil.copy(file, dst)
                         except Exception as e:
                             self.progress.emit(e)
-
+    
     @worker_exception_handler
     def run(self):
-        raw_src_path = self.raw_src_path
         exp_dst_path = self.exp_dst_path
+        raw_src_path = self.raw_src_path
         
         if self.bioformats_backend == 'python-bioformats':
             import javabridge
@@ -1026,106 +1046,111 @@ class bioFormatsWorker(QObject):
             
         self.cancelled = False
         self.isCriticalError = False
+
+        for filename in self.rawFilenames:
+            raw_src_path, error = self.move_to_raw_microscopy_files_folder(
+                self.raw_src_path, exp_dst_path, filename    
+            )
+            if error:
+                if self.bioformats_backend == 'python-bioformats':
+                    javabridge.kill_vm()
+                self.cancelled = True
+                self.sigMoveRawMicrFilesFailed.emit(error)
+                return
+
         for p, filename in enumerate(self.rawFilenames):
+            pos_n = p + self.start_pos_n
             if self.rawDataStruct == 0:
                 if not self.overWriteMetadata:
-                    abort = self.readMetadata(raw_src_path, filename)
-                    if abort:
+                    cancel = self.readMetadata(raw_src_path, filename)
+                    if cancel:
                         self.cancelled = True
                         break
-
+                
                 self.numPos = self.SizeS
                 self.numPosDigits = len(str(self.numPos))
                 if p == 0:
                     self.initPbar.emit(self.numPos*self.SizeC)
-                for p in range(self.SizeS):
-                    abort = self.saveToPosFolder(
-                        p, raw_src_path, exp_dst_path, filename, p
+                
+                for in_file_p in range(self.SizeS):
+                    cancel = self.saveToPosFolder(
+                        in_file_p, raw_src_path, exp_dst_path, filename, 
+                        in_file_p, pos_n+in_file_p
                     )
-                    if abort:
+                    if cancel:
                         self.cancelled = True
                         break
 
             elif self.rawDataStruct == 1:
                 if not self.overWriteMetadata:
-                    abort = self.readMetadata(raw_src_path, filename)
-                    if abort:
+                    cancel = self.readMetadata(raw_src_path, filename)
+                    if cancel:
                         self.cancelled = True
                         break
+                
                 self.numPos = len(self.rawFilenames)
                 self.numPosDigits = len(str(self.numPos))
                 if p == 0:
                     self.initPbar.emit(self.numPos*self.SizeC)
-                abort = self.saveToPosFolder(
-                    p, raw_src_path, exp_dst_path, filename, 0
+                cancel = self.saveToPosFolder(
+                    p, raw_src_path, exp_dst_path, filename, 0, pos_n
                 )
-                if abort:
+                if cancel:
                     self.cancelled = True
                     break
 
             else:
                 break
 
-            # Move files to raw_microscopy_files folder
-            self.move_to_raw_microscopy_files_folder(
-                self.raw_src_path, filename    
-            )
-
         if self.rawDataStruct == 2:
             filename = self.rawFilenames[0]
             if not self.overWriteMetadata:
-                abort = self.readMetadata(raw_src_path, filename)
-                if abort:
+                cancel = self.readMetadata(raw_src_path, filename)
+                if cancel:
                     self.cancelled = True
                     if self.bioformats_backend == 'python-bioformats':
                         javabridge.kill_vm()
                     self.finished.emit()
                     return
-
+            
             self.numPos = len(self.posNums)
             self.numPosDigits = len(str(self.numPos))
             self.initPbar.emit(self.numPos*self.SizeC)
             for p_idx, pos in enumerate(self.posNums):
                 p = pos-1
                 abort = self.saveToPosFolder(
-                    p, raw_src_path, exp_dst_path, self.basename,
-                    0, p_idx=p_idx
+                    p, raw_src_path, exp_dst_path, self.basename, 0,
+                    pos, p_idx=p_idx
                 )
                 if abort:
                     self.cancelled = True
                     break
 
-            for filename in self.rawFilenames:
-                self.move_to_raw_microscopy_files_folder(
-                    self.raw_src_path, filename    
-                )
-
         if self.bioformats_backend == 'python-bioformats':
             javabridge.kill_vm()
         self.finished.emit()
     
-    def move_to_raw_microscopy_files_folder(self, raw_src_path, filename):
+    def move_to_raw_microscopy_files_folder(
+            self, raw_src_path, dst_folder_path, filename
+        ):    
         # Move files to raw_microscopy_files folder
-        foldername = os.path.basename(raw_src_path)
-        
         if self.cancelled:
-            return
-        
-        if foldername == 'raw_microscopy_files':
-            return
+            return raw_src_path, ''
         
         if not self.move_raw_microscopy_files:
-            return
+            return raw_src_path, ''
         
-        rawFilePath = os.path.join(self.raw_src_path, filename)
-        raw_path = os.path.join(raw_src_path, 'raw_microscopy_files')
-        if not os.path.exists(raw_path):
-            os.mkdir(raw_path)
-        dst = os.path.join(raw_path, filename)
+        foldername = os.path.basename(raw_src_path)
+        if foldername == 'raw_microscopy_files':
+            return raw_src_path, ''
+        
+        rawFilePath = os.path.join(raw_src_path, filename)
+        raw_dst_path = os.path.join(dst_folder_path, 'raw_microscopy_files')
         try:
-            shutil.move(rawFilePath, dst)
+            io.move_raw_microscopy_file(rawFilePath, raw_dst_path)
+            return raw_dst_path, ''
         except PermissionError as e:
-            self.progress.emit(e)
+            return raw_src_path, traceback.format_exc()
 
 class createDataStructWin(QMainWindow):
     def __init__(
@@ -1134,20 +1159,20 @@ class createDataStructWin(QMainWindow):
         ):
         super().__init__(parent)
 
+        if version is None:
+            version = myutils.read_version()
+        
         self._version = version
 
         logger, logs_path, log_path, log_filename = myutils.setupLogger(
-            module='dataStruct'
+            module='dataStruct-bioformats'
         )
         self.logger = logger
         self.log_path = log_path
         self.log_filename = log_filename
         self.logs_path = logs_path
 
-        if self._version is not None:
-            logger.info(f'Initializing Data structure module v{self._version}...')
-        else:
-            logger.info(f'Initializing Data structure module...')
+        logger.info(f'Initializing Data structure module v{self._version}...')
 
         self.start_JVM = start_JVM
         self.allowExit = allowExit
@@ -1159,7 +1184,6 @@ class createDataStructWin(QMainWindow):
             settings_csv_path, index_col='setting'
         )
 
-        version = myutils.read_version()
         self.setWindowTitle(f"Cell-ACDC v{version} - Data structure")
         self.setWindowIcon(QtGui.QIcon(":icon.ico"))
 
@@ -1223,12 +1247,13 @@ class createDataStructWin(QMainWindow):
         self.logWin.setReadOnly(True)
         mainLayout.addWidget(self.logWin)
 
-        abortButton = widgets.cancelPushButton(' Stop processs ')
-        abortButton.clicked.connect(self.close)
+        cancelButton = widgets.cancelPushButton(' Stop process ')
+        cancelButton.clicked.connect(self.close)
+        self.cancelButton = cancelButton
         
         buttonsLayout = QHBoxLayout()
         buttonsLayout.addStretch(1)
-        buttonsLayout.addWidget(abortButton)
+        buttonsLayout.addWidget(cancelButton)
         
         mainLayout.addLayout(buttonsLayout)
 
@@ -1403,7 +1428,7 @@ class createDataStructWin(QMainWindow):
         msg.addButton('    Ok     ')
         err_msg = (f"""
         <p style="font-size:12px">
-        Unfortunately, the module "0. Create data structure from microscopy file(s)"
+        Unfortunately, the module "Create data structure from microscopy file(s)"
         is functional <b>only on Windows 10/11 and macOS</b>.<br><br>
         We are working on extending support to other Operating Systems.<br><br>
         Please open an issue on our
@@ -1455,54 +1480,36 @@ class createDataStructWin(QMainWindow):
             fijiMacros_path = main_path / 'FijiMacros'
             systems.get(os.name, os.startfile)(fijiMacros_path)
 
-
-    def getMostRecentPath(self):
-        if os.path.exists(recentPaths_path):
-            df = pd.read_csv(recentPaths_path, index_col='index')
-            if 'opened_last_on' in df.columns:
-                df = df.sort_values('opened_last_on', ascending=False)
-            self.MostRecentPath = df.iloc[0]['path']
-            if not isinstance(self.MostRecentPath, str):
-                self.MostRecentPath = ''
-        else:
-            self.MostRecentPath = ''
-
-    def addToRecentPaths(self, raw_src_path):
-        if not os.path.exists(raw_src_path):
-            return
-        if os.path.exists(recentPaths_path):
-            df = pd.read_csv(recentPaths_path, index_col='index')
-            recentPaths = df['path'].to_list()
-            if 'opened_last_on' in df.columns:
-                openedOn = df['opened_last_on'].to_list()
-            else:
-                openedOn = [np.nan]*len(recentPaths)
-            if raw_src_path in recentPaths:
-                pop_idx = recentPaths.index(raw_src_path)
-                recentPaths.pop(pop_idx)
-                openedOn.pop(pop_idx)
-            recentPaths.insert(0, raw_src_path)
-            openedOn.insert(0, datetime.datetime.now())
-            # Keep max 20 recent paths
-            if len(recentPaths) > 20:
-                recentPaths.pop(-1)
-                openedOn.pop(-1)
-        else:
-            recentPaths = [raw_src_path]
-            openedOn = [datetime.datetime.now()]
-        df = pd.DataFrame({'path': recentPaths,
-                           'opened_last_on': pd.Series(openedOn,
-                                                       dtype='datetime64[ns]')})
-        df.index.name = 'index'
-        df.to_csv(recentPaths_path)
-
     @exception_handler
     def main(self):
-        self.log('Asking how raw data is structured...')
-        rawDataStruct, abort = self.askRawDataStruct()
-        if abort:
+        self.log('Asking to setup conversion process...')
+        win = apps.DataStructureSetupDialogue(
+            logger_func=self.log, parent=self
+        )
+        win.exec_()
+        if win.cancel:
             self.close()
             return
+        
+        rawDataStruct = win.selectedOptions['Raw data structure']
+        raw_src_path = win.selectedOptions['Source folder with raw files']
+        exp_dst_path = win.selectedOptions['Destination folder']
+        loadEntirePosIntoRam = win.selectedOptions[
+            'Load entire field of view in RAM at once'
+        ]
+        move_raw_microscopy_files = win.selectedOptions[
+            'Move raw microscopy files'
+        ]
+        useSymLink = win.selectedOptions['Use symbolic links']
+
+        overwrite = win.actionsPosFoldersExisting['overwrite']
+        add_files = win.actionsPosFoldersExisting['add_files']
+        create_new = win.actionsPosFoldersExisting['create_new']
+        start_pos_n = win.actionsPosFoldersExisting['start_pos_n']
+
+        rawFilenames = win.actionsFilesSourceFolder['files']
+        self.moveOtherFiles = win.actionsFilesSourceFolder['moveOtherFiles']
+        self.copyOtherFiles = win.actionsFilesSourceFolder['copyOtherFiles']
 
         self.rawDataStruct = rawDataStruct
 
@@ -1510,86 +1517,26 @@ class createDataStructWin(QMainWindow):
             self.instructManualStruct()
             self.close()
             return
-
-        self.log('Instructing to move raw data...')
-        proceed = self.instructMoveRawFiles()
-        if not proceed:
-            self.close()
-            return
-
-        self.log(
-            'Asking to select the folder that contains the microscopy files...'
-        )
-        self.getMostRecentPath()
-        raw_src_path = QFileDialog.getExistingDirectory(
-            self, 'Select folder containing the microscopy files', 
-            self.MostRecentPath
-        )
-        self.addToRecentPaths(raw_src_path)
-
-        if raw_src_path == '':
-            self.close()
-            return
         
         self.log(f'Selected folder: "{raw_src_path}"')
-        
-        self.log(
-            'Checking file format of loaded files...'
-        )
-        rawFilenames = self.checkFileFormat(raw_src_path)
-        if not rawFilenames:
-            self.close()
-            return
-        
-        self.log(
-            'Checking file names of loaded files...'
-        )
-        proceed, rawFilenames = self.checkFileNames(rawFilenames, raw_src_path)
-        if not proceed:
-            self.close()
-            return
 
         if rawDataStruct == 2:
             proceed = self.attemptSeparateMultiChannel(rawFilenames)
             if not proceed:
                 self.close()
                 return
-
-        self.log(
-            'Asking in which folder to save the images files...'
-        )
-        exp_dst_path = QFileDialog.getExistingDirectory(
-            self, 'Select the folder in which to save the images files',
-            raw_src_path
-        )
-        if not exp_dst_path:
-            self.close()
-            return
-
-        self.log('Instructing to move raw data...')
-        loadEntirePosIntoRam = self.askHowToLoadData()
-        if loadEntirePosIntoRam is None:
-            self.close()
-            return
         
         if not loadEntirePosIntoRam:
             self._installLazyLoadModules()
         
         self.loadEntirePosIntoRam = loadEntirePosIntoRam
 
-        self.addToRecentPaths(exp_dst_path)
-
+        myutils.addToRecentPaths(exp_dst_path)
         self.addPbar()
-        
         self.initBioIO(raw_src_path, rawFilenames)
-        
-        move_raw_microscopy_files = False
-        if exp_dst_path == raw_src_path:
-            move_raw_microscopy_files, cancel = self.askMoveRawMicroscopyFiles()
-            if cancel:
-                self.close()
-                return
 
+        self.cancelButton.setEnabled(False)
+        
         # Set up separate thread for bioFormatsWorker class
         self.mutex = QMutex()
         self.waitCond = QWaitCondition()
@@ -1599,8 +1546,13 @@ class createDataStructWin(QMainWindow):
             self.mutex, self.waitCond, rawDataStruct, 
             self.bioformats_backend, 
             lazy_load=not self.loadEntirePosIntoRam,
-            move_raw_microscopy_files=move_raw_microscopy_files
+            move_raw_microscopy_files=move_raw_microscopy_files,
+            overwrite=overwrite,
+            add_files=add_files,
+            create_new=create_new,
+            start_pos_n=start_pos_n,
         )
+        self.worker.useSymLink = useSymLink
         if self.rawDataStruct == 2:
             self.worker.basename = self.basename
             self.worker.SizeS = self.SizeS
@@ -1620,27 +1572,26 @@ class createDataStructWin(QMainWindow):
         self.worker.progress.connect(self.log)
         self.worker.critical.connect(self.workerCritical)
         self.worker.criticalError.connect(self.criticalBioFormats)
+        self.worker.sigMoveRawMicrFilesFailed.connect(
+            self.moveRawMicroscopyFilesFailed
+        )
         self.worker.confirmMetadata.connect(self.askConfirmMetadata)
-        self.worker.filesExisting.connect(self.askReplacePos)
         self.thread.started.connect(self.worker.run)
 
         self.thread.start()
     
-    def askMoveRawMicroscopyFiles(self):
-        msg = widgets.myMessageBox(wrapText=False)
+    def moveRawMicroscopyFilesFailed(self, traceback_text):
         txt = html_utils.paragraph(f"""
-            At the end of the conversion process, do you want that Cell-ACDC  
-            <b>moves the raw microscopy files</b> <br>
-            to a sub-folder called <code>raw_microscopy_files</code>?
+            <b>Moving raw microscopy files failed</b> because of a permission error (see details below).<br><br>
+            Please, double-check your files 
+            (manually undoing the move, if needed)<br>
+            and try again without letting Cell-ACDC move the files.<br><br>
+            Thank you for your patience!
         """)
-        _, doNotMoveButton, moveButton = msg.warning(
-            self, 'Too many objects', txt,
-            buttonsTexts=(
-                'Cancel', 'No, do not move the files', 'Yes, move the files'        
-            )
-        )
-        return msg.clickedButton == moveButton, msg.cancel
-    
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(self, 'Moving files failed', txt, detailsText=traceback_text)
+        self.worker.finished.emit()
+
     def _installLazyLoadModules(self):
         myutils.check_install_package(
             'zarr',
@@ -1748,274 +1699,6 @@ class createDataStructWin(QMainWindow):
     def log(self, text):
         self.logWin.appendPlainText(text)
         self.logger.info(text)
-
-    def askRawDataStruct(self):
-        infoText =  html_utils.paragraph(
-            'Select how you have your <b>raw microscopy files arranged</b>'
-        )
-        win = apps.QDialogCombobox(
-            'Raw data structure',
-            [
-                'Single microscopy file with multiple positions',
-                'One or more microscopy files, one for each position',
-                'One or more microscopy files, one for each channel',
-                'NONE of the above'
-            ],
-            infoText, CbLabel='', parent=self
-        )
-        win.exec_()
-        if not win.cancel:
-            self.log(f'Selected files arrangement: "{win.selectedItemText}"')
-        return win.selectedItemIdx, win.cancel
-
-    def instructMoveRawFiles(self):
-        msg = widgets.myMessageBox(showCentered=False, wrapText=False)
-        tip_admon = html_utils.to_admonition(
-            'If you have a single gray-scale TIFF file, '
-            'placing into a folder called <code>Images</code> will be enough.',
-            admonition_type='tip',
-        )
-        txt = html_utils.paragraph(f"""
-            Put all of the raw microscopy files from the <b>same experiment</b>
-            into an <b>empty folder</b> before closing this dialogue.<br><br>
-
-            Note that there should be <b>no other files</b> in this folder.<br><br>
-            
-            Microscopy files are those files that are typically generated 
-            by the microscope, for example '.czi' (Zeiss), '.nd2' (Nikon), 
-            '.lif' (Leica), etc.<br><br>
-            {tip_admon}
-        """
-        )
-        msg.information(
-            self, 'Microscopy files location', txt, 
-            buttonsTexts=('Cancel', widgets.okPushButton('Done'))
-        )
-        if msg.cancel:
-            return False
-        else:
-            return True
-
-    def askHowToLoadData(self):
-        msg = widgets.myMessageBox(wrapText=False)
-        txt = html_utils.paragraph(
-            """
-            Do you want to load the entire position into RAM at once?
-            <br><br>
-            <b>NOTE:</b> Loading the entire position into RAM is much faster,
-            but it requires more memory.<br>
-            Keep an eye on the ram usage and, if Cell-ACDC crashes or RAM is 
-            full, you can re-start<br>
-            the process and select "Load one frame at a time".
-            """
-        )
-        _, loadFrameButton, loadPosButton = msg.warning(
-            self, 'Loading data', txt, 
-            buttonsTexts=(
-                'Cancel', 
-                widgets.twoDPushButton('No, load one frame (2D) at a time'), 
-                widgets.FutureAllPushButton('Yes, load entire position at once')
-            )
-        )
-        if msg.cancel:
-            return None
-
-        return msg.clickedButton == loadPosButton
-    
-    def warnSelectedPathEmpty(self, raw_src_path):
-        msg = widgets.myMessageBox(wrapText=False)
-        txt = html_utils.paragraph(
-            f"""
-            The selected folder (see below) is either <b>empty</b> 
-            or does not contain any files.<br><br>
-            Please select a folder that contains raw microscopy files.<br><br>
-            Thank you for your patience!
-            """
-        )
-        msg.warning(
-            self, 'Empty folder', txt, 
-            commands=(raw_src_path, ),
-            path_to_browse=raw_src_path
-        )
-    
-    def checkFileFormat(self, raw_src_path):
-        self.moveOtherFiles = False
-        self.copyOtherFiles = False
-        ls = natsorted(myutils.listdir(raw_src_path))
-        files = [
-            filename for filename in ls
-            if os.path.isfile(os.path.join(raw_src_path, filename))
-        ]
-        if not files:
-            self.warnSelectedPathEmpty(raw_src_path)
-            return []
-        all_ext = [
-            os.path.splitext(filename)[1] for filename in ls
-            if os.path.isfile(os.path.join(raw_src_path, filename))
-        ]
-        counter = Counter(all_ext)
-        unique_ext = list(counter.keys())
-        is_ext_unique = len(unique_ext) == 1
-        most_common_ext, _ = counter.most_common(1)[0]
-        if not is_ext_unique:
-            if not most_common_ext:
-                most_common_ext_msg = '<empty>'
-            else:
-                most_common_ext_msg = most_common_ext
-            
-            msg = widgets.myMessageBox(showCentered=False)
-            txt = html_utils.paragraph(f"""
-                The following folder
-
-                <br><br><code>{raw_src_path}</code><br><br>
-
-                contains files with different file extensions 
-                (extensions detected: {unique_ext})<br><br>
-                However, the most common extension is 
-                <b>{most_common_ext_msg}</b>,
-                do you want to proceed with
-                loading only files with extension <b>{most_common_ext_msg}</b>?
-                <br>
-            """)
-            _, yesButton, noButton = msg.warning(
-                self, 'Multiple extensions detected', txt, 
-                buttonsTexts=(
-                    'Cancel', 'Yes, load only most common', 
-                    'No, load all files'
-                )
-            )
-            if msg.cancel:
-                return []
-            if msg.clickedButton == yesButton:
-                files = [
-                    filename for filename in files
-                    if os.path.splitext(filename)[1] == most_common_ext
-                ]
-                otherExt = [
-                    ext for ext in unique_ext if ext != most_common_ext]
-                files = self.askActionWithOtherFiles(files, otherExt)
-            else:
-                return files
-
-        if self.rawDataStruct == 0 and len(files) > 1:
-            files = self.warnMultipleFiles(files)
-
-        return files
-
-    def checkFileNames(self, raw_filenames, raw_src_path):
-        for file in raw_filenames:
-            if not acdc_regex.is_alphanumeric_filename(file):
-                msg = widgets.myMessageBox(wrapText=False)
-                txt = html_utils.paragraph(
-                    f"""
-                    The filename <code>{file}</code> contains <b>invalid 
-                    characters</b>.<br><br>
-                    Valid characters are letters, numbers, spaces, underscores 
-                    and dashes.<br><br>
-                    Please stop the process, <b>rename the file</b>, 
-                    and try again, or choose one of the options below.<br><br>
-                    Thank you for your patience!
-                    """
-                )
-                renameWithUnderscoresButton = widgets.editPushButton(
-                    'Rename file (replace invalid characters with "_")'
-                )
-                renameWithDashesButton = widgets.editPushButton(
-                    'Rename file (replace invalid characters with "-")'
-                )
-                msg.warning(
-                    self, 'Invalid filename', txt, 
-                    path_to_browse=raw_src_path,
-                    buttonsTexts=(
-                        'Let me rename files myself', 
-                        renameWithUnderscoresButton, 
-                        renameWithDashesButton
-                    )
-                )
-                if msg.clickedButton == renameWithUnderscoresButton:
-                    self.log(
-                        'Renaming files to replace invalid characters with "_"...'
-                    )
-                    renamed_filenames = io.rename_files_replace_invalid_chars(
-                        raw_filenames, raw_src_path, replacement_char='_'
-                    )
-                    return True, renamed_filenames
-                elif msg.clickedButton == renameWithDashesButton:
-                    self.log(
-                        'Renaming files to replace invalid characters with "-"...'
-                    )
-                    renamed_filenames = io.rename_files_replace_invalid_chars(
-                        raw_filenames, raw_src_path, replacement_char='-'
-                    )
-                    return True, renamed_filenames
-                else:
-                    return False, []
-
-        return True, raw_filenames
-        
-    def askActionWithOtherFiles(self, files, otherExt):
-        self.moveOtherFiles = False
-        msg = QMessageBox(self)
-        msg.setWindowTitle('Action with the other files?')
-        txt = (f"""
-        <p style="font-size:11px">
-            What should I do with the other files (ext: {otherExt})
-            in the folder?<br><br>
-            <i>NOTE: Only the files with the same basename and position number
-            as the raw files will be moved or copied.</i>
-        </p>
-
-        """)
-        msg.setIcon(msg.Question)
-        msg.setText(txt)
-        leaveButton = QPushButton(
-                'Leave them where they are'
-        )
-        moveButton = QPushButton(
-                'Attempt MOVING to their Position folder'
-        )
-        copyButton = QPushButton(
-                'Attempt COPYING to their Position folder'
-        )
-        cancelButton = QPushButton(
-                'Cancel'
-        )
-        msg.addButton(leaveButton, msg.YesRole)
-        msg.addButton(moveButton, msg.NoRole)
-        msg.addButton(copyButton, msg.RejectRole)
-        msg.addButton(cancelButton, msg.ApplyRole)
-        msg.exec_()
-        if msg.clickedButton() == leaveButton:
-            self.moveOtherFiles = False
-            self.copyOtherFiles = False
-            return files
-        elif msg.clickedButton() == moveButton:
-            self.moveOtherFiles = True
-            self.copyOtherFiles = False
-            return files
-        elif msg.clickedButton() == copyButton:
-            self.moveOtherFiles = False
-            self.copyOtherFiles = True
-            return files
-        elif msg.clickedButton() == cancelButton:
-            return []
-
-
-    def warnMultipleFiles(self, files):
-        win = apps.QDialogCombobox(
-            'Multiple microscopy files detected!', files,
-             '<p style="font-size:13px">'
-             'You selected "Single microscopy file", '
-             'but the <b>folder contains multiple files</b>.<br>'
-             '</p>',
-             CbLabel='Select which file to load: ', parent=self,
-             iconPixmap=QtGui.QPixmap(':warning.svg')
-        )
-        win.exec_()
-        if win.cancel:
-            return []
-        else:
-            files = [win.selectedItemText]
 
     def attemptSeparateMultiChannel(self, rawFilenames):
         self.chNames = set()
@@ -2130,26 +1813,6 @@ class createDataStructWin(QMainWindow):
         self.worker.metadataWin = self.metadataWin
         self.waitCond.wakeAll()
 
-    def askReplacePos(self, pos_path):
-        msg = widgets.myMessageBox()
-        txt = html_utils.paragraph(
-            f'The following folder <b>already exists</b>.<br><br>'
-            f'<code>{pos_path}</code><br><br>'
-            'Do you want to <b>overwrite</b> all of its content or '
-            '<b>add files</b> to it?'
-        )
-        cancelButton, overwriteButton, addFilesButton = msg.warning(
-           self, 'Replace files?', txt,
-           buttonsTexts=('Cancel', 'Overwrite', 'Add files')
-        )
-        if msg.cancel:
-            self.worker.cancel = True
-        elif overwriteButton == msg.clickedButton:
-            self.worker.overwritePos = True
-        elif addFilesButton == msg.clickedButton:
-            self.worker.addFiles = True
-        self.waitCond.wakeAll()
-
     def closeEvent(self, event):
         self.logger.info('Closing data structure logger...')
         handlers = self.logger.handlers[:]
@@ -2173,11 +1836,11 @@ class InitFijiMacro:
     
     def askSelectInstalledFiji(self):
         if os.path.exists(myutils.get_fiji_exec_folderpath()):
-            return
+            return False, False
         
         txt = html_utils.paragraph(f"""    
             Do you already have Fiji (ImageJ)?<br><br>
-            If yes, click on the <code>Select Fiji location</code> button below<br>
+            If yes, click on the <code>Select Fiji location</code> button below 
             and select where you have the Fiji app.<br><br>
             Alternatively, you can ignore this and let Cell-ACDC automatically 
             download Fiji for you.
@@ -2189,6 +1852,7 @@ class InitFijiMacro:
             widgets.DownloadPushButton('Download Fiji.app')
         )
         msg = widgets.myMessageBox(wrapText=False)
+        msg.did_user_selected_fiji = False
         msg.question(
             self.acdcLauncher, 'Select Fiji location', txt, 
             buttonsTexts=(
@@ -2202,7 +1866,7 @@ class InitFijiMacro:
         )
         msg.exec_()
         
-        return msg.cancel
+        return msg.cancel, msg.did_user_selected_fiji
     
     def selectFijiLocation(self, checked=True, messagebox=None):
         import qtpy.compat
@@ -2216,15 +1880,14 @@ class InitFijiMacro:
         
         from cellacdc import fiji_location_filepath
         with open(fiji_location_filepath, 'w') as txt:
-            txt.write(
-                os.path.join(filepath, 'Contents', 'MacOS', 'ImageJ-macosx')
-            )
+            txt.write(os.path.join(filepath))
         
+        messagebox.did_user_selected_fiji = True
         messagebox.cancel = False
         messagebox.close()
     
     def run(self):
-        cancel = self.askSelectInstalledFiji()
+        cancel, did_user_selected_fiji = self.askSelectInstalledFiji()
         if cancel:
             self.cancel()
             return
@@ -2241,10 +1904,12 @@ class InitFijiMacro:
         fiji_success = myutils.test_fiji_base_command(self.logger.info)
         commands = None
         if not fiji_success:
-            try:
-                shutil.rmtree(acdc_fiji_path)
-            except Exception as err:
-                pass
+            if not did_user_selected_fiji:
+                try:
+                    shutil.rmtree(acdc_fiji_path)
+                except Exception as err:
+                    pass
+            
             href = html_utils.href_tag('here', urls.fiji_downloads)
             note_download_txt = (f"""
                 Before continuing, Fiji will be <b>automatically downloaded
@@ -2252,7 +1917,10 @@ class InitFijiMacro:
                 If the download fails, please download the zip file from {href} 
                 and unzip it in the following location:
             """)
-            txt = f'{txt}<br><br>{note_download_txt}'
+            admon = html_utils.to_admonition(
+                note_download_txt, admonition_type='note'
+            )
+            txt = f'{txt}<br>{admon}'
             commands = (acdc_fiji_path,)
             
         txt = html_utils.paragraph(txt)
@@ -2274,28 +1942,55 @@ class InitFijiMacro:
             self.cancel()
             return
         
-        macro_filepath = fiji_macros.init_macro(*win.init_macro_args)
+        init_macro_args = win.init_macro_args
+        is_separate_channels = init_macro_args[2]
+        macro_filepath = fiji_macros.init_macro(*init_macro_args)
         macro_command = fiji_macros.command_run_macro(macro_filepath)
         
-        txt = html_utils.paragraph("""
+        txt = ("""
             Cell-ACDC will now run the macro in the terminal.<br><br>
             During the process, the <b>GUI will be unresponsive</b>, while 
             progress will be displayed in the terminal.<br><br>
             If you prefer, you can stop the process now and run the command 
-            yourself, or even run the macro directly from the Fiji GUI.<br><br>
-            Command to run the macro:
+            yourself, or even run the macro directly from the Fiji GUI.<br>
         """)
+        
+        if is_separate_channels:
+            important_admon = html_utils.to_admonition(
+                'There are still steps to run after the macro finishes, so '
+                'if you run it yourself, '
+                'please close this dialogue only after the macro completes.',
+                admonition_type='important'
+            )
+            txt = f'{txt}{important_admon}'
+        
+        txt = f'{txt}<br>Command to run the macro:'
+        
+        txt = html_utils.paragraph(txt)
         msg = widgets.myMessageBox(wrapText=False)
-        msg.information(
+        _, _, okButton = msg.information(
             self.acdcLauncher, 'Fiji macro command', txt, 
-            buttonsTexts=('Cancel', 'Ok'),
-            commands=(macro_filepath)
+            buttonsTexts=('Cancel', 'I already ran the macro', 'Ok'),
+            commands=(macro_filepath),
+            path_to_browse=os.path.dirname(macro_filepath)
         )
         if msg.cancel:
             self.cancel()
             return
         
-        success = fiji_macros.run_macro(macro_command)
+        success = True
+        if msg.clickedButton == okButton:
+            success = fiji_macros.run_macro(macro_command)            
+        
+        files_folderpath = init_macro_args[0]
+        dst_folderpath = init_macro_args[3]
+        channels = init_macro_args[4]
+        if success and is_separate_channels:
+            self.logger.info('Moving files to Position folders...')
+            success = io.move_separate_channels_tiffs_to_pos_folders(
+                dst_folderpath, channels
+            )
+        
         if success:
             txt = html_utils.paragraph("""
                 Macro execution completed. 
@@ -2322,4 +2017,318 @@ class InitFijiMacro:
     def cancel(self):
         self.logger.info('Running Bio-Formats from Fiji process cancelled.')
         
+class CreateSymLinkToPosWin(QMainWindow):
+    def __init__(
+            self, 
+            parent=None, 
+            version=None
+        ):
+        super().__init__(parent)
         
+        self.cancel = True
+
+        self._version = version
+        
+        self.logWin = QPlainTextEdit()
+        self.logWin.setReadOnly(True)
+
+        logger, logs_path, log_path, log_filename = myutils.setupLogger(
+            module='dataStruct-symLinkToPos', QLogWidget=self.logWin
+        )
+        self.logger = logger
+        self.log_path = log_path
+        self.log_filename = log_filename
+        self.logs_path = logs_path     
+        
+        logger.info(
+            'Initializing Data structure module (symbolic link to Positions) '
+            f'v{self._version}...'
+        )
+
+        mainContainer = QWidget()
+        self.setCentralWidget(mainContainer)
+        
+        mainLayout = QVBoxLayout()
+        
+        mainContainer.setLayout(mainLayout)
+        
+        infoText = html_utils.paragraph("""
+            This module allows you to create symbolic links to your 
+            existing Position folders, instead of copying the raw microscopy files into them.<br><br>
+            To do so, follow the instructions in the pop-up windows.<br><br>
+            Progress will be displayed below.
+        """)
+        
+        infoLabel = QLabel(infoText)
+        
+        self.pbar = widgets.ProgressBarWithETA()
+        self.pbar.setValue(0)
+        self.pbar.setMaximum(0)
+        
+        mainLayout.addWidget(infoLabel)
+        mainLayout.addWidget(self.pbar)
+        mainLayout.addWidget(self.logWin)
+        
+        buttonsLayout = QHBoxLayout()
+        cancelButton = widgets.cancelPushButton(' Close ')
+        cancelButton.clicked.connect(self.cancelProcess)
+        self.cancelButton = cancelButton
+        
+        buttonsLayout.addStretch(1)
+        buttonsLayout.addWidget(cancelButton)
+        
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+    
+    def main(self):
+        self.logger.info('Creating symbolic links to Position folders started.')
+        self.logger.info('Asking to select Position folders...')
+        selectFoldersWin = apps.SelectFoldersToAnalyse(
+            parent=self, 
+            instructionsText=
+                'Select experiment or specific <b>Position folders '
+                'to link</b>',
+            askSelectPosFolders=True,
+            title='Select Position folders to link'
+        )
+        selectFoldersWin.exec_()
+        if selectFoldersWin.cancel:
+            self.cancelProcess()
+            return
+        
+        expToPosFoldersMapper = (
+            selectFoldersWin.selectedExpFolderToPosFoldernamesMapper
+        )
+        
+        tot_num_pos = sum([
+            len(pos_folders) 
+            for _, pos_folders in expToPosFoldersMapper.items()
+        ])
+        self.pbar.setMaximum(tot_num_pos)
+        
+        text = html_utils.paragraph("""
+            The newly created folders with the symbolic links will 
+            have the <b>same folder structure of the source folders</b>.<br><br>
+            You will now be asked to <b>select the destination folder</b> where to 
+            create all new experiment folders.
+        """)
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.information(self, 'Select destination folder', text)
+        if msg.cancel:
+            self.cancelProcess()
+            return
+        
+        dst_folderpath = apps.get_existing_directory(
+            allow_images_path=False,
+            parent=self, 
+            caption='Select folder where to save configuration file',
+            basedir=myutils.getMostRecentPath(),
+            # options=QFileDialog.DontUseNativeDialog
+        )
+        if not dst_folderpath:
+            self.cancelProcess()
+            return
+        
+        exp_segm_files_to_copy_mapper = self.askSegmFilesToCopy(
+            expToPosFoldersMapper
+        )
+        if exp_segm_files_to_copy_mapper is None:
+            self.cancelProcess()
+            return
+        
+        self.cancelButton.setEnabled(False)
+        self.startWorker(
+            expToPosFoldersMapper, 
+            dst_folderpath, 
+            exp_segm_files_to_copy_mapper
+        )
+        success = self.waitWorker()
+        
+        if success:
+            self.log_succes(dst_folderpath)
+        else:
+            self.log_failure()
+        
+        self.cancel = False
+        self.close()
+    
+    def log_succes(self, dst_folderpath):
+        self.logger.info('Symbolic links created successfully!')
+        
+        text = html_utils.paragraph(f"""
+            Symbolic links created successfully!<br><br>
+            Destination folder:
+            <copiable>{dst_folderpath}</copiable>
+        """)
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.information(
+            self, 'Symbolic links created successfully!', text,
+            path_to_browse=dst_folderpath
+        )
+    
+    def log_failure(self):
+        self.logger.info('Failed creating symbolic links to Position folders.')
+        
+        text = html_utils.paragraph(f"""
+            Failed creating symbolic links to Position folders :(.<br><br>
+            More information in the terminal or in the following log file:
+            <copiable>{self.log_path}</copiable>
+        """)
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'Symbolic links creation failed', text,
+            path_to_browse=self.logs_path,
+            browse_button_text='Browse log files folder'
+        )
+    
+    def closeEvent(self, event):
+        try:
+            self.loop.exit()
+        except Exception as err:
+            pass
+    
+    def askSegmFilesToCopy(self, exp_pos_mapper):
+        text = html_utils.paragraph("""
+            If existing, Cell-ACDC can <b>copy the segmentation files</b> to 
+            the newly created Position folders<br><br>
+            You can choose to copy all of them, or let Cell-ACDC ask you 
+            specific files to copy.<br><br>
+            How do you want to proceed?
+        """)
+        msg = widgets.myMessageBox(wrapText=False)
+        _, noButton, copyAllButton, selectButton = msg.question(
+            self, 
+            'Copy segmentation files?', 
+            text,
+            buttonsTexts=(
+                'Cancel', 
+                'No, do not copy segm. files', 
+                widgets.copyPushButton('Copy all segm. files'), 
+                widgets.setPushButton('Let me select segm. files to copy')
+            )
+        )
+        if msg.cancel:
+            return
+        
+        if msg.clickedButton == noButton:
+            exp_segm_files_mapper = {
+                exp_path: [] for exp_path in exp_pos_mapper.keys()
+            }
+            return exp_segm_files_mapper
+        
+        exp_segm_files_mapper = {}
+        copy_all = msg.clickedButton == copyAllButton
+        for exp_path, pos_foldernames in exp_pos_mapper.items():
+            existingSegmEndNames = load.get_segm_endnames_from_exp_path(
+                exp_path
+            )
+            
+            if copy_all:
+                exp_segm_files_mapper[exp_path] = list(existingSegmEndNames)
+                continue
+            
+            images_path = os.path.join(exp_path, pos_foldernames[0], 'Images')
+            basename = load.get_basename(images_path)
+            
+            win = apps.SelectSegmFileDialog(
+                existingSegmEndNames, 
+                exp_path, 
+                parent=self,
+                basename=basename,
+                allowMultipleSelection=True
+            )
+            win.exec_()
+            if win.cancel:
+                return
+            
+            exp_segm_files_mapper[exp_path] = list(win.selectedItemTexts)
+        
+        return exp_segm_files_mapper
+    
+    def startWorker(
+            self, 
+            exp_pos_mapper, 
+            dst_folderpath, 
+            exp_segm_files_to_copy_mapper
+        ):
+        self._worker_thread = QThread()
+        
+        self._worker = workers.CreateSymLinkToPosWinWorker(
+            exp_pos_mapper, 
+            dst_folderpath, 
+            exp_segm_files_to_copy_mapper
+        )
+        self._worker.moveToThread(self._worker_thread)
+        self._worker.success = False
+
+        self._worker.signals.finished.connect(
+            self._worker_thread.quit
+        )
+        self._worker.signals.finished.connect(
+            self._worker.deleteLater
+        )
+        self._worker.signals.finished.connect(self._worker_thread.deleteLater)
+        
+        self._worker.signals.progress.connect(self.workerProgress)
+        self._worker.signals.progressBar.connect(self.workerUpdateProgressbar)
+        self._worker.signals.finished.connect(self.workerFinished)
+        self._worker.signals.critical.connect(self.workerCritical)
+        
+        self._worker_thread.started.connect( self._worker.run)
+        self._worker_thread.start()
+    
+    def workerProgress(self, text, loggerLevel='INFO'):
+        self.logger.log(getattr(logging, loggerLevel), text)
+    
+    def workerUpdateProgressbar(self, step):
+        self.pbar.update(step)
+    
+    @exception_handler
+    def workerCritical(self, worker_out: tuple[QObject, Exception]):
+        worker, error = worker_out
+        self._worker.success = False
+        try:
+            self.loop.exit()
+        except Exception as err:
+            pass
+        
+        try:
+            self._worker.thread().quit()
+            self._worker.deleteLater()
+            self._worker.thread().deleteLater()
+        except Exception as err:
+            # Worker already closed
+            pass
+        
+        raise error
+    
+    def waitWorker(self):
+        self.loop = QEventLoop()
+        self.loop.exec_()
+        
+        return self._worker.success
+    
+    def workerFinished(self):
+        self._worker.success = True
+        try:
+            self.loop.exit()
+        except Exception as err:
+            pass
+    
+    def cancelProcess(self):
+        try:
+            self.loop.exit()
+        except Exception as err:
+            pass
+        
+        text = html_utils.paragraph(f"""
+            Creating symbolic links to Position folders process cancelled.
+        """)
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'Symbolic links creation cancelled', text,
+            path_to_browse=self.logs_path,
+            browse_button_text='Browse log files folder'
+        )
+
+        self.close()

@@ -35,7 +35,6 @@ from . import prompts, load, myutils, apps, core, dataPrep, widgets
 from . import html_utils, printl
 from . import exception_handler
 from . import workers
-from . import recentPaths_path
 from . import config
 from . import urls
 
@@ -47,6 +46,12 @@ if os.name == 'nt':
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(myappid)
     except:
         pass
+
+# Segmentation worker threads that did not stop in time (see
+# `segmWin.stopSegmWorkerThread`). Stored at module level and not on the
+# window, because destroying a QThread that is still running aborts the
+# process ("QThread: Destroyed while thread is still running")
+SEGM_ORPHAN_THREADS = []
 
 class QTerminal(QTextEdit):
     def write(self, message):
@@ -73,6 +78,8 @@ import numpy as np
 import pandas as pd
 
 from cellacdc import load, core, features, cli
+from cellacdc.service import ModelClient
+from cellacdc.service.model_execution import ModelExecution, run_in_background
 
 class SegmWorker(QObject):
     def __init__(
@@ -119,30 +126,48 @@ class SegmWorker(QObject):
             preproc_recipe=mainWin.preproc_recipe, 
             reduce_memory_usage=mainWin.reduce_memory_usage,
             use_freehand_ROI=mainWin.useFreeHandROI,
+            backend_type=getattr(mainWin, 'backend_type', 'in_process'),
+            backend_url=getattr(mainWin, 'backend_url', None),
+            env_python=getattr(mainWin, 'env_python', None),
         )
     
     def run_kernels(self):
-        self.kernel.run(
-            self.img_path, 
-            self.stop_frame_n
-        )
-        if self.mainWin._measurements_kernel is None:
-            return
-        
-        segm_endname = self.kernel.segm_endname.replace('.npz', '')
-        self.mainWin._measurements_kernel.run(
-            img_path=self.img_path, 
-            stop_frame_n=self.stop_frame_n, 
-            end_filename_segm=segm_endname,
-        )
+        try:
+            self.kernel.run(
+                self.img_path, 
+                self.stop_frame_n
+            )
+            if self.mainWin._measurements_kernel is None:
+                return
+            
+            segm_endname = self.kernel.segm_endname.replace('.npz', '')
+            self.mainWin._measurements_kernel.run(
+                img_path=self.img_path, 
+                stop_frame_n=self.stop_frame_n, 
+                end_filename_segm=segm_endname,
+            )
+        finally:
+            self.kernel.close()
 
     @workers.worker_exception_handler
-    def run(self):
+    def _run(self):
         self.run_kernels()
-        self.signals.finished.emit(self)
+
+    def run(self):
+        try:
+            self._run()
+        finally:
+            # Always emit `finished`, also after an error
+            # (`worker_exception_handler` emits only `critical`), so that
+            # the thread is quit and the worker is deleted in its own thread
+            self.signals.finished.emit(self)
     
 class segmWin(QMainWindow):
     sigClosed = Signal()
+
+    # Maximum time to wait for the thread of a finished segmentation worker
+    # to stop (see `stopSegmWorkerThread`)
+    SEGM_THREAD_STOP_TIMEOUT_MS = 30000
     
     def __init__(
             self, parent=None, allowExit=False, buttonToRestore=None, 
@@ -221,46 +246,6 @@ class segmWin(QMainWindow):
 
         mainLayout.setContentsMargins(20, 0, 20, 20)
         mainContainer.setLayout(mainLayout)
-
-    def getMostRecentPath(self):
-        if os.path.exists(recentPaths_path):
-            df = pd.read_csv(recentPaths_path, index_col='index')
-            if 'opened_last_on' in df.columns:
-                df = df.sort_values('opened_last_on', ascending=False)
-            self.MostRecentPath = df.iloc[0]['path']
-            if not isinstance(self.MostRecentPath, str):
-                self.MostRecentPath = ''
-        else:
-            self.MostRecentPath = ''
-
-    def addToRecentPaths(self, exp_path):
-        if not os.path.exists(exp_path):
-            return
-        if os.path.exists(recentPaths_path):
-            df = pd.read_csv(recentPaths_path, index_col='index')
-            recentPaths = df['path'].to_list()
-            if 'opened_last_on' in df.columns:
-                openedOn = df['opened_last_on'].to_list()
-            else:
-                openedOn = [np.nan]*len(recentPaths)
-            if exp_path in recentPaths:
-                pop_idx = recentPaths.index(exp_path)
-                recentPaths.pop(pop_idx)
-                openedOn.pop(pop_idx)
-            recentPaths.insert(0, exp_path)
-            openedOn.insert(0, datetime.datetime.now())
-            # Keep max 20 recent paths
-            if len(recentPaths) > 20:
-                recentPaths.pop(-1)
-                openedOn.pop(-1)
-        else:
-            recentPaths = [exp_path]
-            openedOn = [datetime.datetime.now()]
-        df = pd.DataFrame({'path': recentPaths,
-                           'opened_last_on': pd.Series(openedOn,
-                                                       dtype='datetime64[ns]')})
-        df.index.name = 'index'
-        df.to_csv(recentPaths_path)
 
     def addPbar(self, add_inner=False):
         pBarLayout = QHBoxLayout()
@@ -345,6 +330,7 @@ class segmWin(QMainWindow):
         )
         return msg.cancel, msg.clickedButton == yesButton, False
     
+    @exception_handler
     def main(self):
         selectFoldersWin = apps.SelectFoldersToAnalyse(
             parent=self, 
@@ -401,58 +387,37 @@ class segmWin(QMainWindow):
                 self.criticalImagesFolderEmpty(images_path)
                 self.close()
                 return
-            if ch_name_selector.is_first_call:
-                ch_names, warn = (
-                    ch_name_selector.get_available_channels(
-                        filenames, images_path
-                ))
-                if not ch_names:
-                    self.criticalNoTifFound(images_path)
-                    self.close()
-                    return
-                elif len(ch_names) > 1:
-                    ch_name_selector.QtPrompt(self, ch_names)
-                else:
-                    ch_name_selector.channel_name = ch_names[0]
-                ch_name_selector.setUserChannelName()
-                if ch_name_selector.was_aborted:
-                    self.processStopped()
-                    return
-                else:
-                    user_ch_name = ch_name_selector.channel_name
 
-            aligned_npz_found = False
-            tif_found = False
-            dataPrep_fn = None
-            for filename in filenames:
-                if filename.find(f'{user_ch_name}_aligned.npz') != -1:
-                    img_path = os.path.join(images_path, filename)
-                    idx = filename.find('_aligned.npz')
-                    dataPrep_fn = filename[:idx]
-                    aligned_npz_found = True
-                elif filename.find(f'{user_ch_name}.tif') != -1:
-                    img_path = os.path.join(images_path, filename)
-                    tif_found = True
+        if len(images_paths) == 0:
+            self.criticalEmptySelection()
+            self.close()
+            return
+            
+        ref_images_path = images_paths[0]
+        filenames = myutils.listdir(ref_images_path)
+        ch_names, warn = (
+            ch_name_selector.get_available_channels(
+                filenames, ref_images_path
+        ))
+        if not ch_names:
+            self.criticalNoTifFound(ref_images_path)
+            self.close()
+            return
+        elif len(ch_names) > 1:
+            ch_name_selector.QtPrompt(self, ch_names)
+        else:
+            ch_name_selector.channel_name = ch_names[0]
+        ch_name_selector.setUserChannelName()
+        if ch_name_selector.was_aborted:
+            self.processStopped()
+            return
+        else:
+            user_ch_name = ch_name_selector.channel_name
 
-            if not aligned_npz_found and not tif_found:
-                print('')
-                print('-------------------------------------------------------')
-                self.log(f'The folder {images_path}\n does not contain the file '
-                      f'{user_ch_name}_aligned.npz\n or the file {user_ch_name}.tif. '
-                      'Skipping it.')
-                print('-------------------------------------------------------')
-                print('')
-            elif not aligned_npz_found and tif_found:
-                print('')
-                print('-------------------------------------------------------')
-                self.log(f'The folder {images_path}\n does not contain the file '
-                      f'{user_ch_name}_aligned.npz. Segmenting .tif data.')
-                print('-------------------------------------------------------')
-                print('')
-                user_ch_file_paths.append(img_path)
-            elif aligned_npz_found:
-                user_ch_file_paths.append(img_path)
-
+        user_ch_file_paths = load.get_user_ch_paths(
+            images_paths, user_ch_name
+        )
+        
         self.numPos = len(user_ch_file_paths)
 
         selectROI = False
@@ -523,7 +488,7 @@ class segmWin(QMainWindow):
         
         model_name = win.selectedModel
 
-        if model_name == 'thresholding':
+        if model_name in ('thresholding', 'Automatic thresholding'):
             win = apps.QDialogAutomaticThresholding(
                 parent=self, isSegm3D=self.isSegm3D
             )
@@ -533,24 +498,20 @@ class segmWin(QMainWindow):
                 return
             self.model_kwargs = win.segment_kwargs
 
+        if model_name == 'Automatic thresholding':
+            model_name = 'thresholding'
+
         self.log(f'Downloading {model_name} (if needed)...')
         self.downloadWin = apps.downloadModel(model_name, parent=self)
         self.downloadWin.download()
         
-        self.log(f'Importing {model_name}...')
-        self.model_name = model_name
-        acdcSegment = myutils.import_segment_module(model_name)
-        self.acdcSegment =  acdcSegment
-
-        # Read all models parameters
-        init_params, segment_params = myutils.getModelArgSpec(self.acdcSegment)
+        model_spec = self.prepareModelExecution(model_name)
+        if model_spec is None:
+            self.processStopped()
+            return
+        init_params, segment_params, url = model_spec
 
         # Prompt user to enter the model parameters
-        try:
-            url = acdcSegment.url_help()
-        except AttributeError:
-            url = None
-        
         out = prompts.init_segm_model_params(
             self.posData,
             model_name, init_params, segment_params,
@@ -562,6 +523,7 @@ class segmWin(QMainWindow):
         )
         win = out.get('win')
         if win.cancel:
+            self.modelExecution.cancel_preparation()
             self.processStopped()
             return
         
@@ -593,7 +555,8 @@ class segmWin(QMainWindow):
         if self.secondChannelName is not None:
             init_kwargs['is_rgb'] = True
         
-        self.model = myutils.init_segm_model(acdcSegment, self.posData, init_kwargs)
+        self.model = self.initModelExecution(init_kwargs)
+
         if self.model is None:
             self.logger.info('Segmentation model was not initialized correctly!')
             self.processStopped()
@@ -606,9 +569,11 @@ class segmWin(QMainWindow):
         self.predictCcaState_model = None
 
         self.is_segment3DT_available = False
-        if self.posData.SizeT>1 and not self.isSegm3D:
+        if hasattr(self.model, 'is_segment3DT_available'):
+            self.is_segment3DT_available = self.model.is_segment3DT_available
+        elif self.acdcSegment is not None and self.posData.SizeT>1 and not self.isSegm3D:
             self.is_segment3DT_available = any(
-                [name=='segment3DT' for name in dir(acdcSegment.Model)]
+                [name=='segment3DT' for name in dir(self.acdcSegment.Model)]
             )
 
         self.innerPbar_available = False
@@ -672,7 +637,7 @@ class segmWin(QMainWindow):
         for other_img_path in user_ch_file_paths:
             self._posData = load.loadData(other_img_path, user_ch_name, QParent=self)
             self._posData.getBasenameAndChNames(qparent=self)
-            self._posData.buildPaths()
+            self._posData.buildPaths(segm_endname=self.endFilenameSegm)
             self._posData.saveSegmHyperparams(
                 model_name, self.init_model_kwargs, self.model_kwargs, 
                 post_process_params=post_process_params, 
@@ -720,7 +685,7 @@ class segmWin(QMainWindow):
             
             self.use3DdataFor2Dsegm = use3DdataFor2Dsegm
         
-        segm2D_never_visualized_dataPrep = (
+        segm2Don3DzPlaneViewMissing = (
             not self.isSegm3D
             and self.posData.SizeZ > 1
             and not isSegmInfoPresent
@@ -732,7 +697,6 @@ class segmWin(QMainWindow):
             and isSegmInfoPresent
             and not self.use3DdataFor2Dsegm
         )
-        launchDataPrep = segm2D_never_visualized_dataPrep or selectROI
         if segm2D_on_3D_visualized:
             # segmInfo_df exists --> check if it has channel z-slice info
             filenames = self.posData.segmInfo_df.index.get_level_values(0).unique()
@@ -740,68 +704,46 @@ class segmWin(QMainWindow):
                 if _filename.endswith(user_ch_name):
                     break
             else:
-                launchDataPrep = True
+                segm2Don3DzPlaneViewMissing = True
 
-        if launchDataPrep:
-            dataPrepWin = dataPrep.dataPrepWin(
-                mainWin=self.mainWin, version=self._version
+        if segm2Don3DzPlaneViewMissing:
+            win = apps.askZPlaneView(
+                user_ch_file_paths, user_ch_name, 
+                self.mainWin, self._version, parent=self,
+                logger_func=self.log
             )
-            dataPrepWin.show()
-            if selectROI:
-                dataPrepWin.titleText = (
-                """
-                If you need to crop press the green tick button,<br>
-                otherwise you can close the window.
-                """
-                )
+            win.exec_()
+            if win.cancel:
+                self.processStopped()
+                return
+
+        elif selectROI:
+            if self.posData.SizeT > 1:
+                for img_path in user_ch_file_paths: 
+                    dataPrep.launchDataPrepSelectROI(
+                        exp_path, 
+                        [img_path],
+                        user_ch_name,
+                        self.posData.SizeZ, 
+                        mainWin=self.mainWin,
+                        parent=self,
+                        version=self._version,
+                        logger_func=self.log
+                    )
             else:
-                print('')
-                self.log(
-                    f'WARNING: The image data in {img_path} is 3D but '
-                    f'_segmInfo.csv file not found. Launching dataPrep.py...'
+                dataPrep.launchDataPrepSelectROI(
+                    exp_path, 
+                    user_ch_file_paths,
+                    user_ch_name,
+                    self.posData.SizeZ, 
+                    mainWin=self.mainWin,
+                    parent=self,
+                    version=self._version,
+                    logger_func=self.log
                 )
-                self.logTerminal.setText(
-                    f'The image data in {img_path} is 3D but '
-                    f'_segmInfo.csv file not found. Launching dataPrep.py...'
-                )
-                msg = widgets.myMessageBox()
-                txt = html_utils.paragraph(f"""
-                    You loaded 3D z-stacks, but (in some or all Positions) 
-                    you <b>never selected which
-                    z-slice or projection method to use for segmentation</b>
-                    (this is required for 2D segmentation of 3D data).<br><br>
-                    I opened a window where you can visualize
-                    your z-stacks and <b>select an appropriate z-slice
-                    or projection for each Position or frame</b>.
-                """)
-                msg.warning(
-                    self, '3D z-stacks info missing', txt, 
-                    buttonsTexts=('Cancel', 'Ok')
-                )
-                if msg.cancel:
-                    self.processStopped()
-                    return
 
-                dataPrepWin.titleText = (
-                """
-                Select z-slice (or projection) for each frame/position.<br>
-                Then, if you want to segment the entire field of view,
-                close the window.<br>
-                Otherwise, if you need to select a ROI,
-                press the "Start" button, draw the ROI<br>
-                and confirm with the green tick button.
-                """
-                )
-                autoStart = False
-            dataPrepWin.initLoading()
-            dataPrepWin.loadFiles(
-                exp_path, user_ch_file_paths, user_ch_name)
-            if self.posData.SizeZ == 1:
-                dataPrepWin.prepData(None)
-            loop = QEventLoop(self)
-            dataPrepWin.loop = loop
-            loop.exec_()
 
+        if segm2Don3DzPlaneViewMissing or selectROI:
             # If data was aligned then we make sure to load it here
             user_ch_file_paths = load.get_user_ch_paths(
                 images_paths,
@@ -825,12 +767,12 @@ class segmWin(QMainWindow):
                 load_metadata=True
             )
             self.posData.isSegm3D = self.isSegm3D
-        elif self.posData.SizeZ > 1 and not self.isSegm3D and not self.use3DdataFor2Dsegm:
-            df = self.posData.segmInfo_df.loc[self.posData.filename]
-            zz = df['z_slice_used_dataPrep'].to_list()
 
         isROIactive = False
-        if self.posData.dataPrep_ROIcoords is not None and not self.ROIdeactivatedByUser:
+        if (
+                self.posData.dataPrep_ROIcoords is not None 
+                and not self.ROIdeactivatedByUser
+            ):
             df_roi = self.posData.dataPrep_ROIcoords.loc[0]
             isROIactive = df_roi.at['cropped', 'value'] == 0
             x0, x1, y0, y1 = df_roi['value'][:4]
@@ -863,11 +805,13 @@ class segmWin(QMainWindow):
                 Do you want to track the objects?<br><br>
                 If yes, <b>select the tracker</b> to use<br><br>
             ''')
+            # "Do not track" answers without a selection (only OK needs one)
             win = widgets.QDialogListbox(
                 'Track objects?', txt,
                 trackers, additionalButtons=['Do not track'],
                 multiSelection=False,
-                parent=self
+                parent=self,
+                allowEmptySelection=False
             )
             win.exec_()
             if win.cancel:
@@ -947,18 +891,114 @@ class segmWin(QMainWindow):
             return
         
         t0 = time.perf_counter()
+        status = self.runSegmWorkers()
+        t1 = time.perf_counter()
+
+        self.segmRunEnded(status, t1-t0)
+
+    def segmRunEnded(self, status, total_exec_time):
+        """Report the end of the segmentation run and close the window.
+
+        Parameters
+        ----------
+        status : str
+            Return value of `runSegmWorkers`.
+        total_exec_time : float
+            Execution time of the run in seconds.
+        """
+        if status == 'interrupted':
+            # The wait loop was exited before the worker finished (e.g.,
+            # the app is quitting): do not report the run as finished and
+            # do not open a dialog
+            self.logger.info('Segmentation process interrupted.')
+            self.close()
+            return
+
+        if status == 'thread_timeout':
+            self.warnSegmWorkerThreadTimeout()
+            self.close()
+            return
+
+        # 'finished' or 'error' (the error was already reported by
+        # `workerCritical`)
+        self.processFinished(total_exec_time)
+
+    def runSegmWorkers(self):
+        """Segment the positions in `self.user_ch_file_paths` one after the
+        other, each one with a new `SegmWorker` running in its own thread.
+
+        Stops at the first error, or if a worker thread could not be
+        stopped.
+
+        Returns
+        -------
+        str
+            How the run ended:
+            - 'finished': all positions were segmented.
+            - 'error': a worker raised an error (already reported by
+              `workerCritical`). The remaining positions were skipped.
+            - 'interrupted': the wait loop was exited before the worker
+              finished (e.g., the app is quitting). The remaining positions
+              were skipped.
+            - 'thread_timeout': the worker finished but its thread did not
+              stop within `SEGM_THREAD_STOP_TIMEOUT_MS`. The thread is kept
+              in `SEGM_ORPHAN_THREADS` and the remaining positions were
+              skipped.
+        """
         for pos_idx, img_path in enumerate(self.user_ch_file_paths):
             stop_frame_n = self.stopFrames[pos_idx]
             segmWorker, segmThread = self.startSegmWorker(
                 img_path, stop_frame_n
             )
             self.waitSegmWorker(segmWorker)
-            if segmWorker.is_error:
-                break
-            
-        t1 = time.perf_counter()
-        
-        self.processFinished(t1-t0)
+            is_error = segmWorker.is_error
+            # `is_done` is False if the wait loop was exited before the
+            # worker finished (e.g., when the app is quitting)
+            is_done = segmWorker.is_done
+
+            # Release the thread only after it has finished, because
+            # destroying a running QThread aborts the process (see
+            # `stopSegmWorkerThread`). Release it before starting the
+            # next worker
+            timeout_ms = self.SEGM_THREAD_STOP_TIMEOUT_MS if is_done else 1000
+            stopped = self.stopSegmWorkerThread(
+                segmWorker, segmThread, timeout_ms=timeout_ms
+            )
+            del segmWorker, segmThread
+
+            if not is_done:
+                return 'interrupted'
+
+            if is_error:
+                return 'error'
+
+            skipped_paths = self.user_ch_file_paths[pos_idx+1:]
+            if not stopped and skipped_paths:
+                # If this was the last position, all positions were
+                # segmented and the run is finished
+                skipped_paths_txt = '\n'.join(
+                    f'  - {path}' for path in skipped_paths
+                )
+                self.logger.warning(
+                    f'Segmentation stopped after "{img_path}". '
+                    f'Positions not segmented:\n{skipped_paths_txt}'
+                )
+                return 'thread_timeout'
+
+        return 'finished'
+
+    def warnSegmWorkerThreadTimeout(self):
+        txt = html_utils.paragraph(f"""
+            The segmentation worker thread <b>did not stop</b> within
+            {self.SEGM_THREAD_STOP_TIMEOUT_MS/1000:.0f} seconds
+            after segmenting a position.<br><br>
+            The segmentation process was <b>stopped</b> and any remaining
+            positions were <b>not segmented</b>
+            (see the log for the list of positions).<br><br>
+            You can run the segmentation again on the remaining positions.
+        """)
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(self, 'Segmentation process stopped', txt)
 
     def criticalImagesFolderEmpty(self, images_path):
         err_title = 'The images folder is empty'
@@ -969,6 +1009,14 @@ class segmWin(QMainWindow):
         )
         msg = widgets.myMessageBox()
         msg.addShowInFileManagerButton(images_path)
+        msg.critical(self, err_title, err_msg)
+
+    def criticalEmptySelection(self):
+        err_title = 'Empty selection of folders'
+        err_msg = html_utils.paragraph(
+            'Please select at least one experiment folder to analyse.<br><br>'
+        )
+        msg = widgets.myMessageBox()
         msg.critical(self, err_title, err_msg)
     
     def criticalNoTifFound(self, images_path):
@@ -986,8 +1034,57 @@ class segmWin(QMainWindow):
         msg.critical(self, err_title, err_msg)
     
     def waitSegmWorker(self, worker):
-        worker.loop = QEventLoop(self)
+        if worker.is_done:
+            return
         worker.loop.exec_()
+
+    def stopSegmWorkerThread(self, worker, thread, timeout_ms=30000):
+        """Quit the thread of a segmentation worker and wait until it has
+        finished.
+
+        Must be called before releasing the last reference to the thread,
+        because destroying a QThread that is still running aborts the
+        process ("QThread: Destroyed while thread is still running"). The
+        worker emitting `finished` is not enough, because the thread still
+        needs the GIL to finish after that.
+
+        Parameters
+        ----------
+        worker : SegmWorker
+            The worker running in `thread`.
+        thread : QThread
+            The thread to stop.
+        timeout_ms : int, optional
+            Maximum time in milliseconds to wait for the thread. Default
+            is 30000
+
+        Returns
+        -------
+        bool
+            True if the thread finished. If it is still running after
+            `timeout_ms`, the thread and the worker are kept alive in
+            `SEGM_ORPHAN_THREADS` and False is returned.
+        """
+        try:
+            # Needed if the wait loop was exited before the worker emitted
+            # `finished` (connected to `thread.quit`)
+            thread.quit()
+
+            # Always wait, without checking `isRunning` first: `isRunning`
+            # is already False while the thread is still finishing. `wait`
+            # releases the GIL, which the thread needs to finish
+            if thread.wait(timeout_ms):
+                return True
+        except RuntimeError:
+            # The C++ thread was already deleted
+            return True
+
+        self.logger.warning(
+            f'Segmentation worker thread did not stop within {timeout_ms} ms.'
+        )
+        # Keep a reference to prevent destroying a running thread
+        SEGM_ORPHAN_THREADS.append((thread, worker))
+        return False
     
     def _saveConfigurationFile(self, filepath):
         init_args = {
@@ -1004,6 +1101,13 @@ class segmWin(QMainWindow):
             'second_channel_name': self.secondChannelName,
             'use3DdataFor2Dsegm': self.use3DdataFor2Dsegm,
             'reduce_memory_usage': self.reduce_memory_usage,
+            'backend_type': getattr(self, 'backend_type', 'in_process'),
+            'backend_url': (
+                getattr(self, 'backend_url', None)
+                if getattr(self, 'backend_type', 'in_process') == 'remote'
+                else None
+            ),
+            'env_python': getattr(self, 'env_python', None),
         }
         metadata_params = {
             'SizeT': self.SizeT,
@@ -1284,7 +1388,8 @@ class segmWin(QMainWindow):
         selectSegmFileWin = widgets.QDialogListbox(
             'Select segmentation file',
             f'Select segmentation file to {action}:\n',
-            segm_files, multiSelection=False, parent=msg
+            segm_files, multiSelection=False, parent=msg,
+            allowEmptySelection=False
         )
         selectSegmFileWin.exec_()
         if selectSegmFileWin.cancel:
@@ -1297,6 +1402,65 @@ class segmWin(QMainWindow):
         button.clicked.connect(msg.buttonCallBack)
         button.click()
     
+    def prepareModelExecution(self, model_name):
+        """Choose where `model_name` runs; see `service/model_execution.py`.
+
+        Returns `(init_params, segment_params, url)` or None if cancelled.
+        """
+        from cellacdc.service import prompts as service_prompts
+        self.model_name = model_name
+        self.modelExecution = ModelExecution(
+            model_name,
+            run_in_background=self.runInBackground,
+            prompt_func=lambda p: service_prompts.QtHandler(self).ask(p),
+            log_func=self.log,
+        )
+        spec = self.modelExecution.prepare()
+        self._syncModelExecution()
+        return spec
+
+    def initModelExecution(self, init_kwargs):
+        """Check the requested GPU backend in the model environment before init."""
+        use_gpu = myutils.check_gpu_requested_segm_model(init_kwargs)
+        device_type = init_kwargs.get('device_type', 'cpu').lower()
+        proceed = myutils.check_gpu_available(
+            self.model_name, use_gpu, qparent=self,
+            cuda=device_type == 'gpu',
+            directML=device_type == 'directml_gpu',
+            python_exec=self.modelExecution.env_python,
+        )
+        if not proceed:
+            self.modelExecution.cancel_preparation()
+            self.logger.info('Segmentation process cancelled.')
+            return None
+        model = self.modelExecution.init_model(
+            init_kwargs, getattr(self, 'posData', None)
+        )
+        self._syncModelExecution()
+        return model
+
+    def _syncModelExecution(self):
+        # Read by the segmentation workers and saved in the workflow config
+        execution = self.modelExecution
+        self.backend_type = execution.backend_type
+        self.env_python = execution.env_python
+        self.acdcSegment = execution.acdcSegment
+        self.backend = execution.backend
+        self.backend_url = execution.backend_url
+
+    def stopModelExecution(self):
+        execution = getattr(self, 'modelExecution', None)
+        if execution is not None:
+            execution.stop()
+        self.backend = None
+
+    def runInBackground(self, func, *args, **kwargs):
+        """Run `func` in a worker thread while keeping the GUI responsive.
+
+        See `service.model_execution.run_in_background`.
+        """
+        return run_in_background(self, func, *args, log_func=self.log, **kwargs)
+
     def log(self, text):
         self.logger.info(text)
         try:
@@ -1341,12 +1505,18 @@ class segmWin(QMainWindow):
         
         worker = SegmWorker(img_path, self, stop_frame_n)
         worker.is_error = False
-        
+        worker.is_done = False
+        # Created before starting the thread so that it exists when the
+        # `finished` and `critical` slots call `worker.loop.exit()`
+        worker.loop = QEventLoop()
+
         worker.moveToThread(thread)
         worker.signals.finished.connect(thread.quit)
         worker.signals.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
-        
+        # NOTE: do not connect `thread.finished` to `thread.deleteLater`. The
+        # thread is owned by Python and released by the caller only after
+        # `stopSegmWorkerThread` waited for it to finish
+
         worker.signals.finished.connect(self.segmWorkerFinished)
         worker.signals.progress.connect(self.segmWorkerProgress)
         worker.signals.progressBar.connect(self.segmWorkerProgressBar)
@@ -1366,6 +1536,7 @@ class segmWin(QMainWindow):
     def workerCritical(self, out: Tuple[QObject, Exception]):
         worker, error = out
         worker.is_error = True
+        worker.is_done = True
         worker.loop.exit()
         raise error
 
@@ -1411,7 +1582,8 @@ class segmWin(QMainWindow):
         ETA = myutils.seconds_to_ETA(round(tot_seconds_left))
         total_ETA = self.ETA_label.setText(f'ETA: {ETA}')
 
-    def segmWorkerFinished(self, worker):     
+    def segmWorkerFinished(self, worker):
+        worker.is_done = True
         worker.loop.exit()
     
     def processFinished(self, total_exec_time):
@@ -1459,6 +1631,8 @@ class segmWin(QMainWindow):
     def processStopped(self):
         # from . import debugutils
         # debugutils.showRefGraph('segmWin')
+
+        self.stopModelExecution()
 
         msg = widgets.myMessageBox(showCentered=False)
         closeAnswer = msg.warning(
@@ -1520,6 +1694,8 @@ class segmWin(QMainWindow):
             self.model.closeLogger()
         except Exception as e:
             pass
+        
+        self.stopModelExecution()
         
         self.log('Segmentation module closed.')
         self.sigClosed.emit()

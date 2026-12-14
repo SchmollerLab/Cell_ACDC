@@ -40,10 +40,13 @@ from . import load, prompts, apps, core, myutils
 from . import widgets
 from . import html_utils, myutils, darkBkgrColor, printl
 from . import autopilot, workers
-from . import recentPaths_path
 from . import urls
 from . import io
+from . import qutils
 from .help import about
+from . import fonts
+from . import settings_csv_path
+from . import path as acdc_path
 
 if os.name == 'nt':
     try:
@@ -94,6 +97,8 @@ class dataPrepWin(QMainWindow):
         self.log_filename = log_filename
         self.logs_path = logs_path
 
+        self.loadLastSessionSettings()
+
         self.buttonToRestore = buttonToRestore
         self.mainWin = mainWin
         if mainWin is not None:
@@ -136,7 +141,7 @@ class dataPrepWin(QMainWindow):
 
         mainLayout = QGridLayout()
         mainLayout.addWidget(self.graphLayout, 0, 0, 1, 1)
-        mainLayout.addLayout(self.img_Widglayout, 1, 0)
+        mainLayout.addWidget(self.bottomContainer, 1, 0)
 
         mainContainer.setLayout(mainLayout)
 
@@ -227,18 +232,24 @@ class dataPrepWin(QMainWindow):
         self.addBkrgRoiActon = QAction(QIcon(":bkgrRoi.svg"), toolTip, self)
         self.addBkrgRoiActon.setDisabled(True)
 
-        self.ZbackAction = QAction(QIcon(":zback.svg"),
-                                "Use same z-slice from first frame to here",
-                                self)
+        self.ZbackAction = QAction(
+            QIcon(":zback.svg"),
+            "Use the same z-slice or projection from first frame to current frame",
+            self
+        )
         self.ZbackAction.setEnabled(False)
-        self.ZforwAction = QAction(QIcon(":zforw.svg"),
-                                "Use same z-slice from here to last frame",
-                                self)
+        self.ZforwAction = QAction(
+            QIcon(":zforw.svg"),
+            "Use the same z-slice or projection from current frame to last frame",
+            self
+        )
         self.ZforwAction.setEnabled(False)
 
-        self.interpAction = QAction(QIcon(":interp.svg"),
-                                "Interpolate z-slice from first slice to here",
-                                self)
+        self.interpAction = QAction(
+            QIcon(":interp.svg"),
+            "Interpolate the z-slice from first frame to current frame",
+            self
+        )
         self.interpAction.setEnabled(False)
 
 
@@ -373,7 +384,7 @@ class dataPrepWin(QMainWindow):
         navigateToolbar.addAction(self.interpAction)
 
         self.ROIshapeComboBox = QComboBox()
-        self.ROIshapeComboBox.setFont(apps.font)
+        self.ROIshapeComboBox.setFont(fonts.font)
         self.ROIshapeComboBox.SizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.ROIshapeComboBox.addItems(['  256x256  '])
         ROIshapeLabel = QLabel(html_utils.paragraph(
@@ -438,11 +449,6 @@ class dataPrepWin(QMainWindow):
             'File --> Open or Open recent to start the process')
         self.graphLayout.addItem(self.titleLabel, row=0, col=1)
 
-        # Current frame text
-        # self.frameLabel = pg.LabelItem(justify='center', color='w', size='14pt')
-        # self.frameLabel.setText(' ')
-        # self.graphLayout.addItem(self.frameLabel, row=2, col=1)
-
     def gui_addPlotItems(self):
         # Image Item
         # blankImage = np.full((512,512,3), darkBkgrColor)
@@ -452,7 +458,6 @@ class dataPrepWin(QMainWindow):
 
     def removeAllItems(self):
         self.ax1.clear()
-        # self.frameLabel.setText(' ')
 
     def removeFreeRoi(self):
         self.freeRoiItem.clear()
@@ -475,22 +480,31 @@ class dataPrepWin(QMainWindow):
 
     def gui_createImgWidgets(self):
         self.img_Widglayout = QGridLayout()
+        self.bottomContainer = QWidget()
+        self.bottomContainer.setLayout(self.img_Widglayout)
 
         _font = QFont()
         _font.setPixelSize(13)
 
+        self.bottomLayoutContextMenu = QMenu('Bottom layout', self)
+
         self.navigateScrollbar = QScrollBar(Qt.Horizontal)
         self.navigateScrollbar.setFixedHeight(20)
         self.navigateScrollbar.setDisabled(True)
+        self.navSpinBox = widgets.SpinBox(disableKeyPress=True)
+        self.navSpinBox.setMinimum(1)
+        self.navSpinBox.setMaximum(100)
+        self.navSizeLabel = QLabel('/ND')
         navSB_label = QLabel('')
         navSB_label.setFont(_font)
         self.navigateSB_label = navSB_label
 
-
         self.zSliceScrollBar = QScrollBar(Qt.Horizontal)
         self.zSliceScrollBar.setFixedHeight(20)
-        self.zSliceScrollBar.setDisabled(True)
-        _z_label = QLabel('z-slice  ')
+        self.zSliceSpinbox = widgets.SpinBox(disableKeyPress=True)
+        self.zSliceSpinbox.setMinimum(1)
+        self.SizeZlabel = QLabel('/ND')
+        _z_label = widgets.Label('z-slice  ')
         _z_label.setFont(_font)
         self.z_label = _z_label
 
@@ -499,17 +513,96 @@ class dataPrepWin(QMainWindow):
                                      'max z-projection',
                                      'mean z-projection',
                                      'median z-proj.'])
-        self.zProjComboBox.setDisabled(True)
+
+        self.zProjLockViewButton = widgets.LockPushButton()
+        self.zProjLockViewButton.setCheckable(True)
+        self.zProjLockViewButton.setToolTip(
+            'If active (lock closed), '
+            'the selected z-slice view will be applied to the frames or Positions you will visit.\n\n'
+            'IMPORTANT: The z-slice/projection mode are stored as the view '
+            'to use for segmentation\n'
+            'only when you visit the frame/Position.\n\n'
+            'To apply the selected view to all frames, use the tools on the top '
+            'toolbar.'
+        )
 
         self.img_Widglayout.addWidget(navSB_label, 0, 0, alignment=Qt.AlignCenter)
-        self.img_Widglayout.addWidget(self.navigateScrollbar, 0, 1, 1, 30)
+        self.img_Widglayout.addWidget(self.navSpinBox, 0, 1)
+        self.img_Widglayout.addWidget(self.navSizeLabel, 0, 2)
+        self.img_Widglayout.addWidget(self.navigateScrollbar, 0, 3)
 
         self.img_Widglayout.addWidget(_z_label, 1, 0, alignment=Qt.AlignCenter)
-        self.img_Widglayout.addWidget(self.zSliceScrollBar, 1, 1, 1, 30)
+        self.img_Widglayout.addWidget(self.zSliceSpinbox, 1, 1)
+        self.img_Widglayout.addWidget(self.SizeZlabel, 1, 2)
+        self.img_Widglayout.addWidget(self.zSliceScrollBar, 1, 3)
 
-        self.img_Widglayout.addWidget(self.zProjComboBox, 1, 31, 1, 1)
+        self.img_Widglayout.addWidget(self.zProjComboBox, 1, 4)
+
+        self.img_Widglayout.addWidget(self.zProjLockViewButton, 1, 5)
+
+        self.img_Widglayout.setColumnStretch(0, 0)
+        self.img_Widglayout.setColumnStretch(1, 0)
+        self.img_Widglayout.setColumnStretch(2, 0)
+        self.img_Widglayout.setColumnStretch(3, 1)
+        self.img_Widglayout.setColumnStretch(4, 0)
+        self.img_Widglayout.setColumnStretch(5, 0)
 
         self.img_Widglayout.setContentsMargins(100, 0, 20, 0)
+
+        self.showFrameIndexAction = (
+                self.bottomLayoutContextMenu.addAction(
+                    'Show frame index (starts at 0)'
+            )
+        )
+        self.showFrameIndexAction.setCheckable(True)
+        self.showZsliceIndexAction = (
+                self.bottomLayoutContextMenu.addAction(
+                    'Show z-slice index (starts at 0)'
+            )
+        )
+        self.showZsliceIndexAction.setCheckable(True)
+
+        self.showFrameIndexAction.toggled.connect(self.showFrameIndexToggled)
+        self.showZsliceIndexAction.toggled.connect(self.showZsliceIndexToggled)
+
+        self.bottomContainer.setVisible(False)
+    
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            pos = self.bottomContainer.mapFromGlobal(event.globalPos())
+            if pos.y()>=0:
+                self.gui_raiseBottomLayoutContextMenu(event)
+    
+    def showFrameIndexToggled(self, checked):
+        start_value = 0 if checked else 1
+        self.navSpinBox.setStartValue(start_value)
+
+        correction = start_value - self.navSpinBox.minimum()
+        maximum = self.navSpinBox.maximum()
+        self.navSizeLabel.setText(f'/{maximum + correction}')
+
+        value = 'Yes' if checked else 'No'
+        self.df_settings.at['showFrameIndex_dataPrep', 'value'] = value
+        self.df_settings.to_csv(self.settings_csv_path)
+    
+    def showZsliceIndexToggled(self, checked):
+        start_value = 0 if checked else 1
+        self.zSliceSpinbox.setStartValue(start_value)
+
+        correction = start_value - self.zSliceSpinbox.minimum()
+        maximum = self.zSliceSpinbox.maximum()
+        self.SizeZlabel.setText(f'/{maximum + correction}')
+
+        value = 'Yes' if checked else 'No'
+        self.df_settings.at['showZsliceIndex_dataPrep', 'value'] = value
+        self.df_settings.to_csv(self.settings_csv_path)
+    
+    def gui_raiseBottomLayoutContextMenu(self, event):
+        try:
+            # Convert QPointF to QPoint
+            self.bottomLayoutContextMenu.popup(event.globalPos().toPoint())
+        except AttributeError:
+            self.bottomLayoutContextMenu.popup(event.globalPos())
 
     def gui_hoverEventImg(self, event):
         # Update x, y, value label bottom right
@@ -586,30 +679,51 @@ class dataPrepWin(QMainWindow):
             self.frame_i = self.num_frames-1
         self.update_img()
 
-    def updateNavigateItems(self):
-        posData = self.data[self.pos_i]
-        if self.num_pos > 1:
-            # self.frameLabel.setText(
-            #          f'Current position = {self.pos_i+1}/{self.num_pos} '
-            #          f'({posData.pos_foldername})')
-            self.navigateSB_label.setText(f'Pos n. {self.pos_i+1}')
-            try:
-                self.navigateScrollbar.valueChanged.disconnect()
-            except TypeError:
-                pass
-            self.navigateScrollbar.setValue(self.pos_i+1)
-        else:
-            # self.frameLabel.setText(
-            #          f'Current frame = {self.frame_i+1}/{self.num_frames}')
-            self.navigateSB_label.setText(f'frame n. {self.frame_i+1}')
-            try:
-                self.navigateScrollbar.valueChanged.disconnect()
-            except TypeError:
-                pass
-            self.navigateScrollbar.setValue(self.frame_i+1)
-        self.navigateScrollbar.valueChanged.connect(
-            self.navigateScrollbarValueChanged
-        )
+    def zSlice(self, posData, frame_i):
+        df = posData.segmInfo_df
+        idx = (posData.filename, frame_i)
+        try:
+            stored_z = df.at[idx, 'z_slice_used_dataPrep']
+        except Exception as e:
+            duplicated_idx = df.index.duplicated()
+            posData.segmInfo_df = df[~duplicated_idx]
+            stored_z = posData.segmInfo_df.at[idx, 'z_slice_used_dataPrep']
+        
+        if not self.zProjLockViewButton.isChecked():
+            self.zSliceScrollBar.blockSignals(True)
+            self.zSliceScrollBar.setSliderPosition(stored_z)
+            self.zSliceScrollBar.blockSignals(False)
+            return stored_z
+        
+        current_z = self.zSliceScrollBar.sliderPosition()
+        if stored_z == current_z:
+            return stored_z
+        
+        # With lock button we use the z-slice of the slider and we store it
+        posData.segmInfo_df.at[idx, 'z_slice_used_dataPrep'] = current_z
+        self.save_segmInfo_df_pos()
+
+        return current_z
+
+    def zProjHow(self, posData, frame_i):
+        idx = (posData.filename, frame_i)
+        storedZprojHow = posData.segmInfo_df.at[idx, 'which_z_proj']
+        if not self.zProjLockViewButton.isChecked():
+            self.zProjComboBox.blockSignals(True)
+            self.zProjComboBox.setCurrentText(storedZprojHow)
+            self.zProjComboBox.blockSignals(False)
+            return storedZprojHow
+        
+        currentZprojHow = self.zProjComboBox.currentText()
+        if storedZprojHow == currentZprojHow:
+            return storedZprojHow
+        
+        # With lock button we use the projection of the combobox and we store it
+        posData.segmInfo_df.at[idx, 'which_z_proj'] = currentZprojHow
+        posData.segmInfo_df.at[idx, 'which_z_proj_gui'] = currentZprojHow
+        self.save_segmInfo_df_pos()
+
+        return currentZprojHow
 
     def getImage(self, posData, img_data, frame_i, force_z=None):
         if posData.SizeT > 1:
@@ -618,31 +732,14 @@ class dataPrepWin(QMainWindow):
             img = img_data.copy()
         if posData.SizeZ > 1:
             if force_z is not None:
-                self.z_label.setText(f'z-slice  {force_z+1}/{posData.SizeZ}')
                 img = img[force_z]
                 return img
+            
             df =  posData.segmInfo_df
             idx = (posData.filename, frame_i)
-            try:
-                z = df.at[idx, 'z_slice_used_dataPrep']
-            except Exception as e:
-                duplicated_idx = df.index.duplicated()
-                posData.segmInfo_df = df[~duplicated_idx]
-                z = posData.segmInfo_df.at[idx, 'z_slice_used_dataPrep']
-                
-            zProjHow = posData.segmInfo_df.at[idx, 'which_z_proj']
-            try:
-                self.zProjComboBox.currentTextChanged.disconnect()
-            except TypeError:
-                pass
-            self.zProjComboBox.setCurrentText(zProjHow)
-            self.zProjComboBox.currentTextChanged.connect(self.updateZproj)
-
+            z = self.zSlice(posData, frame_i)
+            zProjHow = self.zProjHow(posData, frame_i)
             if zProjHow == 'single z-slice':
-                self.zSliceScrollBar.valueChanged.disconnect()
-                self.zSliceScrollBar.setSliderPosition(z)
-                self.zSliceScrollBar.valueChanged.connect(self.update_z_slice)
-                self.z_label.setText(f'z-slice  {z+1}/{posData.SizeZ}')
                 img = img[z]
             elif zProjHow == 'max z-projection':
                 img = img.max(axis=0)
@@ -652,9 +749,11 @@ class dataPrepWin(QMainWindow):
                 img = np.median(img, axis=0)
         return img
 
+    def zProjLockViewToggled(self, checked):
+        ...
+
     @exception_handler
     def update_img(self):
-        self.updateNavigateItems()
         posData = self.data[self.pos_i]
         img = self.getImage(posData, posData.img_data, self.frame_i)
         if self.zProjComboBox.currentText() == 'single z-slice':
@@ -739,19 +838,6 @@ class dataPrepWin(QMainWindow):
                 pass
 
     def init_attr(self):
-        posData = self.data[0]
-        self.navigateScrollbar.setEnabled(True)
-        self.navigateScrollbar.setMinimum(1)
-        if posData.SizeT > 1:
-            self.navigateScrollbar.setMaximum(posData.SizeT)
-        elif self.num_pos > 1:
-            self.navigateScrollbar.setMaximum(self.num_pos)
-        else:
-            self.navigateScrollbar.setDisabled(True)
-        self.navigateScrollbar.setValue(1)
-        self.navigateScrollbar.valueChanged.connect(
-            self.navigateScrollbarValueChanged
-        )
         self.startFrameIdxCrop = 0
         self.endFrameIdxCrop = None
         self.isFreeRoiDrag = False
@@ -765,6 +851,10 @@ class dataPrepWin(QMainWindow):
         else:
             self.frame_i = value-1
             self.update_img()
+        
+        self.navSpinBox.blockSignals(True)
+        self.navSpinBox.setValue(value)
+        self.navSpinBox.blockSignals(False)
 
     @exception_handler
     def crop(self, data, posData, cropROI):
@@ -1417,18 +1507,18 @@ class dataPrepWin(QMainWindow):
             self.cropZtool = None
     
     def cropZtoolvalueChanged(self, whichZ, z):
-        self.zSliceScrollBar.valueChanged.disconnect()
+        self.zSliceScrollBar.blockSignals(True)
         self.zSliceScrollBar.setValue(z)
-        self.zSliceScrollBar.valueChanged.connect(self.update_z_slice)
+        self.zSliceScrollBar.blockSignals(False)
         posData = self.data[self.pos_i]
         img = self.getImage(posData, posData.img_data, self.frame_i, force_z=z)
         self.img.setImage(img)
 
     def cropZtoolReset(self):
         posData = self.data[self.pos_i]
-        self.cropZtool.sigZvalueChanged.disconnect()
+        self.cropZtool.blockSignals(True)
         self.cropZtool.updateScrollbars(0, posData.SizeZ)
-        self.cropZtool.sigZvalueChanged.connect(self.cropZtoolvalueChanged)
+        self.cropZtool.blockSignals(False)
 
     def updateCropZtool(self):
         posData = self.data[self.pos_i]
@@ -1447,9 +1537,9 @@ class dataPrepWin(QMainWindow):
         except KeyError:
             upper_z = posData.SizeZ
 
-        self.cropZtool.sigZvalueChanged.disconnect()
+        self.cropZtool.blockSignals(True)
         self.cropZtool.updateScrollbars(lower_z, upper_z)
-        self.cropZtool.sigZvalueChanged.connect(self.cropZtoolvalueChanged)
+        self.cropZtool.blockSignals(False)
 
     def cropZtoolClosed(self):
         self.cropZtool = None
@@ -2095,6 +2185,9 @@ class dataPrepWin(QMainWindow):
         return True
 
     def init_segmInfo_df(self):
+        self._saving_segmInfo_df = False
+        self._save_segmInfo_pending = False
+        
         self.pos_i = 0
         self.frame_i = 0
         for posData in self.data:
@@ -2111,78 +2204,64 @@ class dataPrepWin(QMainWindow):
                     posData.segmInfo_df = pd.concat([df, posData.segmInfo_df])
                 posData.segmInfo_df.to_csv(posData.segmInfo_df_csv_path)
 
-        posData = self.data[0]
-        try:
-            self.zSliceScrollBar.valueChanged.disconnect()
-            self.zProjComboBox.currentTextChanged.disconnect()
-        except Exception as e:
-            pass
-        if posData.SizeZ > 1:
-            self.z_label.setDisabled(False)
-            self.zSliceScrollBar.setDisabled(False)
-            self.zProjComboBox.setDisabled(False)
-            self.zSliceScrollBar.setMaximum(posData.SizeZ-1)
-            self.zSliceScrollBar.valueChanged.connect(self.update_z_slice)
-            self.zProjComboBox.currentTextChanged.connect(self.updateZproj)
-            if posData.SizeT > 1:
-                self.interpAction.setEnabled(True)
-            self.ZbackAction.setEnabled(True)
-            self.ZforwAction.setEnabled(True)
-            df = posData.segmInfo_df
-            idx = (posData.filename, self.frame_i)
-            how = posData.segmInfo_df.at[idx, 'which_z_proj']
-            self.zProjComboBox.setCurrentText(how)
-        else:
-            self.zSliceScrollBar.setDisabled(True)
-            self.zProjComboBox.setDisabled(True)
-            self.z_label.setDisabled(True)
-
     def update_z_slice(self, z):
-        if self.zProjComboBox.currentText() == 'single z-slice':
-            posData = self.data[self.pos_i]
-            df = posData.segmInfo_df
-            idx = (posData.filename, self.frame_i)
-            posData.segmInfo_df.at[idx, 'z_slice_used_dataPrep'] = z
-            posData.segmInfo_df.at[idx, 'z_slice_used_gui'] = z
-            self.update_img()
-            posData.segmInfo_df.to_csv(posData.segmInfo_df_csv_path)
+        if self.zProjComboBox.currentText() != 'single z-slice':
+            return
+
+        self.zSliceSpinbox.blockSignals(True)
+        self.zSliceSpinbox.setValue(z+1)
+        self.zSliceSpinbox.blockSignals(False)
+
+        posData = self.data[self.pos_i]
+        df = posData.segmInfo_df
+        idx = (posData.filename, self.frame_i)
+        posData.segmInfo_df.at[idx, 'z_slice_used_dataPrep'] = z
+        self.update_img()
+        self.save_segmInfo_df_pos()
 
 
     def updateZproj(self, how):
         posData = self.data[self.pos_i]
-        for frame_i in range(self.frame_i, posData.SizeT):
-            df = posData.segmInfo_df
-            idx = (posData.filename, self.frame_i)
-            posData.segmInfo_df.at[idx, 'which_z_proj'] = how
-            posData.segmInfo_df.at[idx, 'which_z_proj_gui'] = how
+        idx = (posData.filename, self.frame_i)
+        posData.segmInfo_df.at[idx, 'which_z_proj'] = how
+        posData.segmInfo_df.at[idx, 'which_z_proj_gui'] = how
+        
         if how == 'single z-slice':
-            self.zSliceScrollBar.setDisabled(False)
-            self.z_label.setStyleSheet('color: black')
             self.update_z_slice(self.zSliceScrollBar.sliderPosition())
         else:
-            self.zSliceScrollBar.setDisabled(True)
-            self.z_label.setStyleSheet('color: gray')
             self.update_img()
-
-        # Apply same z-proj to future pos
-        if posData.SizeT == 1:
-            for posData in self.data[self.pos_i+1:]:
-                idx = (posData.filename, self.frame_i)
-                posData.segmInfo_df.at[idx, 'which_z_proj'] = how
 
         self.save_segmInfo_df_pos()
 
+    def saveSegmInfoDfWorkerFinished(self):
+        self._saving_segmInfo_df = False
+
+        if self._save_segmInfo_pending:
+            self._save_segmInfo_pending = False
+            self.save_segmInfo_df_pos()
+        
     def save_segmInfo_df_pos(self):
-        # Launch a separate thread to save to csv and keep gui responsive
+        # If a save is already running, just mark that another save is pending.
+        if self._saving_segmInfo_df:
+            self._save_segmInfo_pending = True
+            return
+
+        self._save_segmInfo_pending = False
+        self._saving_segmInfo_df = True
+
         thread = QThread()
         worker = toCsvWorker()
         worker.setData(self.data)
         worker.moveToThread(thread)
+
         thread.started.connect(worker.run)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(self.saveSegmInfoDfWorkerFinished)
         thread.finished.connect(thread.deleteLater)
+
         thread.start()
+
         self.saveSegmInfoWorkers.append((thread, worker))
 
     def useSameZ_fromHereBack(self, event):
@@ -2195,6 +2274,7 @@ class dataPrepWin(QMainWindow):
                 df.at[(posData.filename, i), 'z_slice_used_dataPrep'] = z
                 df.at[(posData.filename, i), 'z_slice_used_gui'] = z
                 df.at[(posData.filename, i), 'which_z_proj'] = how
+                df.at[(posData.filename, i), 'which_z_proj_gui'] = how
             posData.segmInfo_df.to_csv(posData.segmInfo_df_csv_path)
         elif posData.SizeZ > 1:
             for _posData in self.data[:self.pos_i]:
@@ -2202,6 +2282,7 @@ class dataPrepWin(QMainWindow):
                 df.at[(_posData.filename, 0), 'z_slice_used_dataPrep'] = z
                 df.at[(_posData.filename, 0), 'z_slice_used_gui'] = z
                 df.at[(_posData.filename, 0), 'which_z_proj'] = how
+                df.at[(_posData.filename, 0), 'which_z_proj_gui'] = how
             self.save_segmInfo_df_pos()
 
     def useSameZ_fromHereForw(self, event):
@@ -2214,6 +2295,7 @@ class dataPrepWin(QMainWindow):
                 df.at[(posData.filename, i), 'z_slice_used_dataPrep'] = z
                 df.at[(posData.filename, i), 'z_slice_used_gui'] = z
                 df.at[(posData.filename, i), 'which_z_proj'] = how
+                df.at[(posData.filename, i), 'which_z_proj_gui'] = how
             posData.segmInfo_df.to_csv(posData.segmInfo_df_csv_path)
         elif posData.SizeZ > 1:
             for _posData in self.data[self.pos_i:]:
@@ -2221,6 +2303,7 @@ class dataPrepWin(QMainWindow):
                 df.at[(_posData.filename, 0), 'z_slice_used_dataPrep'] = z
                 df.at[(_posData.filename, 0), 'z_slice_used_gui'] = z
                 df.at[(_posData.filename, 0), 'which_z_proj'] = how
+                df.at[(_posData.filename, 0), 'which_z_proj_gui'] = how
 
             self.save_segmInfo_df_pos()
 
@@ -2237,6 +2320,7 @@ class dataPrepWin(QMainWindow):
             df.at[(posData.filename, i), 'z_slice_used_dataPrep'] = zz[i]
             df.at[(posData.filename, i), 'z_slice_used_gui'] = zz[i]
             df.at[(posData.filename, i), 'which_z_proj'] = 'single z-slice'
+            df.at[(posData.filename, i), 'which_z_proj_gui'] = 'single z-slice'
         posData.segmInfo_df.to_csv(posData.segmInfo_df_csv_path)
     
     def waitAlignDataWorker(self):
@@ -2771,68 +2855,56 @@ class dataPrepWin(QMainWindow):
 
     def storeTempFileMove(self, source, dst):
         self.tempFilesToMove[source] = dst
-    
-    def getMostRecentPath(self):
-        if os.path.exists(recentPaths_path):
-            df = pd.read_csv(recentPaths_path, index_col='index')
-            if 'opened_last_on' in df.columns:
-                df = df.sort_values('opened_last_on', ascending=False)
-            self.MostRecentPath = df.iloc[0]['path']
-            if not isinstance(self.MostRecentPath, str):
-                self.MostRecentPath = ''
-        else:
-            self.MostRecentPath = ''
-
-    def addToRecentPaths(self, exp_path):
-        if not os.path.exists(exp_path):
-            return
-        if os.path.exists(recentPaths_path):
-            df = pd.read_csv(recentPaths_path, index_col='index')
-            recentPaths = df['path'].to_list()
-            if 'opened_last_on' in df.columns:
-                openedOn = df['opened_last_on'].to_list()
-            else:
-                openedOn = [np.nan]*len(recentPaths)
-            if exp_path in recentPaths:
-                pop_idx = recentPaths.index(exp_path)
-                recentPaths.pop(pop_idx)
-                openedOn.pop(pop_idx)
-            recentPaths.insert(0, exp_path)
-            openedOn.insert(0, datetime.datetime.now())
-            # Keep max 20 recent paths
-            if len(recentPaths) > 20:
-                recentPaths.pop(-1)
-                openedOn.pop(-1)
-        else:
-            recentPaths = [exp_path]
-            openedOn = [datetime.datetime.now()]
-        df = pd.DataFrame({'path': recentPaths,
-                           'opened_last_on': pd.Series(openedOn,
-                                                       dtype='datetime64[ns]')})
-        df.index.name = 'index'
-        df.to_csv(recentPaths_path)
 
     def populateOpenRecent(self):
         # Step 0. Remove the old options from the menu
         self.openRecentMenu.clear()
         # Step 1. Read recent Paths
-        if os.path.exists(recentPaths_path):
-            df = pd.read_csv(recentPaths_path, index_col='index')
-            if 'opened_last_on' in df.columns:
-                df = df.sort_values('opened_last_on', ascending=False)
-            recentPaths = df['path'].to_list()
-        else:
-            recentPaths = []
-        # Step 2. Dynamically create the actions
+        recentPaths, dates = myutils.get_recent_paths()
         actions = []
-        for path in recentPaths:
-            if not os.path.exists(path):
-                continue
-            action = QAction(path, self)
+        for path in recentPaths[:20]:
+            path_text = acdc_path.unexpanduser(path)
+            action = QAction(path_text, self)
             action.triggered.connect(partial(self.openRecentFile, path))
             actions.append(action)
         # Step 3. Add the actions to the menu
         self.openRecentMenu.addActions(actions)
+        
+        # Step 4. Create the "More/Search..." dialog and action
+        self.openRecentMoreDialog = apps.SearchableListboxDialog(
+            recentPaths,
+            title='Recent paths', 
+            searchLineEditText='Search recent paths  (double-click to open)...',
+            parent=self,
+            dates=dates,
+        )
+        self.openRecentMoreAction = QAction('More/Search...', self)
+        self.openRecentMoreAction.triggered.connect(
+            self.showOpenRecentMoreWidget
+        )
+        self.openRecentMoreDialog.sigOk.connect(self.openRecentFile)
+        self.openRecentMenu.addSeparator()
+        self.openRecentMenu.addAction(self.openRecentMoreAction)
+        
+    def showOpenRecentMoreWidget(self):
+        self.openRecentMoreDialog.show()
+        screenGeometry = self.screen().geometry()
+        screenWidth = screenGeometry.width()
+        screenHeight = screenGeometry.height()
+        windowWidth = round(screenWidth/3)
+        windowHeight = round(screenHeight/2)
+        self.openRecentMoreDialog.resize(windowWidth, windowHeight)
+        
+        mainWinPos = self.pos()
+        mainWinCenterX = mainWinPos.x() + self.width()/2
+        mainWinCenterY = mainWinPos.y() + self.height()/2
+        self.openRecentMoreDialog.move(
+            int(mainWinCenterX - windowWidth/2), 
+            int(mainWinCenterY - windowHeight/2)
+            )
+        
+        self.openRecentMoreDialog.raise_()
+        self.openRecentMoreDialog.activateWindow()
 
     @exception_handler
     def loadFiles(self, exp_path, user_ch_file_paths, user_ch_name):
@@ -2850,6 +2922,8 @@ class dataPrepWin(QMainWindow):
         if not proceed:
             self.openFolderAction.setEnabled(True)
             return
+
+        self.initNavigateWidgets()
 
         # Connect events at the end of loading data process
         self.gui_connectGraphicsEvents()
@@ -2883,6 +2957,89 @@ class dataPrepWin(QMainWindow):
         self.setFontSizeROIlabels()
 
         self.stopAutomaticLoadingPos()
+    
+    def initNavigateWidgets(self):
+        posData = self.data[self.pos_i]
+
+        self.bottomContainer.setVisible(True)
+        
+        self.z_label.setVisible(posData.SizeZ > 1)
+        self.zSliceScrollBar.setVisible(posData.SizeZ > 1)
+        self.zSliceSpinbox.setVisible(posData.SizeZ > 1)
+        self.SizeZlabel.setVisible(posData.SizeZ > 1)
+        self.zProjComboBox.setVisible(posData.SizeZ > 1)
+        self.zProjLockViewButton.setVisible(posData.SizeZ > 1)
+        self.SizeZlabel.setText(f'/{posData.SizeZ}')
+
+        self.navigateScrollbar.setMinimum(1)
+        self.navSpinBox.setMinimum(1)
+        self.navigateSB_label.setDisabled(False)
+        self.navSizeLabel.setDisabled(False)
+        self.navigateScrollbar.setDisabled(False)
+        self.navSpinBox.setDisabled(False)
+        if posData.SizeT > 1:
+            self.navigateSB_label.setText('Frame ')
+            self.navSizeLabel.setText(f'/{posData.SizeT}')
+            self.navigateScrollbar.setMaximum(posData.SizeT)
+            self.navSpinBox.setMaximum(posData.SizeT)
+        elif self.num_pos > 1:
+            self.navigateSB_label.setText('Position ')
+            self.navSizeLabel.setText(f'/{len(self.data)}')
+            self.navigateScrollbar.setMaximum(self.num_pos)
+            self.navSpinBox.setMaximum(self.num_pos)
+        else:
+            self.navigateSB_label.setDisabled(True)
+            self.navSizeLabel.setDisabled(True)
+            self.navigateScrollbar.setDisabled(True)
+            self.navSpinBox.setDisabled(True)
+
+        self.navigateScrollbar.setValue(1)
+        self.navSpinBox.setValue(1)
+        self.navSpinBox.valueChanged.connect(
+            self.navigateScrollbarValueChanged
+        )   
+        self.navigateScrollbar.valueChanged.connect(
+            self.navigateScrollbarValueChanged
+        )   
+        
+        qutils.tryDisconnectSignal(self.zSliceScrollBar, 'valueChanged')
+        qutils.tryDisconnectSignal(self.zProjComboBox, 'currentTextChanged')
+        qutils.tryDisconnectSignal(self.zProjLockViewButton, 'sigToggled')
+
+        if posData.SizeZ > 1:
+            self.zSliceSpinbox.setValue(1)
+            self.zSliceSpinbox.setMinimum(1)
+            self.zSliceScrollBar.valueChanged.connect(self.update_z_slice)
+            self.zProjComboBox.currentTextChanged.connect(self.updateZproj)
+            self.zProjLockViewButton.sigToggled.connect(
+                self.zProjLockViewToggled
+            )
+            self.zSliceScrollBar.setMaximum(posData.SizeZ-1)
+            self.zSliceSpinbox.setMaximum(posData.SizeZ)
+            if posData.SizeT > 1:
+                self.interpAction.setDisabled(False)
+            self.ZbackAction.setDisabled(False)
+            self.ZforwAction.setDisabled(False)
+            df = posData.segmInfo_df
+            idx = (posData.filename, self.frame_i)
+            how = posData.segmInfo_df.at[idx, 'which_z_proj']
+            self.zProjComboBox.setCurrentText(how)        
+
+        if 'showFrameIndex_dataPrep' in self.df_settings.index:
+            checked = (
+                self.df_settings.at['showFrameIndex_dataPrep', 'value']
+                == 'Yes'
+            )
+            if checked:
+                self.showFrameIndexAction.setChecked(True)
+        
+        if 'showZsliceIndex_dataPrep' in self.df_settings.index:
+            checked = (
+                self.df_settings.at['showZsliceIndex_dataPrep', 'value'] 
+                == 'Yes'
+            )
+            if checked:
+                self.showZsliceIndexAction.setChecked(True) 
 
     def setImageNameText(self):
         self.statusbar.clearMessage()
@@ -2926,12 +3083,12 @@ class dataPrepWin(QMainWindow):
         self.initLoading()
 
         if exp_path is None:
-            self.getMostRecentPath()
+            self.mostRecentPath = myutils.getMostRecentPath()
             exp_path = QFileDialog.getExistingDirectory(
                 self, 'Select experiment folder containing Position_n folders '
-                      'or specific Position_n folder', self.MostRecentPath)
+                      'or specific Position_n folder', self.mostRecentPath)
 
-        self.addToRecentPaths(exp_path)
+        myutils.addToRecentPaths(exp_path)
 
         if exp_path == '':
             self.openFolderAction.setEnabled(True)
@@ -3035,7 +3192,7 @@ class dataPrepWin(QMainWindow):
             user_ch_name = ch_name_selector.user_ch_name
 
         user_ch_file_paths = load.get_user_ch_paths(
-                self.images_paths, user_ch_name
+            self.images_paths, user_ch_name
         )
         self.AutoPilotProfile.storeSelectedChannel(user_ch_name)
 
@@ -3285,3 +3442,101 @@ class dataPrepWin(QMainWindow):
         QMainWindow.show(self)
         self.readSettings()
         self.graphLayout.setFocus()
+
+    def loadLastSessionSettings(self):
+        self.settings_csv_path = settings_csv_path
+        if os.path.exists(settings_csv_path):
+            self.df_settings = pd.read_csv(
+                settings_csv_path, index_col='setting'
+            )
+
+def launchDataPrepSelectZPlane(
+        exp_path, 
+        user_ch_file_paths, 
+        user_ch_name, 
+        mainWin=None, 
+        parent=None,
+        version: str | None=None,
+        logger_func=print
+    ):
+    win = dataPrepWin(
+        mainWin=mainWin, version=version
+    )
+    win.show()
+
+    logger_func(
+        'WARNING: The image data in is 3D but '
+        '_segmInfo.csv file not found. Launching dataPrep.py...'
+    )
+
+    msg = widgets.myMessageBox()
+    txt = html_utils.paragraph(f"""
+        You loaded 3D z-stacks, but (in some or all Positions) 
+        you <b>never selected which
+        z-slice or projection method to use for segmentation</b>
+        (this is required for 2D segmentation of 3D data).<br><br>
+        I opened a window where you can visualize
+        your z-stacks and <b>select an appropriate z-slice
+        or projection for each Position or frame</b>.
+    """)
+    msg.warning(
+        parent, '3D z-stacks info missing', txt, 
+        buttonsTexts=('Cancel', 'Ok')
+    )
+    if msg.cancel:
+        return True
+    
+    win.titleText = (
+        """
+        Select z-slice (or projection) for each frame/position.<br>
+        Then, if you want to segment the entire field of view,
+        close the window.<br>
+        Otherwise, if you need to select a ROI,
+        press the "Start" button, draw the ROI<br>
+        and confirm with the green tick button.
+        """
+    )
+
+    win.initLoading()
+    win.loadFiles(
+        exp_path, user_ch_file_paths, user_ch_name
+    )
+
+    loop = QEventLoop(parent)
+    win.loop = loop
+    loop.exec_()
+
+    return False
+
+def launchDataPrepSelectROI(
+        exp_path, 
+        user_ch_file_paths, 
+        user_ch_name, 
+        SizeZ,
+        mainWin=None, 
+        parent=None,
+        version: str | None=None,
+        logger_func=print
+    ):
+    win = dataPrepWin(
+        mainWin=mainWin, version=version
+    )
+    win.show()
+    
+    win.titleText = (
+        """
+        If you need to crop press the green tick button,<br>
+        otherwise you can close the window.
+        """
+    )
+
+    win.initLoading()
+    win.loadFiles(
+        exp_path, user_ch_file_paths, user_ch_name
+    )
+    if SizeZ == 1:
+        dataPrepWin.prepData(None)
+
+    loop = QEventLoop(parent)
+    win.loop = loop
+    loop.exec_()

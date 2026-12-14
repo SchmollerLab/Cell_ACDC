@@ -1,12 +1,15 @@
 <!DOCTYPE RCC><RCC version="1.0">
 <qresource>
     
+    <file alias="hand.svg">resources/icons/hand.svg</file>
+    <file alias="crosshair.svg">resources/icons/crosshair.svg</file>
     <file alias="icon.ico">resources/icon_v2.ico</file>
     <file alias="logo.svg">resources/logo_v2.svg</file>
     <file alias="logo.png">resources/logo_v2.png</file>
     <file alias="workflow.svg">resources/icons/workflow_dark.svg</file>
     <file alias="file_new_save.svg">resources/icons/file_new_save_dark.svg</file>
     <file alias="delNewObj.svg">resources/icons/delNewObj_dark.svg</file>
+    <file alias="separate-bud-2D.svg">resources/icons/separate-bud-2D_dark.svg</file>
     <file alias="segForLostIDs.svg">resources/icons/segForLostIDs_dark.svg</file>
     <file alias="AICS_logo.svg">resources/icons/AICS_logo_dark.svg</file>
     <file alias="whitelist.svg">resources/icons/whitelist_dark.svg</file>
@@ -78,6 +81,7 @@
     <file alias="continue.svg">resources/icons/continue_dark.svg</file>
     <file alias="fork_lift.svg">resources/icons/fork_lift_dark.svg</file>
     <file alias="eraser.svg">resources/icons/eraser_dark.svg</file>
+    <file alias="interpolate-Z.svg">resources/icons/interpolate-Z_dark.svg</file>
     <file alias="brush-cursor.png">resources/icons/brush-cursor.png</file>
     <file alias="undo.svg">resources/icons/undo_dark.svg</file>
     <file alias="redo.svg">resources/icons/redo_dark.svg</file>
@@ -112,6 +116,8 @@
     <file alias="zoom_rect.svg">resources/icons/zoom_rect_dark.svg</file>
     <file alias="reinitLastSegm.svg">resources/icons/reinitLastSegm_dark.svg</file>
     <file alias="merge-IDs.svg">resources/icons/merge-IDs_dark.svg</file>
+    <file alias="merge-multiple-IDs.svg">resources/icons/merge-multiple-IDs_dark.svg</file>
+    <file alias="ROI.svg">resources/icons/ROI.svg</file>
     <file alias="overlay.svg">resources/icons/overlay1_dark.svg</file>
     <file alias="magic-prompts.svg">resources/icons/magic-prompts_dark.svg</file>
     <file alias="select-list.svg">resources/icons/select-list_dark.svg</file>
@@ -170,6 +176,7 @@
     <file alias="magnGlass_all.svg">resources/icons/magnGlass_all_dark.svg</file>
     <file alias="delBorderObj.svg">resources/icons/delBorderObj_dark.svg</file>
     <file alias="autoAssign.svg">resources/icons/autoAssign_dark.svg</file>
+    <file alias="test.svg">resources/icons/test_dark.svg</file>
     <file alias="magic_wand.svg">resources/icons/magic_wand_dark.svg</file>
     <file alias="folders.svg">resources/icons/folders_dark.svg</file>
     <file alias="wand_cursor.svg">resources/icons/wand_cursor_dark.svg</file>
@@ -187,6 +194,15 @@
     <file alias="info.svg">resources/icons/info_dark.svg</file>
     <file alias="help.svg">resources/icons/help_dark.svg</file>
     <file alias="addCustomAnnotation.svg">resources/icons/addCustomAnnotation_dark.svg</file>
+    <file alias="addTimepoint.svg">resources/icons/addTimepoint_dark.svg</file>
+    <file alias="reevaluateTimepoint.svg">resources/icons/reevaluateTimepoint_dark.svg</file>
+    <file alias="reevaluateAllTimepoint.svg">resources/icons/reevaluateAllTimepoint_dark.svg</file>
+    <file alias="viewCustomAnnotation.svg">resources/icons/viewCustomAnnotation_dark.svg</file>
+    <file alias="reevaluateCustomAnnotation.svg">resources/icons/reevaluateCustomAnnotation_dark.svg</file>
+    <file alias="reevaluateAllCustomAnnotation.svg">resources/icons/reevaluateAllCustomAnnotation_dark.svg</file>
+    <file alias="phase_translator.svg">resources/icons/phase_translator_dark.svg</file>
+    <file alias="phase_translator_apply.svg">resources/icons/phase_translator_apply_dark.svg</file>
+    <file alias="graphs.svg">resources/icons/graphs_dark.svg</file>
     <file alias="toolbar.png">resources/screenshots/toolbar.png</file>
     <file alias="toolTip.png">resources/screenshots/toolTip.png</file>
     <file alias="visualcpp.png">resources/screenshots/visual_studio_settings.png</file>

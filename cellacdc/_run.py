@@ -41,26 +41,26 @@ def _install_tables(parent_software='Cell-ACDC'):
 
             conda_list = conda_list + ['pytables']
             pip_list = pip_list + ['--upgrade', 'tables']
-            if is_conda_env():
-                command_txt = conda_txt
-                alt_command_txt = pip_text
-                cmd_args = [command_txt]
-                alt_cmd_args1 = conda_list
-                alt_cmd_args2 = pip_list
-                pkg_mng = 'conda'
-                alt_pkg_mng = 'pip'
-                shell = True
-                alt_shell = False
-            else:
-                alt_command_txt = conda_txt
-                command_txt = pip_text
-                cmd_args = pip_list
-                alt_cmd_args1 = conda_list
-                alt_cmd_args2 = [alt_command_txt]
-                pkg_mng = 'pip'
-                alt_pkg_mng = 'conda'
-                shell = False
-                alt_shell = True
+            # if is_conda_env():
+            #     command_txt = conda_txt
+            #     alt_command_txt = pip_text
+            #     cmd_args = [command_txt]
+            #     alt_cmd_args1 = conda_list
+            #     alt_cmd_args2 = pip_list
+            #     pkg_mng = 'conda'
+            #     alt_pkg_mng = 'pip'
+            #     shell = True
+            #     alt_shell = False
+            # else:
+            alt_command_txt = conda_txt
+            command_txt = pip_text
+            cmd_args = pip_list
+            alt_cmd_args1 = conda_list
+            alt_cmd_args2 = [alt_command_txt]
+            pkg_mng = 'pip'
+            alt_pkg_mng = 'conda'
+            shell = False
+            alt_shell = True
                 
             answer = try_input_install_package('tables', command_txt)
             
@@ -90,7 +90,7 @@ def _install_tables(parent_software='Cell-ACDC'):
                     )
                     print('-'*100)
                 
-                import pdb; pdb.set_trace()
+                # import pdb; pdb.set_trace()
                 try:
                     subprocess.check_call(alt_cmd_args2, shell=alt_shell)
                     break
@@ -111,7 +111,6 @@ def _install_tables(parent_software='Cell-ACDC'):
                         f'message above**): {issues_url}'
                     )
                     print('^'*60)
-                finally:
                     break
             elif answer.lower() == 'n':
                 raise e
@@ -263,7 +262,9 @@ def _setup_gui_libraries(caller_name='Cell-ACDC', exit_at_end=True):
     try:
         import pyqtgraph
         version = pyqtgraph.__version__.split('.')
-        pg_major, pg_minor, pg_patch = [int(val) for val in version]
+        pg_major, pg_minor, pg_patch = [
+            int(val) for val in version if val.isnumeric()
+        ]
         # if pg_major < 1:
         #     raise ModuleNotFoundError('pyqtgraph must be upgraded')
         if pg_minor < 13:
@@ -449,6 +450,10 @@ def _setup_app(splashscreen=False, icon_path=None, logo_path=None, scheme=None):
     if hasattr(QtCore.Qt, 'AA_PluginApplication'):
         QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_PluginApplication, False)
 
+    from qtpy.QtCore import QLocale
+    # Set locale to English (United States) to avoid issues with decimal separator in some countries (e.g. comma instead of dot)
+    QLocale.setDefault(QLocale(QLocale.English, QLocale.UnitedStates))
+    
     # Check OS dark or light mode
     from qtpy.QtWidgets import QApplication, QStyleFactory
     from qtpy.QtGui import QPalette, QIcon
@@ -562,15 +567,18 @@ def run_segm_workflow(workflow_params, logger, log_path):
     logger.info('Initializing segmentation and tracking kernel...')
     from cellacdc import cli
     kernel = cli.SegmKernel(logger, log_path, is_cli=True)
-    kernel.init_args_from_params(workflow_params, logger.info)
-    ch_filepaths = kernel.parse_paths(workflow_params)
-    stop_frame_nums = kernel.parse_stop_frame_numbers(workflow_params)
-    pbar = tqdm(total=len(ch_filepaths), ncols=100)
-    for ch_filepath, stop_frame_n in zip(ch_filepaths, stop_frame_nums):
-        logger.info(f'\nProcessing "{ch_filepath}"...')
-        kernel.run(ch_filepath, stop_frame_n)
-        pbar.update()
-    pbar.close()
+    try:
+        kernel.init_args_from_params(workflow_params, logger.info)
+        ch_filepaths = kernel.parse_paths(workflow_params)
+        stop_frame_nums = kernel.parse_stop_frame_numbers(workflow_params)
+        pbar = tqdm(total=len(ch_filepaths), ncols=100)
+        for ch_filepath, stop_frame_n in zip(ch_filepaths, stop_frame_nums):
+            logger.info(f'\nProcessing "{ch_filepath}"...')
+            kernel.run(ch_filepath, stop_frame_n)
+            pbar.update()
+        pbar.close()
+    finally:
+        kernel.close()
 
 def run_measurements_workflow(workflow_params, logger, log_path):
     logger.info('Initializing measurements kernel...')
@@ -622,29 +630,28 @@ def run_cli(ini_filepath):
     
     
 def _setup_numpy(caller_name='Cell-ACDC'):
-    import urllib.request
+    from importlib.metadata import requires
     import json
     import re
     
     from . import try_input_install_package
     
     numpy_versions = []
-    url = "https://pypi.org/pypi/numba/json"
+    
+
     try:
-        with urllib.request.urlopen(url) as response:
-            data = json.load(response)
-            requires_dist = data["info"].get("requires_dist", [])
-            numpy_versions = [
-                req for req in requires_dist if "numpy" in req.lower()
-            ]
-    except urllib.error.URLError as e:
-        print(f"Could not update np: {e}")
-        return
+        reqs = requires("numba") or []
+        numpy_versions = [
+            req for req in reqs if req.lower().startswith("numpy")
+        ]
+    except Exception:
+        reqs = []    
     
     if not numpy_versions:
         print(
             f'[WARNING]: Could not find NumPy version requirements for Numba. '
-            'Please, install the latest version of NumPy manually.'
+            'Please, install the latest NumPy version supported by Numba '
+            'manually.'
         )
         return
     

@@ -88,8 +88,7 @@ class NewThreadMultipleExpBaseUtil(QDialog):
 
         buttonsLayout.addStretch(1)
         buttonsLayout.addWidget(cancelButton)
-
-        cancelButton.clicked.connect(self.abortCallback)
+        cancelButton.hide()
 
         mainLayout.addLayout(infoLayout)
         mainLayout.addSpacing(20)
@@ -130,6 +129,9 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         self.worker.signals.sigSelectFile.connect(
             self.selectFile
         )  
+        self.worker.signals.sigSelectVideoFile.connect(
+            self.selectVideoFile
+        ) 
         self.worker.signals.sigPermissionError.connect(self.warnPermissionError)
         self.worker.signals.initProgressBar.connect(self.workerInitProgressbar)
         self.worker.signals.sigInitInnerPbar.connect(self.workerInitInnerPbar)
@@ -177,6 +179,39 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         msg.warning(self, 'Permission error', err_msg)
         self.worker.waitCond.wakeAll()
     
+    def selectVideoFile(self, exp_path, pos_foldernames, multiSelection: bool):
+        valid_extensions = {'.tif', '.tiff', '.h5', '.npz'}
+        all_video_files_endnames = set()
+        for pos_folder in pos_foldernames:
+            images_path = os.path.join(exp_path, pos_folder, 'Images')
+            basename, chNames = myutils.getBasenameAndChNames(images_path)
+            for file in myutils.listdir(images_path):
+                filename, ext = os.path.splitext(file)
+                if ext not in valid_extensions:
+                    continue
+
+                endname = file[len(basename):]
+                all_video_files_endnames.add(endname)
+        
+        all_video_files_endnames = natsorted(all_video_files_endnames)
+
+        win = widgets.QDialogListbox(
+            'Select video file',
+            'Select video file to load:\n',
+            all_video_files_endnames, 
+            multiSelection=multiSelection, 
+            parent=self,
+            allowEmptySelection=False
+        )
+        win.exec_()
+        if win.cancel:
+            self.worker.abort = True
+            self.worker.waitCond.wakeAll()
+            return
+
+        self.worker.selectedVideoEndname = win.selectedItemsText[0]
+        self.worker.waitCond.wakeAll()
+
     def selectAcdcOutputTables(
             self, exp_path, pos_foldernames, infoText, allowSingleSelection,
             multiSelection
@@ -245,7 +280,10 @@ class NewThreadMultipleExpBaseUtil(QDialog):
             )
         selectWindow.exec_()
         self.worker.abort = selectWindow.cancel
-        self.selectedAcdcOutputEndnames = selectWindow.selectedItemsText
+        # Closing the window with the "X" button never sets selectedItemsText
+        self.selectedAcdcOutputEndnames = (
+            getattr(selectWindow, 'selectedItemsText', None) or []
+        )
         self.worker.waitCond.wakeAll()
 
     def selectSpotmaxRun(
@@ -310,12 +348,14 @@ class NewThreadMultipleExpBaseUtil(QDialog):
                 )
             _posData = load.loadData(filePath, chName)
             _posData.getBasenameAndChNames()
+
             if with_text == 'segm':
                 found_files = load.get_segm_files(_posData.images_path)
             else:
                 found_files = load.get_files_with(
                     _posData.images_path, with_text, ext=ext
                 )
+
             _existingEndnames = load.get_endnames(
                 _posData.basename, found_files
             )
@@ -368,50 +408,6 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         
         self.worker.abort = cancel
         self.worker.waitCond.wakeAll()
-        
-        # # Get end name of every existing segmentation file
-        # existingSegmEndNames = set()
-        # for p, pos in enumerate(pos_foldernames):
-        #     pos_path = os.path.join(exp_path, pos)
-        #     images_path = os.path.join(pos_path, 'Images')
-        #     basename, chNames = myutils.getBasenameAndChNames(images_path)
-        #     # Use first found channel, it doesn't matter for metrics
-        #     for chName in chNames:
-        #         filePath = myutils.getChannelFilePath(images_path, chName)
-        #         if filePath:
-        #             break
-        #     else:
-        #         raise FileNotFoundError(
-        #             f'None of the channels "{chNames}" were found in the path '
-        #             f'"{images_path}".'
-        #         )
-        #     _posData = load.loadData(filePath, chName)
-        #     _posData.getBasenameAndChNames()
-        #     segm_files = load.get_segm_files(_posData.images_path)
-        #     _existingEndnames = load.get_endnames(
-        #         _posData.basename, segm_files
-        #     )
-        #     existingSegmEndNames.update(_existingEndnames)
-
-        # self.existingSegmEndNames = list(existingSegmEndNames)
-
-        # if len(existingSegmEndNames) == 1:
-        #     self.endFilenameSegm = list(existingSegmEndNames)[0]
-        #     self.worker.waitCond.wakeAll()
-        #     return
-
-        # if hasattr(self, 'infoText'):
-        #     infoText = self.infoText
-        # else:
-        #     infoText = None
-
-        # win = apps.SelectSegmFileDialog(
-        #     existingSegmEndNames, exp_path, parent=self, infoText=infoText
-        # )
-        # win.exec_()
-        # self.endFilenameSegm = win.selectedItemText
-        # self.worker.abort = win.cancel
-        # self.worker.waitCond.wakeAll()
 
     def skipEvent(self, dummy):
         self.worker.waitCond.wakeAll()
@@ -421,13 +417,25 @@ class NewThreadMultipleExpBaseUtil(QDialog):
         if aborted and self.worker is not None:
             self.worker.abort = True
             self.close()
+        
+    def closeEvent(self, event):
+        if self._thread is None or not self._thread.isRunning():
+            event.accept()
+            return
 
-    def abortCallback(self):
-        self.abort = True
-        if self.worker is not None:
-            self.worker.abort = True
-        else:
-            self.close()
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(
+            'The process is <b>still running and cannot be safely stopped</b> at this point.'
+        ) + html_utils.paragraph(
+            'The only way to stop the process now is to close the terminal.<br><br>'
+            'However, we do not recommend doing this unless you are happy to<br>'
+            'interrupt the process and potentially lose the results that have<br>'
+            'not been saved, yet.'
+        ) + html_utils.paragraph(
+            'Please <b>wait for the process to finish</b>.<br><br>Thank you for your patience!'
+        )
+        msg.warning(self, 'Process still running', txt)
+        event.ignore()
 
     @exception_handler
     def workerCritical(self, error):
@@ -553,6 +561,7 @@ class MainThreadSinglePosUtilBase(QDialog):
         mainLayout.addLayout(buttonsLayout)
 
         self.worker = None
+        self._thread = None
 
         self.setLayout(mainLayout)
     
@@ -574,13 +583,13 @@ class MainThreadSinglePosUtilBase(QDialog):
         self.progressWin.sigClosed.connect(self.progressWinClosed)
         self.progressWin.show(self.app)
 
-        self.thread = QThread()
+        self._thread = QThread()
         self.worker.moveToThread(self.thread)
 
-        self.worker.signals.finished.connect(self.thread.quit)
+        self.worker.signals.finished.connect(self._thread.quit)
         self.worker.signals.finished.connect(self.worker.deleteLater)
         self.worker.signals.finished.connect(self.workerFinished)
-        self.thread.finished.connect(self.thread.deleteLater)
+        self._thread.finished.connect(self._thread.deleteLater)
 
         self.worker.signals.progress.connect(self.workerProgress)
         self.worker.signals.critical.connect(self.workerCritical)    
@@ -592,8 +601,8 @@ class MainThreadSinglePosUtilBase(QDialog):
         )
         self.worker.signals.sigUpdatePbarDesc.connect(self.workerUpdatePbarDesc)
 
-        self.thread.started.connect(self.worker.run)
-        self.thread.start()
+        self._thread.started.connect(self.worker.run)
+        self._thread.start()
     
     def workerCritical(self, error):
         if self.progressWin is not None:

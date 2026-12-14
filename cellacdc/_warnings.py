@@ -32,6 +32,32 @@ def warnTooManyItems(mainWin, numItems, qparent):
     )
     return msg.cancel, msg.clickedButton==switchToLowResButton
 
+def warnTooManyNewItems(mainWin, numItems, qparent):
+    from . import widgets
+    mainWin.logger.info(
+        '[WARNING]: asking user what to do with too many objects...'
+    )
+    msg = widgets.myMessageBox(wrapText=False)
+    txt = html_utils.paragraph(f"""
+        WARNING: The resulting segmentation mask has <b>{numItems} objects</b>.<br><br>
+        Creating text annotations for these many objects could take a 
+        <b>long time</b>.<br><br>
+        We recommend <b>deactivating text annotations</b>.
+        You can still try to switch to activate them later.<br><br>
+        What do you want to do?
+    """)
+
+    _, deactivateAnnotButton = msg.warning(
+        qparent, 'Too many objects', txt,
+        buttonsTexts=(
+            'Cancel', 
+            widgets.noPushButton(' Deactivate text annotations ')              
+        )
+    )
+    deactivateAnnot = msg.clickedButton==deactivateAnnotButton
+    
+    return msg.cancel, deactivateAnnot
+
 def warnRestartCellACDCcolorModeToggled(
         scheme, app_name='Cell-ACDC', parent=None
     ):
@@ -202,11 +228,39 @@ def warnPromptSegmentPointsLayerNotInit(qparent=None):
     )
     return msg.cancel
 
+def warnNoIDsInS(qparent=None):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        <b>None</b> of the IDs present at this frame 
+        <b>are in 'S' phase</b>.<br><br>
+        This tool can be used only for mother-bud pairs.<br><br>
+        Thank you for your patience!
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, 'No cells in "S" phase', txt, 
+    )
+    return msg.cancel
+
+def warnSelectedIDisNotInS(ID, qparent=None):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        The selected ID {ID} <b>cell cycle stage is not 'S'</b>!<br><br>
+        Make sure you are hovering a cell ID in 'S' (mother of bud), 
+        when activating this mode.<br><br>
+        Thank you for your patience!
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, 'Selected ID not in S', txt, 
+    )
+    return msg.cancel
+
 def warnPromptSegmentModelNotInit(qparent=None):
     from cellacdc import widgets
     txt = html_utils.paragraph(f"""
         Promptable model was not initialized!<br><br>
-        To initialize it, please, click on the <codeSelect the promptable 
+        To initialize it, please, click on the <code>Select the promptable
         model to use</code> button in the <code>Magic prompts</code> 
         toolbar.<br><br>
         Thank you for your patience!
@@ -214,6 +268,47 @@ def warnPromptSegmentModelNotInit(qparent=None):
     msg = widgets.myMessageBox(wrapText=False)
     msg.warning(
         qparent, 'Promptable model not initialized', txt, 
+    )
+    return msg.cancel
+
+def warnBrushStrokesMissing(qparent=None):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        There are <b>no brush strokes</b> to train the model on!<br><br>
+        Please, paint <b>foreground</b> strokes (left-click and drag) and
+        <b>background</b> strokes (right-click and drag) on the image
+        first.<br><br>
+        Thank you for your patience!
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, 'Brush strokes missing', txt,
+    )
+    return msg.cancel
+
+def warnBrushStrokesMissingClass(
+        hasForeground, hasBackground, qparent=None
+    ):
+    from cellacdc import widgets
+    missing = []
+    if not hasForeground:
+        missing.append(
+            '<b>foreground</b> strokes (left-click and drag)'
+        )
+    if not hasBackground:
+        missing.append(
+            '<b>background</b> strokes (right-click and drag)'
+        )
+    missing_txt = ' and '.join(missing)
+    txt = html_utils.paragraph(f"""
+        To train the model you need <b>both foreground and background</b>
+        brush strokes.<br><br>
+        Please, paint {missing_txt} on at least one image.<br><br>
+        Thank you for your patience!
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, 'Foreground or background brush strokes missing', txt,
     )
     return msg.cancel
 
@@ -293,6 +388,29 @@ def warnDivisionAnnotationCannotBeUndone(ID, relID, issue_frame_i, qparent=None)
     )
     return msg.cancel
 
+def warnCannotAddRemoveBoxesProjection(qparent=None):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        Box prompts <b>cannot be drawn in a projection</b>!<br><br>
+        Each box belongs to the z-slice where it is drawn. Please, switch to
+        "single z-slice" mode (bottom of the image on the right of the
+        z-slice scrollbar).<br><br>
+        Thank you for your patience.
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(qparent, 'WARNING: Drawing boxes in projection', txt)
+
+def warnNoBoxPrompts(qparent=None):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        There are <b>no box prompts</b> on the current frame!<br><br>
+        Draw a box around an object by left-clicking and dragging on the
+        image.<br><br>
+        Thank you for your patience!
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(qparent, 'No box prompts', txt)
+
 def warnCannotAddRemovePointsProjection(qparent=None):
     from cellacdc import widgets
     txt = html_utils.paragraph(f"""
@@ -347,11 +465,151 @@ def warnMissingCca(missing_cca_items, qparent=None):
     
     detailsText = '<br>'.join(details_txt_list)
     msg = widgets.myMessageBox(wrapText=False)
-    _, ignoreButton = msg.warning(
+    ignoreButton = widgets.WarningButton('Ignore and continue saving')
+    stopButton = widgets.stopPushButton('Stop saving process')
+    msg.warning(
         qparent, 'Missing cell cycle annotations', mainText, 
         detailsText,
-        buttonsTexts=('Cancel', 'Ignore'),
+        buttonsTexts=(ignoreButton, stopButton),
         add_do_not_show_again_checkbox=True,
     )
     doNotShowAgain = msg.doNotShowAgainCheckbox.isChecked()
     return msg.clickedButton == ignoreButton, doNotShowAgain
+
+def warnAskTransparencyModeNeededForExport(
+        mainWin, output='image', qparent=None
+    ):
+    if qparent is None:
+        qparent = mainWin
+        
+    from . import widgets
+    mainWin.logger.info(
+        '[WARNING]: prompting user to activate transparency mode for exporting '
+        'multichannel (overlay) image...'
+    )
+    msg = widgets.myMessageBox(wrapText=False)
+    txt = html_utils.paragraph(f"""
+        In order to export a multichannel (overlay) view to {output}, 
+        you need to activate 
+        <code>True transparency (RGBA composite)</code> mode.<br><br>
+        Without this mode, the intensity levels in the exported image would not 
+        correspond to the displayed image.<br><br>
+        Do you want to activate the transparency mode now?
+    """)
+
+    _, yesButton = msg.warning(
+        qparent, 'Transparency mode required', txt,
+        buttonsTexts=('Cancel', 'Yes, activate transparency mode')
+    )
+    
+    return msg.cancel, msg.clickedButton==yesButton
+
+def warnEditCcaDisabledInAnnotSingleMothBudMode(qparent=None):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        Cell cycle annotations <b>cannot be edited</b> when <code>Annotate one mother-bud pair at the time</code> mode is active.<br><br>Thank you for your patience!
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, 'Cannot edit cell cycle annotations', txt, 
+    )
+    return msg.cancel
+
+def warnAskAboutSaveSingleMotherBudPairsCcaDf(
+        mainWin, qparent=None
+    ):
+    if qparent is None:
+        qparent = mainWin
+        
+    from . import widgets
+    mainWin.logger.info(
+        '[WARNING]: asking user what to do with cell cycle annotations from the '
+        '"Annotate one mother-bud pair at the time" tool...'
+    )
+    msg = widgets.myMessageBox(wrapText=False)
+    txt = html_utils.paragraph(f"""
+        Cell-ACDC detected <b>partial cell cycle annotations</b> generated with the 
+        "Annotate one mother-bud pair at the time" tool.<br><br>
+        Do you want to save only fully annnotated frames or also partially annotated 
+        ones?
+    """)
+    
+    detailsText = (
+        'In order to not have partially annotated frames, '
+        'you need to make sure you '
+        'visit the frames with "Cell cycle analysis" mode, without the '
+        '"Annotate one mother-bud pair at the time" tool active.'
+    )
+
+    _, savePartiallyAnnotatedButton = msg.warning(
+        qparent, 'Partial cell cycle annotations', txt,
+        buttonsTexts=(
+            widgets.noPushButton('Save only fully annotated frames'),
+            widgets.savePushButton('Save also partially annotated frames')
+        ),
+        detailsText=detailsText,
+        details_expanded=False
+    )
+    
+    return msg.cancel, msg.clickedButton==savePartiallyAnnotatedButton
+
+def warnCannotInterpolateZVolume(qparent, ID):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        Interpolation of missing z-slices cannot be done with ID = {ID}.<br><br>
+        Please, make sure the ID you are drawing is greater than zero and that 
+        you drew on at least 2 different z-slices.<br><br>
+        Thank you for your patience!
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, 'Cannot interpolate missing z-slices', txt, 
+    )
+    return msg.cancel
+
+def warnExportCurrentViewDstFolderPathInvalid(
+        dst_folderpath, qparent=None
+    ):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        The destination folder path is invalid or it does not exist.<br><br>
+        Selected folder path: 
+        <copiable>{dst_folderpath}</copiable>
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, 'Destination folder path not valid', txt, 
+    )
+def warnSegmentImageRequiresZslice(qparent=None):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        With 3D segmentation masks, "<b>Segment image</b>" segments only the
+        <b>displayed z-slice</b>, but the current view is not a single
+        z-slice (e.g., a z-projection or another plane).<br><br>
+        Please, select "<code>single z-slice</code>" in the z-slice
+        controls, or click on "<b>Segment z-stack</b>" to segment all the
+        z-slices of the current frame.
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, 'Select a z-slice', txt,
+    )
+    return msg.cancel
+
+def warnSegmentZstackRequires3DMasks(qparent=None):
+    from cellacdc import widgets
+    txt = html_utils.paragraph(f"""
+        Segmenting the <b>entire z-stack</b> requires <b>3D segmentation
+        masks</b>, but the loaded segmentation masks are 2D (one mask per
+        frame).<br><br>
+        With 2D masks, "<b>Segment image</b>" segments the image used for
+        the 2D masks (z-slice or projection) of the current frame.<br><br>
+        To work with 3D masks, load the data again and activate
+        "<code>Work with 3D segmentation masks (z-stack)</code>" (e.g.,
+        with "Create a new segmentation file").
+    """)
+    msg = widgets.myMessageBox(wrapText=False)
+    msg.warning(
+        qparent, '3D segmentation masks required', txt,
+    )
+    return msg.cancel

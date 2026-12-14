@@ -1,18 +1,20 @@
 import os
 import sys
 import re
-from typing import Literal, Callable, Dict, Iterable, List, Tuple
+import keyword
+import ast
+from typing import Literal, Callable, Dict, Generator, Iterable, List, Tuple
 import datetime
 import pathlib
 from collections import defaultdict
 import zipfile
-from heapq import nlargest
 import matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle, Circle, PathPatch, Path
 import numpy as np
 import scipy.interpolate
+
 try:
     import tkinter as tk
 except Exception as err:
@@ -21,10 +23,9 @@ except Exception as err:
 import cv2
 import traceback
 from itertools import combinations, permutations
-from collections import namedtuple
+from collections import namedtuple, Counter
 from natsort import natsorted
 # from MyWidgets import Slider, Button, MyRadioButtons
-from skimage.measure import label, regionprops
 from functools import partial
 import skimage.filters
 import skimage.measure
@@ -34,9 +35,7 @@ import skimage.draw
 import skimage.registration
 import skimage.color
 import skimage.segmentation
-from matplotlib.backends.backend_tkagg import (
-    FigureCanvasTkAgg, NavigationToolbar2Tk
-)
+
 import matplotlib.pyplot as plt
 import seaborn as sns
 import pandas as pd
@@ -44,6 +43,9 @@ import math
 import time
 import sympy as sp
 import json
+import html
+from types import SimpleNamespace
+import tifffile
 
 import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
@@ -51,7 +53,8 @@ pg.setConfigOption('imageAxisOrder', 'row-major')
 from qtpy import QtCore
 from qtpy.QtGui import (
     QIcon, QFontMetrics, QKeySequence, QFont, QRegularExpressionValidator, 
-    QCursor, QKeyEvent, QPixmap, QFont, QPalette, QMouseEvent, QColor
+    QCursor, QKeyEvent, QPixmap, QFont, QPalette, QMouseEvent, QColor,
+    QTextDocument
 )
 from qtpy.QtCore import (
     Qt, QSize, QEvent, Signal, QEventLoop, QTimer, QRegularExpression
@@ -65,10 +68,12 @@ from qtpy.QtWidgets import (
     QScrollArea, QFrame, QProgressBar, QGroupBox, QRadioButton,
     QDockWidget, QMessageBox, QStyle, QPlainTextEdit, QSpacerItem,
     QTreeWidget, QTreeWidgetItem, QTextEdit, QSplashScreen, QAction,
-    QListWidgetItem, QActionGroup, QHeaderView, QStyledItemDelegate
+    QListWidgetItem, QActionGroup, QHeaderView, QStyledItemDelegate,
+    QAbstractSlider
 )
 import qtpy.compat
 
+from . import _window_stacking
 from . import exception_handler
 from . import load, prompts, core, measurements, html_utils
 from . import is_mac, is_win, is_linux, settings_folderpath, config
@@ -78,6 +83,8 @@ from . import printl
 from . import colors
 from . import issues_url
 from . import myutils
+from . import _torch_utils
+from ._torch_utils import torch_requirement
 from . import qutils
 from . import _palettes
 from . import base_cca_dict
@@ -88,23 +95,27 @@ from . import _core
 from . import _types
 from . import plot
 from . import urls
-from .acdc_regex import float_regex, is_alphanumeric_filename
+from .acdc_regex import float_regex, is_alphanumeric_filename, to_alphanumeric
 from . import _base_widgets
 from . import io
 from . import cca_functions
 from . import path
 from .workflow_typing import WfSegmDC
+from . import fonts
+from . import QtScoped
+from . import debugutils
+from .timepoint_predictors import debug_trace as timepoint_debug_trace
+from .timepoint_predictors import TIMEPOINT_PREFIX
+from . import disableWindow
+from . import core_split_IDs
+from . import restruct_files_recipes_path
 
 POSITIVE_FLOAT_REGEX = float_regex(allow_negative=False)
 TREEWIDGET_STYLESHEET = _palettes.TreeWidgetStyleSheet()
 LISTWIDGET_STYLESHEET = _palettes.ListWidgetStyleSheet()
 BACKGROUND_RGBA = _palettes.get_disabled_colors()['Button']
+LINEEDIT_WARNING_STYLESHEET = _palettes.lineedit_warning_stylesheet()
 
-font = QFont()
-font.setPixelSize(12)
-italicFont = QFont()
-italicFont.setPixelSize(12)
-italicFont.setItalic(True)
 
 class ArgWidget:
     def __init__(self, name, type, widget, defaultVal, valueSetter, valueGetter, changeSig=None):
@@ -198,16 +209,55 @@ def addCustomPromptModelMessages(QParent=None):
 class QBaseDialog(_base_widgets.QBaseDialog):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        
-        
+
 class customAnnotationDialog(QDialog):
     sigDeleteSelecAnnot = Signal(object)
 
-    def __init__(self, savedCustomAnnot, parent=None, state=None):
+    def __init__(
+            self, savedCustomAnnot, parent=None, state=None, 
+            predictorOptions=None, reservedShortcuts=None, existingNames=(),
+            allowDeleteSaved=True, columnConflict=None
+        ):
+        """Dialog to set the parameters of a custom annotation.
+
+        Parameters
+        ----------
+        savedCustomAnnot : dict
+            Previously saved annotations {name: state} that can be loaded.
+        parent : QWidget, optional
+        state : dict, optional
+            State of the annotation to modify.
+        predictorOptions : dict, optional
+            If not None, add the predictor settings (measurements viewer).
+            See `apps_measurements_viewer._CustomAnnotationPredictorGroupbox`.
+            The viewer also gets the "Overrides phases" option (state key
+            'overridesPhases', always written as a bool).
+        reservedShortcuts : dict or callable, optional
+            {key sequence text: used by} of shortcuts that cannot be used,
+            or a callable returning it. A callable is called on OK, so that
+            keys taken while the dialog is open (the window stays usable)
+            are refused too.
+        existingNames : iterable of str, optional
+            Names of other annotations that cannot be used.
+        allowDeleteSaved : bool, optional
+            If True (default), the dialog listing the saved annotations has
+            a button to delete them (`sigDeleteSelecAnnot`). False when the
+            host cannot persist the deletion (measurements viewer).
+        columnConflict : callable, optional
+            `columnConflict(name)` returns why the table column `name`
+            cannot store the annotation ('' if it can), checked on OK so
+            that the dialog stays open with the entered values (measurements
+            viewer: `customAnnotColumnConflict`).
+        """
         self.cancel = True
         self.loop = None
         self.clickedButton = None
         self.savedCustomAnnot = savedCustomAnnot
+        self.allowDeleteSaved = allowDeleteSaved
+        self._reservedShortcuts = reservedShortcuts
+        self.existingNames = set(existingNames)
+        self.columnConflict = columnConflict
+        self.hasPredictor = predictorOptions is not None
 
         self.internalNames = measurements.get_all_acdc_df_colnames(
             include_custom=False
@@ -216,42 +266,11 @@ class customAnnotationDialog(QDialog):
         super().__init__(parent)
 
         self.setWindowTitle('Custom annotation')
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
 
         layout = widgets.FormLayout()
 
         row = 0
-        typeCombobox = QComboBox()
-        typeCombobox.addItems([
-            'Single time-point',
-            'Multiple time-points',
-            'Multiple values class'
-        ])
-        if state is not None:
-            typeCombobox.setCurrentText(state['type'])
-        self.typeCombobox = typeCombobox
-        body_txt = ("""
-        <b>Single time-point</b> annotation: use this to annotate
-        an event that happens on a <b>single frame in time</b>
-        (e.g. cell division).
-        <br><br>
-        <b>Multiple time-points</b> annotation: use this to annotate
-        an event that has a <b>duration</b>, i.e., a start frame and a stop
-        frame (e.g. cell cycle phase).<br><br>
-        <b>Multiple values class</b> annotation: use this to annotate a class
-        that has <b>multiple values</b>. An example could be a cell cycle stage
-        that can have different values, such as 2-cells division
-        or 4-cells division.
-        """)
-        typeInfoTxt = (f'{html_utils.paragraph(body_txt)}')
-        self.typeWidget = widgets.formWidget(
-            typeCombobox, addInfoButton=True, labelTextLeft='Type: ',
-            parent=self, infoTxt=typeInfoTxt
-        )
-        layout.addFormWidget(self.typeWidget, row=row)
-        typeCombobox.currentTextChanged.connect(self.warnType)
-
-        row += 1
         nameInfoTxt = ("""
         <b>Name of the column</b> that will be saved in the <code>acdc_output.csv</code>
         file.<br><br>
@@ -298,10 +317,18 @@ class customAnnotationDialog(QDialog):
         layout.addFormWidget(self.symbolWidget, row=row)
 
         row += 1
-        shortcutInfoTxt = ("""
-        <b>Shortcut</b> that you can use to <b>activate/deactivate</b> annotation
-        of this event.<br><br> Leave empty if you don't need a shortcut.
-        """)
+        if self.hasPredictor:
+            shortcutInfoTxt = ("""
+            <b>Shortcut</b> that you can use to <b>annotate/un-annotate</b> 
+            the displayed cell across its entire video history.<br><br>
+            <b>Shift+Shortcut</b> re-evaluates the predictor on the displayed 
+            cell.<br><br>Leave empty if you don't need a shortcut.
+            """)
+        else:
+            shortcutInfoTxt = ("""
+            <b>Shortcut</b> that you can use to <b>activate/deactivate</b> annotation
+            of this event.<br><br> Leave empty if you don't need a shortcut.
+            """)
         shortcutInfoTxt = (f'{html_utils.paragraph(shortcutInfoTxt)}')
         self.shortcutWidget = widgets.formWidget(
             widgets.ShortcutLineEdit(), addInfoButton=True,
@@ -355,6 +382,35 @@ class customAnnotationDialog(QDialog):
         optionsLayout.addWidget(colorButtonLabel, optRow, 1)
         optionsLayout.addWidget(self.colorButton, optRow, 2)
 
+        # Measurements viewer only: the annotation replaces the phases
+        # of the annotated cells (state key 'overridesPhases')
+        self.overridesPhasesToggle = None
+        if self.hasPredictor:
+            overridesPhasesTooltip = (
+                'Annotated cells get the annotation '
+                'name as their phase on every frame,\n'
+                'regardless of the phase translator '
+                'rules. If a cell has several annotations\n'
+                'with this option, the first one in the list (toolbar order) wins.'
+            )
+            self.overridesPhasesToggle = widgets.Toggle()
+            self.overridesPhasesToggle.setToolTip(overridesPhasesTooltip)
+            overridesPhasesLabel = QLabel('Overrides phases: ')
+            overridesPhasesLabel.setToolTip(overridesPhasesTooltip)
+            optRow += 1
+            optionsLayout.addWidget(overridesPhasesLabel, optRow, 1)
+            optionsLayout.addWidget(self.overridesPhasesToggle, optRow, 2)
+
+        if state is not None:
+            self.keepActiveToggle.setChecked(state.get('keepActive', True))
+            self.hideAnnotTooggle.setChecked(state.get('isHideChecked', True))
+            if state.get('symbolColor') is not None:
+                self.colorButton.setColor(state['symbolColor'])
+            if self.overridesPhasesToggle is not None:
+                self.overridesPhasesToggle.setChecked(
+                    bool(state.get('overridesPhases', False))
+                )
+
         optionsGroupBox.setLayout(optionsLayout)
         layout.addWidget(optionsGroupBox, row, 1, alignment=Qt.AlignCenter)
         optionsInfoButton = QPushButton(self)
@@ -365,6 +421,27 @@ class customAnnotationDialog(QDialog):
 
         row += 1
         layout.addItem(QSpacerItem(5, 5), row, 0)
+
+        self.predictorGroupbox = None
+        if self.hasPredictor:
+            row += 1
+            predictorOptions = {
+                'nameGetter': self.nameWidget.widget.text, **predictorOptions
+            }
+            # Measurements viewer only; local import avoids a circular
+            # import (apps_measurements_viewer imports apps)
+            from .apps_measurements_viewer import (
+                _CustomAnnotationPredictorGroupbox
+            )
+            self.predictorGroupbox = _CustomAnnotationPredictorGroupbox(
+                predictorOptions, 
+                predictor=None if state is None else state.get('predictor'),
+                autoApply=(
+                    False if state is None else state.get('autoApply', False)
+                ),
+                parent=self
+            )
+            layout.addWidget(self.predictorGroupbox, row, 1, 1, 3)
 
         row += 1
         noteText = (
@@ -440,13 +517,17 @@ class customAnnotationDialog(QDialog):
 
     def loadSavedAnnot(self):
         items = list(self.savedCustomAnnot.keys())
+        additionalButtons = (
+            ('Delete selected annnotations', ) if self.allowDeleteSaved
+            else ()
+        )
         self.selectAnnotWin = widgets.QDialogListbox(
             'Load annotation parameters',
             'Select annotation to load:', items,
-            additionalButtons=('Delete selected annnotations', ),
+            additionalButtons=additionalButtons,
             parent=self, multiSelection=False
         )
-        for button in self.selectAnnotWin._additionalButtons:
+        for button in getattr(self.selectAnnotWin, '_additionalButtons', ()):
             button.disconnect()
             button.clicked.connect(self.deleteSelectedAnnot)
         self.selectAnnotWin.exec_()
@@ -459,7 +540,6 @@ class customAnnotationDialog(QDialog):
             return
         selectedName = self.selectAnnotWin.selectedItemsText[-1]
         selectedAnnot = self.savedCustomAnnot[selectedName]
-        self.typeCombobox.setCurrentText(selectedAnnot['type'])
         self.nameWidget.widget.setText(selectedAnnot['name'])
         self.symbolWidget.widget.setCurrentText(selectedAnnot['symbol'])
         self.shortcutWidget.widget.setText(selectedAnnot['shortcut'])
@@ -468,6 +548,20 @@ class customAnnotationDialog(QDialog):
         keySequence = widgets.macShortcutToWindows(selectedAnnot['shortcut'])
         if keySequence:
             self.shortcutWidget.widget.keySequence = widgets.KeySequenceFromText(keySequence)
+        # Same options as restored from `state` in __init__
+        self.keepActiveToggle.setChecked(selectedAnnot.get('keepActive', True))
+        self.hideAnnotTooggle.setChecked(
+            selectedAnnot.get('isHideChecked', True)
+        )
+        if self.predictorGroupbox is not None:
+            self.predictorGroupbox.setPredictor(
+                selectedAnnot.get('predictor'),
+                selectedAnnot.get('autoApply', False)
+            )
+        if self.overridesPhasesToggle is not None:
+            self.overridesPhasesToggle.setChecked(
+                bool(selectedAnnot.get('overridesPhases', False))
+            )
 
     def warnNoItemsSelected(self):
         msg = widgets.myMessageBox(parent=self)
@@ -499,34 +593,14 @@ class customAnnotationDialog(QDialog):
         color = self.colorButton.color()
         self.colorButton.origColor = color
         self.colorButton.colorDialog.setCurrentColor(color)
-        self.colorButton.colorDialog.setWindowFlags(
-            Qt.Window | Qt.WindowStaysOnTopHint
+        _window_stacking.set_window_flags_on_top(
+            self.colorButton.colorDialog, Qt.Window, parent=self
         )
         self.colorButton.colorDialog.open()
         w = self.width()
         left = self.pos().x()
         colorDialogTop = self.colorButton.colorDialog.pos().y()
         self.colorButton.colorDialog.move(w+left+10, colorDialogTop)
-
-    def warnType(self, currentText):
-        if currentText == 'Single time-point':
-            return
-
-        self.typeCombobox.setCurrentIndex(0)
-
-        txt = ("""
-        Unfortunately, the only annotation type that is available so far is
-        <b>Single time-point</b>.<br><br>
-        We are working on implementing the other types too, so stay tuned!<br><br>
-        Thank you for your patience!
-        """)
-        txt = (f'{html_utils.paragraph(txt)}')
-        msg = widgets.myMessageBox()
-        msg.setIcon(iconName='SP_MessageBoxWarning')
-        msg.setWindowTitle(f'Feature not implemented yet')
-        msg.addText(txt)
-        msg.addButton('   Ok   ')
-        msg.exec_()
 
     def showOptionsInfo(self):
         info = ("""
@@ -540,6 +614,14 @@ class customAnnotationDialog(QDialog):
         <b>Symbol color</b>: Choose color of the symbol that will be used
         to label annotated cell/object.
         """)
+        if self.overridesPhasesToggle is not None:
+            info = (f"""{info}<br><br>
+            <b>Overrides phases</b>: Annotated cells get the annotation
+            name as their <b>phase on every frame</b>, regardless of the
+            time point to phase translator rules (which apply only to the
+            other cells). If a cell has several annotations with this
+            option, the first one in the list (toolbar order) wins.
+            """)
         info = (f'{html_utils.paragraph(info)}')
         msg = widgets.myMessageBox()
         msg.setIcon()
@@ -568,10 +650,18 @@ class customAnnotationDialog(QDialog):
             widgets=listView
         )
 
+    def reservedShortcuts(self):
+        """Current {key sequence text: used by} (see `__init__`)."""
+        reserved = self._reservedShortcuts
+        return dict((reserved() if callable(reserved) else reserved) or {})
+
     def closeEvent(self, event):
         if self.clickedButton is None or self.clickedButton==self.cancelButton:
             # cancel button or closed with 'x' button
             self.cancel = True
+            # Return from `exec_` so that the caller sees the cancel
+            if self.loop is not None:
+                self.loop.exit()
             return
 
         if self.clickedButton==self.okButton and not self.nameWidget.widget.text():
@@ -603,10 +693,78 @@ class customAnnotationDialog(QDialog):
             self.cancel = True
             return
 
-        self.toolTip = (
+        name = self.nameWidget.widget.text()
+        if self.clickedButton==self.okButton and name in self.existingNames:
+            msg = widgets.myMessageBox(wrapText=False)
+            msg.warning(
+                self, 'Name already used', html_utils.paragraph(
+                    f'A custom annotation called "{name}" already exists.'
+                )
+            )
+            event.ignore()
+            self.cancel = True
+            return
+
+        conflict = (
+            self.columnConflict(name) if self.columnConflict is not None
+            else ''
+        )
+        if self.clickedButton==self.okButton and conflict:
+            msg = widgets.myMessageBox()
+            msg.warning(
+                self, 'Name cannot be used', html_utils.paragraph(
+                    f'<code>{html.escape(name)}</code> cannot be used as '
+                    f'annotation column: {html.escape(conflict)}<br><br>'
+                    'Choose a different name.'
+                )
+            )
+            event.ignore()
+            self.cancel = True
+            return
+
+        shortcut = self.shortcutWidget.widget.text().strip()
+        usedBy = None
+        if self.clickedButton==self.okButton and shortcut:
+            usedBy = self.reservedShortcuts().get(
+                QKeySequence(shortcut).toString()
+            )
+        if usedBy is not None:
+            msg = widgets.myMessageBox(wrapText=False)
+            msg.warning(
+                self, 'Shortcut already used', html_utils.paragraph(
+                    f'The shortcut "{html.escape(shortcut)}" is already used '
+                    f'by "{html.escape(usedBy)}". Choose a different shortcut.'
+                )
+            )
+            event.ignore()
+            self.cancel = True
+            return
+        
+        predictor = None
+        if self.predictorGroupbox is not None:
+            try:
+                predictor = self.predictorGroupbox.validatePredictor()
+            except Exception as err:
+                msg = widgets.myMessageBox(wrapText=False)
+                msg.warning(
+                    self, 'Invalid predictor', 
+                    html_utils.paragraph(html.escape(str(err)))
+                )
+                event.ignore()
+                self.cancel = True
+                return
+        
+        if self.hasPredictor:
+            usage = (
+                'select a cell and press the shortcut '
+                '(or activate the button and RIGHT-CLICK\n'
+                'on the cell) to annotate it at the all frames of its video history'
+            )
+        else:
+            usage = 'activate the button and RIGHT-CLICK on cell to annotate'
+        self.toolTip = qutils.wrap_tooltip(
             f'Name: {self.nameWidget.widget.text()}\n\n'
-            f'Type: {self.typeWidget.widget.currentText()}\n\n'
-            f'Usage: activate the button and RIGHT-CLICK on cell to annotate\n\n'
+            f'Usage: {usage}\n\n'
             f'Description: {self.descWidget.widget.toPlainText()}\n\n'
             f'SHORTCUT: "{self.shortcutWidget.widget.text()}"'
         )
@@ -615,7 +773,7 @@ class customAnnotationDialog(QDialog):
         self.symbol = re.findall(r"\'(.+)\'", symbol)[0]
 
         self.state = {
-            'type': self.typeWidget.widget.currentText(),
+            'type': 'Single time-point',
             'name': self.nameWidget.widget.text(),
             'symbol':  self.symbolWidget.widget.currentText(),
             'shortcut': self.shortcutWidget.widget.text(),
@@ -624,6 +782,16 @@ class customAnnotationDialog(QDialog):
             'isHideChecked': self.hideAnnotTooggle.isChecked(),
             'symbolColor': self.colorButton.color()
         }
+        if self.predictorGroupbox is not None:
+            self.state['predictor'] = predictor
+            self.state['autoApply'] = (
+                self.predictorGroupbox.autoApplyCheckBox.isChecked()
+            )
+        if self.overridesPhasesToggle is not None:
+            # Always written: modifying an annotation replaces its state
+            self.state['overridesPhases'] = bool(
+                self.overridesPhasesToggle.isChecked()
+            )
 
         if self.loop is not None:
             self.loop.exit()
@@ -637,9 +805,21 @@ class customAnnotationDialog(QDialog):
             self.loop.exec_()
 
 class _PointsLayerAppearanceGroupbox(QGroupBox):
-    def __init__(self, *args):
+    sigValueChanged = Signal(object)
+    
+    def __init__(
+            self, 
+            *args, 
+            backend: Literal['pyqtgraph', 'vispy']='pyqtgraph',
+            is_3d=False,
+            add_opacity_slider=False
+        ):
         super().__init__(*args)
 
+        self._backend = backend
+        self._add_opacity_slider = add_opacity_slider
+        self._is_3d = is_3d
+        
         self.setTitle('Points appearance')
 
         layout = widgets.FormLayout()
@@ -650,12 +830,18 @@ class _PointsLayerAppearanceGroupbox(QGroupBox):
             <b>Symbol</b> used to draw the points.
         """)
         symbolInfoTxt = (f'{html_utils.paragraph(symbolInfoTxt)}')
+        if backend == 'pyqtgraph':
+            symbolCombobox = widgets.pgScatterSymbolsCombobox()
+        elif backend == 'vispy':
+            symbolCombobox = widgets.VisPyMarkersSymbolsCombobox()
+            
         self.symbolWidget = widgets.formWidget(
-            widgets.pgScatterSymbolsCombobox(), addInfoButton=True,
+            symbolCombobox, addInfoButton=True,
             labelTextLeft='Symbol: ', parent=self, infoTxt=symbolInfoTxt,
             stretchWidget=False
         )
         layout.addFormWidget(self.symbolWidget, row=row)
+        symbolCombobox.currentTextChanged.connect(self.emitSigValueChanged)
         '----------------------------------------------------------------------' 
 
         '----------------------------------------------------------------------' 
@@ -668,6 +854,7 @@ class _PointsLayerAppearanceGroupbox(QGroupBox):
         layout.addFormWidget(self.colorWidget, align=Qt.AlignLeft, row=row)
         self.colorButton.clicked.disconnect()
         self.colorButton.clicked.connect(self.selectColor)
+        self.colorButton.sigColorChanging.connect(self.emitSigValueChanged)
         '----------------------------------------------------------------------' 
 
         '----------------------------------------------------------------------' 
@@ -679,24 +866,15 @@ class _PointsLayerAppearanceGroupbox(QGroupBox):
             labelTextLeft='Size: ', parent=self
         )
         layout.addFormWidget(self.sizeWidget, row=row)
+        self.sizeSpinBox.valueChanged.connect(self.emitSigValueChanged)
         '----------------------------------------------------------------------' 
         
         '----------------------------------------------------------------------' 
-        row += 1
-        zHeightTooltip = (
-            'If "Z-depth" is greater than 1, the points will be annotated '
-            'in all the z-slices in the range `z - (Z-depth/2) < z < z + (Z-depth/2)`\n'
-            'where `z` is the center z-slice of the added point.'
-        )
-        self.zHeightSpinBox = widgets.OddSpinBox()
-        self.zHeightSpinBox.setValue(1)
-        self.zHeightSpinBox.setMinimum(1)
-        self.zHeightWidget = widgets.formWidget(
-            self.zHeightSpinBox, stretchWidget=True,
-            labelTextLeft='Z-depth: ', parent=self,
-            toolTip=zHeightTooltip
-        )
-        layout.addFormWidget(self.zHeightWidget, row=row)
+        self.zHeightSpinBox = widgets.DummyWidget()
+        if not is_3d:
+            row += 1
+            self.addZheightSpinbox(row)
+            layout.addFormWidget(self.zHeightWidget, row=row)
         '----------------------------------------------------------------------'
 
         '----------------------------------------------------------------------' 
@@ -711,22 +889,73 @@ class _PointsLayerAppearanceGroupbox(QGroupBox):
         )
         layout.addFormWidget(self.shortcutWidget, row=row)
         '----------------------------------------------------------------------'
+        
+        '----------------------------------------------------------------------' 
+        self.opacitySlider = widgets.DummyWidget()
+        if add_opacity_slider:
+            row += 1
+            self.opacitySlider = widgets.sliderWithSpinBox(
+                title_loc='in_line', 
+                isFloat=True, 
+                parent=self,
+                normalize_factor=20
+            )
+            self.opacitySlider.setValue(0.3)
+            self.opacitySlider.setRange(0.0, 1.0)
+            self.opacitySlider.setSingleStep(0.05)
+            self.opacitySlider.setDecimals(2)
+            self.opacityWidget = widgets.formWidget(
+                self.opacitySlider, stretchWidget=True,
+                labelTextLeft='Opacity: ', parent=self
+            )
+            layout.addFormWidget(self.opacityWidget, row=row)
+            self.opacitySlider.valueChanged.connect(self.emitSigValueChanged)
+        '----------------------------------------------------------------------' 
 
         self.setLayout(layout)
     
-    def restoreState(self, state):
-        self.shortcutWidget.widget.setText(state['shortcut'])
-        self.colorButton.setColor(state['color'])
-        self.symbolWidget.widget.setCurrentText(state['symbol'])
-        self.sizeSpinBox.setValue(state['pointSize'])
-        self.zHeightSpinBox.setValue(state['zHeight'])
+    def emitSigValueChanged(self, *args):
+        self.sigValueChanged.emit(self.state())
+    
+    def addZheightSpinbox(self, row: int):
+        zHeightTooltip = (
+            'If "Z-depth" is greater than 1, the points will be annotated '
+            'in all the z-slices in the range '
+            '`z - (Z-depth/2) < z < z + (Z-depth/2)`\n'
+            'where `z` is the center z-slice of the added point.'
+        )
+        self.zHeightSpinBox = widgets.OddSpinBox()
+        self.zHeightSpinBox.setValue(1)
+        self.zHeightSpinBox.setMinimum(1)
+        self.zHeightWidget = widgets.formWidget(
+            self.zHeightSpinBox, stretchWidget=True,
+            labelTextLeft='Z-depth: ', parent=self,
+            toolTip=zHeightTooltip
+        )
+        self.zHeightSpinBox.valueChanged.connect(self.emitSigValueChanged)
+    
+    def restoreState(self, state: dict):
+        key_widget_setter_mapper = {
+            'shortcut': self.shortcutWidget.widget.setText,
+            'color': self.colorButton.setColor,
+            'symbol': self.symbolWidget.widget.setCurrentText,
+            'pointSize': self.sizeSpinBox.setValue,
+            'zHeight': self.zHeightSpinBox.setValue,
+            'opacity': self.opacitySlider.setValue
+        }
+        for key, setter in key_widget_setter_mapper.items():
+            value = state.get(key)
+            if value is None:
+                continue
+            
+            setter(value)
     
     def selectColor(self):
         color = self.colorButton.color()
         self.colorButton.origColor = color
         self.colorButton.colorDialog.setCurrentColor(color)
-        self.colorButton.colorDialog.setWindowFlags(
-            Qt.Window | Qt.WindowStaysOnTopHint
+        _window_stacking.set_window_flags_on_top(
+            self.colorButton.colorDialog, Qt.Window, parent=self
         )
         self.colorButton.colorDialog.open()    
         w = self.width()
@@ -740,15 +969,20 @@ class _PointsLayerAppearanceGroupbox(QGroupBox):
             'symbol': self.symbolWidget.widget.currentText(), 
             'color': (r,g,b),
             'pointSize': self.sizeSpinBox.value(),
-            'zHeight': self.zHeightSpinBox.value(),
             'shortcut': self.shortcutWidget.widget.text()
         }
+        if not self._is_3d:
+            _state['zHeight'] = self.zHeightSpinBox.value()
+        
+        if self._add_opacity_slider:
+            _state['opacity'] = self.opacitySlider.value()
+        
         return _state
 
 class AddPointsLayerDialog(QBaseDialog):
     sigClosed = Signal()
     sigCriticalReadTable = Signal(str)
-    sigLoadedTable = Signal(object)
+    sigLoadedTable = Signal(object, str)
     sigCheckClickEntryTableEndnameExists = Signal(str, bool)
 
     def __init__(
@@ -762,16 +996,22 @@ class AddPointsLayerDialog(QBaseDialog):
             hideManualEntrySection=False,
             hideWithMouseClicksSection=False,
             parent=None,
+            reservedShortcuts=None,
         ):
+        """`reservedShortcuts` : {key sequence text: used by} of shortcuts
+        that cannot be used (refused on OK, the dialog stays open), or a
+        callable returning it, called on OK (the dialog is not modal, so
+        keys can be taken while it is open)."""
         self.cancel = True
         super().__init__(parent)
 
         self._parent = parent
+        self._reservedShortcuts = reservedShortcuts
 
         self.imagesPath = imagesPath
 
         self.setWindowTitle('Add points layer')
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
 
         mainLayout = QVBoxLayout()
 
@@ -837,7 +1077,7 @@ class AddPointsLayerDialog(QBaseDialog):
 
         self.setLayout(mainLayout)
 
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def addCentroidsSection(self, row, layout, **kwargs):
         sectionWidgets = []
@@ -945,17 +1185,41 @@ class AddPointsLayerDialog(QBaseDialog):
         self.tColName = widgets.QCenteredComboBox()
         self.tColName.addItem('None')
         self.tColName.label = QLabel('Frame index column: ')
+        self.tColRequiresGroupingCheckbox = QCheckBox('Group by unique values')
         layout.addWidget(self.tColName.label, row, 1)
         layout.addWidget(self.tColName, row, 2)
+        layout.addWidget(self.tColRequiresGroupingCheckbox, row, 4)
         self.fromTableRadiobutton.widgets.append(self.tColName)
+        self.fromTableRadiobutton.widgets.append(
+            self.tColRequiresGroupingCheckbox
+        )
         sectionWidgets.append(self.tColName.label)
         sectionWidgets.append(self.tColName)
+        sectionWidgets.append(self.tColRequiresGroupingCheckbox)
+
+        tColNameTooltip = (
+'Select the column containing the frame index (starting from 0).\n\n'
+'Alternatively, you can select any column whose values identify the rows '
+'belonging to each frame.\n'
+'Each unique value is treated as a separate frame and assigned a frame index according to its order in the table.\n\n'
+'In the latter case, make sure to check the "Group by unique values" checkbox.'
+        )
+        self.tColName.label.setToolTip(tColNameTooltip)
+        self.tColName.setToolTip(tColNameTooltip)
+
+        tColGroupCheckboxTooltip = (
+'Check this box if the selected column does not contain frame indices, '
+'but rather contains values that identify the rows belonging to each frame.\n\n'
+'Each unique value will be treated as a separate frame and assigned a frame index according to its order in the table.'
+        )
+        self.tColRequiresGroupingCheckbox.setToolTip(tColGroupCheckboxTooltip)
 
         if SizeT == 1:
             self.tColName.clear()
             self.tColName.addItem('None')
             self.tColName.label.setVisible(False)
             self.tColName.setVisible(False)
+            self.tColRequiresGroupingCheckbox.setVisible(False)
         
         self.fromTableRadiobutton.toggled.connect(self.enableRadioButtonWidgets)
         self.enableRadioButtonWidgets(False, sender=self.fromTableRadiobutton)
@@ -1193,7 +1457,7 @@ class AddPointsLayerDialog(QBaseDialog):
             self.zColName.addItems(df.columns)
             self.tColName.addItems(df.columns)
             self.tryAutoFillColNames(df)
-            self.sigLoadedTable.emit(df)
+            self.sigLoadedTable.emit(df, os.path.basename(path))
             self.browseTableButton.confirmAction()
         except Exception as e:
             traceback_format = traceback.format_exc()
@@ -1280,7 +1544,31 @@ class AddPointsLayerDialog(QBaseDialog):
             return
         self.zColName.setCurrentText('None')
 
+    def warnShortcutAlreadyUsed(self, shortcut, usedBy):
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'Shortcut already used', html_utils.paragraph(
+                f'The shortcut "{html.escape(shortcut)}" is already used by '
+                f'"{html.escape(usedBy)}". Choose a different shortcut.'
+            )
+        )
+
+    def reservedShortcuts(self):
+        """Current {key sequence text: used by} (see `__init__`)."""
+        reserved = self._reservedShortcuts
+        return dict((reserved() if callable(reserved) else reserved) or {})
+
     def ok_cb(self):
+        shortcut = self.appearanceGroupbox.shortcutWidget.widget.text().strip()
+        usedBy = None
+        if shortcut:
+            usedBy = self.reservedShortcuts().get(
+                QKeySequence(shortcut).toString()
+            )
+        if usedBy is not None:
+            self.warnShortcutAlreadyUsed(shortcut, usedBy)
+            return
+
         self.pointsData = {}
         self.loadedDfInfo = None
         self.loadedDf = None
@@ -1297,17 +1585,23 @@ class AddPointsLayerDialog(QBaseDialog):
                 xColName = self.xColName.currentText()
                 yColName = self.yColName.currentText()
                 zColName = self.zColName.currentText()
-                
+
+                tColRequiresGrouping = (
+                    self.tColRequiresGroupingCheckbox.isChecked()
+                )
+
                 self.loadedDfInfo = {
                     'filepath': tablePath,
                     't': tColName, 
                     'z': zColName, 
                     'y': yColName, 
-                    'x': xColName
+                    'x': xColName,
+                    't_col_requires_grouping': tColRequiresGrouping
                 }
                 
                 self._df_to_pointsData(
-                    df, tColName, zColName, yColName, xColName
+                    df, tColName, zColName, yColName, xColName, 
+                    tColRequiresGrouping=tColRequiresGrouping
                 )
                     
             except Exception as e:
@@ -1378,9 +1672,12 @@ class AddPointsLayerDialog(QBaseDialog):
         self.keySequence = shortcutWidget.widget.keySequence
         self.close()
     
-    def _df_to_pointsData(self, df, tColName, zColName, yColName, xColName):
+    def _df_to_pointsData(
+            self, df, tColName, zColName, yColName, xColName, 
+            tColRequiresGrouping=False
+        ):
         self.pointsData = load.loaded_df_to_points_data(
-            df, tColName, zColName, yColName, xColName
+            df, tColName, zColName, yColName, xColName, t_col_requires_grouping=tColRequiresGrouping
         )
     
     def showEvent(self, event) -> None:
@@ -1415,19 +1712,38 @@ class AddPointsLayerDialog(QBaseDialog):
 
 class EditPointsLayerAppearanceDialog(QBaseDialog):
     sigClosed = Signal()
+    sigValueChanged = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(
+            self, 
+            backend: Literal['pyqtgraph', 'vispy']='pyqtgraph', 
+            is_3d=False,
+            add_opacity_slider=False,
+            hide_on_close=False,
+            title='Points Layer Properties',
+            parent=None
+        ):
         self.cancel = True
         super().__init__(parent)
 
         self._parent = parent
+        self._backend = backend
+        self._is_3d = is_3d
+        self._add_opacity_slider = add_opacity_slider
+        self._hide_on_close = hide_on_close
 
-        self.setWindowTitle('Custom annotation')
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        self.setWindowTitle(title)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
 
         mainLayout = QVBoxLayout()
 
-        self.appearanceGroupbox = _PointsLayerAppearanceGroupbox()
+        self.appearanceGroupbox = _PointsLayerAppearanceGroupbox(
+            backend=backend, 
+            is_3d=is_3d, 
+            add_opacity_slider=add_opacity_slider
+        )
+        
+        self.appearanceGroupbox.sigValueChanged.connect(self.emitValueChanged)
 
         buttonsLayout = widgets.CancelOkButtonsLayout()
 
@@ -1440,14 +1756,25 @@ class EditPointsLayerAppearanceDialog(QBaseDialog):
 
         self.setLayout(mainLayout)
 
-        self.setFont(font)
+        self.setFont(fonts.font)
+    
+    def emitValueChanged(self, *args):
+        self.sigValueChanged.emit(self.appearanceGroupbox.state())
     
     def restoreState(self, state):
         self.appearanceGroupbox.restoreState(state)
     
     def closeEvent(self, event):
-        super().closeEvent(event)
+        if self._hide_on_close:
+            event.ignore()
+            self.hide()
+        else:
+            super().closeEvent(event)
         self.sigClosed.emit()
+    
+    def force_close(self):
+        self._hide_on_close = False
+        self.close()
     
     def state(self):
         _state = self.appearanceGroupbox.state()
@@ -1456,26 +1783,84 @@ class EditPointsLayerAppearanceDialog(QBaseDialog):
     def ok_cb(self):
         self.cancel = False
         symbol = self.appearanceGroupbox.symbolWidget.widget.currentText()
-        self.symbol = re.findall(r"\'(.+)\'", symbol)[0]
+        self.symbol = symbol
+        if self._backend == 'pyqtgraph':
+            self.symbol = re.findall(r"\'(.+)\'", symbol)[0]
         self.color = self.appearanceGroupbox.colorButton.color()
         self.pointSize = self.appearanceGroupbox.sizeSpinBox.value()
-        self.zHeight = self.appearanceGroupbox.zHeightSpinBox.value()
+        
+        self.zHeight = None
+        if not self._is_3d:
+            self.zHeight = self.appearanceGroupbox.zHeightSpinBox.value()
+        
+        self.opacity = 1.0
+        if self._add_opacity_slider:
+            self.opacity = self.appearanceGroupbox.opacitySlider.value()
+        
         shortcutWidget = self.appearanceGroupbox.shortcutWidget
         self.shortcut = shortcutWidget.widget.text()
         self.keySequence = shortcutWidget.widget.keySequence
-        self.close()
+        if self._hide_on_close:
+            self.hide()
+        else:
+            self.close()
+
+
+class FilenameEntryFormatter:
+    @staticmethod
+    def format_entry_text(text: str) -> str:
+        text = to_alphanumeric(text or '')
+        text = text.replace(' ', '_')
+        return text.replace('.', '_')
+
+    @staticmethod
+    def build_filename_preview(basename: str, text: str, ext: str) -> str:
+        if not text:
+            return f'{basename}{ext}'
+
+        text = text.replace(' ', '_')
+        if basename:
+            if basename.endswith('_'):
+                return f'{basename}{text}{ext}'
+            return f'{basename}_{text}{ext}'
+
+        return f'{text}{ext}'
+
+    @staticmethod
+    def invalid_chars_warning_text(characters: set[str]) -> str:
+        statement = 'is <b>not a valid</b> character'
+        if len(characters) > 1:
+            statement = 'are <b>not valid</b> characters'
+
+        characters_str = ''.join(characters)
+        characters_str = html.escape(characters_str)
+        warning_text = html_utils.span(f"""
+            WARNING: "<code>{characters_str}</code>" {statement}.<br>
+        """)
+        return (
+            f'{warning_text}'
+            '<i>Valid characters are letters, numbers, underscore, and dash.</i>'
+        )
+
+    @staticmethod
+    def is_valid_name(name: str) -> bool:
+        return bool(name) and is_alphanumeric_filename(name)
 
 class filenameDialog(QDialog):
     def __init__(
             self, ext='.npz', basename='', title='Insert file name',
             hintText='', existingNames='', parent=None, allowEmpty=True,
             helpText='', defaultEntry='', resizeOnShow=True,
-            additionalButtons=None, addDoNotSaveButton=False
+            additionalButtons=None, addDoNotSaveButton=False,
+            caseInsensitiveNames=False
         ):
         self.cancel = True
         super().__init__(parent)
 
         self.resizeOnShow = resizeOnShow
+        # If True, `existingNames` are matched ignoring the case (e.g., names
+        # of files on case-insensitive file systems)
+        self.caseInsensitiveNames = caseInsensitiveNames
 
         if hintText.find('segmentation') != -1:
             if helpText:
@@ -1510,7 +1895,7 @@ class filenameDialog(QDialog):
         self.ext = ext
 
         self.setWindowTitle(title)
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
 
         layout = QVBoxLayout()
         entryLayout = QGridLayout()
@@ -1520,8 +1905,9 @@ class filenameDialog(QDialog):
 
         basenameLabel = QLabel(basename)
 
-        self.lineEdit = QLineEdit()
+        self.lineEdit = widgets.alphaNumericLineEdit(onlyWarn=True)
         self.lineEdit.setAlignment(Qt.AlignCenter)
+        defaultEntry = FilenameEntryFormatter.format_entry_text(defaultEntry)
         self.lineEdit.setText(defaultEntry)
 
         extLabel = QLabel(ext)
@@ -1535,8 +1921,10 @@ class filenameDialog(QDialog):
         entryLayout.addWidget(
             self.filenameLabel, 1, 1, 1, 3, alignment=Qt.AlignCenter
         )
-        entryLayout.setColumnStretch(0, 1)
-        entryLayout.setColumnStretch(4, 1)
+        # entryLayout.setColumnStretch(0, 1)
+        entryLayout.setColumnStretch(2, 1)
+        
+        self.warningInvalidCharLabel = QLabel()
 
         okButton = widgets.okPushButton('Ok')
         cancelButton = widgets.cancelPushButton('Cancel')
@@ -1564,6 +1952,9 @@ class filenameDialog(QDialog):
         cancelButton.clicked.connect(self.close)
         okButton.clicked.connect(self.ok_cb)
         self.lineEdit.textChanged.connect(self.updateFilename)
+        self.lineEdit.sigInvalidCharactersEntered.connect(
+            self.warnInvalidCharactersEntered
+        )
         
         self.existingNames = []
         if existingNames:
@@ -1573,12 +1964,14 @@ class filenameDialog(QDialog):
         layout.addWidget(hintLabel)
         layout.addSpacing(20)
         layout.addLayout(entryLayout)
+        layout.addSpacing(10)
+        layout.addWidget(self.warningInvalidCharLabel)
         layout.addStretch(1)
         layout.addSpacing(20)
         layout.addLayout(buttonsLayout)
 
         self.setLayout(layout)
-        self.setFont(font)
+        self.setFont(fonts.font)
 
         if defaultEntry:
             self.updateFilename(defaultEntry)
@@ -1604,15 +1997,21 @@ class filenameDialog(QDialog):
         msg.information(self, 'Filename help', text)
 
     def _text(self):
-        _text = self.lineEdit.text().replace(' ', '_')
-        _text = self.lineEdit.text().replace('.', '_')
-        return _text
+        return self.lineEdit.text()
+    
+    def warnInvalidCharactersEntered(self, characters: set[str]):
+        warning_text = FilenameEntryFormatter.invalid_chars_warning_text(
+            characters
+        )
+        self.warningInvalidCharLabel.setText(warning_text)
 
     def checkExistingNames(self):
-        is_existing = (
-            self._text() in self.existingNames
-            or self.filenameLabel.text() in self.existingNames
-        )
+        candidates = (self._text(), self.filenameLabel.text())
+        existingNames = self.existingNames
+        if self.caseInsensitiveNames:
+            candidates = [name.casefold() for name in candidates]
+            existingNames = [name.casefold() for name in existingNames]
+        is_existing = any(name in existingNames for name in candidates)
         if not is_existing:
             return True
 
@@ -1629,19 +2028,17 @@ class filenameDialog(QDialog):
         )
         return msg.clickedButton == yesButton
 
-
     def updateFilename(self, text):
-        if not text:
-            self.filenameLabel.setText(f'{self.basename}{self.ext}')
-        else:
-            text = text.replace(' ', '_')
-            if self.basename:
-                if self.basename.endswith('_'):
-                    self.filenameLabel.setText(f'{self.basename}{text}{self.ext}')
-                else:
-                    self.filenameLabel.setText(f'{self.basename}_{text}{self.ext}')
-            else:
-                self.filenameLabel.setText(f'{text}{self.ext}')
+        if self.lineEdit.invalidCharacters():
+            return
+
+        self.filenameLabel.setText(
+            FilenameEntryFormatter.build_filename_preview(
+                self.basename, text, self.ext
+            )
+        )
+        
+        self.warningInvalidCharLabel.setText('')
 
     def checkEmptyText(self):
         if self.allowEmpty:
@@ -1676,6 +2073,9 @@ class filenameDialog(QDialog):
         return False
     
     def ok_cb(self, checked=True):
+        if self.warningInvalidCharLabel.text():
+            return
+        
         valid = self.checkExistingNames()
         if not valid:
             return
@@ -1825,7 +2225,7 @@ class TrackSubCellObjectsDialog(QBaseDialog):
         mainLayout.addLayout(buttonsLayout)
 
         self.setLayout(mainLayout)
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def createThirdSegmToggled(self, checked):
         self.appendTextWidget.setDisabled(not checked)
@@ -1851,6 +2251,57 @@ class TrackSubCellObjectsDialog(QBaseDialog):
         }
         self.close()
 
+def askDeleteUncheckedExistingMeasurements(
+        parent, unchecked_existing_colnames, acdc_df_path=None,
+        locations=None, num_positions=None, exp_foldername=None
+    ):
+    """Ask whether to delete the existing measurement columns that the
+    user did not select. Only the listed columns are deleted. Returns
+    `(cancel, delete)`.
+
+    `locations` (`{colname: [Position folder names]}`) and `num_positions`
+    (number of Positions checked) show which Positions have a column, when
+    not all of them. `exp_foldername` is the experiment folder of the tables.
+    """
+    msg = widgets.myMessageBox()
+    msg.setWidth(500)
+    if acdc_df_path:
+        msg.addShowInFileManagerButton(acdc_df_path)
+    folder_txt = ''
+    if exp_foldername:
+        folder_txt = (
+            f'Experiment folder: <code>{html.escape(exp_foldername)}</code>'
+            '<br><br>'
+        )
+    txt = html_utils.paragraph(
+        f'{folder_txt}'
+        'You chose to <b>not save</b> some measurements that are '
+        '<b>already present</b> in the saved <code>acdc_output.csv</code> '
+        'file.<br><br>'
+        'Do you want to <b>delete</b> these measurements or '
+        '<b>keep</b> them?<br><br>'
+        'Only the listed measurements are deleted.<br><br>'
+        'Existing measurements not selected:'
+    )
+    items = []
+    for colname in unchecked_existing_colnames:
+        positions = (locations or {}).get(colname) or []
+        positions = [pos for pos in positions if pos]
+        is_partial = (
+            num_positions is not None and num_positions > 1
+            and 0 < len(positions) < num_positions
+        )
+        if is_partial:
+            colname = f'{colname}   (only in {", ".join(positions)})'
+        items.append(colname)
+    listView = widgets.readOnlyQList(msg)
+    listView.addItems(items)
+    _, delButton, keepButton = msg.warning(
+        parent, 'Unchecked existing measurements', txt,
+        widgets=listView, buttonsTexts=('Cancel', 'Delete', 'Keep')
+    )
+    return msg.cancel, msg.clickedButton == delButton
+
 class SetMeasurementsDialog(QBaseDialog):
     sigClosed = Signal()
     sigCancel = Signal()
@@ -1864,8 +2315,15 @@ class SetMeasurementsDialog(QBaseDialog):
             favourite_funcs=None, parent=None, allPos_acdc_df_cols=None,
             acdc_df_path=None, posData=None, addCombineMetricCallback=None,
             allPosData=None, is_concat=False, isSingleSelection=False,
-            state=None, addCustomChannels=False
+            state=None, addDoNotAskAgainCheckbox=False,
+            allPos_acdc_df_cols_per_pos=None,
+            addCustomChannels=False
         ):
+        """`allPos_acdc_df_cols` are the columns of the existing tables: on
+        OK the dialog asks whether to delete the ones that are measurements
+        and are not selected. `allPos_acdc_df_cols_per_pos` (optional) are
+        the columns of each table, in the order of `allPosData`: each table
+        is then checked with the combined measurements of its Position."""
         super().__init__(parent=parent)
         
         if (isZstack is None or isSegm3D is None) and not addCustomChannels:
@@ -1874,19 +2332,28 @@ class SetMeasurementsDialog(QBaseDialog):
         self.checkBoxedGroup = QButtonGroup()
         self.checkBoxedGroup.setExclusive(isSingleSelection)
 
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
 
         self.cancel = True
 
         self.delExistingCols = False
+        # True when the user answered the Delete/Keep question about
+        # existing measurements that are not selected (see `ok_cb`)
+        self.uncheckedExistingAsked = False
+        self.existingUncheckedColnames = []
+        self.existingUncheckedRps = []
         self.okClicked = False
         self.is_concat = is_concat
         self.allPos_acdc_df_cols = allPos_acdc_df_cols
+        self.allPos_acdc_df_cols_per_pos = allPos_acdc_df_cols_per_pos
+        self.existingUncheckedLocations = {}
         self.acdc_df_path = acdc_df_path
         self.allPosData = allPosData
-        self.addCustomChannels = addCustomChannels
+        self._posData = posData
+        self._isSegm3D = isSegm3D
         self.doNotWarn = False
-        
+        self.doNotAskAgain = False
+        self.addCustomChannels = addCustomChannels
         # Store dialog parameters for dynamic widget creation
         self.isZstack = isZstack
         self.isSegm3D = isSegm3D
@@ -1899,14 +2366,30 @@ class SetMeasurementsDialog(QBaseDialog):
 
         layout = QVBoxLayout()
         
-        searchLayout = QHBoxLayout()
+        topLayout = QHBoxLayout()
         
-        searchLineEdit = widgets.SearchLineEdit()
-        searchLayout.addStretch(5)
-        searchLayout.addWidget(searchLineEdit)
-        searchLayout.setStretch(1, 3)
+        self.doNotAskAgainToggle = widgets.Toggle(
+            label_text='Use the same selection for all following selected experiment folders'
+        )
+        self.doNotAskAgainToggle.setVisible(addDoNotAskAgainCheckbox)
+        topLayout.addWidget(self.doNotAskAgainToggle)
         
+        self.searchWidget = widgets.ButtonSearchWidget(loadingType=None)
+        self.searchWidget.search_input.setPlaceholderText('Search measurements...')
+        self.searchWidget.search_input.setToolTip(
+            'Search measurement names and descriptions, including typos and '
+            'synonyms. Choose a result with Up/Down and Enter, or click it, '
+            'to reveal and highlight the measurement without checking it.'
+        )
+        self.searchWidget.search_input.setMinimumWidth(250)
+        self.searchWidget.search_input.setMaximumWidth(16777215)
+        topLayout.addStretch(5)
+        topLayout.addWidget(self.searchWidget)
+        topLayout.setStretch(0, 0)
+        topLayout.setStretch(2, 3)
+                
         mainScrollArea = widgets.ScrollArea()
+        self.mainScrollArea = mainScrollArea
         mainScrollAreaWidget = QWidget()
         mainScrollArea.setWidget(mainScrollAreaWidget)
         
@@ -1933,6 +2416,7 @@ class SetMeasurementsDialog(QBaseDialog):
             self.chNameGroupboxes.append(channelGBox)
             channelGBox.sigDelClicked.connect(self.delMixedChannelCombineMetric)
             channelGBox.sigCheckboxToggled.connect(self.channelCheckboxToggled)
+            channelGBox.toggled.connect(self.channelGroupboxToggled)
             groupsLayout.setColumnStretch(col, 5)
             self.all_metrics.extend([c.text() for c in channelGBox.checkBoxes])
 
@@ -1951,6 +2435,7 @@ class SetMeasurementsDialog(QBaseDialog):
             groupsLayout.setColumnStretch(current_col, 5)
             channelGBox.sigDelClicked.connect(self.delMixedChannelCombineMetric)
             channelGBox.sigCheckboxToggled.connect(self.channelCheckboxToggled)
+            channelGBox.toggled.connect(self.channelGroupboxToggled)
             current_col += 1
             self.all_metrics.extend([c.text() for c in channelGBox.checkBoxes])
 
@@ -1985,7 +2470,8 @@ class SetMeasurementsDialog(QBaseDialog):
         sizeMetricsQGBox = widgets._metricsQGBox(
             size_metrics_desc, 'Physical measurements',
             favourite_funcs=favourite_funcs, isZstack=isZstack,
-            addCalcForEachZsliceToggle=isSegm3D
+            addCalcForEachZsliceToggle=isSegm3D,
+            doesWarnOnUncheck=True
         )
         self.all_metrics.extend([c.text() for c in sizeMetricsQGBox.checkBoxes])
         self.sizeMetricsQGBox = sizeMetricsQGBox
@@ -2089,13 +2575,20 @@ class SetMeasurementsDialog(QBaseDialog):
 
         loadLastSelButton = widgets.reloadPushButton('Load last selection...')
         self.loadLastSelButton = loadLastSelButton
-        self.deselectAllButton = QPushButton('Deselect all')
-        self.deselectAllButton.setIcon(QIcon(':deselect_all.svg'))
+        self.selectAllButton = widgets.selectAllPushButton()
 
         buttonsLayout.addStretch(1)
         buttonsLayout.addWidget(cancelButton)
         buttonsLayout.addSpacing(20)
-        buttonsLayout.addWidget(self.deselectAllButton)
+        if isSegm3D:
+            selectAll3DButton = widgets.selectAllPushButton(
+                suffix_text_select='only 3D metrics',
+                suffix_text_deselect='all 3D metrics'
+            )
+            selectAll3DButton.sigClicked.connect(self.checkAll3D)
+            self.selectAll3DButton = selectAll3DButton
+            buttonsLayout.addWidget(selectAll3DButton)
+        buttonsLayout.addWidget(self.selectAllButton)
         buttonsLayout.addSpacing(20)
         
         if addCombineMetricCallback is not None:
@@ -2127,7 +2620,7 @@ class SetMeasurementsDialog(QBaseDialog):
 
         self.okButton = okButton
 
-        layout.addLayout(searchLayout)
+        layout.addLayout(topLayout)
         layout.addSpacing(10)
         # layout.addLayout(groupsLayout)
         layout.addWidget(mainScrollArea)
@@ -2138,18 +2631,18 @@ class SetMeasurementsDialog(QBaseDialog):
         if state is not None:
             self.setState(state)
 
-        searchLineEdit.textEdited.connect(self.searchAndHighlight)
-        self.deselectAllButton.clicked.connect(self.deselectAll)
+        self.searchWidget.search_input.textChanged.connect(self.searchAndHighlight)
+        self.searchWidget.sigTriggerBlink.connect(self.highlightSearchMeasurement)
+        self.updateMeasurementSearchRecords()
+        self.selectAllButton.sigClicked.connect(self.selectAll)
         okButton.clicked.connect(self.ok_cb)
         cancelButton.clicked.connect(self.close)
         loadLastSelButton.clicked.connect(self.loadLastSelection)
         
         self.addCheckboxesToGroup()
 
-        for channelGBox in self.chNameGroupboxes:
-            for checkbox in channelGBox.checkBoxes:
-                self.channelCheckboxToggled(checkbox)
-        
+        self.updateRequiredSizeMetrics()
+    
     def allMetricsDict(self):
         all_metrics = {
             'standard': {}, 
@@ -2213,6 +2706,7 @@ class SetMeasurementsDialog(QBaseDialog):
         
         channelGBox.sigDelClicked.connect(self.delMixedChannelCombineMetric)
         channelGBox.sigCheckboxToggled.connect(self.channelCheckboxToggled)
+        channelGBox.toggled.connect(self.channelGroupboxToggled)
         
         self.groupsLayout.setColumnStretch(next_col, 5)
         self.all_metrics.extend([c.text() for c in channelGBox.checkBoxes])
@@ -2322,25 +2816,60 @@ class SetMeasurementsDialog(QBaseDialog):
         self.groupsLayout.invalidate()
         self.groupsLayout.update()
     
-    def searchAndHighlight(self, text):
+    def measurementSearchGroups(
+        self,
+    ) -> 'Generator[Tuple[widgets._metricsQGBox, str], None, None]':
         for chNameGroupbox in self.chNameGroupboxes:
             for groupbox in chNameGroupbox.groupboxes:
-                groupbox.highlightCheckboxesFromSearchText(text)
-        
-        self.regionPropsQGBox.highlightCheckboxesFromSearchText(text)
-        self.sizeMetricsQGBox.highlightCheckboxesFromSearchText(text)
-        
-        if self.chIndipendCustomeMetricsQGBox is not None:
-            self.chIndipendCustomeMetricsQGBox.highlightCheckboxesFromSearchText(
-                text
+                yield groupbox, chNameGroupbox.chName
+            customGroupbox = getattr(
+                chNameGroupbox, 'customMetricsQGBox', None
             )
-        
-        if self.mixedChannelsCombineMetricsQGBox is None:
-            return
-        
-        self.mixedChannelsCombineMetricsQGBox.highlightCheckboxesFromSearchText(
-            text
-        )
+            if customGroupbox is not None:
+                yield customGroupbox, chNameGroupbox.chName
+        yield self.regionPropsQGBox, ''
+        yield self.sizeMetricsQGBox, ''
+        if self.chIndipendCustomeMetricsQGBox is not None:
+            yield self.chIndipendCustomeMetricsQGBox, ''
+        if self.mixedChannelsCombineMetricsQGBox is not None:
+            yield self.mixedChannelsCombineMetricsQGBox, ''
+
+    def updateMeasurementSearchRecords(self):
+        records = {}
+        for groupbox, channel in self.measurementSearchGroups():
+            context = f'{channel}: {groupbox.title()}' if channel else groupbox.title()
+            for checkbox in groupbox.checkBoxes:
+                if checkbox.isHidden():
+                    continue
+                name = checkbox.text()
+                display = f'{name} ({context})'
+                records[display] = {
+                    'display': display,
+                    'search_name': display,
+                    'synonyms': self.searchWidget._synonymsForName(name),
+                    'tooltip': html_utils.to_plain_text(
+                        groupbox.metricDescriptions.get(name, '')
+                    ),
+                    'target': checkbox,
+                }
+        self.searchWidget.setSearchRecords(records)
+
+    def stopMeasurementSearchBlink(self):
+        for blinker in self.findChildren(qutils.QControlBlink):
+            blinker.stop()
+
+    def searchAndHighlight(self, text):
+        self.stopMeasurementSearchBlink()
+        for groupbox, _ in self.measurementSearchGroups():
+            groupbox.highlightCheckboxesFromSearchText(text)
+
+    def highlightSearchMeasurement(self, checkbox):
+        """Reveal and blink a popup result without changing its checked state."""
+        self.stopMeasurementSearchBlink()
+        checkbox.scrollArea.ensureWidgetVisible(checkbox)
+        self.mainScrollArea.ensureWidgetVisible(checkbox.scrollArea)
+        blinker = qutils.QControlBlink(checkbox, qparent=self)
+        blinker.start()
     
     def selectedMetricNameAndGroup(self):
         for chNameGroupbox in self.chNameGroupboxes:
@@ -2436,46 +2965,42 @@ class SetMeasurementsDialog(QBaseDialog):
         checkbox._selected_metrics_signal_connected = True
             
     def channelCheckboxToggled(self, checkbox):
-        # Make sure to automatically check the requested cell_vol metric for 
-        # concentration metrics        
+        # Make sure to automatically check the requested cell_vol metric for
+        # concentration metrics
         if checkbox.text().find('concentration_') == -1:
             return
-        
+
+        self.updateRequiredSizeMetrics()
+
+    def channelGroupboxToggled(self, checked):
+        # Concentration metrics of an unchecked channel do not require the
+        # cell volume anymore
+        self.updateRequiredSizeMetrics()
+
+    def updateRequiredSizeMetrics(self):
+        """Check the cell volume metrics required by the selected
+        concentration metrics (they cannot be unchecked, see
+        `sizeMetricToggled`) and release the ones not required anymore.
+        """
         if self.is_concat:
-            # When this dialogue is used in concatenate pos utility we do not 
+            # When this dialogue is used in concatenate pos utility we do not
             # need to check that certain metrics are present
             return
-        
+
         pattern = r'.+_from_vol_([a-z]+)(_3D)?(_?[A-Za-z0-9]*)'
         repl = r'cell_vol_\1\2'
-        cell_vol_metric_name = re.sub(pattern, repl, checkbox.text())
-        for sizeCheckbox in self.sizeMetricsQGBox.checkBoxes:
-            if sizeCheckbox.text() == cell_vol_metric_name:
-                break
-        else:
-            # Make sure to not check for similarly named custom metrics
-            return 
-        
-        if checkbox.isChecked():
-            sizeCheckbox.setChecked(True)
-            sizeCheckbox.isRequired = True
-        else:
-            # Do not enable cell vol checkbox is any of the other 
-            # concentration metrics requiring it is checked
-            unit = cell_vol_metric_name[9:]
-            is3D = unit.endswith('3D')
-            for channelGBox in self.chNameGroupboxes:
-                if not channelGBox.isChecked():
+        required = set()
+        for channelGBox in self.chNameGroupboxes:
+            for colname in channelGBox.selectedMetrics():
+                if colname.find('concentration_') == -1:
                     continue
-                for _checkbox in channelGBox.checkBoxes: 
-                    if _checkbox.text().find(f'_from_vol_{unit}') == -1: 
-                        continue
-                    if not is3D and _checkbox.text().find(f'{unit}_3D') != -1:
-                        # Metric is 3D but the cell_vol is not 
-                        continue
-                    if _checkbox.isChecked():
-                        return
-            sizeCheckbox.isRequired = False
+                required.add(re.sub(pattern, repl, colname))
+
+        for sizeCheckbox in self.sizeMetricsQGBox.checkBoxes:
+            isRequired = sizeCheckbox.text() in required
+            sizeCheckbox.isRequired = isRequired
+            if isRequired and not sizeCheckbox.isChecked():
+                sizeCheckbox.setChecked(True)
     
     def rpMetricToggled(self, checked):
         pass
@@ -2492,14 +3017,13 @@ class SetMeasurementsDialog(QBaseDialog):
         ----------
         checked : bool
             State of the checkbox toggled
-        """
-        checkbox = self.sender()
-        
+        """        
         if self.is_concat:
             # When this dialogue is used in concatenate pos utility we do not 
             # need to check that certain metrics are present
             return
 
+        checkbox = self.sender()
         if not hasattr(checkbox, 'isRequired'):
             return
         
@@ -2510,7 +3034,6 @@ class SetMeasurementsDialog(QBaseDialog):
             return
         
         checkbox.setChecked(True)
-
         if self.doNotWarn:
             return
 
@@ -2530,22 +3053,38 @@ class SetMeasurementsDialog(QBaseDialog):
         msg = widgets.myMessageBox(showCentered=False)
         msg.warning(self, 'Physical measurement required', txt)
 
-    def deselectAll(self):
-        self.doNotWarn = True
+    def checkAll3D(self, button, checked):
         for chNameGroupbox in self.chNameGroupboxes:
             for gb in chNameGroupbox.groupboxes:
-                gb.checkAll(None, False)
+                if not gb.isChecked():
+                    continue
+                gb.selectAll3DButton.setChecked(checked)
+                gb.checkAll3D(None, checked)
+            cgb = getattr(chNameGroupbox, 'customMetricsQGBox', None)
+            if cgb is not None and cgb.isChecked():
+                cgb.selectAll3DButton.setChecked(checked)
+                cgb.checkAll3D(None, checked)
+
+    def selectAll(self, button, checked):
+        self.doNotWarn = True
+        if self.mixedChannelsCombineMetricsQGBox is not None and not checked:
+            # First release the measurements forced by combined measurements,
+            # else they would be restored after being deselected
+            self.mixedChannelsCombineMetricsQGBox.checkAll(None, checked)
+        for chNameGroupbox in self.chNameGroupboxes:
+            for gb in chNameGroupbox.groupboxes:
+                gb.checkAll(None, checked)
             cgb = getattr(chNameGroupbox, 'customMetricsQGBox', None)
             if cgb is not None:
-                cgb.checkAll(None, False)
+                cgb.checkAll(None, checked)
         
-        self.sizeMetricsQGBox.checkAll(None, False)
-        self.regionPropsQGBox.checkAll(None, False)
+        self.sizeMetricsQGBox.checkAll(None, checked)
+        self.regionPropsQGBox.checkAll(None, checked)
         if self.chIndipendCustomeMetricsQGBox is not None:
-            self.chIndipendCustomeMetricsQGBox.checkAll(None, False)
+            self.chIndipendCustomeMetricsQGBox.checkAll(None, checked)
             
         if self.mixedChannelsCombineMetricsQGBox is not None:
-            self.mixedChannelsCombineMetricsQGBox.checkAll(None, False)
+            self.mixedChannelsCombineMetricsQGBox.checkAll(None, checked)
         self.doNotWarn = False
     
     def delMixedChannelCombineMetric(self, colname_to_del, hlayout):
@@ -2560,6 +3099,8 @@ class SetMeasurementsDialog(QBaseDialog):
             if w is None:
                 continue
             w.hide()
+
+        self.updateMeasurementSearchRecords()
                
         if self.allPosData is not None:
             for posData in self.allPosData:
@@ -2567,227 +3108,149 @@ class SetMeasurementsDialog(QBaseDialog):
                 for section in _config.sections():
                     _config.remove_option(section, colname_to_del)
                 posData.saveCombineMetrics()
-                    
-    def setState(self, state):
-        self.doNotWarn = True
-        for chNameGroupbox in self.chNameGroupboxes:
-            measurementsInfo = state.get(chNameGroupbox.title())
-            if not measurementsInfo:
-                chNameGroupbox.setChecked(False)
-            else:
-                for checkBox in chNameGroupbox.checkBoxes:
-                    colname = checkBox.text()
-                    checkBox.setChecked(measurementsInfo[colname])
-
-        measurementsInfo = state.get(self.sizeMetricsQGBox.title())
-        if not measurementsInfo:
-            self.sizeMetricsQGBox.setChecked(False)
-        else:
-            for checkBox in self.sizeMetricsQGBox.checkBoxes:
-                checked = checkBox.isChecked()
-                colname = checkBox.text()
-                checkBox.setChecked(measurementsInfo[colname])
-
-        measurementsInfo = state.get(self.regionPropsQGBox.title())
-        if not measurementsInfo:
-            self.regionPropsQGBox.setChecked(False)
-        else:
-            self.regionPropsToSave = []
-            for checkBox in self.regionPropsQGBox.checkBoxes:
-                checked = checkBox.isChecked()
-                colname = checkBox.text()
-                checkBox.setChecked(measurementsInfo[colname])
-
+    
+    def _metricsGroupboxes(self):
+        """Groups whose `selectedMetrics()` give the selected measurements, 
+        except the channel groups."""
+        groupboxes = [self.sizeMetricsQGBox, self.regionPropsQGBox]
         if self.chIndipendCustomeMetricsQGBox is not None:
-            measurementsInfo = state.get(
-                self.chIndipendCustomeMetricsQGBox.title()
-            )
-            if not measurementsInfo:
-                self.chIndipendCustomeMetricsQGBox.setChecked(False)
-            else:
-                checkBoxes = self.chIndipendCustomeMetricsQGBox.checkBoxes
-                for checkBox in checkBoxes:
-                    checked = checkBox.isChecked()
-                    colname = checkBox.text()
-                    key = self.chIndipendCustomeMetricsQGBox.title()
-                    checkBox.setChecked(measurementsInfo[colname])
-        
+            groupboxes.append(self.chIndipendCustomeMetricsQGBox)
         if self.mixedChannelsCombineMetricsQGBox is not None:
-            measurementsInfo = state.get(
-                self.mixedChannelsCombineMetricsQGBox.title()
-            )
-            if not measurementsInfo:
-                self.mixedChannelsCombineMetricsQGBox.setChecked(False)
-            else:
-                checkBoxes = self.mixedChannelsCombineMetricsQGBox.checkBoxes
-                for checkBox in checkBoxes:
-                    checked = checkBox.isChecked()
-                    colname = checkBox.text()
-                    key = self.mixedChannelsCombineMetricsQGBox.title()
-                    checkBox.setChecked(measurementsInfo[colname])
+            groupboxes.append(self.mixedChannelsCombineMetricsQGBox)
+        return groupboxes
+    
+    def _stateGroupboxes(self):
+        """(group, state key, mapper key) of every group of measurements"""
+        groups = [
+            (gb, gb.title(), gb.chName) for gb in self.chNameGroupboxes
+        ]
+        groups.extend(
+            (gb, gb.title(), gb.title()) for gb in self._metricsGroupboxes()
+        )
+        return groups
+    
+    def mixedChannelsSelectedMetrics(self):
+        groupbox = self.mixedChannelsCombineMetricsQGBox
+        if groupbox is None:
+            return []
         
-        self.doNotWarn = False
+        return [
+            checkBox.text() for checkBox in groupbox.checkBoxes
+            if groupbox.isChecked() and checkBox.isChecked() 
+            and not checkBox.isHidden()
+        ]
+    
+    def _groupSelectedMetrics(self, groupbox):
+        if groupbox is self.mixedChannelsCombineMetricsQGBox:
+            return self.mixedChannelsSelectedMetrics()
+        
+        return groupbox.selectedMetrics()
+    
+    def selectedMeasurements(self):
+        """Names of all the selected measurements (what the measurements 
+        kernel will compute, see 
+        `cli.ComputeMeasurementsKernel.set_metrics_from_set_measurements_dialog`)
+        """
+        selected = []
+        for groupbox, _, _ in self._stateGroupboxes():
+            selected.extend(self._groupSelectedMetrics(groupbox))
+        return selected
+    
+    def offeredMeasurements(self):
+        """Names of all the measurements that can be selected"""
+        offered = []
+        for groupbox, _, _ in self._stateGroupboxes():
+            offered.extend(checkBox.text() for checkBox in groupbox.checkBoxes)
+        return offered
+    
+    def _setSelection(self, selection, missing_unchecked=False):
+        """Set the selection from `{key: {colname: checked}}` where `key` is
+        the state key (`state`) or the mapper key
+        (`currentSelectionMapper`) of each group.
+
+        A group missing from `selection` keeps its current state (e.g. a
+        group created after the selection was saved) and a group with an
+        empty entry is unchecked. Measurements missing from a group entry
+        are unchecked if `missing_unchecked` (mappers list only the selected
+        ones), else they keep their current state (e.g. a combined
+        measurement added after `state` was saved).
+        """
+        self.doNotWarn = True
+        self._isSettingSelection = True
+        for chNameGroupbox in self.chNameGroupboxes:
+            chNameGroupbox.doNotWarn = True
+        # Measurements forced by combined measurements get the state of the
+        # selection (re-forced at the end if still required)
+        for checkBox in self._forcedByCombinedCheckboxes():
+            checkBox.forcedByCombined = False
+            checkBox.setDisabled(False)
+            checkBox.setToolTip('')
+        try:
+            for groupbox, key, alt_key in selection.pop('_groups'):
+                if key not in selection:
+                    continue
+                
+                groupSelection = selection[key]
+                if not groupSelection:
+                    groupbox.setChecked(False)
+                    continue
+                
+                groupbox.setChecked(True)
+                subGroupboxes = getattr(groupbox, 'subGroupboxes', None)
+                if subGroupboxes is not None:
+                    for subGroupbox in subGroupboxes():
+                        subGroupbox.setChecked(True)
+                for checkBox in groupbox.checkBoxes:
+                    colname = checkBox.text()
+                    if colname not in groupSelection:
+                        if missing_unchecked:
+                            checkBox.setChecked(False)
+                        continue
+                    checkBox.setChecked(bool(groupSelection[colname]))
+        finally:
+            self.doNotWarn = False
+            self._isSettingSelection = False
+            for chNameGroupbox in self.chNameGroupboxes:
+                chNameGroupbox.doNotWarn = False
+        
+        self.updateRequiredSizeMetrics()
+        self.setDisabledMetricsRequestedForCombined()
+    
+    def setState(self, state):
+        """Restore a selection returned by `state`"""
+        groups = self._stateGroupboxes()
+        selection = {key: state[key] for _, key, _ in groups if key in state}
+        selection['_groups'] = groups
+        self._setSelection(selection)
             
     def state(self):
-        state = {
-            self.sizeMetricsQGBox.title(): {},
-            self.regionPropsQGBox.title(): {}
-        }
-        for chNameGroupbox in self.chNameGroupboxes:
-            state[chNameGroupbox.title()] = {}
-            if not chNameGroupbox.isChecked():
-                # Channel unchecked
+        """Current selection as `{group title: {colname: selected}}`. 
+
+        Unchecked groups have an empty dictionary. Measurements left checked 
+        in an unchecked sub-group are not selected (see `selectedMetrics`).
+        """
+        state = {}
+        for groupbox, key, _ in self._stateGroupboxes():
+            selected = set(self._groupSelectedMetrics(groupbox))
+            if not selected and not groupbox.isChecked():
+                state[key] = {}
                 continue
-            else:
-                for checkBox in chNameGroupbox.checkBoxes:
-                    colname = checkBox.text()
-                    state[chNameGroupbox.title()][colname] = checkBox.isChecked()
-
-        if not self.sizeMetricsQGBox.isChecked():
-            pass
-        else:
-            for checkBox in self.sizeMetricsQGBox.checkBoxes:
-                checked = checkBox.isChecked()
-                colname = checkBox.text()
-                state[self.sizeMetricsQGBox.title()][colname] = checked
-
-        if not self.regionPropsQGBox.isChecked():
-            pass
-        else:
-            self.regionPropsToSave = []
-            for checkBox in self.regionPropsQGBox.checkBoxes:
-                checked = checkBox.isChecked()
-                colname = checkBox.text()
-                state[self.regionPropsQGBox.title()][colname] = checked
-
-        if self.chIndipendCustomeMetricsQGBox is not None:
-            state[self.chIndipendCustomeMetricsQGBox.title()] = {}
-            if self.chIndipendCustomeMetricsQGBox.isChecked():
-                checkBoxes = self.chIndipendCustomeMetricsQGBox.checkBoxes
-                for checkBox in checkBoxes:
-                    checked = checkBox.isChecked()
-                    key = self.chIndipendCustomeMetricsQGBox.title()
-                    colname = checkBox.text()
-                    state[key][colname] = checked
-        
-        if self.mixedChannelsCombineMetricsQGBox is not None:
-            state[self.mixedChannelsCombineMetricsQGBox.title()] = {}
-            if self.mixedChannelsCombineMetricsQGBox.isChecked():
-                checkBoxes = self.mixedChannelsCombineMetricsQGBox.checkBoxes
-                for checkBox in checkBoxes:
-                    checked = checkBox.isChecked()
-                    key = self.mixedChannelsCombineMetricsQGBox.title()
-                    colname = checkBox.text()
-                    state[key][colname] = checked
+            
+            state[key] = {
+                checkBox.text(): checkBox.text() in selected
+                for checkBox in groupbox.checkBoxes
+            }
         
         return state
     
     def restoreState(self, state):
-        for chNameGroupbox in self.chNameGroupboxes:
-            _state = state.get(chNameGroupbox.title())
-            if _state is None or not _state:
-                continue
-            for checkBox in chNameGroupbox.checkBoxes:
-                isChecked = _state.get(checkBox.text())
-                if isChecked is None:
-                    continue
-                checkBox.setChecked(isChecked)
-        
-        _state = state.get(self.sizeMetricsQGBox.title())
-        if _state is None or not _state:
-            pass
-        else:
-            for checkBox in self.sizeMetricsQGBox.checkBoxes:
-                isChecked = _state.get(checkBox.text())
-                if isChecked is None:
-                    continue
-                checkBox.setChecked(isChecked)
-        
-        _state = state.get(self.regionPropsQGBox.title())
-        if _state is None or not _state:
-            pass
-        else:
-            for checkBox in self.regionPropsQGBox.checkBoxes:
-                isChecked = _state.get(checkBox.text())
-                if isChecked is None:
-                    continue
-                checkBox.setChecked(isChecked)
-        
-        if self.chIndipendCustomeMetricsQGBox is not None:
-            _state = state.get(self.chIndipendCustomeMetricsQGBox.title())
-            if _state is None or not _state:
-                pass
-            else:
-                for checkBox in self.chIndipendCustomeMetricsQGBox.checkBoxes:
-                    isChecked = _state.get(checkBox.text())
-                    if isChecked is None:
-                        continue
-                    checkBox.setChecked(isChecked)
-        
-        if self.mixedChannelsCombineMetricsQGBox is not None:
-            _state = state.get(self.mixedChannelsCombineMetricsQGBox.title())
-            if _state is None or not _state:
-                pass
-            else:
-                for checkBox in self.mixedChannelsCombineMetricsQGBox.checkBoxes:
-                    isChecked = _state.get(checkBox.text())
-                    if isChecked is None:
-                        continue
-                    checkBox.setChecked(isChecked)
+        self.setState(state)
     
     def currentSelectionMapper(self):
         current_selected_meas = defaultdict(dict)
-        
-        for chNameGroupbox in self.chNameGroupboxes:
-            if not chNameGroupbox.isChecked():
-                continue
-            
-            chName = chNameGroupbox.chName
-            for checkBox in chNameGroupbox.checkBoxes:
-                if not checkBox.isChecked():
-                    continue
-                
-                current_selected_meas[chName][checkBox.text()] = 'Yes'
-        
-        size_selected_meas = current_selected_meas.get(
-            self.sizeMetricsQGBox.title()
-        )
-        if self.sizeMetricsQGBox.isChecked():
-            for checkBox in self.sizeMetricsQGBox.checkBoxes: 
-                if not checkBox.isChecked():
-                    continue
-                
-                section = self.sizeMetricsQGBox.title()
-                current_selected_meas[section][checkBox.text()] = 'Yes'
-        
-        size_selected_meas = current_selected_meas.get(
-            self.regionPropsQGBox.title()
-        )
-        if self.regionPropsQGBox.isChecked():
-            for checkBox in self.regionPropsQGBox.checkBoxes: 
-                if not checkBox.isChecked():
-                    continue
-                
-                section = self.regionPropsQGBox.title()
-                current_selected_meas[section][checkBox.text()] = 'Yes'
-        
-        if self.chIndipendCustomeMetricsQGBox is not None:
-            if self.chIndipendCustomeMetricsQGBox.isChecked():
-                for checkBox in self.chIndipendCustomeMetricsQGBox.checkBoxes: 
-                    if not checkBox.isChecked():
-                        continue
-                    
-                    section = self.chIndipendCustomeMetricsQGBox.title()
-                    current_selected_meas[section][checkBox.text()] = 'Yes'
-        
-        if self.mixedChannelsCombineMetricsQGBox is not None:
-            if self.mixedChannelsCombineMetricsQGBox.isChecked():
-                for checkBox in self.mixedChannelsCombineMetricsQGBox.checkBoxes: 
-                    if not checkBox.isChecked():
-                        continue
-                    
-                    section = self.mixedChannelsCombineMetricsQGBox.title()
-                    current_selected_meas[section][checkBox.text()] = 'Yes'
+        for groupbox, _, key in self._stateGroupboxes():
+            for colname in self._groupSelectedMetrics(groupbox):
+                current_selected_meas[key][colname] = 'Yes'
         
         return current_selected_meas
     
@@ -2832,9 +3295,10 @@ class SetMeasurementsDialog(QBaseDialog):
         selectNameWin = widgets.QDialogListbox(
             'Choose selection to load',
             'Choose selection to load:\n',
-            saved_selections, 
-            multiSelection=False, 
-            parent=self
+            saved_selections,
+            multiSelection=False,
+            parent=self,
+            allowEmptySelection=False
         )
         selectNameWin.exec_()
         if selectNameWin.cancel:
@@ -2853,6 +3317,8 @@ class SetMeasurementsDialog(QBaseDialog):
         load.write_last_selected_set_measurements(last_selected_meas)
     
     def setCurrentSelectionFromMapper(self, selection_mapper):
+        """Set the selection saved by `currentSelectionMapper` (groups 
+        missing from the mapper are unchecked)."""
         # add channel name groupboxes for missing channels if self.addCustomChannels is True
         if self.addCustomChannels:
             existing_channel_names = {gbox.chName for gbox in self.chNameGroupboxes}
@@ -2882,79 +3348,17 @@ class SetMeasurementsDialog(QBaseDialog):
             for chName in custom_channel_names:
                 if chName not in selection_mapper:
                     self._removeCustomChannelWidget(chName)
-        for chNameGroupbox in self.chNameGroupboxes:
-            chName = chNameGroupbox.chName
-            chSelectedMeas = selection_mapper.get(chName)
-            if chSelectedMeas is None:
-                chNameGroupbox.setChecked(False)
-                continue
-            
-            chNameGroupbox.setChecked(True)
-            for checkBox in chNameGroupbox.checkBoxes:
-                checked = chSelectedMeas.get(checkBox.text())
-                if checked is not None:
-                    checkBox.setChecked(True)
-                else:
-                    checkBox.setChecked(False)
-        
-        size_selected_meas = selection_mapper.get(
-            self.sizeMetricsQGBox.title()
-        )
-        if size_selected_meas is None:
-            self.sizeMetricsQGBox.setChecked(False)
-        else:
-            self.sizeMetricsQGBox.setChecked(True)
-            for checkBox in self.sizeMetricsQGBox.checkBoxes: 
-                checked = size_selected_meas.get(checkBox.text())
-                if checked is not None:
-                    checkBox.setChecked(True)
-                else:
-                    checkBox.setChecked(False)
-        
-        size_selected_meas = selection_mapper.get(
-            self.regionPropsQGBox.title()
-        )
-        if size_selected_meas is None:
-            self.regionPropsQGBox.setChecked(False)
-        else:
-            self.regionPropsQGBox.setChecked(True)
-            for checkBox in self.regionPropsQGBox.checkBoxes: 
-                checked = size_selected_meas.get(checkBox.text())
-                if checked is not None:
-                    checkBox.setChecked(True)
-                else:
-                    checkBox.setChecked(False)
-        
-        if self.chIndipendCustomeMetricsQGBox is not None:
-            ch_indip_custom_metrics = selection_mapper.get(
-                self.chIndipendCustomeMetricsQGBox.title()
-            )
-            if size_selected_meas is None:
-                self.chIndipendCustomeMetricsQGBox.setChecked(False)
-            else:
-                self.chIndipendCustomeMetricsQGBox.setChecked(True)
-                for checkBox in self.chIndipendCustomeMetricsQGBox.checkBoxes: 
-                    checked = size_selected_meas.get(checkBox.text())
-                    if checked is not None:
-                        checkBox.setChecked(True)
-                    else:
-                        checkBox.setChecked(False)
-        
-        if self.mixedChannelsCombineMetricsQGBox is not None:
-            ch_indip_custom_metrics = selection_mapper.get(
-                self.mixedChannelsCombineMetricsQGBox.title()
-            )
-            if size_selected_meas is None:
-                self.mixedChannelsCombineMetricsQGBox.setChecked(False)
-            else:
-                self.mixedChannelsCombineMetricsQGBox.setChecked(True)
-                for checkBox in self.mixedChannelsCombineMetricsQGBox.checkBoxes: 
-                    checked = size_selected_meas.get(checkBox.text())
-                    if checked is not None:
-                        checkBox.setChecked(True)
-                    else:
-                        checkBox.setChecked(False)
-    
+        groups = [
+            (groupbox, mapper_key, state_key) 
+            for groupbox, state_key, mapper_key in self._stateGroupboxes()
+        ]
+        selection = {
+            mapper_key: selection_mapper.get(mapper_key) or {}
+            for _, mapper_key, _ in groups
+        }
+        selection['_groups'] = groups
+        self._setSelection(selection, missing_unchecked=True)
+
     def loadLastSelection(self):
         self.doNotWarn = True
         last_selected_meas = load.read_last_selected_set_measurements()
@@ -2964,57 +3368,78 @@ class SetMeasurementsDialog(QBaseDialog):
         
         self.doNotWarn = False
     
-    def setDisabledMetricsRequestedForCombined(self, checked):
-        checkbox = self.sender()
-        
+    def _forcedByCombinedCheckboxes(self):
+        allCheckboxes = []
+        for chNameGroupbox in self.chNameGroupboxes:
+            allCheckboxes.extend(chNameGroupbox.checkBoxes)
+        allCheckboxes.extend(self.sizeMetricsQGBox.checkBoxes)
+        allCheckboxes.extend(self.regionPropsQGBox.checkBoxes)
+        return [
+            cb for cb in allCheckboxes
+            if getattr(cb, 'forcedByCombined', False)
+        ]
+
+    def setDisabledMetricsRequestedForCombined(self, checked=None):
+        """Check and disable the measurements used by the checked mixed 
+        channels combined measurements and restore the previous state of 
+        the ones not used anymore."""
         if self.is_concat:
             # When this dialogue is used in concatenate pos utility we do not 
             # need to check that certain metrics are present
             return
         
-        # Set checked and disable those metrics that are requested for 
-        # combined measurements
-        allCheckboxes = []
-
-        for chNameGroupbox in self.chNameGroupboxes:
-            for chCheckBox in chNameGroupbox.checkBoxes:
-                chCheckBox.setDisabled(False)
-                allCheckboxes.append(chCheckBox)
-        
-        for sizeCheckBox in self.sizeMetricsQGBox.checkBoxes:
-            sizeCheckBox.setDisabled(False)
-            allCheckboxes.append(chCheckBox)
-        
-        for rpCheckBox in self.regionPropsQGBox.checkBoxes:
-            rpCheckBox.setDisabled(False)
-            allCheckboxes.append(chCheckBox)
-        
-        if not self.mixedChannelsCombineMetricsQGBox.isChecked():
+        if self.mixedChannelsCombineMetricsQGBox is None:
             return
+
+        if getattr(self, '_isSettingSelection', False):
+            # Called once at the end of `_setSelection`
+            return
+
+        requiredBy = {}
+        for combCheckbox in self.mixedChannelsCombineMetricsQGBox.checkBoxes:
+            if combCheckbox.isHidden():
+                continue
+            if combCheckbox.text() not in self.mixedChannelsSelectedMetrics():
+                continue
+            equation = getattr(combCheckbox, 'equation', '')
+            for name, _, _ in measurements.equation_variable_spans(equation):
+                requiredBy.setdefault(name, combCheckbox.text())
+        
+        allCheckboxes = []
+        for chNameGroupbox in self.chNameGroupboxes:
+            allCheckboxes.extend(chNameGroupbox.checkBoxes)
+        allCheckboxes.extend(self.sizeMetricsQGBox.checkBoxes)
+        allCheckboxes.extend(self.regionPropsQGBox.checkBoxes)
         
         for cb in allCheckboxes:
-            metricName = cb.text()
-            for combCheckbox in self.mixedChannelsCombineMetricsQGBox.checkBoxes:
-                equation = combCheckbox.equation
-                if equation.find(metricName) == -1:
-                    continue
-                elif combCheckbox.isChecked():
-                    cb.setChecked(True)
-                    cb.setDisabled(True)
-                    cb.setToolTip(
-                        'This metric cannot be removed because it is required '
-                        f'by the combined measurement "{combCheckbox.text()}"'
-                    )
+            combinedName = requiredBy.get(cb.text())
+            wasForced = getattr(cb, 'forcedByCombined', False)
+            if combinedName is not None:
+                if not wasForced:
+                    cb.checkedBeforeForced = cb.isChecked()
+                cb.forcedByCombined = True
+                cb.setChecked(True)
+                cb.setDisabled(True)
+                cb.setToolTip(
+                    'This metric cannot be removed because it is required '
+                    f'by the combined measurement "{combinedName}"'
+                )
+            elif wasForced:
+                cb.forcedByCombined = False
+                cb.setDisabled(False)
+                cb.setToolTip('')
+                cb.setChecked(getattr(cb, 'checkedBeforeForced', True))
 
     def keyPressEvent(self, a0: QKeyEvent) -> None:
         state = self.state()
         return super().keyPressEvent(a0)
     
     def closeEvent(self, event):
+        self._closedWhileAsking = True
         if self.cancel:
             self.sigCancel.emit()
         super().closeEvent(event)
-    
+
     def restart(self):
         self.cancel = False
         self.close()
@@ -3090,97 +3515,135 @@ class SetMeasurementsDialog(QBaseDialog):
             'table. '
         )
 
-    def ok_cb(self):       
+    def _updateCalcForEachZsliceRequested(self):
         for chNameGroupbox in self.chNameGroupboxes:
             chNameGroupbox.calcForEachZsliceRequested = (
                 chNameGroupbox.isCalcForEachZsliceRequested()
             )
-        
+
         self.sizeMetricsQGBox.calcForEachZsliceRequested = (
             self.sizeMetricsQGBox.isCalcForEachZsliceRequested()
         )
-        
+
+    def ok_cb(self):
+        self._updateCalcForEachZsliceRequested()
+                
         if self.allPos_acdc_df_cols is None:
             self.saveLastSelection()
             self.cancel = False
+            self.doNotAskAgain = self.doNotAskAgainToggle.isChecked()
             self.close()
             self.sigClosed.emit()
             return
 
         self.okClicked = True
-        existing_colnames = self.allPos_acdc_df_cols
-        unchecked_existing_colnames = []
-        unchecked_existing_rps = []
-        for chNameGroupbox in self.chNameGroupboxes:
-            for checkBox in chNameGroupbox.checkBoxes:
-                colname = checkBox.text()
-                is_existing = colname in existing_colnames
-                if not chNameGroupbox.isChecked() and is_existing:
-                    unchecked_existing_colnames.append(colname)
-                    continue
-                if not checkBox.isChecked() and is_existing:
-                    unchecked_existing_colnames.append(colname)
-    
-        for checkBox in self.sizeMetricsQGBox.checkBoxes:
-            colname = checkBox.text()
-            is_existing = colname in existing_colnames
-            if not self.sizeMetricsQGBox.isChecked() and is_existing:
-                unchecked_existing_colnames.append(colname)
-                continue
-
-            if not checkBox.isChecked() and is_existing:
-                unchecked_existing_colnames.append(colname)
-        for checkBox in self.regionPropsQGBox.checkBoxes:
-            colname = checkBox.text()
-            is_existing = any([col == colname for col in existing_colnames])
-            if not self.regionPropsQGBox.isChecked() and is_existing:
-                unchecked_existing_rps.append(colname)
-                continue
-
-            if not checkBox.isChecked() and is_existing:
-                unchecked_existing_rps.append(colname)
-
-        if unchecked_existing_colnames or unchecked_existing_rps:
-            cancel, self.delExistingCols = self.warnUncheckedExistingMeasurements(
-                unchecked_existing_colnames, unchecked_existing_rps
-            )
-            self.existingUncheckedColnames = unchecked_existing_colnames
-            self.existingUncheckedRps = unchecked_existing_rps
-            if cancel:
+        unchecked_existing_colnames = self.uncheckedExistingMeasurements()
+        self.existingUncheckedColnames = unchecked_existing_colnames
+        # Kept for compatibility: regionprops columns (also the 
+        # `<prop>-<i>` ones) are listed in `existingUncheckedColnames`
+        self.existingUncheckedRps = []
+        self.delExistingCols = False
+        self.uncheckedExistingAsked = False
+        if unchecked_existing_colnames:
+            # The question is not modal --> no OK/Cancel meanwhile
+            self._closedWhileAsking = False
+            self.setDisabled(True)
+            try:
+                cancel, self.delExistingCols = (
+                    self.warnUncheckedExistingMeasurements(
+                        unchecked_existing_colnames, []
+                    )
+                )
+            finally:
+                self.setDisabled(False)
+            if cancel or self._closedWhileAsking:
                 return
-
+            self.uncheckedExistingAsked = True
+        
         self.saveLastSelection()
         self.cancel = False  
+        self.doNotAskAgain = self.doNotAskAgainToggle.isChecked()
         self.close()
         self.sigClosed.emit()
-        
+    
+    def measurementChannels(self):
+        channels = [gb.chName for gb in self.chNameGroupboxes]
+        for posData in (self.allPosData or []):
+            for channel in (getattr(posData, 'chNames', None) or []):
+                if channel not in channels:
+                    channels.append(channel)
+        return channels
+    
+    def selectionKernel(self):
+        """Measurements kernel set with the current selection, as the one
+        that computes and saves the measurements
+        (`cli.ComputeMeasurementsKernel.set_metrics_from_set_measurements_dialog`).
+        """
+        from . import cli
+        self._updateCalcForEachZsliceRequested()
+        kernel = cli.ComputeMeasurementsKernel(None, '', False)
+        kernel.init_args(self.measurementChannels(), '')
+        kernel.isSegm3D = bool(self._isSegm3D)
+        kernel.set_metrics_from_set_measurements_dialog(self)
+        return kernel
+
+    def _existingTablesSources(self, existing_colnames=None):
+        """`[(posData, columns)]` of the existing tables to check"""
+        if existing_colnames is not None:
+            return [(self._posData, existing_colnames)]
+
+        perPos = self.allPos_acdc_df_cols_per_pos
+        allPosData = self.allPosData or []
+        if perPos is not None and len(perPos) == len(allPosData):
+            return list(zip(allPosData, perPos))
+
+        return [(self._posData, self.allPos_acdc_df_cols or [])]
+
+    def uncheckedExistingMeasurements(self, existing_colnames=None):
+        """Measurement columns of the existing tables that the current
+        selection would not save, as classified by the measurements kernel
+        (`cli.ComputeMeasurementsKernel.unselected_existing_measurements`,
+        each table with the combined measurements of its Position). Sets
+        `existingUncheckedLocations` (`{colname: [Position folder names]}`).
+        """
+        kernel = self.selectionKernel()
+        unchecked = []
+        locations = {}
+        for posData, colnames in self._existingTablesSources(existing_colnames):
+            if posData is None:
+                posData = SimpleNamespace(
+                    chNames=self.measurementChannels(),
+                    combineMetricsConfig=None
+                )
+            pos_foldername = getattr(posData, 'pos_foldername', None)
+            unselected = kernel.unselected_existing_measurements(
+                colnames, posData
+            )
+            for colname in unselected:
+                if colname not in locations:
+                    locations[colname] = []
+                    unchecked.append(colname)
+                if pos_foldername not in locations[colname]:
+                    locations[colname].append(pos_foldername)
+        self.existingUncheckedLocations = locations
+        return unchecked
+
     def warnUncheckedExistingMeasurements(
             self, unchecked_existing_colnames, unchecked_existing_rps
         ):
-        msg = widgets.myMessageBox()
-        msg.setWidth(500)
-        msg.addShowInFileManagerButton(self.acdc_df_path)
-        txt = html_utils.paragraph(
-            'You chose to <b>not save</b> some measurements that are '
-            '<b>already present</b> in the saved <code>acdc_output.csv</code> '
-            'file.<br><br>'
-            'Do you want to <b>delete</b> these measurements or '
-            '<b>keep</b> them?<br><br>'
-            'Existing measurements not selected:'
+        items = [*unchecked_existing_colnames, *unchecked_existing_rps]
+        sources = self._existingTablesSources()
+        exp_path = getattr(self._posData, 'exp_path', None)
+        return askDeleteUncheckedExistingMeasurements(
+            self, items, acdc_df_path=self.acdc_df_path,
+            locations=self.existingUncheckedLocations,
+            num_positions=len(sources),
+            exp_foldername=os.path.basename(exp_path) if exp_path else None
         )
-        listView = widgets.readOnlyQList(msg)
-        items = unchecked_existing_colnames.copy()
-        items.extend(unchecked_existing_rps)
-        listView.addItems(items)
-        _, delButton, keepButton = msg.warning(
-            self, 'Unchecked existing measurements', txt,
-            widgets=listView, buttonsTexts=('Cancel', 'Delete', 'Keep')
-        )
-        return msg.cancel, msg.clickedButton == delButton
 
     def show(self, block=False):
         super().show(block=False)
-        self.deselectAllButton.setMinimumHeight(self.okButton.height())
+        self.selectAllButton.setMinimumHeight(self.okButton.height())
         screenWidth = self.screen().size().width()
         screenHeight = self.screen().size().height()
         screenLeft = self.screen().geometry().x()
@@ -3229,9 +3692,7 @@ class QDialogMetadataXML(QDialog):
         self.imageViewer = None
         super().__init__(parent)
         self.setWindowTitle(title)
-        font = QFont()
-        font.setPixelSize(12)
-        self.setFont(font)
+        self.setFont(fonts.font)
 
         mainLayout = QVBoxLayout()
         entriesLayout = QGridLayout()
@@ -3294,10 +3755,11 @@ class QDialogMetadataXML(QDialog):
         label = QLabel(txt)
         entriesLayout.addWidget(label, row, 0, alignment=Qt.AlignRight)
         entriesLayout.addWidget(self.SizeS_SB, row, 1)
-        self.SizeS_SB.valueChanged.connect(self.SizeSvalueChanged)
-
+    
         if rawDataStruct == 0:
             row += 1
+            # self.SizeS_SB.setValue(1)
+            self.SizeS_SB.setDisabled(True)
             self.posSelector = widgets.ExpandableListBox()
             positions = ['All positions']
             positions.extend([f'Position_{i+1}' for i in range(SizeS)])
@@ -3306,6 +3768,7 @@ class QDialogMetadataXML(QDialog):
             label = QLabel(txt)
             entriesLayout.addWidget(label, row, 0, alignment=Qt.AlignRight)
             entriesLayout.addWidget(self.posSelector, row, 1)
+            self.SizeS_SB.valueChanged.connect(self.SizeSvalueChanged)
 
         row += 1
         self.LensNA_DSB = QDoubleSpinBox()
@@ -3578,7 +4041,7 @@ class QDialogMetadataXML(QDialog):
                 "it is very likely that metadata from the metadata reader\n"
                 "will be correct also for all the next positions.\n\n"
                 "Click this button to stop showing this dialog and use\n"
-                "the metadata from the reader\n"
+                "the metadata from the reader for all the next files.\n"
                 "(except for channel names, I will use the manually entered)"
             )
             buttonsLayout.addWidget(trustButton, 1, 1)
@@ -4059,7 +4522,7 @@ class QDialogMetadataXML(QDialog):
         self.TimeIncrement_DSB.setMinimumHeight(h)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         self.setSize()
         if block:
@@ -4075,7 +4538,7 @@ class CellACDCTrackerParamsWin(QDialog):
         self.cancel = True
         super().__init__(parent)
 
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         self.setWindowTitle('Cell-ACDC tracker parameters')
 
         paramsLayout = QGridLayout()
@@ -4123,7 +4586,7 @@ class CellACDCTrackerParamsWin(QDialog):
         layout.addLayout(buttonsLayout)
         layout.addStretch(1)
         self.setLayout(layout)
-        self.setFont(font)
+        self.setFont(fonts.font)
 
     def showInfo(self):
         msg = widgets.myMessageBox(wrapText=False)
@@ -4174,7 +4637,7 @@ class BayesianTrackerParamsWin(QDialog):
         self.channels = channels
         self.currentChannelName = currentChannelName
 
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         self.setWindowTitle('Bayesian tracker parameters')
 
         paramsLayout = QGridLayout()
@@ -4315,7 +4778,7 @@ class BayesianTrackerParamsWin(QDialog):
         layout.addLayout(buttonsLayout)
         layout.addStretch(1)
         self.setLayout(layout)
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def selectFeatures(self):
         features = measurements.get_btrack_features()
@@ -4357,7 +4820,7 @@ class BayesianTrackerParamsWin(QDialog):
             return
 
         if not os.path.exists(self.modelPathLineEdit.text()):
-            self.warnNotVaidPath()
+            self.warnNotValidPath()
             return
 
         self.intensityImageChannel = None
@@ -4380,7 +4843,7 @@ class BayesianTrackerParamsWin(QDialog):
                 self.intensityImageChannel = self.channelCombobox.currentText()
         self.close()
 
-    def warnNotVaidPath(self):
+    def warnNotValidPath(self):
         url = 'https://github.com/lowe-lab-ucl/segment-classify-track/tree/main/models'
         msg = widgets.myMessageBox(wrapText=False)
         txt = html_utils.paragraph(
@@ -4430,7 +4893,7 @@ class DeltaTrackerParamsWin(QDialog):
         self.cancel = True
         super().__init__(parent)
 
-        self.setWindowFlags(Qt.Dialog | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Dialog)
         self.setWindowTitle('Delta tracker parameters')
 
         paramsLayout = QGridLayout()
@@ -4541,7 +5004,7 @@ class DeltaTrackerParamsWin(QDialog):
         layout.addLayout(buttonsLayout)
         layout.addStretch(1)
         self.setLayout(layout)
-        self.setFont(font)
+        self.setFont(fonts.font)
 
     def methodChanged(self, method):
         if method == 'mothermachine':
@@ -4554,7 +5017,7 @@ class DeltaTrackerParamsWin(QDialog):
         self.cancel = False
 
         if not os.path.exists(self.modelPathLineEdit.text()):
-            self.warnNotVaidPath()
+            self.warnNotValidPath()
             return
 
         self.verbose = self.verboseToggle.isChecked()
@@ -4608,7 +5071,7 @@ class QDialogWorkerProgress(QDialog):
         abort_text = 'Option+Command+C' if is_mac else 'Ctrl+Alt+C'
         self.abort_text = abort_text
 
-        self.setWindowTitle(f'{title} ({abort_text} to abort)')
+        self.setWindowTitle(f'{title} ({abort_text} to cancel process)')
         self.setWindowFlags(Qt.Window)
 
         mainLayout = QVBoxLayout()
@@ -4678,7 +5141,7 @@ class QDialogWorkerProgress(QDialog):
         self.logConsole.append(text)
 
     def show(self, app):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         QDialog.show(self)
         screen = app.primaryScreen()
         screenWidth = screen.size().width()
@@ -4755,6 +5218,7 @@ class QDialogCombobox(QDialog):
 
         mainLayout.addLayout(infoLayout)
         mainLayout.addLayout(topLayout)
+        mainLayout.addSpacing(20)
         mainLayout.addLayout(bottomLayout)
         self.setLayout(mainLayout)
 
@@ -4765,8 +5229,8 @@ class QDialogCombobox(QDialog):
         cancelButton.clicked.connect(self.close)
         self.loop = None
 
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
-        self.setFont(font)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        self.setFont(fonts.font)
 
     def ok_cb(self, checked=False):
         self.cancel = False
@@ -4778,7 +5242,7 @@ class QDialogCombobox(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         QDialog.show(self)
         if block:
             self.loop = QEventLoop()
@@ -4787,239 +5251,6 @@ class QDialogCombobox(QDialog):
     def closeEvent(self, event):
         if hasattr(self, 'loop'):
             self.loop.exit()
-
-class MultiTimePointFilePattern(QBaseDialog):
-    def __init__(self, fileName, folderPath, readPatternFunc=None, parent=None):
-        super().__init__(parent)
-
-        self.setWindowTitle('File name pattern')
-        self.cancel = True
-        self.additionalChannelWidgets = {}
-
-        mainLayout = QVBoxLayout()
-        self.readPatternFunc = readPatternFunc
-
-        infoText = html_utils.paragraph("""
-            The image files for each time-point <b>must be named with the following pattern:</b><br><br>
-            <code>position_channel_timepoint</code>
-            <br><br>
-            For example a file with name "<code>pos1_GFP_1.tif</code>" would be the first time-point of the channell GFP<br>
-            and position called <code>pos1</code>.<br><br>
-            The Position number will be determined by <b>alphabetically sorting</b>
-            all the image files.<br><br>
-            Please, <b>provide the channel names</b> below. 
-            Optionally, you can provide a basename<br>
-            that will be pre-pended to the name of all created files.<br><br>
-            You can also provide a folder path containing the segmentation masks file.<br>
-            These files <b>MUST be named exactly as the raw files</b>.
-            <br>
-        """)
-        
-        noteLayout = QHBoxLayout()
-        noteText = html_utils.paragraph("""
-            Channels <em>do not need to have the same number of frames</em>, 
-            however, Cell-ACDC will place<br>
-            the frames at the right frame number 
-            (given by <code>timepoint</code> number at the end<br>
-            of the filename) and it will fill missing frames with zeros.
-        """)
-        noteLayout.addWidget(
-            QLabel(html_utils.to_admonition(noteText)), 
-            # alignment=(Qt.AlignTop | Qt.AlignRight)
-        )
-
-        mainLayout.addWidget(QLabel(infoText))
-        mainLayout.addLayout(noteLayout)
-        noteLayout.setStretch(0,0)
-        noteLayout.setStretch(1,1)
-
-        label = QLabel(html_utils.paragraph(
-            f'Sample file name: <code>{fileName}</code>'
-        ))
-        mainLayout.addWidget(label, alignment=Qt.AlignCenter)
-        mainLayout.addSpacing(5)
-
-        channelName = ''
-        posName = ''
-        frameNumber = None
-        if readPatternFunc is not None:
-            posName, frameNumber, channelName = readPatternFunc(fileName)
-
-        formLayout = QGridLayout()
-
-        ncols = 3
-        self.vLayouts = [QVBoxLayout() for _ in range(ncols)]
-        for j, l in enumerate(self.vLayouts):
-            formLayout.addLayout(l, 0, j)
-
-        row = 0
-        items = QLabel('Position name: '), widgets.ReadOnlyLineEdit(), QLabel()
-        label, self.posNameEntry, button = items
-        self.posNameEntry.setAlignment(Qt.AlignCenter)
-        self.posNameEntry.setText(str(posName))
-        for j, w in enumerate(items):
-            self.vLayouts[j].addWidget(w)
-        
-        row += 1
-        items = (
-            QLabel('Frame number name: '), widgets.ReadOnlyLineEdit(), QLabel()
-        )
-        self.frameNumberEntry = items[1]
-        self.frameNumberEntry.setText(str(frameNumber))
-        self.frameNumberEntry.setAlignment(Qt.AlignCenter)
-        for j, w in enumerate(items):
-            self.vLayouts[j].addWidget(w)
-        
-        row += 1
-        self.channelNameLE = widgets.alphaNumericLineEdit()
-        items = (
-            QLabel('Channel_1 name: '), self.channelNameLE, 
-            widgets.addPushButton(' Add channel')
-        )
-        self.addChannelButton = items[2]
-        self.addChannelButton._row = row
-        self.channelNameLE.setAlignment(Qt.AlignCenter)
-        self.channelNameLE.setText(channelName)
-        for j, w in enumerate(items):
-            self.vLayouts[j].addWidget(w)
-
-        row += 1
-        items = (
-            QLabel('Basename (optional): '), widgets.alphaNumericLineEdit(), 
-            QLabel()
-        )
-        label, self.baseNameLE, button = items
-        self.baseNameLE.setAlignment(Qt.AlignCenter)
-        for j, w in enumerate(items):
-            self.vLayouts[j].addWidget(w)
-        
-        row += 1
-        items = QLabel('File will be saved as: '), QLineEdit(), QLabel()
-        label, self.relPathEntry, button = items
-        self.relPathEntry.setAlignment(Qt.AlignCenter)
-        for j, w in enumerate(items):
-            self.vLayouts[j].addWidget(w)
-        
-        row += 1
-        items = (
-            QLabel('Segmentation masks folder path: '), 
-            widgets.ElidingLineEdit(), 
-            widgets.browseFileButton(
-                'Browse...',
-                title='Select folder containing segmentation masks',
-                start_dir=folderPath, openFolder=True
-            )
-        )
-        label, self.segmFolderPathEntry, button = items
-        button.sigPathSelected.connect(self.segmFolderpathSelected)
-        self.segmFolderPathEntry.setAlignment(Qt.AlignCenter)
-        for j, w in enumerate(items):
-            self.vLayouts[j].addWidget(w)
-
-        self.formLayout = formLayout
-
-        self.updateRelativePath()
-
-        self.channelNameLE.textChanged.connect(self.updateRelativePath)
-        self.baseNameLE.textChanged.connect(self.updateRelativePath)
-        self.addChannelButton.clicked.connect(self.addChannel)
-        
-        mainLayout.addLayout(formLayout)
-
-        buttonsLayout = widgets.CancelOkButtonsLayout()
-        showInFileManagerButton = widgets.showInFileManagerButton(
-            myutils.get_open_filemaneger_os_string()
-        )
-        buttonsLayout.insertWidget(3, showInFileManagerButton)
-        func = partial(myutils.showInExplorer, folderPath)
-        showInFileManagerButton.clicked.connect(func)
-        buttonsLayout.okButton.clicked.connect(self.ok_cb)
-        buttonsLayout.cancelButton.clicked.connect(self.close)
-
-        mainLayout.addSpacing(20)
-        mainLayout.addLayout(buttonsLayout)
-        mainLayout.addStretch()
-
-        self.setLayout(mainLayout)
-
-        self.setFont(font)
-    
-    def segmFolderpathSelected(self, path):
-        self.segmFolderPathEntry.setText(path)
-    
-    def addChannel(self):
-        self.addChannelButton._row += 1 
-        row = self.addChannelButton._row
-
-        channel_idx = len(self.additionalChannelWidgets)
-        items = (
-            QLabel(f'Channel_{channel_idx+1} name: '), 
-            widgets.alphaNumericLineEdit(), 
-            widgets.subtractPushButton('Remove channel')
-        )
-        label, lineEdit, button = items
-        lineEdit.setAlignment(Qt.AlignCenter)
-        button.clicked.connect(self.removeChannel)
-        button._row = row
-        for j, w in enumerate(items):
-            self.vLayouts[j].insertWidget(row, w)
-
-        self.additionalChannelWidgets[row] = items
-        lineEdit.setFocus()
-
-    def removeChannel(self):
-        row = self.sender()._row
-        for j, w in enumerate(self.additionalChannelWidgets[row]):
-            self.vLayouts[j].removeWidget(w)
-        
-        self.additionalChannelWidgets.pop(row)
-        self.addChannelButton._row -= 1 
-    
-    def checkChannelNames(self):
-        allChannels = [self.channelNameLE.text()]
-        allChannels.extend(
-            [w[1].text() for w in self.additionalChannelWidgets.values()]
-        )
-        for ch1, ch2 in combinations(allChannels, 2):
-            if ch1 == ch2:
-                break
-            if not ch1 or not ch2:
-                break
-        else:
-            # Channel names are fine
-            return allChannels
-        
-        msg = widgets.myMessageBox(wrapText=False, showCentered=False)
-        txt = html_utils.paragraph("""
-            Some channel names are empty or not different from each other.
-        """)
-        msg.critical(self, 'Select two or more items', txt)
-        return None
-    
-    def updateRelativePath(self, text=''):
-        posName = self.posNameEntry.text()
-        frameNumber = self.frameNumberEntry.text()
-        channelName = self.channelNameLE.text()
-        basename = self.baseNameLE.text()
-        if basename:
-            filename = f'{basename}_{posName}_{channelName}.tif'
-        else:
-            filename = f'{posName}_{channelName}.tif'
-        relPath = f'...{os.sep}Position_1{os.sep}Images{os.sep}{filename}'
-        self.relPathEntry.setText(relPath)
-
-    def ok_cb(self):
-        allChannels = self.checkChannelNames()
-        if allChannels is None:
-            return
-        self.allChannels = allChannels
-        self.basename = self.baseNameLE.text()
-        self.segmFolderPath = self.segmFolderPathEntry.text()
-        self.cancel = False
-        self.close()
-    
-    def showEvent(self, event) -> None:
-        self.channelNameLE.setFocus()
 
 class OrderableListWidgetDialog(QBaseDialog):
     def __init__(
@@ -5148,7 +5379,7 @@ class QDialogAutomaticThresholding(QBaseDialog):
         self.cancelButton = cancelButton
 
         self.setLayout(layout)
-        self.setFont(font)
+        self.setFont(fonts.font)
 
         self.configPars = self.loadLastSelection()
         self._set3DCheckboxEnabled(isSegm3D)
@@ -5326,7 +5557,7 @@ class GenerateMotherBudTotalTableSelectColumnsDialog(QBaseDialog):
         )
 
         self.setLayout(self.mainLayout)
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def saveSelection(self):
         saved_selections = io.get_saved_moth_bud_tot_selections()
@@ -5391,9 +5622,10 @@ class GenerateMotherBudTotalTableSelectColumnsDialog(QBaseDialog):
         selectNameWin = widgets.QDialogListbox(
             'Choose selection to load',
             'Choose selection to load:\n',
-            existing_names, 
-            multiSelection=False, 
-            parent=self
+            existing_names,
+            multiSelection=False,
+            parent=self,
+            allowEmptySelection=False
         )
         selectNameWin.exec_()
         if selectNameWin.cancel:
@@ -5731,7 +5963,7 @@ class ApplyTrackTableSelectColumnsDialog(QBaseDialog):
         self.mainLayout.addLayout(buttonsLayout)
 
         self.setLayout(self.mainLayout)
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def ok_cb(self):
         self.cancel = False
@@ -5801,54 +6033,380 @@ class SelectPromptableModelDialog(QBaseDialog):
         self.model_name = self.listBox.currentItem().text()
         self.close()
 
+class LoadSavedPromptableModelDialog(QBaseDialog):
+    """Select a trained promptable model (e.g., ConvPaint) to load.
+
+    Lists the models saved in the Cell-ACDC settings folder (see
+    `promptable_models.saved_models`). "Browse..." selects a model file in
+    a custom location to be loaded.
+
+    After `exec_`, `cancel` is False if a model was selected and
+    `selectedModel` is the selected `saved_models.SavedModel`. If
+    `isNewLink` is True, the model file was selected with "Browse..." and
+    it is not in the list yet: the caller adds it as a link (the file is not
+    copied) with `saved_models.add_link` once the model loaded successfully.
+    """
+    # Folder of the last model file selected with "Browse..."
+    _lastBrowseFolderpath = ''
+
+    def __init__(self, model_name, ext, start_dir='', parent=None):
+        from .promptable_models import saved_models
+
+        self.cancel = True
+        self.selectedModel = None
+        self.isNewLink = False
+        super().__init__(parent)
+
+        self._saved_models = saved_models
+        self.model_name = model_name
+        self.ext = ext
+        self.start_dir = start_dir
+        self._models = {}
+
+        self.setWindowTitle(f'Load trained {model_name} model')
+
+        mainLayout = QVBoxLayout()
+
+        label = QLabel(html_utils.paragraph(
+            f'Select the trained <b>{model_name} model</b> to load:'
+        ))
+        mainLayout.addWidget(label)
+
+        self.listBox = widgets.listWidget()
+        self.listBox.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.listBox.itemDoubleClicked.connect(self.ok_cb)
+        self.listBox.currentItemChanged.connect(self.updateSelection)
+        mainLayout.addWidget(self.listBox)
+
+        self.pathLabel = QLabel()
+        self.pathLabel.setWordWrap(True)
+        self.pathLabel.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        mainLayout.addWidget(self.pathLabel)
+
+        folderpath = saved_models.get_folderpath(model_name)
+        noteLabel = QLabel(html_utils.paragraph(
+            'Models saved from Cell-ACDC are stored in the folder '
+            f'<code>{html.escape(folderpath)}</code><br><br>'
+            'Click on "<b>Browse...</b>" to load a model file saved somewhere '
+            f'else (e.g., trained in napari).<br>'
+            'The file is <b>not copied</b>: it is added to the list as a '
+            'link to its location.',
+            font_size='11px'
+        ))
+        noteLabel.setWordWrap(True)
+        noteLabel.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        mainLayout.addSpacing(5)
+        mainLayout.addWidget(noteLabel)
+
+        buttonsLayout = QHBoxLayout()
+        browseButton = widgets.OpenFilePushButton('Browse...')
+        self.removeButton = widgets.delPushButton('Remove from list')
+        cancelButton = widgets.cancelPushButton('Cancel')
+        self.okButton = widgets.okPushButton(' Load ')
+
+        buttonsLayout.addWidget(browseButton)
+        buttonsLayout.addWidget(self.removeButton)
+        buttonsLayout.addStretch(1)
+        buttonsLayout.addWidget(cancelButton)
+        buttonsLayout.addSpacing(20)
+        buttonsLayout.addWidget(self.okButton)
+
+        browseButton.clicked.connect(self.browse_cb)
+        self.removeButton.clicked.connect(self.remove_cb)
+        cancelButton.clicked.connect(self.close)
+        self.okButton.clicked.connect(self.ok_cb)
+
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+
+        self.setLayout(mainLayout)
+        self.setFont(fonts.font)
+
+        self.populate()
+
+    def populate(self, selectName=None):
+        self._models = {
+            model.name: model
+            for model in self._saved_models.list_saved_models(
+                self.model_name, self.ext
+            )
+        }
+        self.listBox.clear()
+        if not self._models:
+            item = QListWidgetItem(
+                'No saved models yet. Click on "Browse..." to load a model '
+                'file.'
+            )
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.listBox.addItem(item)
+            self.updateSelection()
+            return
+
+        selectRow = 0
+        for row, (name, model) in enumerate(self._models.items()):
+            text = name
+            if model.is_link:
+                text = f'{text}  (linked)'
+            if not model.exists:
+                text = f'{text}  (file not found)'
+            item = QListWidgetItem(text)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            item.setToolTip(model.filepath)
+            if not model.exists:
+                item.setForeground(QColor(128, 128, 128))
+            self.listBox.addItem(item)
+            if selectName is not None and name.casefold() == (
+                    selectName.casefold()
+                ):
+                selectRow = row
+        self.listBox.setCurrentRow(selectRow)
+        self.updateSelection()
+
+    def currentModel(self):
+        item = self.listBox.currentItem()
+        if item is None:
+            return None
+        name = item.data(Qt.ItemDataRole.UserRole)
+        return self._models.get(name)
+
+    def updateSelection(self, *args):
+        model = self.currentModel()
+        self.okButton.setDisabled(model is None)
+        self.removeButton.setDisabled(model is None)
+        if model is None:
+            self.pathLabel.setText('')
+            return
+
+        kind = 'Linked file' if model.is_link else 'File'
+        self.pathLabel.setText(html_utils.paragraph(
+            f'{kind}: <code>{html.escape(model.filepath)}</code>',
+            font_size='11px'
+        ))
+
+    def browse_cb(self):
+        start_dir = (
+            LoadSavedPromptableModelDialog._lastBrowseFolderpath
+            or self.start_dir
+        )
+        filepath = QFileDialog.getOpenFileName(
+            self, f'Select {self.model_name} model file', start_dir,
+            f'{self.model_name} model (*{self.ext});;All Files (*)'
+        )[0]
+        if not filepath:
+            return
+
+        LoadSavedPromptableModelDialog._lastBrowseFolderpath = (
+            os.path.dirname(filepath)
+        )
+        if not filepath.lower().endswith(self.ext.lower()):
+            msg = widgets.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                f'{self.model_name} models are loaded from '
+                f'<code>{self.ext}</code> files, while the selected file '
+                f'is<br><br><code>{html.escape(filepath)}</code>'
+            )
+            msg.critical(self, 'Invalid model file', txt)
+            return
+
+        # Already in the list (saved or linked) --> load that entry
+        existing = self._saved_models.find_by_filepath(
+            self.model_name, filepath, self.ext
+        )
+        if existing is not None:
+            self.populate(selectName=existing.name)
+            if self.currentModel() == existing:
+                self.ok_cb()
+                return
+
+        # The link is added by the caller only if loading the model
+        # succeeds (see `isNewLink`), so that files that cannot be loaded
+        # are not added to the list
+        self.selectedModel = self._saved_models.SavedModel(
+            self._saved_models.get_unique_name(
+                self.model_name,
+                self._saved_models.get_link_name(filepath, self.ext),
+                self.ext
+            ),
+            os.path.abspath(filepath),
+            True
+        )
+        self.isNewLink = True
+        self.cancel = False
+        self.close()
+
+    def remove_cb(self):
+        model = self.currentModel()
+        if model is None:
+            return
+
+        msg = widgets.myMessageBox(wrapText=False)
+        name = html.escape(model.name)
+        path = html.escape(model.filepath)
+        if model.is_link:
+            txt = html_utils.paragraph(
+                f'Do you want to remove the model <b>{name}</b> from the '
+                'list?<br><br>'
+                f'The linked model file<br><br><code>{path}</code><br><br>'
+                'will <b>not</b> be deleted.'
+            )
+            buttonsTexts = ('Cancel', 'Remove from list')
+        else:
+            txt = html_utils.paragraph(
+                f'Do you want to <b>delete</b> the saved model '
+                f'<b>{name}</b>?<br><br>'
+                f'The model file<br><br><code>{path}</code><br><br>'
+                '(and the other files of this model in the same folder) '
+                'will be <b>permanently deleted</b>.'
+            )
+            buttonsTexts = ('Cancel', 'Delete model')
+        _, removeButton = msg.warning(
+            self, 'Remove saved model?', txt, buttonsTexts=buttonsTexts
+        )
+        if msg.clickedButton != removeButton:
+            return
+
+        try:
+            self._saved_models.remove_saved_model(self.model_name, model.name)
+        except Exception as err:
+            msg = widgets.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                f'The model <b>{name}</b> could not be removed.<br><br>'
+                f'Error: <code>{html.escape(str(err))}</code>'
+            )
+            msg.critical(self, 'Error removing model', txt)
+        self.populate()
+
+    def ok_cb(self, *args):
+        model = self.currentModel()
+        if model is None:
+            return
+
+        if not model.exists:
+            msg = widgets.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                f'The file of the model <b>{html.escape(model.name)}</b> '
+                'does not exist anymore:<br><br>'
+                f'<code>{html.escape(model.filepath)}</code><br><br>'
+                'If the file was moved, remove the model from the list and '
+                'add it again with "Browse...".'
+            )
+            msg.critical(self, 'Model file not found', txt)
+            return
+
+        self.selectedModel = model
+        self.cancel = False
+        self.close()
 
 class QDialogSelectModel(QDialog):
     sigCancelClicked = Signal()
     sigOkClicked = Signal(str)
     def __init__(
             self, parent=None, addSkipSegmButton=False, customFirst='',
+            allowMultiSelection=False, lastSelection=None,
+            addSelectLastSelectionButton=False,
+            addSelectLastRecipeButton=False,
+            addSelectSavedRecipeButton=False,
+            add_save_func=False,
+            recipes_path='',
+            recipe_prefix='',
+            recipe_ext_label=None,
+            recipe_ext=None,
+            custom_title=None,
+            info_label='',
             hide_on_closing=False
         ):
         self.cancel = True
         self.hide_on_closing = hide_on_closing
+        self.loadLastRecipe = False
+        self.loadSavedRecipe = False
+        self.selectedRecipeFilepath = None
+        self.selectionSaveName = ''
+        self.selectionSaveNameFormatted = ''
         super().__init__(parent)
         self.setWindowTitle('Select model')
+        self.info_label = info_label
+        self.recipes_path = recipes_path
+        self.recipe_prefix = recipe_prefix
+        self.recipe_ext_label = recipe_ext_label
+        self.recipe_ext = recipe_ext
+
+        self.allowMultiSelection = allowMultiSelection
+        self.lastSelection = []
+        for m in (lastSelection or []):
+            if not isinstance(m, str):
+                continue
+            if m == 'thresholding':
+                m = 'Automatic thresholding'
+            self.lastSelection.append(m)
 
         mainLayout = QVBoxLayout()
-        topLayout = QVBoxLayout()
-        bottomLayout = QHBoxLayout()
-
         self.mainLayout = mainLayout
 
+        title = custom_title or 'Select model to use for segmentation: '
+
+        titleContainer = QWidget(self)
+        titleLayout = QGridLayout(titleContainer)
+        titleLayout.setContentsMargins(0, 0, 0, 0)
+        titleLayout.setSpacing(0)
         label = QLabel(html_utils.paragraph(
-            'Select model to use for segmentation: '
+            title
         ))
-        # padding: top, left, bottom, right
         label.setStyleSheet("padding:0px 0px 3px 0px;")
-        topLayout.addWidget(label, alignment=Qt.AlignCenter)
+        titleLayout.addWidget(label, 0, 0, Qt.AlignCenter)
+        if info_label:
+            moreInfoButton = widgets.infoPushButton()
+            moreInfoButton.clicked.connect(self.showInfoLabel)
+            moreInfoButton.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+            )
+            titleLayout.addWidget(moreInfoButton, 0, 0, Qt.AlignTop | Qt.AlignRight)
+        mainLayout.addWidget(titleContainer)
 
-        listBox = widgets.listWidget()
-        models = myutils.get_list_of_models()
+        self.modelSelector = widgets.ModelSelectionWidget(
+            parent=self,
+            customFirst=customFirst,
+            allowMultiSelection=allowMultiSelection,
+        )
+        # Convenience aliases kept for backward compatibility
+        self.listBox = self.modelSelector.listBox
+        mainLayout.addWidget(self.modelSelector)
 
-        if customFirst:
-            try:
-                idx = models.index(customFirst)
-                models.insert(0, models.pop(idx))
-            except ValueError:
-                print(f'Warning: {customFirst} not found in models list.')
-                pass
+        self.add_save_func = add_save_func
+        if add_save_func:
+            saveLayout = QGridLayout()
 
-        listBox.setFont(font)
-        listBox.addItems(models)
-        addCustomModelItem = QListWidgetItem('Add custom model...')
-        addCustomModelItem.setFont(italicFont)
-        listBox.addItem(addCustomModelItem)
-        listBox.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        listBox.setCurrentRow(0)
-        self.listBox = listBox
-        listBox.itemDoubleClicked.connect(self.ok_cb)
-        topLayout.addWidget(listBox)
+            saveNameLabel = QLabel('Save recipe as (optional):')
+            self.saveSelectionNameLineEdit = widgets.alphaNumericLineEdit(
+                onlyWarn=True, formatter=self.formattedSaveSelectionName,
+                ignore_file_ext=f".{recipe_ext}"
+            )
+            self.saveSelectionNameLineEdit.setAlignment(Qt.AlignCenter)
+            self.saveSelectionNameLineEdit.textChanged.connect(
+                self.updateSaveSelectionPreview
+            )
+            self.saveSelectionNameLineEdit.sigInvalidCharactersEntered.connect(
+                self.warnInvalidSaveNameChars
+            )
 
+            self.saveSelectionPreviewLabel = QLabel('')
+            self.saveSelectionPreviewLabel.setTextFormat(Qt.RichText)
+            self.saveSelectionPreviewLabel.setStyleSheet('font-size: 11px;')
+
+            saveLayout.addWidget(saveNameLabel, 0, 0)
+            saveLayout.addWidget(self.saveSelectionNameLineEdit, 0, 1)
+            saveLayout.addWidget(self.saveSelectionPreviewLabel, 1, 0, 1, 2)
+            saveLayout.setColumnStretch(1, 1)
+
+            mainLayout.addSpacing(6)
+            mainLayout.addLayout(saveLayout)
+            self.updateSaveSelectionPreview('')
+
+        if not allowMultiSelection:
+            self.listBox.itemDoubleClicked.connect(self.ok_cb)
+
+        bottomLayout = QHBoxLayout()
         cancelButton = widgets.cancelPushButton('Cancel')
         okButton = widgets.okPushButton(' Ok ')
         okButton.setShortcut(Qt.Key_Enter)
@@ -5860,55 +6418,389 @@ class QDialogSelectModel(QDialog):
             skipSegmButton = widgets.SkipPushButton('Skip segmentation')
             bottomLayout.addWidget(skipSegmButton)
             skipSegmButton.clicked.connect(self.skipSegm)
+        if addSelectLastSelectionButton:
+            selectLastSelButton = widgets.reloadPushButton('Load last selection...')
+            selectLastSelButton.clicked.connect(self.selectLastSelection)
+            selectLastSelButton.setEnabled(bool(self.lastSelection))
+            bottomLayout.addWidget(selectLastSelButton)
+        if addSelectLastRecipeButton:
+            selectLastRecipeButton = widgets.reloadPushButton('Load last recipe...')
+            selectLastRecipeButton.clicked.connect(self.selectLastRecipe)
+            selectLastRecipeButton.setEnabled(bool(self.lastSelection))
+            bottomLayout.addWidget(selectLastRecipeButton)
+        if addSelectSavedRecipeButton:
+            selectSavedRecipeButton = widgets.OpenFilePushButton(
+                'Choose from saved recipes...'
+            )
+            selectSavedRecipeButton.clicked.connect(self.selectSavedRecipe)
+            bottomLayout.addWidget(selectSavedRecipeButton)
+        if allowMultiSelection:
+            addCustomModelButton = widgets.addPushButton('Add custom model...')
+            addCustomModelButton.clicked.connect(self.addCustomModel)
+            bottomLayout.addWidget(addCustomModelButton)
         bottomLayout.addWidget(okButton)
         bottomLayout.setContentsMargins(0, 10, 0, 0)
 
-        mainLayout.addLayout(topLayout)
         mainLayout.addLayout(bottomLayout)
         self.setLayout(mainLayout)
 
-        # Connect events
         okButton.clicked.connect(self.ok_cb)
         cancelButton.clicked.connect(self.cancel_cb)
 
-        self.setStyleSheet(LISTWIDGET_STYLESHEET)
-    
+
+    @property
+    def selectionSequence(self):
+        return self.modelSelector.selectionSequence
+
+    @property
+    def modelItemsMap(self):
+        return self.modelSelector.modelItemsMap
+
     def skipSegm(self):
         self.cancel = False
         self.selectedModel = 'skip_segmentation'
         self.close()
-    
+
+    def selectLastSelection(self):
+        if not self.lastSelection:
+            return
+        self.modelSelector.setSelectionFromList(self.lastSelection)
+
+    def selectLastRecipe(self):
+        if not self.lastSelection:
+            return
+        self.selectLastSelection()
+        self.cancel = False
+        self.loadLastRecipe = True
+        self.selectedModel = self.lastSelection.copy()
+        self.close()
+
+    def recipeIniFileSelected(
+            self, ini_filepath, selectRecipeWin=None, sender=None
+        ):
+        selectRecipeWin.clickedButton = sender
+        selectRecipeWin.selectedIniFilepath = ini_filepath
+        selectRecipeWin.cancel = False
+        selectRecipeWin.close()
+
+    def selectRecipeFilepath(self, recipes_path, recipe_prefix, ext_label, ext):
+        availableRecipes = []
+        displayNameToFilenameMapper = {}
+        ext = ext.lstrip('.')
+        if os.path.exists(recipes_path):
+            for file in myutils.listdir(recipes_path):
+                if not file.startswith(recipe_prefix):
+                    continue
+
+                if not file.lower().endswith(f'.{ext.lower()}'):
+                    continue
+
+                parts = file.split(f'{recipe_prefix}_', 1)
+                if len(parts) != 2:
+                    continue
+
+                endname = parts[1]
+                filepath = os.path.join(recipes_path, file)
+                modified_on = datetime.datetime.fromtimestamp(
+                    os.path.getmtime(filepath)
+                ).strftime(r'%Y/%m/%d %H:%M')
+                availableRecipes.append((endname, modified_on))
+                displayNameToFilenameMapper[endname] = file
+
+        if not availableRecipes:
+            import qtpy.compat
+            filepath = qtpy.compat.getopenfilename(
+                parent=self,
+                caption=f'Select {ext_label} file to load recipe',
+                filters=f'{ext_label} (*.{ext});;All Files (*)'
+            )[0]
+            return filepath or None
+
+        browseButton = widgets.browseFileButton(
+            f'Select {ext_label} file...',
+            title=f'Select {ext_label} file to load recipe',
+            openFolder=False,
+            start_dir=myutils.getMostRecentPath(),
+            ext={ext_label: f'.{ext}'}
+        )
+        selectRecipeWin = QTreeDialog(
+            availableRecipes,
+            headerLabels=['Name', 'Date Modified'],
+            title='Select recipe',
+            infoText='Select recipe to load:<br>',
+            parent=self,
+            path_to_browse=recipes_path,
+            additional_buttons=(browseButton,)
+        )
+        browseButton.sigPathSelected.connect(
+            partial(
+                self.recipeIniFileSelected,
+                selectRecipeWin=selectRecipeWin,
+                sender=browseButton
+            )
+        )
+        selectRecipeWin.exec_()
+        if selectRecipeWin.cancel:
+            return None
+
+        if selectRecipeWin.clickedButton == browseButton:
+            return selectRecipeWin.selectedIniFilepath
+
+        selected_endname = selectRecipeWin.selectedText
+        filename = displayNameToFilenameMapper.get(selected_endname)
+        if filename is None:
+            return None
+
+        return os.path.join(recipes_path, filename)
+
+    def selectSavedRecipe(self):
+        if not self.recipes_path:
+            return
+
+        filepath = self.selectRecipeFilepath(
+            self.recipes_path,
+            self.recipe_prefix,
+            self.recipe_ext_label,
+            self.recipe_ext,
+        )
+        if filepath is None:
+            return
+
+        self.cancel = False
+        self.loadSavedRecipe = True
+        self.selectedRecipeFilepath = filepath
+        self.close()
+
+    def _runAddCustomModelWorkflow(self):
+        modelFilePath = addCustomModelMessages(self)
+        if modelFilePath is None:
+            return None
+
+        myutils.store_custom_model_path(modelFilePath)
+        modelName = os.path.basename(os.path.dirname(modelFilePath))
+        self.modelSelector.registerCustomModel(modelName)
+        return modelName
+
+    def addCustomModel(self):
+        modelName = self._runAddCustomModelWorkflow()
+        if modelName is None:
+            return
+
+        if self.allowMultiSelection:
+            self.modelSelector.addModelSelection(modelName)
+        else:
+            item = QListWidgetItem(modelName)
+            self.listBox.addItem(item)
+            self.listBox.setCurrentItem(item)
+
+    def showInfoLabel(self):
+        if not self.info_label:
+            return
+        msg = widgets.myMessageBox(showCentered=False, wrapText=False)
+        txt = html_utils.paragraph(self.info_label)
+        msg.information(self, 'More info', txt)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key_Escape:
             event.ignore()
             return
-            
         super().keyPressEvent(event)
 
-    def ok_cb(self, event):
+    def askSelectedModelsOrder(self, selected_models):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Order selected models')
+        _window_stacking.set_window_flags_on_top(dialog, Qt.Window)
+
+        layout = QVBoxLayout(dialog)
+        infoTxt = html_utils.paragraph(
+            'Drag and drop to change the order of the selected models.<br>'
+            'The top model will run first.'
+        )
+        layout.addWidget(QLabel(infoTxt))
+
+        modelOrderView = widgets.ReorderableListView(
+            selected_models, parent=dialog, isSingleSelection=True
+        )
+        layout.addWidget(modelOrderView)
+
+        buttonsLayout = QHBoxLayout()
+        cancelButton = widgets.cancelPushButton('Cancel')
+        okButton = widgets.okPushButton('Ok')
+        buttonsLayout.addStretch(1)
+        buttonsLayout.addWidget(cancelButton)
+        buttonsLayout.addSpacing(20)
+        buttonsLayout.addWidget(okButton)
+        layout.addLayout(buttonsLayout)
+
+        cancelButton.clicked.connect(dialog.reject)
+        okButton.clicked.connect(dialog.accept)
+
+        if dialog.exec_() != QDialog.Accepted:
+            return None
+
+        return modelOrderView.items()
+
+    def saveSelectionName(self):
+        if not self.add_save_func:
+            return ''
+
+        return self.saveSelectionNameLineEdit.text().strip()
+
+    def formattedSaveSelectionName(self, raw_name=None):
+        if raw_name is None:
+            raw_name = self.saveSelectionName()
+        if not raw_name:
+            return ''
+
+        formatted = FilenameEntryFormatter.format_entry_text(raw_name)
+        formatted = self.recipe_prefix + "_" + formatted + f".{self.recipe_ext}"
+        return formatted
+
+    def warnInvalidSaveNameChars(self, characters: set[str]):
+        if not self.add_save_func:
+            return
+
+        warning_text = FilenameEntryFormatter.invalid_chars_warning_text(
+            characters
+        )
+        self.saveSelectionPreviewLabel.setText(warning_text)
+        self.saveSelectionPreviewLabel.setStyleSheet('font-size: 11px; color: red;')
+        self.saveSelectionNameLineEdit.setStyleSheet('border: 2px solid red;')
+        
+    def warnIfInvalidSaveName(self):
+        if not self.add_save_func:
+            return
+        
+        if not self.formattedSaveSelectionName():
+            self.saveSelectionPreviewLabel.setStyleSheet('font-size: 11px;')
+            self.saveSelectionNameLineEdit.setStyleSheet('')
+            return
+        
+        path = os.path.join(self.recipes_path, self.formattedSaveSelectionName())
+        if not os.path.exists(path):
+            self.saveSelectionPreviewLabel.setStyleSheet('font-size: 11px;')
+            self.saveSelectionNameLineEdit.setStyleSheet('')
+            return
+        
+        warning_text = html_utils.paragraph(
+            '<span style="color: yellow;">Save name already exists!</span>'
+        )
+        self.saveSelectionPreviewLabel.setText(warning_text)
+        self.saveSelectionPreviewLabel.setStyleSheet('font-size: 11px; color: yellow;')
+        self.saveSelectionNameLineEdit.setStyleSheet('border: 2px solid yellow;')
+
+    def updateSaveSelectionPreview(self, text):
+        if not self.add_save_func:
+            return
+
+        if self.saveSelectionNameLineEdit.invalidCharacters():
+            self.saveSelectionNameLineEdit.setStyleSheet('border: 2px solid red;')
+            return
+
+        self.saveSelectionNameLineEdit.setStyleSheet('')
+        self.saveSelectionPreviewLabel.setStyleSheet('font-size: 11px;')
+
+        formatted = self.formattedSaveSelectionName()
+        if not text.strip():
+            preview_text = html_utils.paragraph(
+                '<i>Leave empty to skip saving this selection.</i>'
+            )
+        elif not FilenameEntryFormatter.is_valid_name(formatted):
+            preview_text = html_utils.paragraph(
+                '<span style="color: red;">Invalid save name.</span>'
+            )
+            self.saveSelectionNameLineEdit.setStyleSheet('border: 2px solid red;')
+        else:
+            preview_text = html_utils.paragraph(
+                f'Formatted save name preview: <code>{formatted}</code>'
+            )
+
+        self.saveSelectionPreviewLabel.setText(preview_text)
+        
+        self.warnIfInvalidSaveName()
+
+    def checkSaveSelectionName(self):
+        if not self.add_save_func:
+            self.selectionSaveName = ''
+            self.selectionSaveNameFormatted = ''
+            return True
+
+        if self.saveSelectionNameLineEdit.invalidCharacters():
+            return False
+
+        save_name = self.saveSelectionName()
+        if not save_name:
+            self.selectionSaveName = ''
+            self.selectionSaveNameFormatted = ''
+            return True
+
+        formatted = self.formattedSaveSelectionName()
+        if not FilenameEntryFormatter.is_valid_name(formatted):
+            self.saveSelectionNameLineEdit.setStyleSheet('border: 2px solid red;')
+            return False
+
+        self.selectionSaveName = save_name
+        self.selectionSaveNameFormatted = formatted
+        return True
+
+    def ok_cb(self, event=None):
         self.clickedButton = self.sender()
-        self.cancel = False
-        item = self.listBox.currentItem()
+
+        valid_save_name = self.checkSaveSelectionName()
+        if not valid_save_name:
+            return
+
+        if self.allowMultiSelection:
+            if not self.selectionSequence:
+                return
+
+            selected_models = list(self.selectionSequence)
+            if len(selected_models) > 1:
+                ordered_models = self.askSelectedModelsOrder(selected_models)
+                if ordered_models is None:
+                    return
+                selected_models = ordered_models
+
+            self.selectedModel = selected_models
+            self.cancel = False
+            self.close()
+            return
+
+        selected_items = self.listBox.selectedItems()
+        if not selected_items:
+            return
+
+        selected_models = [item.text() for item in selected_items]
+        if len(selected_models) > 1:
+            ordered_models = self.askSelectedModelsOrder(selected_models)
+            if ordered_models is None:
+                return
+            self.selectedModel = ordered_models
+            self.cancel = False
+            self.close()
+            return
+
+        item = selected_items[0]
         model = item.text()
         if model == 'Add custom model...':
-            modelFilePath = addCustomModelMessages(self)
-            if modelFilePath is None:
+            modelName = self._runAddCustomModelWorkflow()
+            if modelName is None:
                 return
-            myutils.store_custom_model_path(modelFilePath)
-            modelName = os.path.basename(os.path.dirname(modelFilePath))
             item = QListWidgetItem(modelName)
             self.listBox.addItem(item)
             self.listBox.setCurrentItem(item)
         elif model == 'Automatic thresholding':
-            self.selectedModel = 'thresholding'
+            self.selectedModel = model
+            self.cancel = False
             self.sigOkClicked.emit(self.selectedModel)
             self.close()
         else:
             self.selectedModel = model
+            self.cancel = False
             self.sigOkClicked.emit(self.selectedModel)
             self.close()
 
-    def cancel_cb(self, event):
+    def cancel_cb(self, event=None):
         self.cancel = True
         self.selectedModel = None
         self.sigCancelClicked.emit()
@@ -5918,7 +6810,7 @@ class QDialogSelectModel(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
 
         horizontal_sb = self.listBox.horizontalScrollBar()
@@ -5963,7 +6855,7 @@ class ViewTextDialog(QBaseDialog):
         mainLayout.addLayout(buttonsLayout)
 
         self.setLayout(mainLayout)
-        self.setFont(font)
+        self.setFont(fonts.font)
 
 class startStopFramesDialog(QBaseDialog):
     def __init__(
@@ -5998,7 +6890,7 @@ class startStopFramesDialog(QBaseDialog):
         okButton.clicked.connect(self.ok_cb)
         cancelButton.clicked.connect(self.close)
 
-        self.setFont(font)
+        self.setFont(fonts.font)
 
     def ok_cb(self):
         if self.selectFramesGroupbox.warningLabel.text():
@@ -6094,7 +6986,7 @@ class QDialogAppendTextFilename(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -6161,7 +7053,7 @@ class QDialogEntriesWidget(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -6375,17 +7267,19 @@ class QDialogMetadata(QDialog):
         if ask_TimeIncrement or ask_PhysicalSizes:
             okAllButton = QPushButton('Apply to ALL Positions')
             okAllButton.setToolTip(
-                'Update existing Physical Sizes, Time interval, cell volume (fl), '
-                'cell area (um^2), and time (s) for all the positions '
-                'in the experiment folder.'
+                'Update existing Physical Sizes, Time '
+                'interval, cell volume (fl), cell\n'
+                'area (um^2), and time (s) for all the '
+                'positions in the experiment folder.'
             )
             self.okAllButton = okAllButton
 
             selectButton = QPushButton('Select the Positions to be updated')
             selectButton.setToolTip(
                 'Ask to select positions then update existing Physical Sizes, '
-                'Time interval, cell volume (fl), cell area (um^2), and time (s)'
-                'for selected positions.'
+                'Time interval,\n'
+                'cell volume (fl), cell area (um^2), and time (s) for selected '
+                'positions.'
             )
             self.selectButton = selectButton
         else:
@@ -6424,7 +7318,8 @@ class QDialogMetadata(QDialog):
         self.addAdditionalValues(additionalValues)
 
         self.setLayout(mainLayout)
-        self.setFont(font)
+        if font is not None:
+            self.setFont(font)
         # self.setModal(True)
     
     def showWhySizeTisGrayed(self):
@@ -6531,7 +7426,7 @@ class QDialogMetadata(QDialog):
         msg.exec_()
 
     def SizeZvalueChanged(self, val):
-        if len(self.imgDataShape) < 3:
+        if self.imgDataShape is not None and len(self.imgDataShape) < 3:
             return
         
         if val > 1 and self.imgDataShape is not None:
@@ -6773,7 +7668,7 @@ class QDialogMetadata(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -6797,7 +7692,7 @@ class QCropZtool(QBaseDialog):
 
         self.cancel = True
 
-        self.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Tool)
 
         self.SizeZ = SizeZ
         self.numDigits = len(str(self.SizeZ))
@@ -6807,15 +7702,14 @@ class QCropZtool(QBaseDialog):
         layout = QGridLayout()
         buttonsLayout = QHBoxLayout()
 
-        self.lowerZscrollbar = QScrollBar(Qt.Horizontal)
-        self.lowerZscrollbar.setMaximum(SizeZ-1)
-        s = str(1).zfill(self.numDigits)
-        self.lowerZscrollbar.label = QLabel(f'{s}/{SizeZ}')
+        self.lowerZscrollbar = widgets.ScrollBarWithNumericControl()
+        self.lowerZscrollbar.setMaximum(SizeZ)
+        self.lowerZscrollbar.setMinimum(1)
+        self.lowerZscrollbar.setValue(1)
 
-        self.upperZscrollbar = QScrollBar(Qt.Horizontal)
-        self.upperZscrollbar.setMaximum(SizeZ-1)
-        self.upperZscrollbar.setValue(SizeZ-1)
-        self.upperZscrollbar.label = QLabel(f'{SizeZ}/{SizeZ}')
+        self.upperZscrollbar = widgets.ScrollBarWithNumericControl()
+        self.upperZscrollbar.setMaximum(SizeZ)
+        self.upperZscrollbar.setValue(SizeZ)
 
         cancelButton = widgets.cancelPushButton('Cancel')
         cropButton = widgets.okPushButton(cropButtonText)
@@ -6824,73 +7718,65 @@ class QCropZtool(QBaseDialog):
 
         row = 0
         layout.addWidget(
-            QLabel('Lower z-slice  '), row, 0, alignment=Qt.AlignRight
+            QLabel('Lower z-slice '), row, 0, alignment=Qt.AlignRight
         )
-        layout.addWidget(
-            self.lowerZscrollbar.label, row, 1, alignment=Qt.AlignRight
-        )
-        layout.addWidget(self.lowerZscrollbar, row, 2)
+        layout.addWidget(self.lowerZscrollbar, row, 1)
 
         row += 1
         layout.setRowStretch(row, 5)
 
         row += 1
         layout.addWidget(
-            QLabel('Upper z-slice  '), row, 0, alignment=Qt.AlignRight
+            QLabel('Upper z-slice '), row, 0, alignment=Qt.AlignRight
         )
-        layout.addWidget(
-            self.upperZscrollbar.label, row, 1, alignment=Qt.AlignRight
-        )
-        layout.addWidget(self.upperZscrollbar, row, 2)
+        layout.addWidget(self.upperZscrollbar, row, 1)
 
         row += 1
         if addDoNotShowAgain:
             self.doNotShowAgainCheckbox = QCheckBox('Do not ask again')
             layout.addWidget(
-                self.doNotShowAgainCheckbox, row, 2, alignment=Qt.AlignLeft
+                self.doNotShowAgainCheckbox, row, 1, alignment=Qt.AlignLeft
             )
             row += 1
 
-        layout.addLayout(buttonsLayout, row, 2, alignment=Qt.AlignRight)
+        layout.addLayout(buttonsLayout, row, 1, alignment=Qt.AlignRight)
 
         layout.setColumnStretch(0, 0)
-        layout.setColumnStretch(1, 0)
-        layout.setColumnStretch(2, 10)
+        layout.setColumnStretch(1, 10)
 
         self.setLayout(layout)
 
         # resetButton.clicked.connect(self.emitReset)
         cropButton.clicked.connect(self.emitCrop)
         cancelButton.clicked.connect(self.close)
-        self.lowerZscrollbar.valueChanged.connect(self.ZvalueChanged)
-        self.upperZscrollbar.valueChanged.connect(self.ZvalueChanged)
+        self.lowerZscrollbar.sigValueChanged.connect(self.ZvalueChanged)
+        self.upperZscrollbar.sigValueChanged.connect(self.ZvalueChanged)
 
     def emitReset(self):
         self.sigReset.emit()
 
     def emitCrop(self):
         self.cancel = False
-        low_z = self.lowerZscrollbar.value()
-        high_z = self.upperZscrollbar.value()
+        low_z = self.lowerZscrollbar.value() - 1
+        high_z = self.upperZscrollbar.value() - 1
         self.sigCrop.emit(low_z, high_z)
         self.close()
 
     def updateScrollbars(self, lower_z, upper_z):
-        self.lowerZscrollbar.setValue(lower_z)
-        self.upperZscrollbar.setValue(upper_z)
+        self.lowerZscrollbar.setValue(lower_z+1)
+        self.upperZscrollbar.setValue(upper_z+1)
 
     def ZvalueChanged(self, value):
         which = 'lower' if self.sender() == self.lowerZscrollbar else 'upper'
-        if which == 'lower' and value > self.upperZscrollbar.value()-2:
-            self.lowerZscrollbar.setValue(self.upperZscrollbar.value()-2)
+        if which == 'lower' and value > self.upperZscrollbar.value()-1:
+            self.lowerZscrollbar.setValue(self.upperZscrollbar.value()-1)
             return
-        if which == 'upper' and value < self.lowerZscrollbar.value()+2:
-            self.upperZscrollbar.setValue(self.lowerZscrollbar.value()+2)
+        if which == 'upper' and value < self.lowerZscrollbar.value()+1:
+            self.upperZscrollbar.setValue(self.lowerZscrollbar.value()+1)
             return
 
-        s = str(value+1).zfill(self.numDigits)
-        self.sender().label.setText(f'{s}/{self.SizeZ}')
-        self.sigZvalueChanged.emit(which, value)
+        z_slice_n = value - 1
+        self.sigZvalueChanged.emit(which, z_slice_n)
 
     def showEvent(self, event):
         self.resize(int(self.width()*1.5), self.height())
@@ -6970,9 +7856,7 @@ class randomWalkerDialog(QDialog):
         seeHereLabel.setTextFormat(Qt.RichText)
         seeHereLabel.setTextInteractionFlags(Qt.TextBrowserInteraction)
         seeHereLabel.setOpenExternalLinks(True)
-        font = QFont()
-        font.setPixelSize(12)
-        seeHereLabel.setFont(font)
+        seeHereLabel.setFont(fonts.font)
         seeHereLabel.setStyleSheet("padding:12px 0px 0px 0px;")
         paramsLayout.addWidget(seeHereLabel, row, 0, 1, 2)
 
@@ -7239,7 +8123,7 @@ class FutureFramesAction_QDialog(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         for button in self.ButtonsGroup.buttons():
             button.setMinimumHeight(int(button.height()*1.2))
@@ -7298,7 +8182,8 @@ class ComputeMetricsErrorsDialog(QBaseDialog):
                 The following Positions were <b>SKIPPED</b> because they did 
                 <b>not have cell cycle annotations</b>.<br><br>
                 To add lineage tree information you first need to <b>do the 
-                cell cycle analysis</b> in module 3 "Main GUI".<br><br>
+                cell cycle analysis</b> in the GUI (launcher button
+                "Correction: launch GUI...").<br><br>
             """)
         else:
             infoText = ("""
@@ -7359,7 +8244,7 @@ class ComputeMetricsErrorsDialog(QBaseDialog):
         layout.addLayout(buttonsLayout, 2, 1)
 
         self.setLayout(layout)
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def copyErrorMessage(self):
         cb = QApplication.clipboard()
@@ -7634,7 +8519,7 @@ class PostProcessSegmDialog(QBaseDialog):
             self.isTimelapse = self.mainWin.data[self.mainWin.pos_i].SizeT > 1
 
         self.setWindowTitle('Post-processing segmentation parameters')
-        self.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Tool)
 
         mainLayout = QVBoxLayout()
         buttonsLayout = QHBoxLayout()
@@ -7706,7 +8591,7 @@ class PostProcessSegmDialog(QBaseDialog):
         # self.img.setCurrentPosIndex(self.pos_i)
         # self.img.minMaxValuesMapper = self.mainWin.img1.minMaxValuesMapper
         self.origLab = self.posData.lab.copy()
-        self.origRp = skimage.measure.regionprops(self.origLab)
+        self.origRp = skimage.measure.regionprops(self.origLab) # why seperate rp here?
         self.origObjs = {obj.label:obj for obj in self.origRp}
 
     def valueChanged(self, value):
@@ -7720,7 +8605,6 @@ class PostProcessSegmDialog(QBaseDialog):
         ccaAnnotRemoved = self.mainWin.removeCcaAnnotationsCurrentFrame()
         if ccaAnnotRemoved:
             self.mainWin.updateAllImages()
-
 
         if origLab is None:
             origLab = self.origLab.copy()
@@ -8292,7 +9176,7 @@ class imageViewer(QMainWindow):
         if alphaScrollBar is None:
             alphaScrollBar = QScrollBar(Qt.Horizontal)
         label = QLabel(f'Alpha {channelName}')
-        label.setFont(font)
+        label.setFont(fonts.font)
         label.hide()
         alphaScrollBar.imageItem = imageItem
         alphaScrollBar.label = label
@@ -8501,10 +9385,20 @@ class imageViewer(QMainWindow):
             ch for ch in self.posData.chNames 
             if ch != self.posData.user_ch_name
         ]
+        if not ch_names:
+            msg = widgets.myMessageBox(wrapText=False)
+            msg.information(
+                self, 'No channels to overlay', html_utils.paragraph(
+                    'There are no other channels to overlay.'
+                )
+            )
+            return
+        # Not empty: `loadOverlayData` needs at least one channel
         selectFluo = widgets.QDialogListbox(
             'Select channel',
             'Select channel names to overlay:\n',
-            ch_names, multiSelection=True, parent=self
+            ch_names, multiSelection=True, parent=self,
+            allowEmptySelection=False
         )
         selectFluo.exec_()
         if selectFluo.cancel:
@@ -8531,7 +9425,7 @@ class imageViewer(QMainWindow):
         self.sigClosed.emit()
 
     def show(self, left=None, top=None):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         QMainWindow.show(self)
         try:
             self.framesScrollBar.setFixedHeight(self.parent.h)
@@ -8847,7 +9741,7 @@ class selectPositionsMultiExp(QBaseDialog):
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
         self.treeWidget.setHeaderHidden(True)
-        self.treeWidget.setFont(font)
+        self.treeWidget.setFont(fonts.font)
         for exp_path, positions in expPaths.items():
             pathLevels = exp_path.split(os.sep)
             posFoldersInfo = None
@@ -8946,7 +9840,7 @@ class editCcaTableWidget(QDialog):
         super().__init__(parent)
         self.setWindowTitle(title)
 
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
 
         # Layouts
         mainLayout = QVBoxLayout()
@@ -9182,21 +10076,25 @@ class editCcaTableWidget(QDialog):
         return changes
 
     def applyToFutureFrames(self):        
-        txt = 'Enter <b>up to which frame</b> you want to apply the changes<br>'
+        txt = 'Enter <b>up to which frame number</b> you want to apply the changes<br>'
         win = NumericEntryDialog(
-            title='Stop frame', instructions=txt, parent=self, minValue=1, 
-            maxValue=self.SizeT, currentValue=self.current_frame_i
+            title='Stop frame', 
+            instructions=txt, 
+            parent=self, 
+            minValue=1, 
+            maxValue=self.SizeT, 
+            currentValue=self.current_frame_i+1
         )
         win.exec_()
         if win.cancel:
             return
         
-        stop_frame_i = win.value
+        stop_frame_n = win.value
         changes = self.getChanges()
         changes_format = myutils.format_cca_manual_changes(changes)
         detailsText = (
             f'Changes that will be applied from frame n. {self.current_frame_i+1}'
-            f' to frame n. {stop_frame_i+1}:\n\n{changes_format}'
+            f' to frame n. {stop_frame_n}:\n\n{changes_format}'
         )
         txt = html_utils.paragraph("""
 Use this feature with <b>caution</b>!<br><br>
@@ -9211,7 +10109,7 @@ will be applied (see below).<br><br>
         if msg.cancel:
             return
         
-        self.sigApplyChangesFutureFrames.emit(changes, stop_frame_i)     
+        self.sigApplyChangesFutureFrames.emit(changes, stop_frame_n)     
     
     def moreInfo(self, checked=True):
         desc = myutils.get_cca_colname_desc()
@@ -9342,12 +10240,14 @@ will be applied (see below).<br><br>
                 <b>makes downstream analysis easier</b>.<br><br>
                 What do you want to do?
             """)
-            correctButtonText = ' Fine, let me correct. '
-            keepButtonText = ' Keep the generation number that I chose. '
-            buttonsTexts = (correctButtonText, keepButtonText)
+            correctButton = widgets.editPushButton(' Fine, let me correct. ')
+            keepButton = widgets.WarningButton(
+                ' Keep the generation number that I chose. '
+            )
+            buttonsTexts = (correctButton, keepButton)
             msg = widgets.myMessageBox(wrapText=False, showCentered=False)
             msg.warning(self, 'Recommendation', txt, buttonsTexts=buttonsTexts)
-            if msg.cancel or msg.clickedButton == correctButtonText:
+            if msg.cancel or msg.clickedButton == correctButton:
                 return None
         elif any(check_buds_S):
             msg = widgets.myMessageBox(wrapText=False)
@@ -9487,7 +10387,7 @@ will be applied (see below).<br><br>
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         ncols = self.tableLayout.columnCount()
         maxLabelWidth = max([
@@ -9574,7 +10474,7 @@ class askStopFrameSegm(QDialog):
                 img_filename = filenames[i]
                 images_path = os.path.join(exp_path, pos_foldername, 'Images')
                 img_path = os.path.join(images_path, img_filename)
-                spinBox = widgets.mySpinBox()
+                spinBox = widgets.SpinBox()
                 spinBox.sigTabEvent.connect(self.keyTabEventSpinbox)
                 posData = load.loadData(img_path, user_ch_name, QParent=parent)
                 posData.getBasenameAndChNames(qparent=self)
@@ -9700,7 +10600,7 @@ class askStopFrameSegm(QDialog):
         if height > maxHeight:
             height = maxHeight
 
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         self.resize(width, height)
         self.move(25, 50)
@@ -9747,6 +10647,11 @@ class QLineEditDialog(QDialog):
         if not msg.startswith('<p'):
             msg = html_utils.paragraph(msg, center=True)
         msg = QLabel(msg)
+        msg.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.LinksAccessibleByMouse
+        )
+        msg.setOpenExternalLinks(True)
         msg.setStyleSheet("padding:0px 0px 3px 0px;")
         
         if isFloat:
@@ -9784,7 +10689,7 @@ class QLineEditDialog(QDialog):
             entryWidget.setText(defaultTxt)
             if not self.allowText:
                 entryWidget.textChanged[str].connect(self.onTextChanged)
-        entryWidget.setFont(font)
+        entryWidget.setFont(fonts.font)
         entryWidget.setAlignment(Qt.AlignCenter)
 
         self.entryWidget = entryWidget
@@ -9792,7 +10697,7 @@ class QLineEditDialog(QDialog):
         if allowedValues is not None:
             notValidLabel = QLabel()
             notValidLabel.setStyleSheet('color: red')
-            notValidLabel.setFont(font)
+            notValidLabel.setFont(fonts.font)
             notValidLabel.setAlignment(Qt.AlignCenter)
             self.notValidLabel = notValidLabel
 
@@ -9831,6 +10736,7 @@ class QLineEditDialog(QDialog):
 
         # Add layouts
         mainLayout.addLayout(LineEditLayout)
+        mainLayout.addSpacing(20)
         mainLayout.addLayout(buttonsLayout)
 
         self.setLayout(mainLayout)
@@ -9967,8 +10873,9 @@ class QLineEditDialog(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
+        QTimer.singleShot(10, self.entryWidget.selectAll)
         if block:
             self.loop = QEventLoop()
             self.loop.exec_()
@@ -9992,7 +10899,7 @@ class NumericEntryDialog(QBaseDialog):
         ):
         super().__init__(parent=parent)
         self.setWindowTitle(title)
-        self.cancel = False
+        self.cancel = True
         mainLayout = QVBoxLayout()
         entryLayout = QHBoxLayout()
         cancelOkLayout = widgets.CancelOkButtonsLayout()
@@ -10017,6 +10924,9 @@ class NumericEntryDialog(QBaseDialog):
             entryLayout.addStretch(1)
             entryLayout.addWidget(self.entryWidget)
             entryLayout.addStretch(1)
+            entryLayout.setStretch(0, 1)
+            entryLayout.setStretch(1, 1)
+            entryLayout.setStretch(2, 1)
         
         mainLayout.addLayout(entryLayout)
         mainLayout.addSpacing(20)
@@ -10037,16 +10947,23 @@ class EditIDDialog(QDialog):
             parent=None, 
             nextUniqueID=1, 
             allIDs=None,
-            addPropagateCheckbox=False
+            addPropagateCheckbox=False,
+            isSegm3D=False,
+            currentZslice=1,
+            SizeZ=None,
+            zSliceStartValue=None
         ):
         self.assignNewID = False
         self.IDs = IDs
         self.clickedID = clickedID
         self.cancel = True
         self.how = None
-        self.mergeWithExistingID = True
+        self.mergeWithExistingID = False
         self.doNotAskAgainExistingID = doNotShowAgain
+        self.doPropagateFutureFrames = False
+        self.howToPropagateZslices = None
         self.allIDs = allIDs
+        self.isSegm3D = isSegm3D
         if allIDs is None:
             self.allIDs = set(self.IDs)
         self.nextUniqueID = nextUniqueID
@@ -10095,6 +11012,14 @@ class EditIDDialog(QDialog):
         note.setStyleSheet("padding:12px 0px 0px 0px;")
         VBoxLayout.addWidget(note, alignment=Qt.AlignCenter)
         mainLayout.addLayout(VBoxLayout)
+
+        if isSegm3D:
+            howToPropagateGroupbox = self.addHowToPropagateZslicesOptions(
+                currentZslice, SizeZ, zSliceStartValue
+            )
+            mainLayout.addWidget(widgets.QHLine())
+            mainLayout.addSpacing(10)
+            mainLayout.addWidget(howToPropagateGroupbox)
         
         self.propagateCheckbox = None
         if addPropagateCheckbox:
@@ -10126,6 +11051,118 @@ class EditIDDialog(QDialog):
         applyNewIDButton.clicked.connect(self.assignNewIDclicked)
         
         # self.setModal(True)
+    
+    def addHowToPropagateZslicesOptions(
+            self, currentZslice, SizeZ, zSliceStartValue
+        ):
+        howToPropagateGroupbox = QGroupBox('Apply ID change to')
+        howToPropagateLayout = QGridLayout()
+        self.howToPropagateButtonsGroup = QButtonGroup()
+        howToPropagateGroupbox.setLayout(howToPropagateLayout)
+        self.howToPropagateRadioCurrent = QRadioButton(
+            'Current z-slice'
+        )
+        self.howToPropagateRadioCurrent.setChecked(True)
+        self.howToPropagateRadioCurrent.setToolTip(
+            'Change the object ID only in the current z-slice'
+        )
+        self.howToPropagateRadioEntireObj = QRadioButton(
+            'Entire object'
+        )
+        self.howToPropagateRadioEntireObj.setToolTip(
+            'Change the object ID in the entire object'
+        )
+        self.howToPropagateRadioToEnd = QRadioButton(
+            'From current to last z-slice')
+        self.howToPropagateRadioToEnd.setToolTip(
+            'Change the object ID from the current Z-slice to the last '
+            "Z-slice of the object's bounding box (inclusive)."
+        )
+        self.howToPropagateRadioToStart = QRadioButton(
+            'From current to first z-slice'
+        )
+        self.howToPropagateRadioToStart.setToolTip(
+            'Change the object ID from the first Z-slice of the '
+            "object's bounding box to the current Z-slice (inclusive)."
+        )
+
+        self.howToPropagateRadioRange = QRadioButton('Custom range')
+        self.howToPropagateRadioRange.setToolTip(
+            'Change the object ID within a defined range of Z-slices (last included).'
+        )
+
+        self.howToPropagateRangeStartZSpinbox = widgets.SpinBox()
+        self.howToPropagateRangeStartZSpinbox.setMinimum(0)
+        self.howToPropagateRangeStartZSpinbox.setStartValue(1)
+        self.howToPropagateRangeStartZSpinbox.setValue(currentZslice)
+        self.howToPropagateRangeStartZSpinbox.setDisabled(True)
+        if SizeZ is not None:
+            self.howToPropagateRangeStartZSpinbox.setMaximum(SizeZ)
+
+        self.howToPropagateRangeEndZSpinbox = widgets.SpinBox()
+        self.howToPropagateRangeEndZSpinbox.setMinimum(0)
+        self.howToPropagateRangeEndZSpinbox.setStartValue(1)
+        self.howToPropagateRangeEndZSpinbox.setValue(currentZslice)
+        if SizeZ is not None:
+            self.howToPropagateRangeEndZSpinbox.setMaximum(SizeZ-1)
+        self.howToPropagateRangeEndZSpinbox.setDisabled(True)
+
+        howToPropagateLayout.addWidget(self.howToPropagateRadioEntireObj, 0, 0)
+        howToPropagateLayout.addWidget(self.howToPropagateRadioCurrent, 1, 0)
+        howToPropagateLayout.addWidget(self.howToPropagateRadioToEnd, 2, 0)
+        howToPropagateLayout.addWidget(self.howToPropagateRadioToStart, 3, 0)
+        howToPropagateLayout.addWidget(self.howToPropagateRadioRange, 4, 0)
+
+        self.howToPropagateButtonsGroup.addButton(
+            self.howToPropagateRadioCurrent
+        )
+        self.howToPropagateButtonsGroup.addButton(
+            self.howToPropagateRadioEntireObj
+        )
+        self.howToPropagateButtonsGroup.addButton(
+            self.howToPropagateRadioToEnd
+        )
+        self.howToPropagateButtonsGroup.addButton(
+            self.howToPropagateRadioToStart
+        )
+        self.howToPropagateButtonsGroup.addButton(
+            self.howToPropagateRadioRange
+        )
+
+        self.howToPropagateRangeStartZSpinbox.setStartValue(zSliceStartValue)
+        self.howToPropagateRangeEndZSpinbox.setStartValue(zSliceStartValue)
+
+        howToPropagateLayout.addWidget(QLabel('From z-slice'), 4, 1)
+        howToPropagateLayout.addWidget(QLabel('To z-slice'), 4, 2)
+        howToPropagateLayout.addWidget(
+            self.howToPropagateRangeStartZSpinbox, 5, 1
+        )
+        howToPropagateLayout.addWidget(
+            self.howToPropagateRangeEndZSpinbox, 5, 2
+        )
+        howToPropagateLayout.addWidget(self.howToPropagateRadioRange, 5, 0)
+
+        self.howToPropagateRadioRange.toggled.connect(
+            self.howToPropagateRadioRangeToggled
+        )
+        self.howToPropagateRangeStartZSpinbox.sigValueChanged.connect(
+            self.howToPropagateRangeStartZSpinboxValueChanged
+        )
+
+        return howToPropagateGroupbox
+
+    def howToPropagateRangeStartZSpinboxValueChanged(self, value):
+        self.howToPropagateRangeEndZSpinbox.setMinimum(value)
+        if value > self.howToPropagateRangeEndZSpinbox.value():
+            self.howToPropagateRangeEndZSpinbox.setValue(value)
+
+    def howToPropagateRadioRangeToggled(self, checked: bool):
+        self.howToPropagateRangeStartZSpinbox.setDisabled(not checked)
+        self.howToPropagateRangeEndZSpinbox.setDisabled(not checked)
+        start_z = self.howToPropagateRangeStartZSpinbox.value()
+        end_z = self.howToPropagateRangeEndZSpinbox.value()
+        if start_z > end_z:
+            self.howToPropagateRangeEndZSpinbox.setValue(start_z)
 
     def onTextChanged(self, text):
         self.warnExistingIDLabel.setText('')
@@ -10191,13 +11228,17 @@ class EditIDDialog(QDialog):
         if msg.cancel:
             return False
         self.doNotAskAgainExistingID = doNotAskAgainCheckbox.isChecked()
-        self.mergeWithExistingID = msg.clickedButton ==  mergeButton
+        if msg.clickedButton == swapButton:
+            self.mergeWithExistingID = False
+        else:
+            self.mergeWithExistingID = True
         return True
 
     def assignNewIDclicked(self):
         self.cancel = False
         self.how = None
         self.assignNewID = True
+        self.howToPropagateZslices = self.getHowToPropagateZslices()
         self.close()
     
     def ok_cb(self, event):
@@ -10212,6 +11253,8 @@ class EditIDDialog(QDialog):
                 proceed = self._warnExistingID(self.clickedID, ID)
                 if not proceed:
                     return
+                if not self.mergeWithExistingID:
+                    how.append((ID, self.clickedID))
                 valid = True
             else:
                 valid = True
@@ -10242,8 +11285,31 @@ class EditIDDialog(QDialog):
         self.doPropagateFutureFrames = False
         if self.propagateCheckbox is not None:
             self.doPropagateFutureFrames = self.propagateCheckbox.isChecked()
-        self.close()
         
+        self.howToPropagateZslices = self.getHowToPropagateZslices()
+        self.close()
+    
+    def setHowToPropagateZslices(self, how: str, z_range):
+        z_start, z_end = z_range
+        self.howToPropagateRangeStartZSpinbox.setValue(z_start)
+        self.howToPropagateRangeEndZSpinbox.setValue(z_end)
+        for button in self.howToPropagateButtonsGroup.buttons():
+            if button.text() != how:
+                continue
+            
+            button.setChecked(True)
+            break
+
+    def getHowToPropagateZslices(self):
+        if not self.isSegm3D:
+            return
+        
+        how = self.howToPropagateButtonsGroup.checkedButton().text()
+        z_range = (
+            self.howToPropagateRangeStartZSpinbox.value(), 
+            self.howToPropagateRangeEndZSpinbox.value()
+        )
+        return how, z_range
 
     def cancel_cb(self, event):
         self.cancel = True
@@ -10253,7 +11319,7 @@ class EditIDDialog(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -10263,17 +11329,20 @@ class EditIDDialog(QDialog):
         if hasattr(self, 'loop'):
             self.loop.exit()
 
-class QtSelectItems(QDialog):
+class SelectPositionFoldersDialogue(QDialog):
     def __init__(
             self, title, items, informativeText,
             CbLabel='Select value:  ', parent=None,
-            showInFileManagerPath=None, showMultipleSelection=True
+            showInFileManagerPath=None,
+            addSelectByInfoCheckboxes=False, 
+            allowMultiSelection=True
         ):
         self.cancel = True
         self.selectedItemsText = ''
         self.selectedItemsIdx = None
         self.showInFileManagerPath = showInFileManagerPath
         self.items = items
+        self.allowMultiSelection = allowMultiSelection
         super().__init__(parent)
         self.setWindowTitle(title)
 
@@ -10282,21 +11351,15 @@ class QtSelectItems(QDialog):
         self.topLayout = topLayout
         bottomLayout = QHBoxLayout()
 
-        stretchRow = 0
         if informativeText:
             infoLabel = QLabel(informativeText)
             mainLayout.addWidget(infoLabel, alignment=Qt.AlignCenter)
-            stretchRow = 1
 
         label = QLabel(CbLabel)
         topLayout.addWidget(label, alignment=Qt.AlignRight)
 
-        combobox = QComboBox(self)
-        combobox.addItems(items)
-        self.ComboBox = combobox
-        topLayout.addWidget(combobox)
-
         okButton = widgets.okPushButton('Ok')
+        self.okButton = okButton
         cancelButton = widgets.cancelPushButton('Cancel')
         if showInFileManagerPath is not None:
             txt = myutils.get_open_filemaneger_os_string()
@@ -10308,27 +11371,43 @@ class QtSelectItems(QDialog):
         if showInFileManagerPath is not None:
             bottomLayout.addWidget(showInFileManagerButton)
         bottomLayout.addWidget(okButton)
+        
+        self.buttonsLayout = bottomLayout
 
-        if showMultipleSelection:
-            multiPosButton = QPushButton('Multiple selection')
-            multiPosButton.setCheckable(True)
-            self.multiPosButton = multiPosButton
-            bottomLayout.addWidget(multiPosButton, alignment=Qt.AlignLeft)
-        else:
-            self.multiPosButton = None
+        self.selectByInfoCheckboxes = []
+        selectByInfoLayout = None
+        if addSelectByInfoCheckboxes and allowMultiSelection:
+            selectByInfoLayout = self._createSelectByInfoCheckboxes(items)
 
         listBox = widgets.listWidget()
         listBox.addItems(items)
-        listBox.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        listBox.setCurrentRow(0)
-        listBox.setFont(font)
+        if allowMultiSelection:
+            selectionMode = QAbstractItemView.SelectionMode.ExtendedSelection
+        else:
+            selectionMode = QAbstractItemView.SelectionMode.SingleSelection
+        listBox.setSelectionMode(selectionMode)
+        listBox.setFont(fonts.font)
+        listBox.setFocusPolicy(Qt.StrongFocus)
         topLayout.addWidget(listBox)
-        listBox.hide()
         self.ListBox = listBox
+        self._setListBoxMinimumHeight()
 
-        mainLayout.addLayout(topLayout)  
+        self.numSelectedLabel = None
+        if addSelectByInfoCheckboxes:
+            self.numSelectedLabel = QLabel()
+
+        mainLayout.addLayout(topLayout)
+        if selectByInfoLayout is not None:
+            mainLayout.addSpacing(10)
+            mainLayout.addLayout(selectByInfoLayout)
+        if self.numSelectedLabel is not None:
+            mainLayout.addSpacing(10)
+            mainLayout.addWidget(
+                self.numSelectedLabel, alignment=Qt.AlignRight
+            )
         mainLayout.addSpacing(20)
         mainLayout.addLayout(bottomLayout)
+        mainLayout.setStretchFactor(topLayout, 2)
 
         self.setLayout(mainLayout)
         self.mainLayout = mainLayout
@@ -10339,66 +11418,193 @@ class QtSelectItems(QDialog):
         # Connect events
         okButton.clicked.connect(self.ok_cb)
         cancelButton.clicked.connect(self.close)
-        if showMultipleSelection:
-            multiPosButton.toggled.connect(self.toggleMultiSelection)
+        listBox.itemSelectionChanged.connect(self.onSelectionChanged)
         if showInFileManagerPath is not None:
             showInFileManagerButton.clicked.connect(self.showInFileManager)
 
-        self.setFont(font)
+        self.setFont(fonts.font)
+        
+        # Select the first item by default
+        listBox.setCurrentRow(0)
+        self.onSelectionChanged()
+    
+    def _setListBoxMinimumHeight(self):
+        # Show up to 10 items without scrolling
+        n = min(self.ListBox.count(), 10)
+        h = sum([self.ListBox.sizeHintForRow(i) for i in range(n)])
+        self.ListBox.setMinimumHeight(h+5)
+    
+    def onSelectionChanged(self):
+        numSelected = len(self.ListBox.selectedItems())
+        self.okButton.setDisabled(numSelected == 0)
+        self.updateNumSelectedLabel()
+
+    def updateNumSelectedLabel(self, *args):
+        if self.numSelectedLabel is None:
+            return
+
+        numSelected = len(self.ListBox.selectedItems())
+        numTotal = self.ListBox.count()
+        self.numSelectedLabel.setText(
+            f'<i>Number of selected Positions</i>: <b>{numSelected}/{numTotal}</b>'
+        )
+
+    # (regex pattern searched in the item text, checkbox text)
+    # The info text is added to the Position folder names by methods like
+    # `load.select_exp_folder.get_values_acdc_and_spotmax`,
+    # `load.select_exp_folder.get_values_segmGUI`, and
+    # `load.select_exp_folder.get_values_dataprep`
+    SELECT_BY_INFO_RULES = (
+        (
+            r'last tracked frame',
+            'Select all Positions with at least one tracked frame'
+        ),
+        (
+            r'last (cc )?annotated frame',
+            'Select all Positions with cell cycle annotations'
+        ),
+        (
+            r'SpotMAX output exists',
+            'Select all Positions with SpotMAX output'
+        ),
+        (
+            r'z-slices selected',
+            'Select all Positions with z-slices selected'
+        ),
+        (
+            r'\baligned\b',
+            'Select all aligned Positions'
+        ),
+        (
+            r'(?<!bkgr )ROI info present',
+            'Select all Positions with ROI info'
+        ),
+        (
+            r'bkgr ROI info present',
+            'Select all Positions with background ROI info'
+        ),
+        (
+            r'\bcropped\b',
+            'Select all cropped Positions'
+        ),
+    )
+
+    def _createSelectByInfoCheckboxes(self, items):
+        """Add one checkbox for each type of info found in the items text
+        (e.g., 'last tracked frame' or 'SpotMAX output exists'). Every time
+        a checkbox is toggled, the selection is set to the items that match
+        ALL the checked checkboxes (AND). If no checkbox is checked, all
+        the items are deselected.
+        """
+        if len(items) < 2:
+            return
+
+        layout = QGridLayout()
+        n_cols = 2
+        for pattern, checkboxText in self.SELECT_BY_INFO_RULES:
+            regex = re.compile(pattern, flags=re.IGNORECASE)
+            isMatch = [
+                regex.search(self._getItemInfoText(item)) is not None
+                for item in items
+            ]
+            if not any(isMatch):
+                continue
+
+            checkbox = QCheckBox(checkboxText)
+            checkbox.isMatch = isMatch
+            checkbox.toggled.connect(
+                partial(self.selectItemsByInfoToggled, checkbox)
+            )
+            idx = len(self.selectByInfoCheckboxes)
+            row, col = divmod(idx, n_cols)
+            layout.addWidget(checkbox, row, col)
+            self.selectByInfoCheckboxes.append(checkbox)
+
+        if not self.selectByInfoCheckboxes:
+            return
+
+        hLayout = QHBoxLayout()
+        hLayout.addStretch(1)
+        hLayout.addLayout(layout)
+
+        return hLayout
+
+    def _getItemInfoText(self, item):
+        # Search only in the info part (after the Position folder name)
+        idx = item.find('(')
+        if idx == -1:
+            return ''
+        return item[idx:]
+
+    def selectItemsByInfoToggled(self, checkbox, checked):
+        # Select only the items that match ALL the checked checkboxes
+        checkedCheckboxes = [
+            cb for cb in self.selectByInfoCheckboxes if cb.isChecked()
+        ]
+        firstSelectedItem = None
+        for i in range(self.ListBox.count()):
+            item = self.ListBox.item(i)
+            isSelected = (
+                len(checkedCheckboxes) > 0
+                and all(cb.isMatch[i] for cb in checkedCheckboxes)
+            )
+            item.setSelected(isSelected)
+            if isSelected and firstSelectedItem is None:
+                firstSelectedItem = item
+
+        if firstSelectedItem is not None:
+            self.ListBox.scrollToItem(firstSelectedItem)
+
+    def setAllSelected(self, selected: bool):
+        for i in range(self.ListBox.count()):
+            item = self.ListBox.item(i)
+            item.setSelected(selected)
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            self.selectAllItems()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def selectAllItems(self):
+        if not self.allowMultiSelection:
+            return
+        self.setAllSelected(True)
 
     def setSelectedItems(self, selectedItemsText):
-        if self.multiPosButton is not None and self.multiPosButton.isChecked():
-            for i in range(self.ListBox.count()):
-                item = self.ListBox.item(i)
-                if item.text() in selectedItemsText:
-                    item.setSelected(True)
-        else:
-            idx = self.items.index(selectedItemsText[0])
-            self.ComboBox.setCurrentIndex(idx)
-    
+        self.ListBox.clearSelection()
+        firstSelectedItem = None
+        for i in range(self.ListBox.count()):
+            item = self.ListBox.item(i)
+            if item.text() not in selectedItemsText:
+                continue
+            item.setSelected(True)
+            if firstSelectedItem is None:
+                firstSelectedItem = item
+            if not self.allowMultiSelection:
+                break
+
+        if firstSelectedItem is not None:
+            self.ListBox.scrollToItem(firstSelectedItem)
+
     def showInFileManager(self):
         selectedTexts, _ = self.getSelectedItems()
-        folder = selectedTexts[0].split('(')[0].strip()
-        path = os.path.join(self.showInFileManagerPath, folder)
-        if os.path.exists(path) and os.path.isdir(path):
-            showPath = path
-        else:
-            showPath = self.showInFileManagerPath
+        showPath = self.showInFileManagerPath
+        if selectedTexts:
+            folder = selectedTexts[0].split('(')[0].strip()
+            path = os.path.join(self.showInFileManagerPath, folder)
+            if os.path.exists(path) and os.path.isdir(path):
+                showPath = path
         myutils.showInExplorer(showPath)
 
-    def toggleMultiSelection(self, checked):
-        if checked:
-            self.multiPosButton.setText('Single selection')
-            self.ComboBox.hide()
-            self.ListBox.show()
-            # Show 10 items
-            n = self.ListBox.count()
-            if n > 10:
-                h = sum([self.ListBox.sizeHintForRow(i) for i in range(10)])
-            else:
-                h = sum([self.ListBox.sizeHintForRow(i) for i in range(n)])
-            self.ListBox.setMinimumHeight(h+5)
-            self.ListBox.setFocusPolicy(Qt.StrongFocus)
-            self.ListBox.setFocus()
-            self.ListBox.setCurrentRow(0)
-            self.mainLayout.setStretchFactor(self.topLayout, 2)
-        else:
-            self.multiPosButton.setText('Multiple selection')
-            self.ListBox.hide()
-            self.ComboBox.show()
-            self.resize(self.width(), self.singleSelectionHeight)
-
     def getSelectedItems(self):
-        if self.multiPosButton is not None and self.multiPosButton.isChecked():
-            selectedItems = self.ListBox.selectedItems()
-            selectedItemsText = [item.text() for item in selectedItems]
-            selectedItemsText = natsorted(selectedItemsText)
-            selectedItemsIdx = [
-                self.items.index(txt) for txt in selectedItemsText
-            ]
-        else:
-            selectedItemsText = [self.ComboBox.currentText()]
-            selectedItemsIdx = [self.ComboBox.currentIndex()]
+        selectedItems = self.ListBox.selectedItems()
+        selectedItemsText = [item.text() for item in selectedItems]
+        selectedItemsText = natsorted(selectedItemsText)
+        selectedItemsIdx = [
+            self.items.index(txt) for txt in selectedItemsText
+        ]
         return selectedItemsText, selectedItemsIdx
 
     def ok_cb(self, event):
@@ -10410,9 +11616,9 @@ class QtSelectItems(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
-        self.singleSelectionHeight = self.height()
+        self.ListBox.setFocus()
         if block:
             self.loop = QEventLoop()
             self.loop.exec_()
@@ -10425,25 +11631,18 @@ class QtSelectItems(QDialog):
 class manualSeparateGui(QMainWindow):
     def __init__(
             self, lab, ID, img, fontSize='12pt', IDcolor=[255, 255, 0],
-            parent=None, loop=None, drawMode='threepoints_arc'
+            parent=None, loop=None, drawMode='threepoints_arc', start_slice=None,
+            mouseBindings=None, labelsLut=None, labelsAlpha=0.3, rp=None,
+            img_lut_df=None,
         ):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose, False)
         self.loop = loop
-        self.cancel = True
-        self.drawMode = drawMode
         self._parent = parent
-        self.lab = lab.copy()
-        self.lab[lab!=ID] = 0
-        self.ID = ID
-        self.img = skimage.exposure.equalize_adapthist(img/img.max())
-        self.IDcolor = IDcolor
-        self.countClicks = 0
-        self.prevLabs = []
-        self.prevAllCutsCoords = []
-        self.labelItemsIDs = []
-        self.undoIdx = 0
-        self.fontSize = fontSize
-        self.AllCutsCoords = []
+        self.setSessionData(
+            lab, ID, img, fontSize, IDcolor, drawMode, start_slice,
+            mouseBindings, labelsLut, labelsAlpha, rp=rp, img_lut_df=img_lut_df
+        )
         self.setWindowTitle("Split object")
         # self.setGeometry(Left, Top, 850, 800)
 
@@ -10453,6 +11652,7 @@ class manualSeparateGui(QMainWindow):
 
         self.gui_createStatusBar()
 
+        self.img_lut_df = img_lut_df
         self.gui_createGraphics()
         self.gui_connectImgActions()
 
@@ -10472,6 +11672,94 @@ class manualSeparateGui(QMainWindow):
         mainContainer.setLayout(mainLayout)
 
         self.setWindowModality(Qt.WindowModal)
+
+        if self.img_lut_df is not None:
+            self.imgGrad.restoreState(self.img_lut_df)
+            
+    def setSessionData(
+            self, lab, ID, img, fontSize='12pt', IDcolor=[255, 255, 0],
+            drawMode='threepoints_arc', start_slice=None, mouseBindings=None,
+            labelsLut=None, labelsAlpha=0.3, rp=None, img_lut_df=None
+        ):
+
+        self.is_3D_mode = lab.ndim == 3
+        if rp is None:
+            from . import regionprops
+            rp = regionprops.acdcRegionprops(self.lab, precache_centroids=False)
+        obj = rp.get_obj_from_ID(ID)
+
+        self.lab = np.zeros_like(lab)
+        self.lab[obj.slice][obj.image] = ID
+
+        if self.is_3D_mode:
+            # skimage regionprops bbox for 3D object is (min_z, min_row, min_col, max_z, max_row, max_col)
+            min_row, min_col, max_row, max_col = obj.bbox[1:3] + obj.bbox[4:6]
+        else:
+            min_row, min_col, max_row, max_col = obj.bbox
+
+        self.objectBBox = (min_row, min_col, max_row, max_col)
+
+        self.ID = ID
+        self.img = img
+        self.IDcolor = IDcolor
+        self.fontSize = fontSize
+        self.drawMode = drawMode
+        self.mouseBindings = mouseBindings or {}
+        self.labelsLut = labelsLut
+        self.labelsAlpha = labelsAlpha
+        self.start_slice = start_slice if start_slice is not None else 0
+        self.current_slice = self.start_slice
+        self.cancel = True
+        self.countClicks = 0
+        self.prevLabs = []
+        self.prevAllCutsCoords = []
+        self.undoIdx = 0
+        self.sliceCutsCoords = {}
+        self.AllCutsCoords = self.sliceCutsCoords.setdefault(
+            self.current_slice, []
+        )
+
+        if not hasattr(self, 'imgItem'):
+            self.labelItemsIDs = []
+            return
+        
+        self.img_lut_df = img_lut_df
+        if self.img_lut_df is not None:
+            self.imgGrad.restoreState(self.img_lut_df)
+
+        self.undoAction.setEnabled(False)
+        self.threePointsArcAction.setChecked(
+            drawMode == 'threepoints_arc'
+        )
+        self.freeHandAction.setChecked(drawMode == 'freehand')
+        self.use2DsepAction.setEnabled(self.is_3D_mode)
+        self.use2DsepAction.setVisible(self.is_3D_mode)
+        self.warnLabel.setText(
+            html_utils.paragraph(
+                'Hold "Ctrl" to apply separation on all slices',
+            ) if self.is_3D_mode else ''
+        )
+        self.labelsLayer.setOpacity(labelsAlpha)
+        self.alphaScrollBar.setValue(round(labelsAlpha*40))
+        self.alphaScrollBar.setVisible(self.overlayButton.isChecked())
+        self.alphaScrollBar_label.setVisible(self.overlayButton.isChecked())
+        self.zSliceScrollBar.blockSignals(True)
+        self.zSliceScrollBar.setMaximum(
+            self.lab.shape[0] - 1 if self.is_3D_mode else 0
+        )
+        self.zSliceScrollBar.setValue(self.current_slice)
+        self.zSliceScrollBar.blockSignals(False)
+        self.zSliceScrollBar.setVisible(self.is_3D_mode)
+        self.zSliceLabel.setVisible(self.is_3D_mode)
+        self._clearDrawing()
+        self.updateImg()
+        self.zoomToObj()
+
+    def _clearDrawing(self):
+        self.curvHoverPlotItem.setData([], [])
+        self.lineHoverPlotItem.setData([], [])
+        self.curvAnchors.setData([], [])
+        self.freeHandItem.setData([], [])
 
     def centerWindow(self):
         parent = self._parent
@@ -10528,10 +11816,21 @@ class manualSeparateGui(QMainWindow):
             QIcon(":reload.svg"), "Swap IDs", self
         )
         self.swapIDsAction.setToolTip(
-            'Swap the two displayed IDs\n\n'
+            'Swap IDs of the two largest objects\n\n'
             'Shortcut: "S"'
         )
         self.swapIDsAction.setShortcut('S')
+
+        self.nextAction = QAction('Next z-slice', self)
+        self.nextAction.setShortcut(Qt.Key_Right)
+        self.prevAction = QAction('Previous z-slice', self)
+        self.prevAction.setShortcut(Qt.Key_Left)
+        self.addAction(self.nextAction)
+        self.addAction(self.prevAction)
+        self.widgetsWithShortcut = {
+            'Next': self.nextAction,
+            'Previous': self.prevAction
+        }
     
     def state(self):
         return {
@@ -10595,9 +11894,29 @@ class manualSeparateGui(QMainWindow):
         
         editToolBar.addAction(self.swapIDsAction)
         
+        self.use2DsepAction = QToolButton(self)
+        self.use2DsepAction.setIcon(QIcon(":separate-bud-2D.svg"))
+        self.use2DsepAction.setToolTip(
+            'Use 2D automatic separation on the current slice\n\n'
+            'Shortcut: A'
+        )
+        editToolBar.addWidget(self.use2DsepAction)
+        
+        if not self.is_3D_mode:
+            self.use2DsepAction.setEnabled(False)
+            self.use2DsepAction.hide()
+            
+        self.use2DsepAction.setShortcut('A')
+        
         self.warnLabel = QLabel()
         editToolBar.addWidget(self.warnLabel)
         
+        if self.is_3D_mode:
+            self.warnLabel.setText(
+                html_utils.paragraph(
+                    'Hold "Ctrl" to apply separation on all slices',
+                )
+            )
 
     def gui_connectActions(self):
         self.exitAction.triggered.connect(self.close)
@@ -10608,6 +11927,42 @@ class manualSeparateGui(QMainWindow):
         self.overlayButton.toggled.connect(self.toggleOverlay)
         self.imgGrad.sigLookupTableChanged.connect(self.histLUT_cb)
         self.swapIDsAction.triggered.connect(self.swapIDs)
+        self.nextAction.triggered.connect(self.nextSlice)
+        self.prevAction.triggered.connect(self.previousSlice)
+        self.use2DsepAction.clicked.connect(self.use2Dsep)
+
+    def use2Dsep(self):
+        lab = self.currentLab()
+        if not np.any(lab == self.ID):
+            self.warnLabel.setText(
+                html_utils.paragraph(
+                    'The selected object is not present on this z-slice',
+                    font_color='red'
+                )
+            )
+            return
+
+        max_ID = int(self.lab.max())
+        if self._parent is not None:
+            posData = self._parent.data[self._parent.pos_i]
+            max_ID = max(max_ID, max(posData.IDs, default=1))
+
+        result, success, _ = core_split_IDs.split_along_convexity_defects(
+            self.ID, lab, max_ID
+        )
+        if not success:
+            self.warnLabel.setText(
+                html_utils.paragraph(
+                    'Automatic separation was not successful',
+                    font_color='red'
+                )
+            )
+            return
+
+        self.storeUndoState()
+        lab[:] = result
+        self.warnLabel.setText('')
+        self.updateImg()
 
     def gui_createStatusBar(self):
         self.statusbar = self.statusBar()
@@ -10632,9 +11987,17 @@ class manualSeparateGui(QMainWindow):
         self.imgItem = pg.ImageItem(np.zeros((512,512)))
         self.ax.addItem(self.imgItem)
 
+        self.labelsLayer = widgets.BaseLabelsImageItem()
+        self.labelsLayer.setOpacity(self.labelsAlpha)
+        self.ax.addItem(self.labelsLayer)
+
         #Image histogram
         self.imgGrad = widgets.myHistogramLUTitem()
-
+        self.imgGrad.setImageItem(self.imgItem)
+        
+        if self.img_lut_df is not None:
+            self.imgGrad.restoreState(self.img_lut_df)
+            
         # Curvature items
         self.hoverLinSpace = np.linspace(0, 1, 1000)
         self.hoverLinePen = pg.mkPen(color=(200, 0, 0, 255*0.5),
@@ -10667,7 +12030,7 @@ class manualSeparateGui(QMainWindow):
         alphaScrollBar.setFixedHeight(20)
         alphaScrollBar.setMinimum(0)
         alphaScrollBar.setMaximum(40)
-        alphaScrollBar.setValue(12)
+        alphaScrollBar.setValue(round(self.labelsAlpha*40))
         alphaScrollBar.setToolTip(
             'Control the alpha value of the overlay.\n'
             'alpha=0 results in NO overlay,\n'
@@ -10683,6 +12046,64 @@ class manualSeparateGui(QMainWindow):
         self.alphaScrollBar.hide()
         self.alphaScrollBar_label.hide()
 
+        self.zSliceScrollBar = QScrollBar(Qt.Horizontal)
+        self.zSliceScrollBar.setMinimum(0)
+        self.zSliceScrollBar.setMaximum(self.lab.shape[0]-1)
+        self.zSliceScrollBar.setFixedHeight(20)
+        self.zSliceScrollBar.setValue(self.current_slice)
+        self.zSliceScrollBar.setToolTip('Navigate z-slices')
+        self.zSliceScrollBar.valueChanged.connect(self.update_z_slice)
+        self.zSliceLabel = QLabel()
+        self.img_Widglayout.addWidget(
+            self.zSliceLabel, 1, 0, alignment=Qt.AlignCenter
+        )
+        self.img_Widglayout.addWidget(self.zSliceScrollBar, 1, 1, 1, 20)
+        if not self.is_3D_mode:
+            self.zSliceLabel.hide()
+            self.zSliceScrollBar.hide()
+
+    def currentLab(self):
+        if self.is_3D_mode:
+            return self.lab[self.current_slice]
+        return self.lab
+
+    def currentImg(self):
+        if self.is_3D_mode and self.img.ndim == 3:
+            return self.img[self.current_slice]
+        return self.img
+
+    def update_z_slice(self, z):
+        self.current_slice = z
+        self.AllCutsCoords = self.sliceCutsCoords.setdefault(z, [])
+        self.countClicks = 0
+        self.curvHoverPlotItem.setData([], [])
+        self.lineHoverPlotItem.setData([], [])
+        self.curvAnchors.setData([], [])
+        self.freeHandItem.setData([], [])
+        self.zSliceLabel.setText(f'z-slice {z+1}/{self.lab.shape[0]}')
+        self.updateImg()
+
+    def nextSlice(self):
+        if self.is_3D_mode:
+            self.zSliceScrollBar.triggerAction(
+                QAbstractSlider.SliderAction.SliderSingleStepAdd
+            )
+
+    def previousSlice(self):
+        if self.is_3D_mode:
+            self.zSliceScrollBar.triggerAction(
+                QAbstractSlider.SliderAction.SliderSingleStepSub
+            )
+
+    def mousePressEvent(self, event):
+        for name, button in self.mouseBindings.items():
+            if button != event.button() or name not in self.widgetsWithShortcut:
+                continue
+            self.widgetsWithShortcut[name].trigger()
+            event.accept()
+            return True
+        super().mousePressEvent(event)
+
     def gui_connectImgActions(self):
         self.imgItem.hoverEvent = self.gui_hoverEventImg
         self.imgItem.mousePressEvent = self.gui_mousePressEventImg
@@ -10694,7 +12115,7 @@ class manualSeparateGui(QMainWindow):
         try:
             x, y = event.pos()
             xdata, ydata = int(x), int(y)
-            _img = self.lab
+            _img = self.currentLab()
             Y, X = _img.shape
             if xdata >= 0 and xdata < X and ydata >= 0 and ydata < Y:
                 val = _img[ydata, xdata]
@@ -10712,6 +12133,10 @@ class manualSeparateGui(QMainWindow):
     def gui_mousePressEventImg(self, event):
         right_click = event.button() == Qt.MouseButton.RightButton
         left_click = event.button() == Qt.MouseButton.LeftButton
+
+        if not right_click and not left_click:
+            self.mousePressEvent(event)
+            return
 
         dragImg = (left_click)
 
@@ -10732,8 +12157,7 @@ class manualSeparateGui(QMainWindow):
         if self.freeHandAction.isChecked():
             self.countClicks = 0
             xx, yy = self.freeHandItem.getData()
-            self.setSplitCurveCoords(xx, yy)
-            self.splitObjectAlongCurve()
+            self.applySplitCurve(xx, yy)
             self.freeHandItem.setData([], [])
             self.curvAnchors.setData([], [])
     
@@ -10799,11 +12223,59 @@ class manualSeparateGui(QMainWindow):
             yy = [self.y0, ydata, self.y1]
             xi, yi = self.getSpline(xx, yy)
             yy, xx = np.round(yi).astype(int), np.round(xi).astype(int)
-            self.setSplitCurveCoords(xx, yy)
-            self.splitObjectAlongCurve()
-    
-    def setSplitCurveCoords(self, xx, yy):
+            self.applySplitCurve(xx, yy)
+
+    def applySplitCurve(self, xx, yy):
+        cut_all_slices = (
+            self.is_3D_mode
+            and QApplication.keyboardModifiers()
+            & Qt.ControlModifier
+        )
         self.storeUndoState()
+        if not cut_all_slices:
+            previous_lab = self.currentLab().copy()
+            cut_coords = self.applyCutCurve(xx, yy)
+            if cut_coords is not None:
+                self.splitObjectAlongCurve(
+                    previous_lab, cut_coords, xx, yy
+                )
+            return
+
+        current_slice = self.current_slice
+        split_IDs = []
+        self.AllCutsCoords = self.sliceCutsCoords.setdefault(current_slice, [])
+        previous_lab = self.currentLab().copy()
+        cut_coords = self.applyCutCurve(xx, yy)
+        if cut_coords is not None:
+            split_IDs = self.splitObjectAlongCurve(
+                previous_lab, cut_coords, xx, yy
+            )
+
+        directions = (
+            range(current_slice + 1, self.lab.shape[0]),
+            range(current_slice - 1, -1, -1),
+        )
+        for slices in directions:
+            for z in slices:
+                self.current_slice = z
+                self.AllCutsCoords = self.sliceCutsCoords.setdefault(z, [])
+                previous_lab = self.currentLab().copy()
+                cut_coords = self.applyCutCurve(xx, yy)
+                if cut_coords is None:
+                    continue
+                new_split_IDs = self.splitObjectAlongCurve(
+                    previous_lab, cut_coords, xx, yy,
+                    split_IDs=split_IDs,
+                )
+                split_IDs.extend(
+                    ID for ID in new_split_IDs if ID not in split_IDs
+                )
+        self.current_slice = current_slice
+        self.AllCutsCoords = self.sliceCutsCoords.setdefault(current_slice, [])
+        self.updateImg()
+    
+    def applyCutCurve(self, xx, yy):
+        lab = self.currentLab()
         xxCurve, yyCurve = [], []
         for i, (r0, c0) in enumerate(zip(yy, xx)):
             if i == len(yy)-1:
@@ -10812,49 +12284,65 @@ class manualSeparateGui(QMainWindow):
             c1 = xx[i+1]
             rr, cc, _ = skimage.draw.line_aa(r0, c0, r1, c1)
             # rr, cc = skimage.draw.line(r0, c0, r1, c1)
-            nonzeroMask = self.lab[rr, cc]>0
+            valid = (
+                (rr > 0) & (rr < lab.shape[0] - 1)
+                & (cc > 0) & (cc < lab.shape[1] - 1)
+            )
+            rr, cc = rr[valid], cc[valid]
+            nonzeroMask = lab[rr, cc]>0
             xxCurve.extend(cc[nonzeroMask])
             yyCurve.extend(rr[nonzeroMask])
+        if not xxCurve:
+            return None
         self.AllCutsCoords.append((yyCurve, xxCurve))
-        for rr, cc in self.AllCutsCoords:
-            self.lab[rr, cc] = 0
-        self.lab = skimage.morphology.remove_small_objects(self.lab, 5)
+        return yyCurve, xxCurve
 
     def histLUT_cb(self, LUTitem):
         if self.overlayButton.isChecked():
-            overlay = self.getOverlay()
-            self.imgItem.setImage(overlay)
+            self.imgItem.setImage(self.currentImg())
+        elif hasattr(self, 'lut'):
+            self.imgItem.setLookupTable(self.lut)
 
     def swapIDs(self, checked=False):
-        if len(self.rp) == 1:
+        IDs, areas = np.unique(self.lab[self.lab > 0], return_counts=True)
+        if len(IDs) < 2:
             self.warnLabel.setText(
                 html_utils.paragraph(
-                    'WARNING: Split the object before swapping IDs',
+                    'WARNING: At least two objects must be present to swap IDs',
                     font_color='red'
                 )
             )
             return
         
         self.warnLabel.setText('')
+
+        largest = np.argsort(areas, kind='stable')[-2:]
+        obj1_ID, obj2_ID = IDs[largest]
+        obj1_mask = self.lab == obj1_ID
+        obj2_mask = self.lab == obj2_ID
         
-        obj1 = self.rp[0]
-        obj2 = self.rp[1]
-        
-        self.lab[obj1.slice][obj1.image] = obj2.label
-        self.lab[obj2.slice][obj2.image] = obj1.label
+        self.lab[obj1_mask] = obj2_ID
+        self.lab[obj2_mask] = obj1_ID
         
         self.updateImg()
     
     def updateImg(self):
+        from . import regionprops as acdc_regionprops
+
         self.updateLookuptable()
-        rp = skimage.measure.regionprops(self.lab)
+        lab = self.currentLab()
+        rp = acdc_regionprops.acdcRegionprops(lab)
         self.rp = rp
 
         if self.overlayButton.isChecked():
-            overlay = self.getOverlay()
-            self.imgItem.setImage(overlay)
+            self.applyImgGradLut()
+            self.imgItem.setImage(self.currentImg())
+            self.labelsLayer.show()
         else:
-            self.imgItem.setImage(self.lab)
+            self.imgItem.setLookupTable(self.lut)
+            self.imgItem.setImage(lab)
+            self.labelsLayer.hide()
+        self.labelsLayer.setImage(lab)
 
         # Draw ID on centroid of each label
         for labelItemID in self.labelItemsIDs:
@@ -10873,96 +12361,109 @@ class manualSeparateGui(QMainWindow):
 
     def zoomToObj(self):
         # Zoom to object
-        lab_mask = (self.lab>0).astype(np.uint8)
-        rp = skimage.measure.regionprops(lab_mask)
-        obj = rp[0]
-        min_row, min_col, max_row, max_col = obj.bbox
+        (min_row, min_col, max_row, max_col) = self.objectBBox
+
         xRange = min_col-10, max_col+10
         yRange = max_row+10, min_row-10
         self.ax.setRange(xRange=xRange, yRange=yRange)
 
     def storeUndoState(self):
         self.prevLabs.append(self.lab.copy())
-        self.prevAllCutsCoords.append(self.AllCutsCoords.copy())
+        self.prevAllCutsCoords.append({
+            z: cuts.copy() for z, cuts in self.sliceCutsCoords.items()
+        })
         self.undoIdx += 1
         self.undoAction.setEnabled(True)
 
     def undo(self):
         self.undoIdx -= 1
+        if self.undoIdx < 0:
+            self.undoIdx = 0
+            return
         self.lab = self.prevLabs[self.undoIdx]
-        self.AllCutsCoords = self.prevAllCutsCoords[self.undoIdx]
+        self.sliceCutsCoords = self.prevAllCutsCoords[self.undoIdx]
+        self.AllCutsCoords = self.sliceCutsCoords.setdefault(
+            self.current_slice, []
+        )
         self.updateImg()
         if self.undoIdx == 0:
             self.undoAction.setEnabled(False)
             self.prevLabs = []
             self.prevAllCutsCoords = []
 
-    def splitObjectAlongCurve(self):
-        self.lab = skimage.measure.label(self.lab, connectivity=1)
-
-        # Relabel largest object with original ID
-        rp = skimage.measure.regionprops(self.lab)
-        areas = [obj.area for obj in rp]
-        IDs = [obj.label for obj in rp]
-        maxAreaIdx = areas.index(max(areas))
-        maxAreaID = IDs[maxAreaIdx]  
-        if self.ID not in self.lab:
-            self.lab[self.lab==maxAreaID] = self.ID
-        else:
-            tempID = self.lab.max() + 1
-            self.lab[self.lab==maxAreaID] = tempID
-            self.lab[self.lab==self.ID] = maxAreaID
-            self.lab[self.lab==tempID] = self.ID
-
-        # Keep only the two largest objects
-        larger_areas = nlargest(2, areas)
-        larger_ids = [rp[areas.index(area)].label for area in larger_areas]
-        for obj in rp:
-            if obj.label not in larger_ids:
-                self.lab[tuple(obj.coords.T)] = 0
-
-        rp = skimage.measure.regionprops(self.lab)
+    def splitObjectAlongCurve(
+            self, previous_lab, cut_coords, curve_x, curve_y,
+            split_IDs=None
+        ):
+        lab = self.currentLab()
 
         if self._parent is not None:
             self._parent.setBrushID()
-        # Use parent window setBrushID function for all other IDs
-        for obj in rp:
-            if self._parent is None:
-                break
-            if obj.label == self.ID:
-                continue
             posData = self._parent.data[self._parent.pos_i]
-            posData.brushID += 1
-            self.lab[obj.slice][obj.image] = posData.brushID
+            max_ID = max(int(posData.brushID) - 1, int(self.lab.max()))
+        else:
+            max_ID = int(self.lab.max())
 
-        # Replace 0s on the cutting curve with IDs
-        self.cutLab = self.lab.copy()
-        for rr, cc in self.AllCutsCoords:
-            for y, x in zip(rr, cc):
-                top_row = self.cutLab[y+1, x-1:x+2]
-                bot_row = self.cutLab[y-1, x-1:x+1]
-                left_col = self.cutLab[y-1, x-1]
-                right_col = self.cutLab[y:y+2, x+1]
-                allNeigh = list(top_row)
-                allNeigh.extend(bot_row)
-                allNeigh.append(left_col)
-                allNeigh.extend(right_col)
-                newID = max(allNeigh)
-                self.lab[y,x] = newID
+        lab, max_ID, new_IDs = core_split_IDs.split_cut_components(
+            previous_lab, lab, cut_coords, curve_y, curve_x, max_ID,
+            split_IDs=split_IDs,
+            bbox=self.objectBBox
+        )
+        if self._parent is not None:
+            posData.brushID = max(posData.brushID, max_ID)
 
-        self.rp = skimage.measure.regionprops(self.lab)
+        if not self.is_3D_mode:
+            self.cutLab = lab
+            self.updateImg()
+            return new_IDs
+
+        neighboring_labs = [
+            self.lab[z]
+            for z in (self.current_slice - 1, self.current_slice + 1)
+            if 0 <= z < self.lab.shape[0]
+        ]
+        tracked_lab, _ = core_split_IDs.track_split_slice(
+            lab,
+            neighboring_labs,
+            unique_ID=max_ID + 1,
+        )
+        lab[:] = tracked_lab
+        if self._parent is not None:
+            posData.brushID = max(posData.brushID, int(lab.max()))
+
+        self.cutLab = lab
         self.updateImg()
+        return [
+            int(ID) for ID in np.unique(lab)
+            if ID not in (0, self.ID)
+        ]
 
     def updateLookuptable(self):
         # Lookup table
+        lab = self.currentLab()
         self.cmap = colors.getFromMatplotlib('viridis')
         self.lut = self.cmap.getLookupTable(0,1,self.lab.max()+1)
         self.lut[0] = [25,25,25]
         self.lut[self.ID] = self.IDcolor
+        if self.labelsLut is None or len(self.labelsLut) <= lab.max():
+            labelsLut = np.zeros((len(self.lut), 4), dtype=np.uint8)
+            labelsLut[:, :3] = self.lut
+            labelsLut[:, 3] = 255
+            labelsLut[0] = [0, 0, 0, 0]
+        else:
+            labelsLut = self.labelsLut
+        self.labelsLayer.setLevels([0, len(labelsLut)])
+        self.labelsLayer.setLookupTable(labelsLut)
         if self.overlayButton.isChecked():
-            self.imgItem.setLookupTable(None)
+            self.applyImgGradLut()
         else:
             self.imgItem.setLookupTable(self.lut)
+
+    def applyImgGradLut(self):
+        if self.imgGrad.gradient.isLookupTrivial():
+            self.imgItem.setLookupTable(None)
+        else:
+            self.imgItem.setLookupTable(self.imgGrad.getLookupTable)
 
     def keyPressEvent(self, ev):
         if ev.key() == Qt.Key_Escape:
@@ -10974,32 +12475,10 @@ class manualSeparateGui(QMainWindow):
         elif ev.key() == Qt.Key_Enter or ev.key() == Qt.Key_Return:
             self.ok_cb(True)
 
-    def getOverlay(self):
-        # Rescale intensity based on hist ticks values
-        min = self.imgGrad.gradient.listTicks()[0][1]
-        max = self.imgGrad.gradient.listTicks()[1][1]
-        img = skimage.exposure.rescale_intensity(self.img, in_range=(min, max))
-        alpha = self.alphaScrollBar.value()/self.alphaScrollBar.maximum()
-
-        # Convert img and lab to RGBs
-        rgb_shape = (self.lab.shape[0], self.lab.shape[1], 3)
-        labRGB = np.zeros(rgb_shape)
-        labRGB[self.lab>0] = [1, 1, 1]
-        imgRGB = skimage.color.gray2rgb(img)
-        overlay = imgRGB*(1.0-alpha) + labRGB*alpha
-
-        # Color eaach label
-        for obj in self.rp:
-            rgb = self.lut[obj.label]/255
-            overlay[obj.slice][obj.image] *= rgb
-
-        # Convert (0,1) to (0,255)
-        overlay = (np.clip(overlay, 0, 1)*255).astype(np.uint8)
-        return overlay
-
     def alphaScrollBarMoved(self, alpha_int):
-        overlay = self.getOverlay()
-        self.imgItem.setImage(overlay)
+        self.labelsLayer.setOpacity(
+            alpha_int/self.alphaScrollBar.maximum()
+        )
 
     def toggleOverlay(self, checked):
         if checked:
@@ -11109,7 +12588,7 @@ class pdDataFrameWidget(QMainWindow):
         self.parent = parent
         self.setWindowTitle('Cell cycle annotations')
 
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
 
         mainContainer = QWidget()
         self.setCentralWidget(mainContainer)
@@ -11184,7 +12663,8 @@ class QDialogZsliceAbsent(QDialog):
         buttonsLayout = QGridLayout()
 
         txt = html_utils.paragraph(f"""
-            You loaded the fluorescent file called<br><br>{filename}<br><br>
+            You loaded the fluorescent file called<br><br>
+            <code>{filename}</code><br><br>
             however you <b>never selected which z-slice</b><br> you want to use
             when calculating metrics<br> (e.g., mean, median, amount...etc.)<br><br>
             Choose one of following options:
@@ -11242,9 +12722,7 @@ class QDialogZsliceAbsent(QDialog):
 
         self.setLayout(mainLayout)
 
-        font = QFont()
-        font.setPixelSize(12)
-        self.setFont(font)
+        self.setFont(fonts.font)
 
         # self.setModal(True)
     
@@ -11269,7 +12747,7 @@ class QDialogZsliceAbsent(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -11433,7 +12911,7 @@ class SelectSegmFileDialog(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -11453,7 +12931,7 @@ class QDialogPbar(QDialog):
         abort_text = 'Option+Command+C' if is_mac else 'Ctrl+Alt+C'
         self.abort_text = abort_text
 
-        self.setWindowTitle(f'{title} ({abort_text} to abort)')
+        self.setWindowTitle(f'{title} ({abort_text} to cancel process)')
         self.setWindowFlags(Qt.Window)
 
         mainLayout = QVBoxLayout()
@@ -11543,7 +13021,7 @@ class FunctionParamsDialog(QBaseDialog):
 
         self.buttonsLayout = buttonsLayout
         buttonsLayout.okButton.clicked.connect(self.ok_cb)
-        buttonsLayout.cancelButton.clicked.connect(self.close)
+        buttonsLayout.cancelButton.clicked.connect(self.cancel_cb)
         
         if addApplyButton:
             applyButton = widgets.viewPushButton('Apply')
@@ -11556,6 +13034,17 @@ class FunctionParamsDialog(QBaseDialog):
         self.mainLayout.addLayout(buttonsLayout)
 
         self.setLayout(self.mainLayout)
+        
+        # original value for cancel
+        self.original_function_kwargs = self.functionKwargs()
+
+    def cancel_cb(self):
+        # Edits are emitted live (`sigValuesChanged`): the caller restores
+        # `original_function_kwargs` on cancel (see
+        # `widgets.PreProcessingSelector.askSetParams`)
+        self.cancel = True
+        self.function_kwargs = self.original_function_kwargs
+        self.close()
     
     def emitValuesChanged(self, *args, **kwargs):
         self.sigValuesChanged.emit(self.functionKwargs())
@@ -12110,7 +13599,7 @@ class QDialogModelParams(QDialog):
             printl(traceback.format_exc())
         
         self.setLayout(mainLayout)
-        self.setFont(font)
+        self.setFont(fonts.font)
         # self.setModal(True)
         
     def _exit_local_loop_if_running(self):
@@ -12926,12 +14415,15 @@ class QDialogModelParams(QDialog):
             self.postProcessGroupbox.restoreFromKwargs(kwargs)
 
             applyPostProcessing = configPars.getboolean(
-                postProcessSection, 'applyPostProcessing'
+                postProcessSection, 'applyPostProcessing',
+                fallback=configPars.getboolean(
+                    postProcessSection, 'applied_postprocessing', fallback=False
+                ),
             )
             self.postProcessGroupbox.setChecked(applyPostProcessing)
 
         customPostProcessSection = f'{self.model_name}.custom_postprocess'
-        if postProcessSection not in configPars.sections():
+        if customPostProcessSection not in configPars.sections():
             return
         
         selectFeaturesWidget = (
@@ -13164,7 +14656,7 @@ class QDialogModelParams(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
-        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
         super().show()
         if self.model_name == 'thresholding':
             self.segmentGroupBox.setDisabled(True)
@@ -13198,6 +14690,9 @@ class QDialogModelParams(QDialog):
         buttonHeight = self.okButton.minimumSizeHint().height()
         heightInitParams = (
             self.initParamsScrollArea.minimumHeightNoScrollbar()
+        )
+        self.initParamsScrollArea.setMinimumHeight(
+            heightInitParams
         )
         heightLeft = 70 + buttonHeight
         heightCenter = heightInitParams
@@ -13340,97 +14835,331 @@ class downloadModel:
         # if self.loop is not None:
         #     self.loop.exit()
 
-class warnVisualCppRequired(QMessageBox):
-    def __init__(self, pkg_name='javabridge', parent=None):
-        super().__init__(parent)
-        self.loop = None
-        self.screenShotWin = None
-
-        self.setModal(False)
-        self.setIcon(self.Warning)
-        self.setWindowTitle(f'Installation of {pkg_name} info')
-        self.setTextFormat(Qt.RichText)
-        txt = (f"""
-        <p style=font-size:13px>
-            Installation of {pkg_name} on Windows requires
-            Microsoft Visual C++ 14.0 or higher.<br><br>
-            Cell-ACDC will anyway try to install {pkg_name} now.<br><br>
-            If the installation fails, please <b>close Cell-ACDC</b>,
-            then download and install <b>"Microsoft C++ Build Tools"</b>
-            from the link below
-            before trying this module again.<br><br>
-            <a href='https://visualstudio.microsoft.com/visual-cpp-build-tools/'>
-                https://visualstudio.microsoft.com/visual-cpp-build-tools/
-            </a><br><br>
-            <b>IMPORTANT</b>: when installing "Microsoft C++ Build Tools"
-            make sure to select <b>"Desktop development with C++"</b>.
-            Click "See the screenshot" for more details.
-        </p>
-        """)
-        seeScreenshotButton = QPushButton('See screenshot...')
-        okButton = widgets.okPushButton('Ok')
-        self.addButton(okButton, self.YesRole)
-        okButton.disconnect()
-        okButton.clicked.connect(self.close_)
-        self.addButton(seeScreenshotButton, self.HelpRole)
-        seeScreenshotButton.disconnect()
-        seeScreenshotButton.clicked.connect(
-            self.viewScreenshot
-        )
-        self.setText(txt)
-
-    def viewScreenshot(self, checked=False):
-        self.screenShotWin = widgets.view_visualcpp_screenshot()
-        self.screenShotWin.show()
-
-    def exec_(self):
-        self.show(block=True)
-
-    def show(self, block=False):
-        super().show()
-        if block:
-            self.loop = QEventLoop()
-            self.loop.exec_()
-
-    def close_(self):
-        self.hide()
-        self.close()
-        if self.loop is not None:
-            self.loop.exit()
-        if self.screenShotWin is not None:
-            self.screenShotWin.close()
-
-class combineMetricsEquationDialog(QBaseDialog):
-    sigOk = Signal(object)
+class _CombineMetricsDialog(QBaseDialog):
+    # Rows of `acdc_df` used by "Test equation" for row-wise equations
+    TEST_DATA_MAX_ROWS = 1000
 
     def __init__(
             self, allChNames, isZstack, isSegm3D, parent=None, debug=False,
-            closeOnOk=True
+            closeOnOk=True, acdcDfs=None, acdc_df=None,
+            allowCellAggregations=False, limitToLoadedColumns=True
         ):
         super().__init__(parent)
 
         self.setWindowTitle('Add combined measurement')
 
         self.initAttributes()
-        
+
         self.allChNames = allChNames
+        self.acdcDfs = acdcDfs
+        self.acdcDf = acdc_df
+        # See `populateMeasurementCatalog`
+        self.limitToLoadedColumns = limitToLoadedColumns
+        self.allowCellAggregations = allowCellAggregations
+        self.variableNames = []
+        # Names added by `addTreeItems` (fast duplicate check)
+        self._listedVariables = set()
+        self.channelLessVariables = set()
+        self.metricsTreeWidgets = []
 
         self.cancel = True
-        self.isOperatorMode = False
         self.closeOnOk = closeOnOk
 
         mainLayout = QVBoxLayout()
-        equationLayout = QHBoxLayout()
+        equationLayout = QGridLayout()
 
+        self.isZstack = isZstack
+        self.isSegm3D = isSegm3D
+        treesLayout = self.createMetricsTrees(isZstack, isSegm3D)
+        self.measurementsSearchLineEdit = QLineEdit()
+        self.measurementsSearchLineEdit.setPlaceholderText('Search measurement...')
+        self.measurementsSearchLineEdit.setClearButtonEnabled(True)
+        self.metricsSearchProxies = []
+        self.metricsHighlightDelegates = []
+        self._metricsSearchState = None
+        for tree in self.metricsTreeWidgets:
+            proxy = widgets.MeasurementTreeSearchProxy(self)
+            proxy.setSourceModel(tree.model())
+            self.metricsSearchProxies.append(proxy)
+            delegate = widgets._ButtonSearchHighlightDelegate(tree)
+            tree.setItemDelegate(delegate)
+            self.metricsHighlightDelegates.append(delegate)
+        self.measurementsSearchLineEdit.textChanged.connect(self.filterMeasurements)
+
+        operatorsLayout = QHBoxLayout()
+        operatorsLayout.addStretch(1)
+
+        iconSize = 24
+        self.operatorButtons = []
+        self.operators = [
+            ('add', '+'), ('subtract', '-'), ('multiply', '*'),
+            ('divide', '/'), ('open_bracket', '('), ('close_bracket', ')'),
+            ('square', '**2'), ('pow', '**'), ('ln', 'log('),
+            ('log10', 'log10('),
+        ]
+        for name, text in self.operators:
+            button = widgets.PushButton(icon=QIcon(f':{name}.svg'))
+            button.setIconSize(QSize(iconSize, iconSize))
+            button.setToolTip(text)
+            button.clicked.connect(partial(self.insertEquationText, text))
+            operatorsLayout.addWidget(button)
+            self.operatorButtons.append(button)
+
+        clearButton = widgets.PushButton(icon=QIcon(':clear.svg'))
+        clearButton.setIconSize(QSize(iconSize, iconSize))
+        clearEntryButton = widgets.PushButton(icon=QIcon(':backspace.svg'))
+        clearEntryButton.setIconSize(QSize(iconSize, iconSize))
+        operatorsLayout.addWidget(clearButton)
+        operatorsLayout.addWidget(clearEntryButton)
+        operatorsLayout.addStretch(1)
+
+        categoricalOperatorsLayout = QHBoxLayout()
+        categoricalOperatorsLayout.addWidget(QLabel('Comparisons / logic:'))
+        self.categoricalOperatorButtons = []
+        categoricalOperators = [
+            ('==', ' == ', 'Equal to'),
+            ('!=', ' != ', 'Not equal to'),
+            ('<', ' < ', 'Less than (numerical or ordered inputs)'),
+            ('<=', ' <= ', 'Less than or equal to (numerical or ordered inputs)'),
+            ('>', ' > ', 'Greater than (numerical or ordered inputs)'),
+            ('>=', ' >= ', 'Greater than or equal to (numerical or ordered inputs)'),
+            ('AND', ' & ', 'Both conditions must be true: (condition1) & (condition2)'),
+            ('OR', ' | ', 'Either condition must be true: (condition1) | (condition2)'),
+            ('NOT', '~', 'Negate a condition: ~(condition)'),
+            ('True', 'True', 'Boolean true'),
+            ('False', 'False', 'Boolean false'),
+        ]
+        if self.allowCellAggregations:
+            categoricalOperators.extend((
+                ('ANY', 'any(', 'True on every frame if the condition is true in at least one frame of the cell'),
+                ('ALL', 'all(', 'True on every frame only if the condition is true in every frame of the cell'),
+            ))
+        for label, text, tooltip in categoricalOperators:
+            button = widgets.PushButton(label)
+            button.setToolTip(tooltip)
+            button.clicked.connect(partial(self.insertEquationText, text))
+            categoricalOperatorsLayout.addWidget(button)
+            self.categoricalOperatorButtons.append(button)
+        categoricalOperatorsLayout.addStretch(1)
+
+        nameAndEqualsWidget = QWidget()
+        nameAndEqualsLayout = QHBoxLayout(nameAndEqualsWidget)
+        nameAndEqualsLayout.setContentsMargins(0, 0, 0, 0)
+        self.newColNameLineEdit = widgets.alphaNumericLineEdit()
+        self.newColNameLineEdit.setAlignment(Qt.AlignCenter)
+        nameAndEqualsLayout.addWidget(self.newColNameLineEdit)
+        nameAndEqualsLayout.addWidget(QLabel(' = '))
+        equationLayout.addWidget(QLabel('New measurement name:'), 0, 0)
+        equationLayout.addWidget(nameAndEqualsWidget, 1, 0, Qt.AlignTop)
+
+        equationLayout.addWidget(QLabel('Equation:'), 0, 1)
+        self.formulaEditWidget = FormulaEditWidget(
+            self.variableNames, parent=self, allow_empty=False,
+            validator=self.validateEquation
+        )
+        self.formulaEditWidget._edit.setPlaceholderText(
+            'e.g. area / 2 or cell_cycle_stage == "G1"'
+        )
+        self.equationDisplay = self.formulaEditWidget
+        equationLayout.addWidget(self.formulaEditWidget, 1, 1, Qt.AlignTop)
+        equationLayout.setColumnStretch(0, 1)
+        equationLayout.setColumnStretch(1, 2)
+
+        cellAggregationInstructions = (
+            'Wrap a condition in <code>any(...)</code> or <code>all(...)</code> '
+            'to check it across a cell\'s frames; the result is repeated on '
+            'each frame of that cell.<br>'
+            if self.allowCellAggregations else ''
+        )
+        instructions = html_utils.paragraph(f"""
+            <b>Double-click</b> an available input to add it to the equation.
+            Numerical inputs support arithmetic; categorical inputs support
+            comparisons (e.g. <code>cell_cycle_stage == "G1"</code>).
+            Combine conditions with <code>&amp;</code> or <code>|</code>.<br>
+            {cellAggregationInstructions}
+            The result is saved as a column with the new measurement name.
+        """)
+        buttonsLayout = QHBoxLayout()
+        cancelButton = widgets.cancelPushButton('Cancel')
+        helpButton = widgets.infoPushButton('  Help...')
+        testButton = widgets.calcPushButton('Test equation')
+        self.okButton = widgets.okPushButton(' Ok ')
+        self.okButton.setDisabled(True)
+        self.statusLabel = QLabel()
+        buttonsLayout.addWidget(self.statusLabel)
+        buttonsLayout.addStretch(1)
+        if debug:
+            debugButton = widgets.PushButton('Debug')
+            debugButton.clicked.connect(self._debug)
+            buttonsLayout.addWidget(debugButton)
+        for button in (cancelButton, helpButton, testButton, self.okButton):
+            buttonsLayout.addWidget(button)
+        self.testOutputDisplay = QTextEdit()
+        self.testOutputDisplay.setReadOnly(True)
+
+        mainLayout.addWidget(QLabel(instructions))
+        mainLayout.addWidget(self.measurementsSearchLineEdit)
+        mainLayout.addLayout(treesLayout)
+        mainLayout.addLayout(operatorsLayout)
+        mainLayout.addLayout(categoricalOperatorsLayout)
+        mainLayout.addLayout(equationLayout)
+        mainLayout.addLayout(buttonsLayout)
+        mainLayout.addWidget(self.testOutputDisplay)
+        clearButton.clicked.connect(self.clearEquation)
+        clearEntryButton.clicked.connect(self.formulaEditWidget.backspace)
+        helpButton.clicked.connect(self.showHelp)
+        self.okButton.clicked.connect(self.ok_cb)
+        cancelButton.clicked.connect(self.close)
+        testButton.clicked.connect(self.test_cb)
+        self.formulaEditWidget.sigFormulaChanged.connect(self.equationChanged)
+        self.newColNameLineEdit.textChanged.connect(self.equationChanged)
+        self.setLayout(mainLayout)
+        self.setFont(fonts.font)
+        self.setStyleSheet(TREEWIDGET_STYLESHEET)
+
+    def filterMeasurements(self, text):
+        """Use the recipe selector's recursive fuzzy search on every table."""
+        def treeItems(parent):
+            for row in range(parent.childCount()):
+                item = parent.child(row)
+                yield item
+                yield from treeItems(item)
+
+        searching = bool(text.strip())
+        if searching and self._metricsSearchState is None:
+            self._metricsSearchState = [
+                (item, item.isHidden(), item.isExpanded())
+                for tree in self.metricsTreeWidgets
+                for item in treeItems(tree.invisibleRootItem())
+            ]
+        for tree, proxy, delegate in zip(
+                self.metricsTreeWidgets, self.metricsSearchProxies,
+                self.metricsHighlightDelegates
+            ):
+            proxy.setFilterText(text)
+            delegate.setFilterText(text)
+            if searching:
+                for item in treeItems(tree.invisibleRootItem()):
+                    matches = proxy.mapFromSource(tree.indexFromItem(item)).isValid()
+                    item.setHidden(not matches)
+                    if matches and item.childCount():
+                        item.setExpanded(True)
+            tree.viewport().update()
+        if not searching and self._metricsSearchState is not None:
+            for item, hidden, expanded in self._metricsSearchState:
+                item.setHidden(hidden)
+                item.setExpanded(expanded)
+            self._metricsSearchState = None
+
+    def createMetricsTrees(self, isZstack, isSegm3D):
+        layout = QHBoxLayout()
+        if self.acdcDfs is not None:
+            for index, (name, df) in enumerate(self.acdcDfs.items()):
+                tree = self.createMetricsTree()
+                numerical = QTreeWidgetItem(tree, ['Numerical inputs'])
+                categorical = QTreeWidgetItem(tree, ['Categorical inputs'])
+                self.populateDataframeTree(numerical, categorical, df, index)
+                tree.expandToDepth(0)
+                treeLayout = QVBoxLayout()
+                treeLayout.addWidget(QLabel(f'{index+1}. {name} measurements'))
+                treeLayout.addWidget(tree)
+                layout.addLayout(treeLayout)
+            return layout
+
+        metricsTreeWidget = self.createMetricsTree()
+        layout.addWidget(metricsTreeWidget)
+        numerical = QTreeWidgetItem(metricsTreeWidget, ['Numerical inputs'])
+        self.categoricalRoot = QTreeWidgetItem(
+            metricsTreeWidget, ['Categorical inputs']
+        )
+
+        self.populateMeasurementCatalog(numerical, isZstack, isSegm3D)
+        self.categoricalRoot.setHidden(self.categoricalRoot.childCount() == 0)
+        metricsTreeWidget.expandToDepth(0)
+        if getattr(self, 'includeOtherMeasurements', False):
+            self.otherMeasurementColumns = {}
+            mainTree = metricsTreeWidget
+            otherTree = self.createMetricsTree()
+            for index, label in enumerate((
+                    'Numerical other-cell inputs',
+                    'Categorical other-cell inputs'
+                )):
+                sourceRoot = mainTree.topLevelItem(index)
+                otherRoot = QTreeWidgetItem(otherTree, [label])
+                self.copyOtherMeasurementGroups(sourceRoot, otherRoot)
+            otherTree.expandToDepth(0)
+            otherTreeLayout = QVBoxLayout()
+            otherTreeLayout.addWidget(QLabel('Other-cell measurements'))
+            otherTreeLayout.addWidget(otherTree)
+            layout.addLayout(otherTreeLayout)
+            self.otherMeasurementsTreeWidget = otherTree
+        return layout
+
+    def copyOtherMeasurementGroups(self, sourceParent, otherParent):
+        for row in range(sourceParent.childCount()):
+            sourceItem = sourceParent.child(row)
+            if getattr(sourceItem, 'isCol', False):
+                sourceName = sourceItem.variableName
+                otherName = f'{sourceName}_other'
+                item = QTreeWidgetItem(otherParent, [otherName])
+                item.isCol = True
+                item.setData(
+                    0, widgets.ButtonSearchCompleter.SEARCH_NAME_ROLE,
+                    otherName
+                )
+                item.variableName = otherName
+                self.variableNames.append(otherName)
+                self.otherMeasurementColumns[otherName] = sourceName
+            else:
+                group = QTreeWidgetItem(otherParent, [sourceItem.text(0)])
+                self.copyOtherMeasurementGroups(sourceItem, group)
+
+    @staticmethod
+    def isNumericalInput(dtype):
+        return (
+            pd.api.types.is_numeric_dtype(dtype)
+            and not pd.api.types.is_bool_dtype(dtype)
+        )
+
+    def populateDataframeTree(self, numerical, categorical, df, index):
+        nodes = {
+            ('Numerical inputs',): numerical,
+            ('Categorical inputs',): categorical,
+        }
+        for path, cols in measurements.measurement_column_groups(df, self.allChNames):
+            for depth in range(2, len(path)+1):
+                prefix = path[:depth]
+                if prefix not in nodes:
+                    nodes[prefix] = QTreeWidgetItem(
+                        nodes[prefix[:-1]], [prefix[-1]]
+                    )
+            self.addTreeItems(nodes[path], cols, isCol=True, index=index)
+
+    def createMetricsTree(self):
         metricsTreeWidget = QTreeWidget()
         metricsTreeWidget.setHeaderHidden(True)
-        metricsTreeWidget.setFont(font)
+        metricsTreeWidget.setFont(fonts.font)
         self.metricsTreeWidget = metricsTreeWidget
+        self.metricsTreeWidgets.append(metricsTreeWidget)
+        metricsTreeWidget.itemDoubleClicked.connect(self.addColname)
+        return metricsTreeWidget
 
-        for chName in allChNames:
-            channelTreeItem = QTreeWidgetItem(metricsTreeWidget)
+    def populateMeasurementCatalog(self, root, isZstack, isSegm3D):
+        """Fill the measurement catalog, keeping its groups.
+
+        With an ``acdc_df`` and ``limitToLoadedColumns=True`` (measurements
+        viewer) only catalog entries that are columns of the loaded table
+        are listed, so the channel-less "All channels measurements" groups
+        stay empty. With ``limitToLoadedColumns=False`` (main GUI and
+        compute utility, which define measurements computed later) the
+        full catalog is listed, including channel-less entries and
+        measurements not saved yet. In both cases the table's remaining
+        columns are added under "Other" and non-numerical columns go to
+        "Categorical inputs"; the table also provides the test rows.
+        """
+        for chName in self.allChNames:
+            channelTreeItem = QTreeWidgetItem(root)
             channelTreeItem.setText(0, f'{chName} measurements')
-            metricsTreeWidget.addTopLevelItem(channelTreeItem)
 
             metrics_desc, bkgr_val_desc = measurements.standard_metrics_desc(
                 isZstack, chName, isSegm3D=isSegm3D
@@ -13440,7 +15169,7 @@ class combineMetricsEquationDialog(QBaseDialog):
             )
 
             foregrMetricsTreeItem = QTreeWidgetItem(channelTreeItem)
-            foregrMetricsTreeItem.setText(0, 'Cell signal measurements')
+            foregrMetricsTreeItem.setText(0, 'Cell measurements')
             channelTreeItem.addChild(foregrMetricsTreeItem)
 
             bkgrMetricsTreeItem = QTreeWidgetItem(channelTreeItem)
@@ -13465,11 +15194,10 @@ class combineMetricsEquationDialog(QBaseDialog):
                     isCol=True
                 )
 
-        self.addChannelLessItems(isZstack, isSegm3D=isSegm3D)
+        self.addChannelLessItems(isZstack, isSegm3D=isSegm3D, root=root)
 
-        sizeMetricsTreeItem = QTreeWidgetItem(metricsTreeWidget)
+        sizeMetricsTreeItem = QTreeWidgetItem(root)
         sizeMetricsTreeItem.setText(0, 'Size measurements')
-        metricsTreeWidget.addTopLevelItem(sizeMetricsTreeItem)
 
         size_metrics_desc = measurements.get_size_metrics_desc(
             isSegm3D, True
@@ -13478,155 +15206,43 @@ class combineMetricsEquationDialog(QBaseDialog):
             sizeMetricsTreeItem, size_metrics_desc.keys(), isCol=True
         )
 
-        propMetricsTreeItem = QTreeWidgetItem(metricsTreeWidget)
+        propMetricsTreeItem = QTreeWidgetItem(root)
         propMetricsTreeItem.setText(0, 'Region properties')
-        metricsTreeWidget.addTopLevelItem(propMetricsTreeItem)
 
         props_names = measurements.get_props_names()
         self.addTreeItems(
             propMetricsTreeItem, props_names, isCol=True
         )
+        if self.acdcDf is not None:
+            grouped = set(self.variableNames)
+            for parent, numerical in (
+                    (root, True), (self.categoricalRoot, False)
+                ):
+                remaining = [
+                    col for col in self.acdcDf
+                    if col not in grouped
+                    and self.isNumericalInput(self.acdcDf[col].dtype) == numerical
+                ]
+                if remaining:
+                    other = QTreeWidgetItem(parent, ['Other'])
+                    self.addTreeItems(other, remaining, isCol=True)
 
-        operatorsLayout = QHBoxLayout()
-        operatorsLayout.addStretch(1)
-
-        iconSize = 24
-
-        self.operatorButtons = []
-        self.operators = [
-            ('add', '+'),
-            ('subtract', '-'),
-            ('multiply', '*'),
-            ('divide', '/'),
-            ('open_bracket', '('),
-            ('close_bracket', ')'),
-            ('square', '**2'),
-            ('pow', '**'),
-            ('ln', 'log('),
-            ('log10', 'log10('),
-        ]
-        operatorFont = QFont()
-        operatorFont.setPixelSize(16)
-        for name, text in self.operators:
-            button = QPushButton()
-            button.setIcon(QIcon(f':{name}.svg'))
-            button.setIconSize(QSize(iconSize,iconSize))
-            button.text = text
-            operatorsLayout.addWidget(button)
-            self.operatorButtons.append(button)
-            button.clicked.connect(self.addOperator)
-            # button.setFont(operatorFont)
-
-        clearButton = QPushButton()
-        clearButton.setIcon(QIcon(':clear.svg'))
-        clearButton.setIconSize(QSize(iconSize,iconSize))
-        clearButton.setFont(operatorFont)
-
-        clearEntryButton = QPushButton()
-        clearEntryButton.setIcon(QIcon(':backspace.svg'))
-        clearEntryButton.setFont(operatorFont)
-        clearEntryButton.setIconSize(QSize(iconSize,iconSize))
-
-        operatorsLayout.addWidget(clearButton)
-        operatorsLayout.addWidget(clearEntryButton)
-        operatorsLayout.addStretch(1)
-
-        newColNameLayout = QVBoxLayout()
-        newColNameLineEdit = widgets.alphaNumericLineEdit()
-        newColNameLineEdit.setAlignment(Qt.AlignCenter)
-        self.newColNameLineEdit = newColNameLineEdit
-        newColNameLayout.addStretch(1)
-        newColNameLayout.addWidget(QLabel('New measurement name:'))
-        newColNameLayout.addWidget(newColNameLineEdit)
-        newColNameLayout.addStretch(1)
-
-        equationDisplayLayout = QVBoxLayout()
-        equationDisplayLayout.addWidget(QLabel('Equation:'))
-        equationDisplay = QPlainTextEdit()
-        # equationDisplay.setReadOnly(True)
-        self.equationDisplay = equationDisplay
-        equationDisplayLayout.addWidget(equationDisplay)
-        equationDisplayLayout.setStretch(0,0)
-        equationDisplayLayout.setStretch(1,1)
-
-        equationLayout.addLayout(newColNameLayout)
-        equationLayout.addWidget(QLabel(' = '))
-        equationLayout.addLayout(equationDisplayLayout)
-        equationLayout.setStretch(0,1)
-        equationLayout.setStretch(1,0)
-        equationLayout.setStretch(2,2)
-
-        testOutputLayout = QVBoxLayout()
-        testOutputLayout.addWidget(QLabel('Result of test with random inputs:'))
-        testOutputDisplay = QTextEdit()
-        testOutputDisplay.setReadOnly(True)
-        self.testOutputDisplay = testOutputDisplay
-        testOutputLayout.addWidget(testOutputDisplay)
-        testOutputLayout.setStretch(0,0)
-        testOutputLayout.setStretch(1,1)
-
-        instructions = html_utils.paragraph("""
-            <b>Double-click</b> on any of the <b>available measurements</b>
-            to add it to the equation.<br><br>
-            <i>NOTE: the result will be saved in the <code>acdc_output.csv</code>
-            file as a column with the same name<br>
-            you enter in "New measurement name"
-            field.</i><br>
-        """)
-
-        buttonsLayout = QHBoxLayout()
-
-        cancelButton = widgets.cancelPushButton('Cancel')
-        helpButton = widgets.infoPushButton('  Help...')
-        testButton = widgets.calcPushButton('Test output')
-        okButton = widgets.okPushButton(' Ok ')
-        okButton.setDisabled(True)
-        self.okButton = okButton
-
-        buttonsLayout.addStretch(1)
-
-        if debug:
-            debugButton = QPushButton('Debug')
-            debugButton.clicked.connect(self._debug)
-            buttonsLayout.addWidget(debugButton)
-
-        buttonsLayout.addWidget(cancelButton)
-        buttonsLayout.addSpacing(20)
-        buttonsLayout.addWidget(helpButton)
-        buttonsLayout.addWidget(testButton)
-        buttonsLayout.addWidget(okButton)
-
-        mainLayout.addWidget(QLabel(instructions))
-        mainLayout.addWidget(QLabel('Available measurements:'))
-        mainLayout.addWidget(metricsTreeWidget)
-        mainLayout.addLayout(operatorsLayout)
-        mainLayout.addLayout(equationLayout)
-        mainLayout.addSpacing(20)
-        mainLayout.addLayout(buttonsLayout)
-        mainLayout.addLayout(testOutputLayout)
-
-        clearButton.clicked.connect(self.clearEquation)
-        clearEntryButton.clicked.connect(self.clearEntryEquation)
-        metricsTreeWidget.itemDoubleClicked.connect(self.addColname)
-
-        helpButton.clicked.connect(self.showHelp)
-        okButton.clicked.connect(self.ok_cb)
-        cancelButton.clicked.connect(self.close)
-        testButton.clicked.connect(self.test_cb)
-
-        self.setLayout(mainLayout)
-        self.setFont(font)
-
-        self.setStyleSheet(TREEWIDGET_STYLESHEET)
-
-    def addChannelLessItems(self, isZstack, isSegm3D=False):
-        allChannelsTreeItem = QTreeWidgetItem(self.metricsTreeWidget)
+    def addChannelLessItems(self, isZstack, isSegm3D=False, root=None):
+        allChannelsTreeItem = QTreeWidgetItem(root)
         allChannelsTreeItem.setText(0, f'All channels measurements')
         metrics_desc, bkgr_val_desc = measurements.standard_metrics_desc(
             isZstack, '', isSegm3D=isSegm3D
         )
         custom_metrics_desc = measurements.custom_metrics_desc(
             isZstack, '', isSegm3D=isSegm3D
+        )
+        # With an empty channel name the catalog also returns every saved
+        # per-channel equation (e.g. `GFP_ratio`), which is already listed
+        # under its channel. Channel-less names are `_<name>` (inserted
+        # after each channel name), so keep only those.
+        metrics_desc, bkgr_val_desc, custom_metrics_desc = (
+            [name for name in desc if name.startswith('_')]
+            for desc in (metrics_desc, bkgr_val_desc, custom_metrics_desc)
         )
 
         foregrMetricsTreeItem = QTreeWidgetItem(allChannelsTreeItem)
@@ -13643,59 +15259,70 @@ class combineMetricsEquationDialog(QBaseDialog):
             allChannelsTreeItem.addChild(customMetricsTreeItem)
 
         self.addTreeItems(
-            foregrMetricsTreeItem, metrics_desc.keys(), isCol=True,
+            foregrMetricsTreeItem, metrics_desc, isCol=True,
             isChannelLess=True
         )
         self.addTreeItems(
-            bkgrMetricsTreeItem, bkgr_val_desc.keys(), isCol=True,
+            bkgrMetricsTreeItem, bkgr_val_desc, isCol=True,
             isChannelLess=True
         )
 
         if custom_metrics_desc:
             self.addTreeItems(
-                customMetricsTreeItem, custom_metrics_desc.keys(),
+                customMetricsTreeItem, custom_metrics_desc,
                 isCol=True, isChannelLess=True
             )
 
-    def addOperator(self):
-        button = self.sender()
-        text = f'{self.equationDisplay.toPlainText()}{button.text}'
-        self.equationDisplay.setPlainText(text)
-        self.clearLenghts.append(len(button.text))
+    def insertEquationText(self, text, checked=False):
+        self.formulaEditWidget.insert(text)
 
     def clearEquation(self):
-        self.isOperatorMode = False
-        self.equationDisplay.setPlainText('')
-        self.initAttributes()
+        self.formulaEditWidget.setText('')
 
     def initAttributes(self):
-        self.clearLenghts = []
         self.equationColNames = []
         self.channelLessColnames = []
 
     def clearEntryEquation(self):
-        if not self.clearLenghts:
-            return
-
-        text = self.equationDisplay.toPlainText()
-        newText = text[:-self.clearLenghts[-1]]
-        clearedText = text[-self.clearLenghts[-1]:]
-        self.clearLenghts.pop(-1)
-        self.equationDisplay.setPlainText(newText)
-        if clearedText in self.equationColNames:
-            self.equationColNames.remove(clearedText)
-        if clearedText in self.channelLessColnames:
-            self.channelLessColnames.remove(clearedText)
+        self.formulaEditWidget.backspace()
 
     def addTreeItems(
-            self, parentItem, itemsText, isCol=False, isChannelLess=False
+            self, parentItem, itemsText, isCol=False, isChannelLess=False,
+            index=None
         ):
         for text in itemsText:
-            _item = QTreeWidgetItem(parentItem)
+            parent = parentItem
+            if (
+                isCol and self.limitToLoadedColumns
+                and self.acdcDfs is None and self.acdcDf is not None
+                and text not in self.acdcDf
+            ):
+                continue
+            if (
+                self.acdcDfs is None and self.acdcDf is not None
+                and text in self.acdcDf
+                and not self.isNumericalInput(self.acdcDf[text].dtype)
+                and parentItem.parent() is not self.categoricalRoot
+            ):
+                parent = self.categoricalRoot
+            _item = QTreeWidgetItem(parent)
             _item.setText(0, text)
-            parentItem.addChild(_item)
             if isCol:
                 _item.isCol = True
+                _item.setData(
+                    0, widgets.ButtonSearchCompleter.SEARCH_NAME_ROLE, text
+                )
+                variable = text if index is None else f'{text}_table{index+1}'
+                _item.variableName = variable
+                # A name listed in more than one group is one variable;
+                # a channel item always wins over a channel-less one.
+                if variable not in self._listedVariables:
+                    self._listedVariables.add(variable)
+                    self.variableNames.append(variable)
+                    if isChannelLess:
+                        self.channelLessVariables.add(variable)
+                elif not isChannelLess:
+                    self.channelLessVariables.discard(variable)
             _item.isChannelLess = isChannelLess
 
 
@@ -13703,16 +15330,231 @@ class combineMetricsEquationDialog(QBaseDialog):
         if not hasattr(item, 'isCol'):
             return
 
-        colName = item.text(0)
-        text = f'{self.equationDisplay.toPlainText()}{colName}'
-        self.equationDisplay.setPlainText(text)
-        self.clearLenghts.append(len(colName))
-        self.equationColNames.append(colName)
-        if item.isChannelLess:
-            self.channelLessColnames.append(colName)
+        colName = item.variableName
+        if not colName.isidentifier() or keyword.iskeyword(colName):
+            colName = f'`{colName}`'
+        self.insertEquationText(colName)
 
     def _debug(self):
-        print(self.getEquationsDict())
+        print(self.formulaEditWidget.text(), self.equationColNames)
+
+    @timepoint_debug_trace
+    def equationChanged(self, *args):
+        self.okButton.setDisabled(True)
+        self.statusLabel.clear()
+        self.testOutputDisplay.clear()
+        self.testOutputDisplay.setStyleSheet('')
+        self.equationColNames = self.formulaEditWidget.referencedVariableNames()
+        self.channelLessColnames = [
+            name for name in self.equationColNames
+            if name in self.channelLessVariables
+        ]
+
+    def getTestData(self, preview=False):
+        if self.acdcDfs is not None:
+            return pd.concat([
+                (df.head(10) if preview else df).add_suffix(f'_table{i+1}')
+                for i, df in enumerate(self.acdcDfs.values())
+            ], axis=1)
+        names = self.formulaEditWidget.referencedVariableNames()
+        if self.acdcDf is None:
+            sample = pd.DataFrame(index=[0])
+        elif self.allowCellAggregations:
+            # Per-cell functions need the whole table (all rows/columns)
+            sample = (
+                self.acdcDf.head(10) if preview else self.acdcDf
+            ).copy()
+        else:
+            # Row-wise equations: copy only the referenced columns of a
+            # limited number of rows (the test shows only 10 results and
+            # the equation is evaluated again on the full table at save)
+            nrows = 10 if preview else self.TEST_DATA_MAX_ROWS
+            cols = [name for name in names if name in self.acdcDf.columns]
+            sample = self.acdcDf[cols].head(nrows).copy()
+        if not self.limitToLoadedColumns:
+            # Main GUI / compute utility: yes/no columns as at save
+            # (`cli.ComputeMeasurementsKernel._df_eval_equation`)
+            sample = load.bool_cols_as_plain_bool(sample)
+        for name in names:
+            if name not in sample and name not in sample.index.names:
+                sample[name] = np.random.uniform(1, 5, len(sample))
+        if self.allowCellAggregations:
+            return sample
+        return sample[names]
+
+    def validateEquation(self, formula):
+        try:
+            if not formula.strip():
+                return False, 'Equation cannot be empty'
+            if not self.formulaEditWidget.referencedVariableNames():
+                return False, 'No measurement inputs used'
+            result = self.evaluateEquation(
+                self.getTestData(preview=True), formula
+            )
+            if not isinstance(result, pd.Series):
+                return False, 'The equation must return one value per row'
+        except Exception as err:
+            return False, str(err)
+        return True, formula
+
+    @timepoint_debug_trace
+    def evaluateEquation(
+            self, df, formula, *, enforce_dtype_output=None, alternatives=None
+        ):
+        """Use downstream pandas/per-cell execution and optionally check dtype."""
+        from . import timepoint_predictors
+        if not self.allowCellAggregations:
+            if re.search(r'\b(?:any|all)\s*\(', formula):
+                raise ValueError(
+                    'any(...) and all(...) are available only in the '
+                    'Measurements viewer.'
+                )
+            result = df.eval(formula)
+            if enforce_dtype_output is not None:
+                result = timepoint_predictors.CellEquation.enforce_dtype(
+                    result, enforce_dtype_output, len(df)
+                )
+            return result
+
+        return self.evaluateCellEquation(
+            df, formula, SizeT=getattr(self, 'SizeT', None),
+            enforce_dtype_output=enforce_dtype_output, alternatives=alternatives
+        )
+
+    @staticmethod
+    def isRowWiseFormula(formula):
+        """See ``timepoint_predictors.CellEquation.is_row_wise``."""
+        from . import timepoint_predictors
+        return timepoint_predictors.CellEquation.is_row_wise(formula)
+
+    @staticmethod
+    def evaluateCellEquation(
+            df, formula, *, SizeT=None, enforce_dtype_output=None,
+            alternatives=None
+        ):
+        """Evaluate viewer equations without requiring an equation editor.
+
+        Formulas with per-cell functions (``CELL_FUNCTIONS``) or other-cell
+        ``alternatives`` are evaluated cell by cell (rows sorted by
+        frame_i). Purely row-wise formulas give the same result evaluated
+        once on the whole table, so they take a vectorised fast path.
+        """
+        from . import timepoint_predictors
+        variables = {'SizeT': SizeT} if SizeT is not None else None
+        flat = timepoint_predictors.CellTable.flatten(df)
+        if 'Cell_ID' not in flat or flat.empty:
+            return timepoint_predictors.CellEquation.evaluate(
+                flat, formula, variables,
+                enforce_dtype_output=enforce_dtype_output
+            )
+        if (
+            not alternatives and not flat['Cell_ID'].isna().any()
+            and _CombineMetricsDialog.isRowWiseFormula(formula)
+        ):
+            try:
+                values = timepoint_predictors.CellEquation.evaluate(
+                    flat, formula, variables,
+                    enforce_dtype_output=enforce_dtype_output
+                )
+            except Exception as err:
+                raise ValueError(
+                    f'Evaluating the equation failed: {err}'
+                ) from err
+            # Same conversion as the per-cell path below
+            result = pd.Series(
+                np.broadcast_to(np.asarray(values), len(flat)).copy(),
+                index=df.index
+            )
+            return result
+        results = []
+        for ID, cell in flat.groupby('Cell_ID', sort=False):
+            if 'frame_i' in cell:
+                cell = cell.sort_values('frame_i')
+            try:
+                values = (
+                    timepoint_predictors.OtherCellMeasurements
+                    .evaluate_with_alternatives(
+                        cell.reset_index(drop=True), formula, alternatives,
+                        variables, enforce_dtype_output=enforce_dtype_output
+                    )
+                )
+                results.append(pd.Series(
+                    np.broadcast_to(np.asarray(values), len(cell)),
+                    index=cell.index
+                ))
+            except Exception as err:
+                raise ValueError(
+                    f'Evaluating the equation failed for Cell_ID {ID}: {err}'
+                ) from err
+        result = pd.concat(results).reindex(flat.index)
+        result.index = df.index
+        return result
+
+    def test_cb(self):
+        self.equationChanged()
+        success, message = self.formulaEditWidget.checkValidity()
+        if not success:
+            self.statusLabel.setText(message)
+            self.testOutputDisplay.setPlainText(message)
+            self.testOutputDisplay.setStyleSheet('border: 2px solid red')
+            return
+        try:
+            df = self.getTestData()
+            result = self.evaluateEquation(
+                df, self.formulaEditWidget.text()
+            )
+        except Exception as err:
+            traceback.print_exc()
+            self.statusLabel.setText(str(err))
+            self.testOutputDisplay.setPlainText(str(err))
+            self.testOutputDisplay.setStyleSheet('border: 2px solid red')
+            return
+        preview = df[self.equationColNames].head(10).copy()
+        preview[self.newColNameLineEdit.text() or 'Result'] = result.head(10)
+        self.testOutputDisplay.setHtml(preview.to_html())
+        self.testOutputDisplay.setStyleSheet('border: 2px solid green')
+        source = 'loaded tables' if self.acdcDfs is not None else 'random inputs'
+        if self.acdcDf is not None:
+            source = 'sampled table rows (random inputs for new measurements)'
+        self.statusLabel.setText(f'Equation test with {source} was successful.')
+        self.okButton.setEnabled(True)
+        if hasattr(self, 'logger'):
+            self.logger.info(self.statusLabel.text())
+
+    def warnEmptyEquationName(self):
+        msg = widgets.myMessageBox()
+        msg.critical(
+            self, 'Empty new measurement name',
+            html_utils.paragraph('"New measurement name" field cannot be empty!')
+        )
+
+    def showHelp(self):
+        txt = measurements.get_combine_metrics_help_txt()
+        msg = widgets.myMessageBox(
+            showCentered=False, wrapText=False,
+            scrollableText=True, enlargeWidthFactor=1.7
+        )
+        msg.addShowInFileManagerButton(
+            measurements.acdc_metrics_path, txt='Show saved file...'
+        )
+        msg.information(self, 'Combine measurements help', txt)
+
+
+class CombineMetricsEquationDialog(_CombineMetricsDialog):
+    sigOk = Signal(object)
+
+    def __init__(
+            self, allChNames, isZstack, isSegm3D, parent=None, debug=False,
+            closeOnOk=True, acdc_df=None, *, saveToConfig=True,
+            allowCellAggregations=False, limitToLoadedColumns=False
+        ):
+        self.saveToConfig = saveToConfig
+        super().__init__(
+            allChNames, isZstack, isSegm3D, parent=parent, debug=debug,
+            closeOnOk=closeOnOk, acdc_df=acdc_df,
+            allowCellAggregations=allowCellAggregations,
+            limitToLoadedColumns=limitToLoadedColumns
+        )
 
     def getEquationsDict(self):
         equation = self.equationDisplay.toPlainText()
@@ -13721,7 +15563,7 @@ class combineMetricsEquationDialog(QBaseDialog):
             chNamesInTerms = set()
             for term in self.equationColNames:
                 for chName in self.allChNames:
-                    if chName in term:
+                    if term.startswith(f'{chName}_'):
                         chNamesInTerms.add(chName)
             if len(chNamesInTerms) == 1:
                 # Equation uses metrics from a single channel --> append channel name
@@ -13737,23 +15579,32 @@ class combineMetricsEquationDialog(QBaseDialog):
         isMixedChannels = False
         equations = {}
         for chName in self.allChNames:
-            chEquation = equation
-            chEquationName = newColName
-            # Append each channel name to channelLess terms
-            for colName in self.channelLessColnames:
-                chColName = f'{chName}{colName}'
-                chEquation = chEquation.replace(colName, chColName)
-                chEquationName = f'{chName}_{newColName}'
-                equations[chEquationName] = chEquation
+            replacements = {
+                colName: f'{chName}{colName}'
+                for colName in self.channelLessColnames
+            }
+            equations[f'{chName}_{newColName}'] = (
+                self.formulaEditWidget.replaceVariableNames(replacements)
+            )
         return equations, isMixedChannels
 
     def ok_cb(self):
         if not self.newColNameLineEdit.text():
             self.warnEmptyEquationName()
             return
+        if not self.okButton.isEnabled():
+            self.test_cb()
+            return
         
+        if self.saveToConfig:
+            self.saveEquationsConfig()
         self.cancel = False
+        self.sigOk.emit(self)
 
+        if self.closeOnOk:
+            self.close()
+
+    def saveEquationsConfig(self):
         # Save equation to "<user_profile_path>/acdc-metrics/combine_metrics.ini" file
         config = measurements.read_saved_user_combine_config()
 
@@ -13774,71 +15625,148 @@ class combineMetricsEquationDialog(QBaseDialog):
 
         measurements.save_common_combine_metrics(config)
 
-        self.sigOk.emit(self)
-        
-        if self.closeOnOk:
-            self.close()
 
-    def warnEmptyEquationName(self):
-        msg = widgets.myMessageBox()
-        txt = html_utils.paragraph("""
-            "New measurement name" field <b>cannot be empty</b>!
-        """)
-        msg.critical(
-            self, 'Empty new measurement name', txt
-        )
 
-    def showHelp(self):
-        txt = measurements.get_combine_metrics_help_txt()
-        msg = widgets.myMessageBox(
-            showCentered=False, wrapText=False,
-            scrollableText=True, enlargeWidthFactor=1.7
-        )
-        path = measurements.acdc_metrics_path
-        msg.addShowInFileManagerButton(path, txt='Show saved file...')
-        msg.information(self, 'Combine measurements help', txt)
 
-    def test_cb(self):
-        # Evaluate equation with random inputs
-        equation = self.equationDisplay.toPlainText()
-        random_data = np.random.rand(1, len(self.equationColNames))*5
-        df = pd.DataFrame(
-            data=random_data,
-            columns=self.equationColNames
-        ).round(5)
-        newColName = self.newColNameLineEdit.text()
-        try:
-            df[newColName] = df.eval(equation)
-        except Exception as e:
-            traceback.print_exc()
-            self.testOutputDisplay.setHtml(html_utils.paragraph(e))
-            self.testOutputDisplay.setStyleSheet("border: 2px solid red")
-            return
 
-        self.testOutputDisplay.setStyleSheet("border: 2px solid green")
-        self.okButton.setDisabled(False)
 
-        result = df.round(5).iloc[0][newColName]
 
-        # Substitute numbers into equation
-        inputs = df.iloc[0]
-        equation_numbers = equation
-        for c, col in enumerate(self.equationColNames):
-            equation_numbers = equation_numbers.replace(col, str(inputs[c]))
 
-        # Format output into html text
-        cols = self.equationColNames
-        inputs_txt = [f'{col} = {input}' for col, input in zip(cols, inputs)]
-        list_html = html_utils.to_list(inputs_txt)
-        text = html_utils.paragraph(f"""
-            By substituting the following random inputs:
-            {list_html}
-            we get the equation:<br><br>
-            &nbsp;&nbsp;<code>{newColName} = {equation_numbers}</code><br><br>
-            that <b>equals to</b>:<br><br>
-            &nbsp;&nbsp;<code>{newColName} = {result}</code>
-        """)
-        self.testOutputDisplay.setHtml(text)
+
+
+# class CellConstantEquationDialog(_CombineMetricsDialog):
+#     """Shared formula editor with candidate and enquiring-cell input trees."""
+#     def __init__(
+#             self, constant, acdc_df=None, SizeT=None, condition=False,
+#             parent=None
+#         ):
+#         from . import timepoint_predictors
+#         self._predictors = timepoint_predictors
+#         self.constant = dict(constant)
+#         self.SizeT = SizeT
+#         self.isCondition = condition
+#         self.sourceDf = acdc_df
+#         df = (
+#             timepoint_predictors._flat_df(acdc_df)
+#             if acdc_df is not None else pd.DataFrame(columns=['frame_i', 'Cell_ID'])
+#         )
+#         super().__init__(
+#             [], False, False, parent=parent,
+#             acdcDfs={'Candidate cell': df, 'Enquiring cell': df}
+#         )
+#         self.setWindowTitle('Cell filter formula' if condition else 'Constant formula')
+#         self.newColNameLineEdit.setText(constant['name'])
+#         self.newColNameLineEdit.setReadOnly(True)
+#         self.equation = ''
+#         functions = QHBoxLayout()
+#         for name, (_, description) in timepoint_predictors.CELL_FUNCTIONS.items():
+#             button = QPushButton(name)
+#             button.setToolTip(description)
+#             button.clicked.connect(partial(self.insertEquationText, f'{name}('))
+#             functions.addWidget(button)
+#         self.layout().insertLayout(self.layout().count()-3, functions)
+#         infoLabel = QLabel(html_utils.paragraph(
+#             'Left: candidate measurements. '
+#             'Right: enquiring-cell measurements at the same frame, prefixed '
+#             '<code>this_</code>. Double-click inputs to insert them.<br>'
+#             + ('Return bool or 0/1, either a scalar or one value per overlapping '
+#                'frame. Any/All selects cells; Only where true selects frames.'
+#                if condition else
+#                'Reduce the selected source rows to one value using MAX, MEAN, '
+#                'FIRST, etc. Time scope determines whether this is per frame '
+#                'over the entire video, or within a custom window around t.')
+#         ))
+#         infoLabel.setWordWrap(True)
+#         self.layout().insertWidget(0, infoLabel)
+#         self.formulaEditWidget.setText(
+#             constant['condition' if condition else 'equation']
+#         )
+
+#     def addTreeItems(self, parentItem, itemsText, **kwargs):
+#         start = parentItem.childCount()
+#         super().addTreeItems(parentItem, itemsText, **kwargs)
+#         for i in range(start, parentItem.childCount()):
+#             item = parentItem.child(i)
+#             if not getattr(item, 'isCol', False):
+#                 continue
+#             old = item.variableName
+#             name = item.text(0)
+#             item.variableName = f'this_{name}' if kwargs.get('index') == 1 else name
+#             self.variableNames[self.variableNames.index(old)] = item.variableName
+
+#     def getTestData(self, preview=False):
+#         df = self.acdcDfs['Candidate cell'].head(10).reset_index(drop=True).copy()
+#         for col in list(df.columns):
+#             df[f'this_{col}'] = df[col]
+#         return df
+
+#     def validateEquation(self, formula):
+#         try:
+#             if not formula.strip():
+#                 raise ValueError('Formula cannot be empty.')
+#             result = self._predictors.eval_cell_equation(
+#                 self.getTestData(), formula,
+#                 {'SizeT': self.SizeT} if self.SizeT is not None else None
+#             )
+#             if self.isCondition:
+#                 self._predictors.boolean_filter_values(result, len(self.getTestData()))
+#         except Exception as err:
+#             return False, str(err)
+#         return True, formula
+
+#     def test_cb(self):
+#         formula = self.formulaEditWidget.text()
+#         success, message = self.validateEquation(formula)
+#         if success:
+#             constant = dict(self.constant)
+#             constant['condition' if self.isCondition else 'equation'] = formula
+#             if self.isCondition:
+#                 constant['condition_type'] = 'equation'
+#                 # Show selected source-cell counts independently of the value formula.
+#                 constant['equation'] = 'NUNIQUE(Cell_ID)'
+#             try:
+#                 values = self._predictors.compute_cell_constants(
+#                     self.sourceDf, [constant], SizeT=self.SizeT
+#                 )
+#             except Exception as err:
+#                 success, message = False, str(err)
+#             else:
+#                 if values and self.sourceDf is not None:
+#                     preview = self._predictors.add_constants_columns(
+#                         self.sourceDf, values
+#                     ).reset_index()
+#                     preview = preview[['frame_i', 'Cell_ID', constant['name']]]
+#                     self.testOutputDisplay.setHtml(preview.head(20).to_html(index=False))
+#                 else:
+#                     self.testOutputDisplay.setPlainText('Formula is valid; no data to preview.')
+#         self.statusLabel.setText('Formula is valid.' if success else message)
+#         if not success:
+#             self.testOutputDisplay.setPlainText(message)
+#         self.testOutputDisplay.setStyleSheet(
+#             f'border: 2px solid {"green" if success else "red"}'
+#         )
+#         self.okButton.setEnabled(success)
+
+#     def ok_cb(self):
+#         self.test_cb()
+#         if not self.okButton.isEnabled():
+#             return
+#         self.equation = self.formulaEditWidget.text()
+#         self.cancel = False
+#         self.close()
+
+#     def showHelp(self):
+#         msg = widgets.myMessageBox(wrapText=False)
+#         msg.information(self, 'Constant formulas', html_utils.paragraph(
+#             'Candidate inputs have their measurement names. Enquiring-cell '
+#             'inputs have the prefix <code>this_</code>, for example '
+#             '<code>area &gt; this_area</code>. Functions such as MAX and MEAN '
+#             'operate on the candidate/enquirer overlapping frames when filtering. '
+#             'Custom ranges use inclusive integer bounds relative to t, '
+#             'the frame receiving the result (e.g. t - 5 to t + 2). '
+#             'SizeT is the total number of video frames.'
+#         ))
+
 
 class stopFrameDialog(QBaseDialog):
     def __init__(self, posDatas, parent=None):
@@ -13876,7 +15804,7 @@ class stopFrameDialog(QBaseDialog):
             _spinBox = QSpinBox()
             _spinBox.setMaximum(214748364)
             _spinBox.setAlignment(Qt.AlignCenter)
-            _spinBox.setFont(font)
+            _spinBox.setFont(fonts.font)
             if posData.acdc_df is not None:
                 _val = posData.acdc_df.index.get_level_values(0).max()+1
             else:
@@ -13973,219 +15901,15 @@ class pgTestWindow(QWidget):
         self.setLayout(layout)
 
 
-class CombineMetricsMultiDfsDialog(QBaseDialog):
+class CombineMetricsMultiDfsDialog(_CombineMetricsDialog):
     sigOk = Signal(object, object)
     sigClose = Signal(bool)
 
     def __init__(self, acdcDfs, allChNames, parent=None, debug=False):
-        super().__init__(parent)
-
-        self.setWindowTitle('Add combined measurement')
-
-        self.initAttributes()
-
-        self.acdcDfs = acdcDfs
-        self.cancel = True
-        self.isOperatorMode = False
-
-        mainLayout = QVBoxLayout()
-        equationLayout = QHBoxLayout()
-
-        treesLayout = QHBoxLayout()
-        for i, (acdc_df_endname, acdc_df) in enumerate(acdcDfs.items()):
-            metricsTreeWidget = QTreeWidget()
-            metricsTreeWidget.setHeaderHidden(True)
-            metricsTreeWidget.setFont(font)
-
-            classified_metrics = measurements.classify_acdc_df_colnames(
-                acdc_df, allChNames
-            )
-
-            for chName in allChNames:
-                channelTreeItem = QTreeWidgetItem(metricsTreeWidget)
-                channelTreeItem.setText(0, f'{chName} measurements')
-                metricsTreeWidget.addTopLevelItem(channelTreeItem)
-
-                standard_metrics = classified_metrics['foregr'][chName]
-                bkgr_metrics = classified_metrics['bkgr'][chName]
-                custom_metrics = classified_metrics['custom'][chName]
-
-                if standard_metrics:
-                    foregrMetricsTreeItem = QTreeWidgetItem(channelTreeItem)
-                    foregrMetricsTreeItem.setText(0, 'Cell signal measurements')
-                    channelTreeItem.addChild(foregrMetricsTreeItem)
-                    self.addTreeItems(
-                        foregrMetricsTreeItem, standard_metrics, 
-                        isCol=True, index=i
-                    )
-
-                if bkgr_metrics:
-                    bkgrMetricsTreeItem = QTreeWidgetItem(channelTreeItem)
-                    bkgrMetricsTreeItem.setText(0, 'Background values')
-                    channelTreeItem.addChild(bkgrMetricsTreeItem)
-                    self.addTreeItems(
-                        bkgrMetricsTreeItem, bkgr_metrics, 
-                        isCol=True, index=i
-                    )
-
-                if custom_metrics:
-                    customMetricsTreeItem = QTreeWidgetItem(channelTreeItem)
-                    customMetricsTreeItem.setText(0, 'Custom measurements')
-                    channelTreeItem.addChild(customMetricsTreeItem)
-                    self.addTreeItems(
-                        customMetricsTreeItem, custom_metrics, 
-                        isCol=True, index=i
-                    )
-
-            if classified_metrics['size']:
-                sizeMetricsTreeItem = QTreeWidgetItem(metricsTreeWidget)
-                sizeMetricsTreeItem.setText(0, 'Size measurements')
-                metricsTreeWidget.addTopLevelItem(sizeMetricsTreeItem)
-                self.addTreeItems(
-                    sizeMetricsTreeItem, classified_metrics['size'], 
-                    isCol=True, index=i
-                )
-
-            if classified_metrics['props']:
-                propMetricsTreeItem = QTreeWidgetItem(metricsTreeWidget)
-                propMetricsTreeItem.setText(0, 'Region properties')
-                metricsTreeWidget.addTopLevelItem(propMetricsTreeItem)
-                self.addTreeItems(
-                    propMetricsTreeItem, classified_metrics['props'], 
-                    isCol=True, index=i
-                )
-
-            treeLayout = QVBoxLayout()
-            treeTitle = QLabel(html_utils.paragraph(
-                f'{i+1}. <code>{acdc_df_endname}</code> measurements  '
-            ))
-            treeLayout.addWidget(treeTitle)       
-            treeLayout.addWidget(metricsTreeWidget)
-            treesLayout.addLayout(treeLayout)
-
-            metricsTreeWidget.index = i
-            metricsTreeWidget.itemDoubleClicked.connect(self.addColname)
-
-        operatorsLayout = QHBoxLayout()
-        operatorsLayout.addStretch(1)
-
-        iconSize = 24
-
-        self.operatorButtons = []
-        self.operators = [
-            ('add', '+'),
-            ('subtract', '-'),
-            ('multiply', '*'),
-            ('divide', '/'),
-            ('open_bracket', '('),
-            ('close_bracket', ')'),
-            ('square', '**2'),
-            ('pow', '**'),
-            ('ln', 'log('),
-            ('log10', 'log10('),
-        ]
-        operatorFont = QFont()
-        operatorFont.setPixelSize(16)
-        for name, text in self.operators:
-            button = QPushButton()
-            button.setIcon(QIcon(f':{name}.svg'))
-            button.setIconSize(QSize(iconSize,iconSize))
-            button.text = text
-            operatorsLayout.addWidget(button)
-            self.operatorButtons.append(button)
-            button.clicked.connect(self.addOperator)
-            # button.setFont(operatorFont)
-
-        clearButton = QPushButton()
-        clearButton.setIcon(QIcon(':clear.svg'))
-        clearButton.setIconSize(QSize(iconSize,iconSize))
-        clearButton.setFont(operatorFont)
-
-        clearEntryButton = QPushButton()
-        clearEntryButton.setIcon(QIcon(':backspace.svg'))
-        clearEntryButton.setFont(operatorFont)
-        clearEntryButton.setIconSize(QSize(iconSize,iconSize))
-
-        operatorsLayout.addWidget(clearButton)
-        operatorsLayout.addWidget(clearEntryButton)
-        operatorsLayout.addStretch(1)
-
-        newColNameLayout = QVBoxLayout()
-        newColNameLineEdit = widgets.alphaNumericLineEdit()
-        newColNameLineEdit.setAlignment(Qt.AlignCenter)
-        self.newColNameLineEdit = newColNameLineEdit
-        newColNameLayout.addStretch(1)
-        newColNameLayout.addWidget(QLabel('New measurement name:'))
-        newColNameLayout.addWidget(newColNameLineEdit)
-        newColNameLayout.addStretch(1)
-
-        equationDisplayLayout = QVBoxLayout()
-        equationDisplayLayout.addWidget(QLabel('Equation:'))
-        equationDisplay = QPlainTextEdit()
-        # equationDisplay.setReadOnly(True)
-        self.equationDisplay = equationDisplay
-        equationDisplayLayout.addWidget(equationDisplay)
-        equationDisplayLayout.setStretch(0,0)
-        equationDisplayLayout.setStretch(1,1)
-
-        equationLayout.addLayout(newColNameLayout)
-        equationLayout.addWidget(QLabel(' = '))
-        equationLayout.addLayout(equationDisplayLayout)
-        equationLayout.setStretch(0,1)
-        equationLayout.setStretch(1,0)
-        equationLayout.setStretch(2,2)
-
-        instructions = html_utils.paragraph("""
-            <b>Double-click</b> on any of the <b>available measurements</b>
-            to add it to the equation.<br><br>
-            <i>NOTE: the result will be saved in a new <code>acdc_output</code>
-            file as a column with the same name<br>
-            you enter in "New measurement name"
-            field.</i><br>
-        """)
-
-        buttonsLayout = QHBoxLayout()
-
-        cancelButton = widgets.cancelPushButton('Cancel')
-        testButton = widgets.calcPushButton('Test equation')
-        okButton = widgets.okPushButton(' Ok ')
-        okButton.setDisabled(True)
-        self.okButton = okButton
-
-        if debug:
-            debugButton = QPushButton('Debug')
-            debugButton.clicked.connect(self._debug)
-            buttonsLayout.addWidget(debugButton)
-
-        self.statusLabel = QLabel()
-        buttonsLayout.addWidget(self.statusLabel)
-        buttonsLayout.addStretch(1)
-        buttonsLayout.addWidget(cancelButton)
-        buttonsLayout.addSpacing(20)
-        buttonsLayout.addWidget(testButton)
-        buttonsLayout.addWidget(okButton)
-
-        mainLayout.addWidget(QLabel(instructions))
-        mainLayout.addLayout(treesLayout)
-        mainLayout.addLayout(operatorsLayout)
-        mainLayout.addLayout(equationLayout)
-        mainLayout.addSpacing(20)
-        mainLayout.addLayout(buttonsLayout)
-
-        clearButton.clicked.connect(self.clearEquation)
-        clearEntryButton.clicked.connect(self.clearEntryEquation)
-
-        okButton.clicked.connect(self.ok_cb)
-        cancelButton.clicked.connect(self.close)
-        testButton.clicked.connect(self.test_cb)
-
-        self.equationDisplay.textChanged.connect(self.equationChanged)
-        # self.newColNameLineEdit.editingFinished.connect(self.equationChanged)
-
-        self.setLayout(mainLayout)
-        self.setFont(font)
-
-        self.setStyleSheet(TREEWIDGET_STYLESHEET)
+        super().__init__(
+            allChNames, False, False, parent=parent, debug=debug,
+            acdcDfs=acdcDfs
+        )
     
     def setLogger(self, logger, logs_path, log_path):
         self.logger = logger
@@ -14197,100 +15921,14 @@ class CombineMetricsMultiDfsDialog(QBaseDialog):
         return super().closeEvent(event)
     
     def getCombinedDf(self):
-        dfs = []
-        for i, acdc_df in enumerate(self.acdcDfs.values()):
-            dfs.append(acdc_df.add_suffix(f'_table{i+1}'))
-        return pd.concat(dfs, axis=1)
-    
-    def _log(self, txt):
-        if hasattr(self, 'logger'):
-            self.logger.info(txt)
-        else:
-            print(f'[INFO]: {txt}')
-    
-    def equationChanged(self):
-        self.okButton.setDisabled(True)
-        self.statusLabel.setText('')
-
-    @exception_handler
-    def test_cb(self):
-        combined_df = self.getCombinedDf()
-        new_df = pd.DataFrame(index=combined_df.index)
-        equation = self.equationDisplay.toPlainText()
-        newColName = self.newColNameLineEdit.text()
-        new_df[newColName] = combined_df.eval(equation)
-        self.okButton.setDisabled(False)
-        self._log('Equation test was successful.')
-        self.statusLabel.setText(
-            'Equation test was successful. You can now click OK.'
-        )
-
-    def addOperator(self):
-        button = self.sender()
-        text = f'{self.equationDisplay.toPlainText()}{button.text}'
-        self.equationDisplay.setPlainText(text)
-        self.clearLenghts.append(len(button.text))
-
-    def clearEquation(self):
-        self.isOperatorMode = False
-        self.equationDisplay.setPlainText('')
-        self.initAttributes()
-
-    def initAttributes(self):
-        self.clearLenghts = []
-        self.equationColNames = []
-        self.channelLessColnames = []
-
-    def clearEntryEquation(self):
-        if not self.clearLenghts:
-            return
-
-        text = self.equationDisplay.toPlainText()
-        newText = text[:-self.clearLenghts[-1]]
-        clearedText = text[-self.clearLenghts[-1]:]
-        self.clearLenghts.pop(-1)
-        self.equationDisplay.setPlainText(newText)
-        if clearedText in self.equationColNames:
-            self.equationColNames.remove(clearedText)
-        if clearedText in self.channelLessColnames:
-            self.channelLessColnames.remove(clearedText)
-
-    def addTreeItems(
-            self, parentItem, itemsText, isCol=False, isChannelLess=False,
-            index=None
-        ):
-        for text in itemsText:
-            _item = QTreeWidgetItem(parentItem)
-            _item.setText(0, text)
-            parentItem.addChild(_item)
-            if isCol:
-                _item.isCol = True
-            if index is not None:
-                _item.index = index
-            _item.isChannelLess = isChannelLess
-
-    def addColname(self, item, column):
-        if not hasattr(item, 'isCol'):
-            return
-
-        colName = f'{item.text(0)}_table{item.index+1}'
-        text = f'{self.equationDisplay.toPlainText()}{colName}'
-
-        self.equationDisplay.setPlainText(text)
-        self.clearLenghts.append(len(colName))
-        self.equationColNames.append(colName)
-        if item.isChannelLess:
-            self.channelLessColnames.append(colName)
-
-    def _debug(self):
-        print(self.getEquationsDict())
+        return self.getTestData()
 
     def ok_cb(self):
         if not self.newColNameLineEdit.text():
             self.warnEmptyEquationName()
             return
-        if not self.equationDisplay.toPlainText():
-            self.warnEmptyEquation()
+        if not self.okButton.isEnabled():
+            self.test_cb()
             return
 
         self.expression = self.equationDisplay.toPlainText()
@@ -14299,24 +15937,6 @@ class CombineMetricsMultiDfsDialog(QBaseDialog):
         self.sigOk.emit(self.newColname, self.expression)
         self.close()
     
-    def warnEmptyEquation(self):
-        msg = widgets.myMessageBox()
-        txt = html_utils.paragraph("""
-            "Equation" field <b>cannot be empty</b>!
-        """)
-        msg.critical(
-            self, 'Empty equation', txt
-        )
-
-    def warnEmptyEquationName(self):
-        msg = widgets.myMessageBox()
-        txt = html_utils.paragraph("""
-            "New measurement name" field <b>cannot be empty</b>!
-        """)
-        msg.critical(
-            self, 'Empty new measurement name', txt
-        )
-
 class CombineMetricsMultiDfsSummaryDialog(QBaseDialog):
     sigLoadAdditionalAcdcDf = Signal()
 
@@ -14371,7 +15991,7 @@ class CombineMetricsMultiDfsSummaryDialog(QBaseDialog):
 
         row += 1
         self.equationsList = widgets.TreeWidget()
-        self.equationsList.setFont(font)
+        self.equationsList.setFont(fonts.font)
         self.equationsList.setHeaderLabels(['Metric', 'Expression'])
         self.equationsList.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -14538,7 +16158,7 @@ class CombineMetricsMultiDfsSummaryDialog(QBaseDialog):
             f'• <b>Table {i+1}</b>: <code>{e}</code>' 
             for i, e in enumerate(self.acdcDfs.keys())
         ]
-        self.selectedAcdcDfsList = widgets.readOnlyQList()
+        self.selectedAcdcDfsList.clear()
         self.selectedAcdcDfsList.addItems(items)
 
     def addEquation(self, newColname, expression):
@@ -14584,14 +16204,33 @@ class CombineMetricsMultiDfsSummaryDialog(QBaseDialog):
 
 class ShortcutEditorDialog(QBaseDialog):
     def __init__(
-            self, widgetsWithShortcut: dict, 
+            self, 
+            widgetsWithShortcut: dict, 
             delObjectKey='',
             delObjectButton: Literal['Middle click', 'Left click']='Middle click',
             zoomOutKeyValue: int=None,
-            parent=None
+            parent=None,
+            mouseBindings: dict=None,
+            hard_shortcuts: dict=None,
+            highlighted_shortcut: str=None,
+            show_delete_object_shortcut: bool=True
         ):
+        # When show_delete_object_shortcut is False the "Delete object"
+        # row is hidden and `delObjAction` stays None after Ok (callers
+        # keep their own delete-object action)
+        self.show_delete_object_shortcut = show_delete_object_shortcut
+        self.delObjAction = None
         self.cancel = True
         super().__init__(parent)
+
+        if hard_shortcuts is None:
+            hard_shortcuts = {}
+            
+        self.new_hard_shortcuts = {}
+        for shortcut, name in hard_shortcuts.items():
+            shortcut = widgets.KeySequenceFromText(shortcut)
+            shortcut_str = shortcut.toString()
+            self.new_hard_shortcuts[name] = shortcut_str
 
         self.setWindowTitle('Customize keyboard shortcuts')
 
@@ -14600,74 +16239,232 @@ class ShortcutEditorDialog(QBaseDialog):
         self.customShortcuts = {}
         self.shortcutLineEdits = {}
 
-        scrollArea = QScrollArea(self)
+        scrollArea = widgets.ScrollArea(self)
         scrollArea.setWidgetResizable(True)
+        self.scrollArea = scrollArea
         scrollAreaWidget = QWidget()
         entriesLayout = QGridLayout()
         
-        row = 0
-        button = widgets.PushButton(self, flat=True)
-        button.setIcon(QIcon(":del_obj_click.svg"))
-        self.delObjShortcutLineEdit = widgets.ShortcutLineEdit(
-            allowModifiers=True, notAllowedModifier=Qt.AltModifier
+        conflict_prefix = 'Conflict with '
+        all_names = (
+            list(widgetsWithShortcut.keys()) 
+            + list(self.new_hard_shortcuts.keys())
         )
-        if delObjectKey is not None:
-            self.delObjShortcutLineEdit.setText(delObjectKey)
-        self.delObjButtonCombobox = QComboBox()
-        self.delObjButtonCombobox.addItems(['Middle click', 'Left click'])
-        self.delObjButtonCombobox.setCurrentText(delObjectButton)
-        entriesLayout.addWidget(button, row, 0)
-        entriesLayout.addWidget(QLabel('Delete object:'), row, 1)
-        entriesLayout.addWidget(self.delObjShortcutLineEdit, row, 2)
-        entriesLayout.addWidget(
-            self.delObjButtonCombobox, row, 3, alignment=Qt.AlignLeft
-        )
+        longest_name = max(all_names, key=len)
+        self.conflict_text_formatter = (
+            lambda name: (
+                '<font color="red">'
+                f'{conflict_prefix}'
+                f'{name if not isinstance(name, tuple) else name[0]}'
+                '</font>'
+        ))
+        longest_conflict_text = self.conflict_text_formatter(longest_name)
+
+        doc = QTextDocument()
+        warnConflictLabel = QLabel(longest_conflict_text)
+        doc.setDefaultFont(warnConflictLabel.font())
+        doc.setHtml(longest_conflict_text)
+        max_warn_width = int(doc.idealWidth() + 10)
         
-        row += 1
+        row = 0
+        
+        if self.show_delete_object_shortcut:
+            name = 'Delete object'
+            button = widgets.PushButton(self, flat=True)
+            button.setIcon(QIcon(":del_obj_click.svg"))
+            self.delObjShortcutLineEdit = widgets.ShortcutLineEdit(
+                allowModifiers=True, notAllowedModifier=Qt.AltModifier,
+                allowMouseButtons=True
+            )
+            if delObjectKey is not None:
+                self.delObjShortcutLineEdit.setText(delObjectKey)
+            self.delObjButtonCombobox = QComboBox()
+            self.delObjButtonCombobox.addItems(['Middle click', 'Left click'])
+            self.delObjButtonCombobox.setCurrentText(delObjectButton)
+            entriesLayout.addWidget(button, row, 0)
+            entriesLayout.addWidget(QLabel('Delete object:'), row, 1)
+            entriesLayout.addWidget(self.delObjShortcutLineEdit, row, 2)
+            entriesLayout.addWidget(
+                self.delObjButtonCombobox, row, 3, alignment=Qt.AlignLeft
+            )
+            warnConflictLabel = QLabel('')
+            self.delObjShortcutLineEdit.warnConflictLabel = warnConflictLabel
+            entriesLayout.addWidget(warnConflictLabel, row, 4)
+            warnConflictLabel.setMinimumWidth(max_warn_width)
+            self.delObjShortcutLineEdit.name = name
+            self.shortcutLineEdits[name] = self.delObjShortcutLineEdit
+            self.delObjShortcutLineEdit.textChanged.connect(self.shortcutChanged)
+            self.delObjShortcutLineEdit.clicked.connect(self.setShortcutLineEditEventFilter)
+            self.delObjShortcutLineEdit.editingFinished.connect(self.releaseShortcutLineEditEventFilter) 
+            row += 1
+
         name = 'Zoom out'
         button = widgets.PushButton(self, flat=True)
         label = QLabel('Zoom out:')
-        self.zoomShortcutLineEdit = widgets.ShortcutLineEdit()
+        self.zoomShortcutLineEdit = widgets.ShortcutLineEdit(allowMouseButtons=True)
         if zoomOutKeyValue is not None:
             zoomOutKeySequence = widgets.KeySequenceFromText(zoomOutKeyValue)
             self.zoomShortcutLineEdit.setText(zoomOutKeySequence.toString())
             self.zoomShortcutLineEdit.key = zoomOutKeyValue
-        self.zoomShortcutLineEdit.textChanged.connect(
-            self.checkDuplicateShortcuts
-        )
+        self.zoomShortcutLineEdit.textChanged.connect(self.shortcutChanged)
+        self.zoomShortcutLineEdit.clicked.connect(
+            self.setShortcutLineEditEventFilter)
+        self.zoomShortcutLineEdit.editingFinished.connect(
+            self.releaseShortcutLineEditEventFilter)
         entriesLayout.addWidget(button, row, 0)
         entriesLayout.addWidget(label, row, 1)
         entriesLayout.addWidget(self.zoomShortcutLineEdit, row, 2)
         self.shortcutLineEdits[name] = self.zoomShortcutLineEdit
+        self.zoomShortcutLineEdit.name = name
+        warnConflictLabel = QLabel('')
+        self.zoomShortcutLineEdit.warnConflictLabel = warnConflictLabel
+        entriesLayout.addWidget(warnConflictLabel, row, 4)
+        warnConflictLabel.setMinimumWidth(max_warn_width)
         
         row += 1
-        for row, (name, widget) in enumerate(widgetsWithShortcut.items(), start=row):
-            button = widgets.PushButton(self, flat=True)
-            try:
-                button.setIcon(widget.icon())
-            except:
-                pass
-            label = QLabel(f'{name}:')
-            shortcutLineEdit = widgets.ShortcutLineEdit()
-            if hasattr(widget, 'keyPressShortcut'):
-                shortcutLineEdit.key = widget.keyPressShortcut
-                shortcut = widgets.KeySequenceFromText(widget.keyPressShortcut)
-                isShortcutKeyPress = True
-            else:
-                shortcut = widget.shortcut()
-                isShortcutKeyPress = False
-            shortcutLineEdit.setText(shortcut.toString())
-            shortcutLineEdit.textChanged.connect(self.checkDuplicateShortcuts)
-            shortcutLineEdit.isShortcutKeyPress = isShortcutKeyPress
-            entriesLayout.addWidget(button, row, 0)
-            entriesLayout.addWidget(label, row, 1)
-            entriesLayout.addWidget(shortcutLineEdit, row, 2)
-            self.shortcutLineEdits[name] = shortcutLineEdit
+        
+        # sort dicitonaries
+        keep_at_beginning = ['Next', 'Previous']
+        if highlighted_shortcut is not None:
+            keep_at_beginning.insert(0, highlighted_shortcut)
+
+        # used for organizing the shortcuts into groups based on their names
+        grouped_keys = {
+            'keep_at_beginning': [],
+            'other': [],
+            '(lineage tree)': [],
+            '(cell cycle analysis)': [],
+        }
+
+        widgetsWithShortcut = self._groupAndSortShortcuts(
+            widgetsWithShortcut, keep_at_beginning, grouped_keys
+        )
+        
+        # based on name, only check uniquness within these groups
+        # and the forbidden ones.
+        exclusivity_groups = {
+            '(lineage tree)': [],
+            '(cell cycle analysis)': [],
+            'other': [],
+        }
+        
+        exclusivity_groups['other'] = grouped_keys['other'] + grouped_keys['keep_at_beginning']
+        for key, value in grouped_keys.items():
+            if key not in ['keep_at_beginning', 'other']:
+                exclusivity_groups[key] = value
+                
+        self.exclusivity_groups_reverse = {
+            name: group for group, names in exclusivity_groups.items() for name in names
+        }
+
+        grouped_keys = {
+            'keep_at_beginning': [],
+            'other': [],
+        }
+        self.new_hard_shortcuts = self._groupAndSortShortcuts(
+            self.new_hard_shortcuts, keep_at_beginning, grouped_keys
+        )
+            
+        for group, shortcuts in widgetsWithShortcut.items():
+            if not shortcuts:
+                continue
+            title = group.strip('()').replace('_', ' ').capitalize()
+            entriesLayout.addWidget(QLabel(f'<b>{title}</b>'), row, 0, 1, 5)
+            row += 1
+            for name, widget in shortcuts.items():
+                button = widgets.PushButton(self, flat=True)
+                try:
+                    button.setIcon(widget.icon())
+                except:
+                    pass
+                label = QLabel(f'{name}:')
+                shortcutLineEdit = widgets.ShortcutLineEdit(
+                    allowMouseButtons=True
+                )
+                if mouseBindings is not None and name in mouseBindings:
+                    mouse_button = mouseBindings[name]
+                    btn_name = QtScoped.mouse_button_name(mouse_button)
+                    shortcutLineEdit.setText(f'Mouse {btn_name}')
+                    isShortcutKeyPress = False
+                    isShortcutMouseButton = True
+                elif hasattr(widget, 'keyPressShortcut'):
+                    shortcutLineEdit.key = widget.keyPressShortcut
+                    shortcut = widgets.KeySequenceFromText(
+                        widget.keyPressShortcut
+                    )
+                    isShortcutKeyPress = True
+                    isShortcutMouseButton = False
+                else:
+                    shortcut = widget.shortcut()
+                    isShortcutKeyPress = False
+                    isShortcutMouseButton = False
+
+                if isShortcutMouseButton:
+                    mouse_button = mouseBindings[name]
+                    btn_name = QtScoped.mouse_button_name(mouse_button)
+                    shortcutLineEdit.setText(f'Mouse {btn_name}')
+                else:
+                    shortcutLineEdit.setText(shortcut.toString())
+
+                shortcutLineEdit.textChanged.connect(self.shortcutChanged)
+                shortcutLineEdit.isShortcutKeyPress = isShortcutKeyPress
+                shortcutLineEdit.isShortcutMouseButton = isShortcutMouseButton
+                shortcutLineEdit.clicked.connect(
+                    self.setShortcutLineEditEventFilter
+                )
+                shortcutLineEdit.editingFinished.connect(
+                    self.releaseShortcutLineEditEventFilter
+                )
+
+                entriesLayout.addWidget(button, row, 0)
+                entriesLayout.addWidget(label, row, 1)
+                entriesLayout.addWidget(shortcutLineEdit, row, 2)
+                shortcutLineEdit.name = name
+                self.shortcutLineEdits[name] = shortcutLineEdit
+
+                warnConflictLabel = QLabel('')
+                shortcutLineEdit.warnConflictLabel = warnConflictLabel
+                entriesLayout.addWidget(warnConflictLabel, row, 4)
+                warnConflictLabel.setMinimumWidth(max_warn_width)
+
+                if (
+                        highlighted_shortcut is not None
+                        and name == highlighted_shortcut
+                    ):
+                    shortcutLineEdit.setStyleSheet(
+                        LINEEDIT_WARNING_STYLESHEET
+                    )
+                row += 1
+
+        for group, shortcuts in self.new_hard_shortcuts.items():
+            if not shortcuts:
+                continue
+            title = group.strip('()').replace('_', ' ').capitalize()
+            title = title + ' (not customizable)'
+            entriesLayout.addWidget(QLabel(f'<b>{title}</b>'), row, 0, 1, 5)
+            row += 1
+            for what, shortcut in shortcuts.items():
+                button = widgets.PushButton(self, flat=True)
+                if isinstance(what, str):
+                    label = QLabel(f'{what}:')
+                else:
+                    (name, widget) = what
+                    try:
+                        button.setIcon(widget.icon())
+                    except:
+                        pass
+                    label = QLabel(f'{name}:')
+                lineEditTxt = QLabel(shortcut)
+                entriesLayout.addWidget(button, row, 0)
+                entriesLayout.addWidget(label, row, 1)
+                entriesLayout.addWidget(lineEditTxt, row, 2)
+                row += 1
         
         entriesLayout.setColumnStretch(0, 0)
         entriesLayout.setColumnStretch(1, 0)
         entriesLayout.setColumnStretch(2, 1)
         entriesLayout.setColumnStretch(3, 0)
+        entriesLayout.setColumnStretch(4, 0)
 
         scrollAreaWidget.setLayout(entriesLayout)
         scrollArea.setWidget(scrollAreaWidget)
@@ -14680,16 +16477,136 @@ class ShortcutEditorDialog(QBaseDialog):
         mainLayout.addSpacing(20)
         mainLayout.addLayout(buttonsLayout)
 
-        self.setFont(font)
+        self.setFont(fonts.font)
         self.setLayout(mainLayout)
+
+    def _groupAndSortShortcuts(
+            self, 
+            shortcuts_dict, 
+            keep_at_beginning, 
+            grouped_keys
+        ):
+        for key in shortcuts_dict.keys():
+            actual_key = key
+            if isinstance(key, tuple):
+                key = key[0]
+            found = False
+            if key in keep_at_beginning:
+                grouped_keys['keep_at_beginning'].append(actual_key)
+            else:
+                for group_key in grouped_keys.keys():
+                    if key.endswith(group_key) and group_key not in ['keep_at_beginning', 'other']:
+                        grouped_keys[group_key].append(actual_key)
+                        found = True
+                        break
+                if not found:
+                    grouped_keys['other'].append(actual_key)
+
+        grouped_shortcuts = {}
+        for group, group_list in grouped_keys.items():
+            sorted_keys = natsorted(
+                group_list,
+                key=lambda x: x[0] if isinstance(x, tuple) else x
+            )
+            grouped_shortcuts[group] = {
+                k: shortcuts_dict[k]
+                for k in sorted_keys
+            }
+        return grouped_shortcuts
+        
+    def setShortcutLineEditEventFilter(self):
+        sender = self.sender()
+        previous = getattr(self, '_activeShortcutLineEdit', None)
+        if previous is not None and previous is not sender:
+            QApplication.instance().removeEventFilter(previous)
+            previous.isRecording = False
+
+        QApplication.instance().installEventFilter(sender)
+        sender.isRecording = True
+        self._activeShortcutLineEdit = sender
+
+    def releaseShortcutLineEditEventFilter(self):
+        sender = self.sender()
+        QApplication.instance().removeEventFilter(sender)
+        sender.isRecording = False
+        if getattr(self, '_activeShortcutLineEdit', None) is sender:
+            self._activeShortcutLineEdit = None
+        
+    def shortcutChanged(self, text):
+        sender = self.sender()
+        self.checkDuplicateShortcuts(text, sender=sender)
+        self.updateMouseBindings(text, sender=sender)
     
-    def checkDuplicateShortcuts(self, text):
-        for name, shortcutLineEdit in self.shortcutLineEdits.items():
-            if shortcutLineEdit == self.sender():
+    def updateMouseBindings(self, text, sender=None):
+        if sender is None:
+            sender = self.sender()
+        if text.startswith('Mouse '):
+            sender.isShortcutMouseButton = True
+        else:
+            sender.isShortcutMouseButton = False
+    
+    def checkDuplicateShortcuts(self, text, sender=None):
+        if sender is None:
+            sender = self.sender()
+            
+        warnConflictLabel = getattr(sender, 'warnConflictLabel', None)
+        if warnConflictLabel is not None:
+            warnConflictLabel.setText('')
+            
+            
+        if hasattr(sender, 'conflictWith'):
+            conflictWith = getattr(sender, 'conflictWith')
+            if conflictWith is not None:
+                for name_other, shortcutLineEdit in self.shortcutLineEdits.items():
+                    if name_other == conflictWith:
+                        warnConflictLabel_other = getattr(shortcutLineEdit, 'warnConflictLabel', None)
+                        if warnConflictLabel_other is not None:
+                            warnConflictLabel_other.setText('')
+                        shortcutLineEdit.conflictWith = None
+                
+        sender.conflictWith = None
+            
+        if text == '':
+            return
+
+        # `text` (textChanged) is the displayed text, which uses macOS key
+        # names on macOS ('Command+O'), while ShortcutLineEdit.text() gives
+        # the portable form ('Ctrl+O'): compare portable forms
+        text = widgets.macShortcutToWindows(text)
+        name = sender.name
+        group_updated = self.exclusivity_groups_reverse.get(name, 'other')
+        for name_other, shortcutLineEdit in self.shortcutLineEdits.items():
+            group = self.exclusivity_groups_reverse.get(name_other, 'other')
+            if group != group_updated:
+                continue    
+            if shortcutLineEdit == sender:
                 continue
             if shortcutLineEdit.text() != text:
                 continue
-            shortcutLineEdit.setText('')
+            # shortcutLineEdit.setText('')
+            warnConflictLabel = getattr(shortcutLineEdit, 'warnConflictLabel', None)
+            if warnConflictLabel is not None:
+                warnConflictLabel.setText(
+                    self.conflict_text_formatter(name)
+                )
+            warnConflictLabel_sender = getattr(sender, 'warnConflictLabel', None)
+            if warnConflictLabel_sender is not None:
+                warnConflictLabel_sender.setText(
+                    self.conflict_text_formatter(name_other)
+                )
+            sender.conflictWith = name_other
+            break
+        for shortcuts in self.new_hard_shortcuts.values():
+            for name_other, shortcut_txt in shortcuts.items():
+                if widgets.macShortcutToWindows(shortcut_txt) == text:
+                    warnConflictLabel = getattr(
+                        sender, 'warnConflictLabel', None
+                    )
+                    if warnConflictLabel is not None:
+                        warnConflictLabel.setText(
+                            self.conflict_text_formatter(name_other)
+                        )
+                    return
     
     def warnInvalidKeySequenceDelObjWithLeftClick(self):
         txt = html_utils.paragraph(
@@ -14702,34 +16619,57 @@ class ShortcutEditorDialog(QBaseDialog):
         msg.warning(self, 'Invalid key sequence to delete objects', txt)
     
     def ok_cb(self):
-        delObjButtonText = self.delObjButtonCombobox.currentText()
-        delObjKeySequence = self.delObjShortcutLineEdit.keySequence
-        if delObjButtonText == 'Left click' and delObjKeySequence is None:
-            self.warnInvalidKeySequenceDelObjWithLeftClick()
-            return
+        if self.show_delete_object_shortcut:
+            delObjButtonText = self.delObjButtonCombobox.currentText()
+            delObjKeySequence = self.delObjShortcutLineEdit.keySequence
+            if delObjButtonText == 'Left click' and delObjKeySequence is None:
+                self.warnInvalidKeySequenceDelObjWithLeftClick()
+                return
         
-        self.shortcutLineEdits.pop('Zoom out')
+        self.shortcutLineEdits.pop('Zoom out', None)
+        # 'Delete object' row is missing when show_delete_object_shortcut
+        # is False
+        self.shortcutLineEdits.pop('Delete object', None)
         self.cancel = False
+        self.mouseBindings = dict()
         for name, shortcutLineEdit in self.shortcutLineEdits.items():
             text = shortcutLineEdit.text()
-            if shortcutLineEdit.isShortcutKeyPress:
+            if shortcutLineEdit.isShortcutMouseButton:
+                button_name = text.split('Mouse ')[-1]
+                button = getattr(Qt.MouseButton, button_name, None)
+                if button is None:
+                    printl(f'Warning: could not find mouse button for {button_name}')
+                    continue
+                self.mouseBindings[name] = button
+                self.customShortcuts[name] = (text, button)
+            elif shortcutLineEdit.isShortcutKeyPress:
                 self.customShortcuts[name] = (text, shortcutLineEdit.key)
             else:
                 self.customShortcuts[name] = (
                     text, shortcutLineEdit.keySequence
                 )
         
-        delObjQtButton = (
-            Qt.MouseButton.LeftButton if delObjButtonText == 'Left click'
-            else Qt.MouseButton.MiddleButton
-        )
-        self.delObjAction = delObjKeySequence, delObjQtButton
+        if self.show_delete_object_shortcut:
+            delObjQtButton = (
+                Qt.MouseButton.LeftButton if delObjButtonText == 'Left click'
+                else Qt.MouseButton.MiddleButton
+            )
+            self.delObjAction = delObjKeySequence, delObjQtButton
         self.zoomOutKeyValue = self.zoomShortcutLineEdit.key
         
         self.close()
+        
+    def closeEvent(self, event):
+        active = getattr(self, '_activeShortcutLineEdit', None)
+        if active is not None:
+            QApplication.instance().removeEventFilter(active)
+            active.isRecording = False
+            self._activeShortcutLineEdit = None
+        super().closeEvent(event)
     
     def showEvent(self, event) -> None:
-        self.resize(int(self.width()*1.2), self.height())
+        minimumWidth = self.scrollArea.minimumWidthNoScrollbar()
+        self.resize(int(minimumWidth * 1.1), self.height())
         self.move(self.x(), 100)
 
 class SelectAcdcDfVersionToRestore(QBaseDialog):
@@ -14807,7 +16747,7 @@ class SelectAcdcDfVersionToRestore(QBaseDialog):
         
         self.setLayout(mainLayout)
         
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def ok_cb(self):
         self.cancel = False
@@ -15196,7 +17136,7 @@ class SelectFeaturesRangeGroupbox(QGroupBox):
 
         self.setLayout(self._layout)
 
-        # self.setFont(font)
+        # self.setFont(fonts.font)
 
         self.addButton.clicked.connect(self.addFeatureField)
 
@@ -15491,7 +17431,7 @@ class ScaleBarPropertiesDialog(QBaseDialog):
         mainLayout.addStretch()
         
         self.setLayout(mainLayout)
-        self.setFont(font)
+        self.setFont(fonts.font)
         
         self.unitCombobox.currentTextChanged.connect(self.updateLengthUnit)
         self.colorButton.clicked.disconnect()
@@ -15513,10 +17453,9 @@ class ScaleBarPropertiesDialog(QBaseDialog):
         color = self.colorButton.color()
         self.colorButton.origColor = color
         self.colorButton.colorDialog.setCurrentColor(color)
-        self.colorButton.colorDialog.setWindowFlags(
-            Qt.Window | Qt.WindowStaysOnTopHint
+        _window_stacking.set_window_flags_on_top(
+            self.colorButton.colorDialog, Qt.Window, parent=self
         )
-        self.colorButton.colorDialog.setParent(self)
         self.colorButton.colorDialog.open()
         w = self.width()
         left = self.pos().x()
@@ -15610,7 +17549,7 @@ class SetColumnNamesDialog(QBaseDialog):
         
         self.setLayout(mainLayout)
 
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def _warnNonUniqueCategories(self, category_1, category_2):
         txt = html_utils.paragraph(f"""
@@ -15671,7 +17610,7 @@ class CombineFeaturesCalculator(QBaseDialog):
         
         metricsTreeWidget = QTreeWidget()
         metricsTreeWidget.setHeaderHidden(True)
-        metricsTreeWidget.setFont(font)
+        metricsTreeWidget.setFont(fonts.font)
         self.metricsTreeWidget = metricsTreeWidget
         
         for groupName, features in features_groups.items():
@@ -15716,7 +17655,7 @@ class CombineFeaturesCalculator(QBaseDialog):
         
         metricsTreeWidget.itemDoubleClicked.connect(self.addFeatureName)
         self.setLayout(mainLayout)
-        self.setFont(font)
+        self.setFont(fonts.font)
 
         self.setStyleSheet(TREEWIDGET_STYLESHEET)
     
@@ -15777,6 +17716,7 @@ class CombineFeaturesCalculator(QBaseDialog):
         okButton = widgets.okPushButton(' Ok ')
         okButton.setDisabled(True)
         self.okButton = okButton
+        okButton.setToolTip('Click "Test output" to check the equation and enable this button')
 
         buttonsLayout.addStretch(1)
         buttonsLayout.addWidget(cancelButton)
@@ -16002,7 +17942,7 @@ class QInput(QBaseDialog):
 
         self.buttonsLayout = buttonsLayout
 
-        self.setFont(font)
+        self.setFont(fonts.font)
         self.setLayout(self.mainLayout)
     
     def askText(self, prompt, infoText='', allowEmpty=False):
@@ -16023,32 +17963,75 @@ class QInput(QBaseDialog):
         self.close()
 
 class InstallPyTorchDialog(QBaseDialog):
-    def __init__(self, parent=None, caller_name='Cell-ACDC'):
+    def __init__(
+            self, parent=None, caller_name='Cell-ACDC',
+            target_python=None, platform=None, found_cuda_version=None,
+            possible_links=None, torch_version=None,
+        ):
+        """Dialog to choose how to install PyTorch.
+
+        Parameters
+        ----------
+        possible_links : tuple, optional
+            Precomputed result of `_torch_utils.get_torch_options`, i.e.
+            (options, preferred_index). If None, it is fetched here
+            (needs network access).
+        torch_version : str, optional
+            PyTorch release or PEP 440 constraint (e.g. '<2') required by the
+            model. Pip resolves a compatible torchvision release.
+        """
         super().__init__(parent=parent)
-        
+
         self.cancel = True
-        
+        self.platform = None
+        self.indexUrl = None
+        self._targetPython = target_python
+        self._torchVersion = torch_version
+
         mainLayout = QVBoxLayout()
-        
+
         innerLayout = QGridLayout()
-        
+
         iconLabel = QLabel(self)
         standardIcon = getattr(QStyle, 'SP_MessageBoxInformation')
         icon = self.style().standardIcon(standardIcon)
         pixmap = icon.pixmap(60, 60)
         iconLabel.setPixmap(pixmap)
         innerLayout.addWidget(iconLabel, 0, 0, alignment=Qt.AlignTop)
-        
+
+        if found_cuda_version is None:
+            found_cuda_version = _torch_utils.get_driver_cuda_version()
+
+        if possible_links is None:
+            options_kwargs = {'driver_cuda_version': found_cuda_version}
+            if target_python is not None:
+                options_kwargs['exec_path'] = target_python
+            if torch_version:
+                options_kwargs['torch_version'] = torch_version
+            possible_links = _torch_utils.get_torch_options_safe(**options_kwargs)
+        self._options, self._preferred = possible_links
+        self._detectedOnMac = sys.platform == 'darwin'
+
         href = html_utils.href_tag('How to install PyTorch', urls.install_pytorch)
         important = html_utils.to_admonition("""
             Should you choose to install PyTorch yourself, <b>make sure to 
             activate<br>
             the correct <code>acdc</code> environment first</b>.
         """, admonition_type='important')
-        
+
         infoText = html_utils.paragraph(f"""
             {caller_name} needs to <b>install the package</b> <code>PyTorch</code>.<br><br>
-            Select your preferences and click ok to install it now. 
+            Select your preferences and click ok to install it now.<br>
+            You can check the currently running `CUDA UMD Version` by running:""")
+        if found_cuda_version is not False and found_cuda_version is not None:
+            infoText += html_utils.paragraph(
+                f'Current CUDA UMD Version: {found_cuda_version[0]}.{found_cuda_version[1]}'
+            )
+
+        self.commandWidgetSMI = widgets.CopiableCommandWidget(
+            command='nvidia-smi'
+        )
+        infoText2 = html_utils.paragraph(f"""
             You will have to <b>confirm the installation in the terminal</b>.<br><br>
             Alternatively, you can close {caller_name} and run the command 
             yourself.<br><br>
@@ -16056,42 +18039,61 @@ class InstallPyTorchDialog(QBaseDialog):
             {important}
         """)
         innerLayout.addWidget(QLabel(infoText), 0, 1)
-        innerLayout.addItem(QSpacerItem(10, 10), 1, 1)
-        
+        innerLayout.addWidget(self.commandWidgetSMI, 1, 1)
+        innerLayout.addWidget(QLabel(infoText2), 2, 1)
+        innerLayout.addItem(QSpacerItem(10, 10), 3, 1)
+
         preferencesLayout = QGridLayout()
-        
+
         row = 0
+        if torch_version:
+            preferencesLayout.addWidget(QLabel('PyTorch version'), row, 0)
+            preferencesLayout.addWidget(QLabel(torch_version), row, 1)
+            row += 1
         self.osCombobox = QComboBox()
         self.osCombobox.addItems(['Linux', 'Mac', 'Windows'])
-        preferencesLayout.addWidget(QLabel('Your OS'), row, 0)
+        osLabel = QLabel('Your OS')
+        preferencesLayout.addWidget(osLabel, row, 0)
         preferencesLayout.addWidget(self.osCombobox, row, 1)
-        
-        if is_mac:
-            self.osCombobox.setCurrentText('Mac')
-        elif is_win:
-            self.osCombobox.setCurrentText('Windows')
-        
+
+        if not platform:
+            if is_mac:
+                self.osCombobox.setCurrentText('Mac')
+            elif is_win:
+                self.osCombobox.setCurrentText('Windows')
+        else:
+            if platform.startswith('linux'):
+                platform = 'linux'
+            if platform.startswith('darwin'):
+                platform = 'mac'
+            if platform.startswith("win"):
+                platform = 'win'
+            if platform == 'mac':
+                self.osCombobox.setCurrentText('Mac')
+            elif platform == 'win':
+                self.osCombobox.setCurrentText('Windows')
+            elif platform == 'linux':
+                self.osCombobox.setCurrentText('Linux')
+
         row += 1
         self.pkgManagerCombobox = QComboBox()
         self.pkgManagerCombobox.addItems(['Pip'])
         if not is_conda_env():
             self.pkgManagerCombobox.setCurrentText('Pip')
             self.pkgManagerCombobox.setDisabled(True)
-        
-        preferencesLayout.addWidget(QLabel('Package manager'), row, 0)
+
+        pkgManagerLabel = QLabel('Package manager')
+        preferencesLayout.addWidget(pkgManagerLabel, row, 0)
         preferencesLayout.addWidget(self.pkgManagerCombobox, row, 1)
-        
+
         row += 1
+        # Items are filled in populatePlatforms() below
         self.cmptPlatformCombobox = QComboBox()
-        self.cmptPlatformCombobox.addItems(
-            ['CPU', 'CUDA 11.8 (NVIDIA GPU)', 'CUDA 12.1 (NVIDIA GPU)']
-        )
-        
         preferencesLayout.addWidget(QLabel('Compute Platform'), row, 0)
         preferencesLayout.addWidget(self.cmptPlatformCombobox, row, 1)
-        
+
         row += 1
-        pip_prefix, conda_prefix = myutils.get_pip_conda_prefix()
+        _, pip_prefix = myutils.get_pip_conda_prefix(exec_path=target_python)
         self.commandWidget = widgets.CopiableCommandWidget(
             command=f'{pip_prefix} torch'
         )
@@ -16100,34 +18102,65 @@ class InstallPyTorchDialog(QBaseDialog):
         preferencesLayout.setColumnStretch(0, 0)
         preferencesLayout.setColumnStretch(1, 0)
         preferencesLayout.setColumnStretch(2, 1)
-        
-        innerLayout.addLayout(preferencesLayout, 2, 1)
-        
+
+        innerLayout.addLayout(preferencesLayout, 4, 1)
+
         buttonsLayout = widgets.CancelOkButtonsLayout()
 
         buttonsLayout.okButton.clicked.connect(self.ok_cb)
         buttonsLayout.cancelButton.clicked.connect(self.close)
-        
+
         mainLayout.addLayout(innerLayout)
         mainLayout.addSpacing(20)
         mainLayout.addLayout(buttonsLayout)
-        
+
         self.setLayout(mainLayout)
-        
-        self.osCombobox.currentTextChanged.connect(self.updateCommand)
+
+        # Changing the OS changes the available platforms -> repopulate
+        self.osCombobox.currentTextChanged.connect(self.populatePlatforms)
         self.pkgManagerCombobox.currentTextChanged.connect(self.updateCommand)
         self.cmptPlatformCombobox.currentTextChanged.connect(self.updateCommand)
-        
+
+        self.populatePlatforms()
+
+    def _platformOptions(self, osText):
+        """(options, preferred_index) for the selected OS."""
+        if osText == 'Mac':
+            return [('Default (CPU / Apple GPU)', None)], 0
+        if self._detectedOnMac:
+            # Options were detected on a Mac, so there is no CUDA info
+            return [('CPU', f'{_torch_utils.BASE_PYTORCH_LINK}cpu')], 0
+        return self._options, self._preferred
+
+    def populatePlatforms(self, *args, **kwargs):
+        options, preferred = self._platformOptions(
+            self.osCombobox.currentText()
+        )
+        self._urls = dict(options)
+
+        self.cmptPlatformCombobox.blockSignals(True)
+        self.cmptPlatformCombobox.clear()
+        self.cmptPlatformCombobox.addItems([label for label, _ in options])
+        self.cmptPlatformCombobox.setCurrentIndex(preferred)
+        self.cmptPlatformCombobox.blockSignals(False)
+
         self.updateCommand()
-    
+
     def updateCommand(self, *args, **kwargs):
-        osText = self.osCombobox.currentText()
-        pkgManager = self.pkgManagerCombobox.currentText()
-        cmptPlatform = self.cmptPlatformCombobox.currentText()
-        command = myutils.get_pytorch_command()[osText][pkgManager][cmptPlatform]
+        indexUrl = self._urls.get(self.cmptPlatformCombobox.currentText())
+        _, pip_prefix = myutils.get_pip_conda_prefix(
+            exec_path=self._targetPython
+            )
+        torch_spec = torch_requirement(self._torchVersion, quoted=True)
+        command = f'{pip_prefix} {torch_spec} torchvision'
+        if indexUrl is not None:    # None -> default PyPI install (macOS)
+            command += f' --index-url {indexUrl}'
         self.commandWidget.setCommand(command)
-    
+
     def ok_cb(self):
+        label = self.cmptPlatformCombobox.currentText()
+        self.platform = label
+        self.indexUrl = self._urls.get(label)
         self.command = self.commandWidget.command()
         self.cancel = False
         self.close()
@@ -16263,6 +18296,41 @@ class ExportToVideoParametersDialog(QBaseDialog):
             self.saveFramesToggle, row, 1, alignment=Qt.AlignCenter
         )
         
+        if isTimelapseVideo:
+            row += 1
+            gridLayout.addWidget(QLabel('Video compression quality preset (crf)'), row, 0)
+            self.crf_widget = widgets.IntLineEdit(allowNegative=False, initial=23, 
+                                                minimum=0, maximum=51)
+            gridLayout.addWidget(self.crf_widget, row, 1)
+            info_txt = """
+            The range of the Constant Rate Factor (CRF) scale is 0-51, where 0 is lossless, 23 is the default, and 51 is worst quality possible.
+            <br><br> 
+            A <b>lower value</b> generally leads to a <b>higher quality</b>, 
+            and a subjectively sane range is 17-28.
+            <br><br>
+            Consider 17 or 18 to be 
+            visually lossless or nearly so; it should look the same or nearly 
+            the same as the input but it isn't technically lossless.
+            <br><br>
+            The range is exponential, so increasing the CRF value 
+            +6 results in roughly half the bitrate / file size, while -6 leads 
+            to roughly twice the bitrate.
+            <br><br>
+            Choose the highest CRF value that still provides an acceptable 
+            quality. If the output looks good, but the video file size is too big for you, try a higher value. If it looks bad, choose a lower value.
+            <br><br>
+            For more information, see 
+            <a href="https://trac.ffmpeg.org/wiki/Encode/H.264#crf">
+            this page</a>.
+            """
+            infobutton = widgets.infoPushButton(
+                info_text=info_txt, 
+                info_title='Constant Rate Factor (CRF) information'
+                )
+            gridLayout.addWidget(infobutton, row, 2)
+        else:
+            self.crf_widget = None
+        
         gridLayout.setColumnStretch(0, 0)
         gridLayout.setColumnStretch(1, 1)
         gridLayout.setColumnStretch(2, 0)
@@ -16363,6 +18431,7 @@ class ExportToVideoParametersDialog(QBaseDialog):
             'save_pngs':  self.saveFramesToggle.isChecked(),
             'is_timelapse': self.isTimelapseVideo,
             'dpi': self.dpiWidget.value(),
+            'crf': self.crf_widget.value() if self.crf_widget is not None else None
         }
         return preferences
     
@@ -16472,7 +18541,7 @@ class TimestampPropertiesDialog(QBaseDialog):
         mainLayout.addStretch()
         
         self.setLayout(mainLayout)
-        self.setFont(font)
+        self.setFont(fonts.font)
         
         self.colorButton.clicked.disconnect()
         self.colorButton.clicked.connect(self.selectColor)
@@ -16490,10 +18559,9 @@ class TimestampPropertiesDialog(QBaseDialog):
         color = self.colorButton.color()
         self.colorButton.origColor = color
         self.colorButton.colorDialog.setCurrentColor(color)
-        self.colorButton.colorDialog.setWindowFlags(
-            Qt.Window | Qt.WindowStaysOnTopHint
+        _window_stacking.set_window_flags_on_top(
+            self.colorButton.colorDialog, Qt.Window, parent=self
         )
-        self.colorButton.colorDialog.setParent(self)
         self.colorButton.colorDialog.open()
         w = self.width()
         left = self.pos().x()
@@ -17020,6 +19088,8 @@ class PreProcessParamsWidget(QWidget):
     sigLoadRecipe = Signal()
     sigLoadSavedRecipe = Signal()
     sigValuesChanged = Signal(list)
+    recipesPath = preproc_recipes_path
+    recipePrefix = 'preprocessing_recipe'
     
     def __init__(self, df_metadata=None, addApplyButton=False, parent=None):
         super().__init__(parent)
@@ -17162,13 +19232,14 @@ class PreProcessParamsWidget(QWidget):
         default_text = ''
         for step in recipe[:2]:
             method = step['method']
-            func_name = config.PREPROCESS_MAPPER[method]['function_name']
+            selector = next(iter(self.stepsWidgets.values()))['selector']
+            func_name = selector.preprocessMapper[method]['function_name']
             default_text = f'{default_text}-{func_name}'
         default_text = default_text.lstrip('-')
         
-        proceed, ini_filepath = self.saveRecipeUI(preproc_recipes_path, '.ini', 
+        proceed, ini_filepath = self.saveRecipeUI(self.recipesPath, '.ini',
                           'Filename for pre-processing recipe',
-                          'preprocessing_recipe', 
+                          self.recipePrefix,
                           'Insert a <b>filename</b> for the pre-processing recipe:',
                           default_text
                           )
@@ -17204,39 +19275,30 @@ class PreProcessParamsWidget(QWidget):
         )
         msg = widgets.myMessageBox(wrapText=False)
         msg.warning(self, 'No recipes saved', text)
-    
-    # def selectIniFileToLoadRecipe(self):
-    #     import qtpy.compat
-    #     ini_filepath = qtpy.compat.getopenfilename(
-    #         parent=self, 
-    #         caption='Select INI file to load pre-processing recipe', 
-    #         filters='INI (*.ini);;All Files (*)'
-    #     )[0]
-    #     if not ini_filepath:
-    #         return
-        
-    #     cp = config.ConfigParser()
-    #     cp.read(ini_filepath)
-    #     preprocConfigPars = {}
-    #     for section in cp.sections():
-    #         if not section.startswith('acdc.preprocess'):
-    #             continue      
-            
-    #         preprocConfigPars[section] = cp[section]
-        
-    #     if not preprocConfigPars:
-    #         return
-        
-    #     self.loadRecipe(preprocConfigPars)
 
     def selectRecipeFilepath(self, recipes_path, recipe_prefix, ext_label, ext):
         availableRecipes = []
+        displayNameToFilenameMapper = {}
+        ext = ext.lstrip('.')
         if os.path.exists(recipes_path):
             for file in myutils.listdir(recipes_path):
                 if not file.startswith(recipe_prefix):
                     continue
-                endname = file.split(f'{recipe_prefix}_')[1]
-                availableRecipes.append(endname)
+
+                if not file.lower().endswith(f'.{ext.lower()}'):
+                    continue
+
+                parts = file.split(f'{recipe_prefix}_', 1)
+                if len(parts) != 2:
+                    continue
+
+                endname = parts[1]
+                filepath = os.path.join(recipes_path, file)
+                modified_on = datetime.datetime.fromtimestamp(
+                    os.path.getmtime(filepath)
+                ).strftime(r'%Y/%m/%d %H:%M')
+                availableRecipes.append((endname, modified_on))
+                displayNameToFilenameMapper[endname] = file
         
         if not availableRecipes:
             import qtpy.compat
@@ -17254,14 +19316,14 @@ class PreProcessParamsWidget(QWidget):
             start_dir=myutils.getMostRecentPath(),
             ext={ext_label: f'.{ext}'}
         )
-        selectRecipeWin = widgets.QDialogListbox(
-            'Select recipe',
-            'Select recipe to load:\n',
+        selectRecipeWin = QTreeDialog(
             availableRecipes,
-            multiSelection=False,
-            allowEmptySelection=False,
+            headerLabels=['Name', 'Date Modified'],
+            title='Select recipe',
+            infoText='Select recipe to load:<br>',
             parent=self,
-            additionalButtons=(browseButton,)
+            path_to_browse=recipes_path,
+            additional_buttons=(browseButton,)
         )
         browseButton.sigPathSelected.connect(
             partial(
@@ -17276,14 +19338,17 @@ class PreProcessParamsWidget(QWidget):
 
         if selectRecipeWin.clickedButton == browseButton:
             return selectRecipeWin.selectedIniFilepath
-        
-        selected_endname = selectRecipeWin.selectedItemsText[0]
-        filename = f'{recipe_prefix}_{selected_endname}'
+
+        selected_endname = selectRecipeWin.selectedText
+        filename = displayNameToFilenameMapper.get(selected_endname)
+        if filename is None:
+            return None
+
         return os.path.join(recipes_path, filename)
     
     def selectAndLoadRecipe(self):
         filepath = self.selectRecipeFilepath(
-            preproc_recipes_path, 'preprocessing_recipe', 'INI', 'ini'
+            self.recipesPath, self.recipePrefix, 'INI', 'ini'
         )
         if filepath is None:
             return
@@ -17317,6 +19382,9 @@ class PreProcessParamsWidget(QWidget):
             path_to_browse=os.path.dirname(ini_filepath)
         )
         
+    def createSelector(self):
+        return widgets.PreProcessingSelector()
+
     def addStep(self, is_first=False):
         stepWidgets = {}
         
@@ -17327,7 +19395,7 @@ class PreProcessParamsWidget(QWidget):
         self.gridLayout.addWidget(label, self.row, 0)
         stepWidgets['stepLabel'] = label
         
-        selector = widgets.PreProcessingSelector()
+        selector = self.createSelector()
         self.gridLayout.addWidget(selector, self.row, 1)
         stepWidgets['selector'] = selector
         
@@ -17819,9 +19887,15 @@ class CombineChannelsWidget(PreProcessParamsWidget):
 class FormulaEditWidget(QWidget):
     sigFormulaChanged = Signal(str, bool)  # formula_str, is_valid
 
-    def __init__(self, variable_names=None, parent=None):
+    def __init__(
+            self, variable_names=None, parent=None, *,
+            validator=None, allow_empty=True
+        ):
         super().__init__(parent)
         self._variable_names = variable_names or []
+        self._validator = validator
+        self._allow_empty = allow_empty
+        self._live_validation = True
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -17839,8 +19913,6 @@ class FormulaEditWidget(QWidget):
         self._edit.textChanged.connect(self._onTextChanged)
         self._clearStatus()
         
-        self.parent = parent
-
     def setVariableNames(self, variable_names):
         """Allows setting the variables.
 
@@ -17861,11 +19933,44 @@ class FormulaEditWidget(QWidget):
         """Sets the formula text."""
         self._edit.setText(text)
 
+    def setLiveValidation(self, enabled):
+        """Enable or disable running the equation validator while typing."""
+        self._live_validation = bool(enabled)
+        if not self._live_validation:
+            self._clearStatus()
+
+    def toPlainText(self):
+        return self.text()
+
+    def setPlainText(self, text):
+        self.setText(text)
+
+    def insert(self, text):
+        self._edit.insert(text)
+
+    def backspace(self):
+        self._edit.backspace()
+
+    def referencedVariableNames(self):
+        """Return known input names, excluding names inside string literals."""
+        names = {
+            name for name, _, _ in measurements.equation_variable_spans(self.text())
+        }
+        return [name for name in self._variable_names if name in names]
+
+    def replaceVariableNames(self, replacements):
+        return measurements.replace_equation_variables(self.text(), replacements)
+
     def _clearStatus(self):
         self._status_label.setText('')
         self._status_label.setStyleSheet('font-size: 11px;')
 
+    @timepoint_debug_trace
     def _onTextChanged(self, text):
+        if not self._live_validation:
+            self._clearStatus()
+            self.sigFormulaChanged.emit(text, False)
+            return
         if not text.strip():
             self._clearStatus()
 
@@ -17885,25 +19990,24 @@ class FormulaEditWidget(QWidget):
         self.sigFormulaChanged.emit(text, success)
 
     def checkValidity(self, variable_names=None):
+        """Use a custom evaluator, or SymPy for numerical image formulas."""
+        if not self.text().strip() and not self._allow_empty:
+            return False, 'Equation cannot be empty'
+        if self._validator is not None:
+            return self._validator(self.text())
+        return self.checkSymbolicValidity(variable_names)
+
+    def checkSymbolicValidity(self, variable_names=None):
         if variable_names is None:
             variable_names = self._variable_names
         formula_str = self._edit.text()
         arrays = {name: 1 for name in variable_names}
         success = False
         reconstructed_str = 'ERROR'
-        forb_ch = self.parent.forbiddenChannels
-        if forb_ch:
-            stepsWidgets = self.parent.combineChannelsWidget.stepsWidgets
-            channels = {stepsWidget['selector'].currentText() for stepsWidget in stepsWidgets.values()}
-            if forb_ch.intersection(channels):
-                reconstructed_str = (
-                    'Channels that are forbidden are not allowed to be used!:\n'
-                    f'{forb_ch}'
-                )
-                return False, reconstructed_str
-        if formula_str == '':
-            reconstructed_str = 'First channel is returned/applied'
-            return True, reconstructed_str
+        if not formula_str.strip():
+            if self._allow_empty:
+                return True, 'First channel is returned/applied'
+            return False, 'Equation cannot be empty'
         try:
             symbols = {name: sp.Symbol(name) for name in arrays}
             expr = sp.sympify(formula_str, locals=symbols)
@@ -17912,10 +20016,6 @@ class FormulaEditWidget(QWidget):
                 reconstructed_str = f'Missing variables: {missing}'
                 return False, reconstructed_str
 
-            if formula_str == '':
-                reconstructed_str = ''
-                return True, reconstructed_str
-            
             # filter out expressions that have no variables
             if not any(s.is_Symbol for s in expr.free_symbols):
                 reconstructed_str = 'No variables used'
@@ -17956,9 +20056,13 @@ class InitFijiMacroDialog(QBaseDialog):
         self.filesStructureCombobox = QComboBox()
         self.filesStructureCombobox.addItems([
             'Positions (aka "series") embedded in the file',
-            'Positions (aka "series") separated, one for each file'
+            'Positions (aka "series") separated, one for each file',
+            'Positions (aka "series") and channels separated, one for each file'
         ])
         gridLayout.addWidget(self.filesStructureCombobox, row, 1)
+        self.filesStructureCombobox.currentTextChanged.connect(
+            self.fileStructureChanged
+        )
         infoButton = widgets.infoPushButton()
         gridLayout.addWidget(infoButton, row, 2)
         infoButton.clicked.connect(self.showInfoFileStructure)
@@ -17973,6 +20077,16 @@ class InitFijiMacroDialog(QBaseDialog):
         browseButton.sigPathSelected.connect(
             partial(self.updateFolderPath, lineEdit=self.folderPathLineEdit)
         )
+        self.folderPathLineEdit.textChanged.connect(self.srcFolderPathChanged)
+        
+        row += 1
+        label = QLabel('Destination folder: ')
+        gridLayout.addWidget(label, row, 0)
+        self.dstfolderPathLineEdit = widgets.ElidingLineEdit()
+        gridLayout.addWidget(self.dstfolderPathLineEdit, row, 1)
+        browseButton = widgets.browseFileButton(openFolder=True)
+        gridLayout.addWidget(browseButton, row, 2)
+        browseButton.sigPathSelected.connect(self.dstfolderPathLineEdit.setText)
         
         row += 1
         label = QLabel('Channel(s) name: ')
@@ -17981,10 +20095,14 @@ class InitFijiMacroDialog(QBaseDialog):
             additionalChars=' ,'
         )
         gridLayout.addWidget(self.channelNamesLineEdit, row, 1)
+        checkButton = widgets.TestPushButton('Check')
+        gridLayout.addWidget(checkButton, row, 3)
+        checkButton.clicked.connect(self.checkChannelNames)
+        checkButton.setDisabled(True)
+        self.checkButton = checkButton
         infoButton = widgets.infoPushButton()
         gridLayout.addWidget(infoButton, row, 2)
         infoButton.clicked.connect(self.showInfoChannelName)
-        
         
         buttonsLayout = widgets.CancelOkButtonsLayout()
         
@@ -17994,12 +20112,49 @@ class InitFijiMacroDialog(QBaseDialog):
         gridLayout.setColumnStretch(0, 0)
         gridLayout.setColumnStretch(1, 1)
         gridLayout.setColumnStretch(2, 0)
-        
+        gridLayout.setColumnStretch(3, 0)
+
         mainLayout.addLayout(gridLayout)
         mainLayout.addSpacing(20)
         mainLayout.addLayout(buttonsLayout)
         
         self.setLayout(mainLayout)
+    
+    def fileStructureChanged(self, text):
+        self.checkButton.setDisabled(not 'channels separated' in text)
+    
+    def checkChannelNames(self, checked=False):
+        proceed = self.validate()
+        if not proceed:
+            return
+        
+        src_folderpath = self.folderPath()
+        channel_names = self.channelNames()
+        extension = os.listdir(src_folderpath)[0].split('.')[-1]
+        basenames = io.move_separate_channels_tiffs_to_pos_folders(
+            src_folderpath, channel_names, get_only_basenames=True,
+            extension=extension
+        )
+        pos_folders_texts = []
+        for p, basename in enumerate(basenames):
+            pos_folders_texts.append(f'Position_{p+1}: <code>{basename}</code>')
+
+        pos_folders_html_list = html_utils.to_list(
+            pos_folders_texts, ordered=True
+        )
+        text = html_utils.paragraph(
+            'The following Position folders will be created based on the provided channel names:<br>'
+            f'{pos_folders_html_list}'
+        )
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.information(self, 'Position folders', text)
+
+    def srcFolderPathChanged(self, text):
+        if self.dstfolderPathLineEdit.text():
+            return
+        
+        folderPath = self.folderPathLineEdit.text()
+        self.dstfolderPathLineEdit.setText(folderPath)
     
     def showInfoFileStructure(self):
         txt = html_utils.paragraph("""
@@ -18017,9 +20172,14 @@ class InitFijiMacroDialog(QBaseDialog):
             Enter the channels name. Separate multiple channels with a comma.<br><br>
             The channel names will be used to name the individual TIFF files 
             (one for each channel).<br><br>
-            Make sure that you write the <b>channels in the right order</b>. 
-            If you are unsure, open the file in Fiji first<br> 
-            and check the order of channels.
+            If multiple channels are embedded in the microscopy file, make sure that you write the <b>channels in the right order</b>.<br> 
+            If you are unsure, open the file in Fiji first
+            and check the order of channels.<br><br>
+            If the channels are already separated, make sure to write the 
+            full channel name as it appears in the file, including capitalization and spaces.<br>
+            For example, if the files are named "pos1_ch1.tif", "pos1_ch2.tif", etc., the channels names should be "ch1, ch2".<br><br>
+            After providing the channel names, you can check that they are correct by clicking on the "Check" button next to the channel names field.<br>
+            The number of Positions that will be created will be displayed alongside the basename.
         """)
         msg = widgets.myMessageBox(wrapText=False)
         msg.information(self, 'Files structure info', txt)
@@ -18045,10 +20205,10 @@ class InitFijiMacroDialog(QBaseDialog):
                 return
             
         lineEdit.setText(path)
-    
-    def warnPathEmpty(self):
-        txt = html_utils.paragraph("""
-            Folder path <b>cannot be empty</b>.
+
+    def warnPathEmpty(self, path_name):
+        txt = html_utils.paragraph(f"""
+            {path_name} <b>cannot be empty</b>.
         """)
         msg = widgets.myMessageBox(wrapText=False)
         msg.warning(self, 'Empty folder path', txt)
@@ -18092,19 +20252,25 @@ class InitFijiMacroDialog(QBaseDialog):
     
     def validate(self):
         path = self.folderPath()
-        if not path:
-            self.warnPathEmpty()
-            return False
+        dst_path = self.dstfolderPathLineEdit.text()
+        paths = {
+            'Source folder': path,
+            'Destination folder': dst_path,
+        }
+        for _path_name, _path in paths.items():
+            if not _path:
+                self.warnPathEmpty(_path_name)
+                return False
+            
+            if not os.path.exists(_path):
+                self.warnSelectedPathDoesNotExist(_path)
+                return False
+            
+            if not os.path.isdir(_path):
+                self.warnSelectedPathNotAFolder(_path)
+                return False
         
-        if not os.path.exists(path):
-            self.warnSelectedPathDoesNotExist(path)
-            return False
-        
-        if not os.path.isdir(path):
-            self.warnSelectedPathNotAFolder(path)
-            return False
-        
-        files = os.listdir(path)
+        files = myutils.listdir(path)
         extensions = set([os.path.splitext(file)[1] for file in files])
         if len(extensions) > 1:
             self.warnMultipleExtensionsPresent(path, extensions)
@@ -18119,6 +20285,11 @@ class InitFijiMacroDialog(QBaseDialog):
     def folderPath(self):
         return self.folderPathLineEdit.text()
     
+    def channelNames(self):
+        channel_names = self.channelNamesLineEdit.text().split(',')
+        channel_names = [ch.strip() for ch in channel_names]
+        return channel_names
+    
     def ok_cb(self):
         proceed = self.validate()
         if not proceed:
@@ -18127,10 +20298,14 @@ class InitFijiMacroDialog(QBaseDialog):
         self.selectedFolderPath = self.folderPath()
         self.filesStructure = self.filesStructureCombobox.currentText()
         is_multiple_files = self.filesStructure.find('separated') != -1
+        is_separate_channels = 'channels separated' in self.filesStructure
+        dst_folderpath = self.dstfolderPathLineEdit.text()
         self.init_macro_args = (
-            self.folderPath(), is_multiple_files, 
-            self.channelNamesLineEdit.text().split(',')
-            
+            self.folderPath(), 
+            is_multiple_files, 
+            is_separate_channels,
+            dst_folderpath,
+            self.channelNames(),
         )
         self.cancel = False
         self.close()
@@ -18150,6 +20325,8 @@ class ImageJRoisToSegmManager(QBaseDialog):
         mainLayout = QVBoxLayout()
         
         rois = roifile.roiread(rois_filepath)
+        if not isinstance(rois, list):
+            rois = [rois]
         self.rois = {roi.name: roi for roi in rois}
         
         roisNamesTreeWidget = widgets.TreeWidget()
@@ -18174,12 +20351,18 @@ class ImageJRoisToSegmManager(QBaseDialog):
         mainLayout.addWidget(widgets.QHLine())
         mainLayout.addSpacing(5)
         
-        gridLayout = None
-        self.lowZspinbox = None
+        self.repeatRoiZstackGroupbox = None
         
         SizeT, SizeZ, SizeY, SizeX = TZYX_shape
         if SizeZ > 1:
-            gridLayout = QGridLayout()
+            self.repeatRoiZstackGroupbox = QGroupBox()
+            repeatRoiZstackLayout = QGridLayout()
+            self.repeatRoiZstackGroupbox.setCheckable(True)
+            self.repeatRoiZstackGroupbox.setTitle(
+                'ROI is 2D'
+            )
+            self.repeatRoiZstackGroupbox.setChecked(False)
+            self.repeatRoiZstackGroupbox.setLayout(repeatRoiZstackLayout)
             self.lowZspinbox = widgets.SpinBox()
             self.lowZspinbox.setMinimum(0)
             self.lowZspinbox.setMaximum(SizeZ-1)
@@ -18189,16 +20372,17 @@ class ImageJRoisToSegmManager(QBaseDialog):
             self.highZspinbox.setMaximum(SizeZ-1)
             self.highZspinbox.setValue(SizeZ-1)
             
-            gridLayout.addWidget(QLabel('Repeat 2D ROIs over z-range: '), 1, 0)
+            repeatRoiZstackLayout.addWidget(
+                QLabel('Repeat 2D ROIs over z-range: '), 1, 0)
             
-            gridLayout.addWidget(QLabel('Start z-slice'), 0, 1)
-            gridLayout.addWidget(self.lowZspinbox, 1, 1)
+            repeatRoiZstackLayout.addWidget(QLabel('Start z-slice'), 0, 1)
+            repeatRoiZstackLayout.addWidget(self.lowZspinbox, 1, 1)
             
-            gridLayout.addWidget(QLabel('Stop z-slice'), 0, 2)
-            gridLayout.addWidget(self.highZspinbox, 1, 2)
+            repeatRoiZstackLayout.addWidget(QLabel('Stop z-slice'), 0, 2)
+            repeatRoiZstackLayout.addWidget(self.highZspinbox, 1, 2)
         
-        if gridLayout is not None:
-            mainLayout.addLayout(gridLayout)
+        if self.repeatRoiZstackGroupbox is not None:
+            mainLayout.addWidget(self.repeatRoiZstackGroupbox)
             mainLayout.addSpacing(5)
             mainLayout.addWidget(widgets.QHLine())
             mainLayout.addSpacing(10)
@@ -18257,10 +20441,12 @@ class ImageJRoisToSegmManager(QBaseDialog):
         
         self.rescaleSizes = self.rescaleRoisGroupbox.inputOutputSizes()
         self.repeatRoisZslicesRange = None
-        if self.lowZspinbox is not None:
-            self.repeatRoisZslicesRange = (
-                self.lowZspinbox.value(), self.highZspinbox.value()+1
-            )
+        if self.repeatRoiZstackGroupbox is not None:
+            if self.repeatRoiZstackGroupbox.isChecked():
+                self.repeatRoisZslicesRange = (
+                    self.lowZspinbox.value(), 
+                    self.highZspinbox.value()+1
+                )
         
         self.cancel = False
         self.close()
@@ -18538,7 +20724,219 @@ class FucciPreprocessDialog(FunctionParamsDialog):
         self.firstChannelName = self.firstChNameWidget.currentText()
         self.secondChannelName = self.secondChNameWidget.currentText()
         super().ok_cb()
-        
+
+
+class BackgroundValuesParamsDialog(QBaseDialog):
+    """Parameters of the "Compute background intensity" utility.
+
+    After `exec_`, `cancel` is False when the user pressed Ok and `params`
+    holds the keys documented in `workers.ComputeBackgroundValuesWorker`.
+
+    `findExistingFile(name)` returns the name of an existing file that the
+    background table `<basename><name>.csv` would collide with, or None.
+
+    `presetParams` (any subset of the `params` keys) prefill the widgets:
+    with `channels`, only these channels are checked. `presetNote` is shown
+    on top (e.g. why the values are preset).
+    """
+    def __init__(
+            self, channelNames, findExistingFile=None, parent=None,
+            presetParams=None, presetNote=''
+        ):
+        super().__init__(parent=parent)
+        self.setWindowTitle('Compute background intensity')
+        self.cancel = True
+        self.params = None
+        self.findExistingFile = findExistingFile
+
+        mainLayout = QVBoxLayout()
+        if presetNote:
+            noteLabel = QLabel(html_utils.paragraph(presetNote))
+            noteLabel.setWordWrap(True)
+            mainLayout.addWidget(noteLabel)
+        mainLayout.addWidget(QLabel(html_utils.paragraph(
+            'For every frame, the background of each selected channel is the '
+            '<b>intensity of the pixels outside of the segmented '
+            'objects</b>.<br>'
+            'You will select the segmentation file next: use one where '
+            '<b>(nearly) all cells are segmented</b>.'
+        )))
+
+        mainLayout.addWidget(QLabel(html_utils.paragraph(
+            '<b>Channels</b>:'
+        )))
+        self.channelsListWidget = QListWidget()
+        for channel in channelNames:
+            item = QListWidgetItem(channel)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(Qt.Checked)
+            self.channelsListWidget.addItem(item)
+        self.channelsListWidget.setMaximumHeight(
+            max(60, min(160, 24*len(channelNames) + 8))
+        )
+        mainLayout.addWidget(self.channelsListWidget)
+
+        gridLayout = QGridLayout()
+        row = 0
+        gridLayout.addWidget(
+            QLabel('Background statistic subtracted from cells:'), row, 0
+        )
+        self.statisticCombobox = QComboBox()
+        self.statisticCombobox.addItems(['mean', 'median'])
+        gridLayout.addWidget(self.statisticCombobox, row, 1)
+        gridLayout.addWidget(widgets.infoPushButton(
+            info_title='Background statistic',
+            info_text=html_utils.paragraph(
+                'Both the mean and the median of the background pixels are '
+                'saved for every frame. This statistic is the one subtracted '
+                'from the mean intensity of the cells and used for the '
+                'normalization constants.'
+            )
+        ), row, 2)
+
+        row += 1
+        self.excludeZeroCheckbox = QCheckBox(
+            'Ignore pixels with intensity 0 (e.g., padding from alignment)'
+        )
+        self.excludeZeroCheckbox.setChecked(True)
+        gridLayout.addWidget(self.excludeZeroCheckbox, row, 0, 1, 3)
+
+        row += 1
+        gridLayout.addWidget(QLabel('Name of the background table:'), row, 0)
+        self.outputNameLineEdit = widgets.alphaNumericLineEdit()
+        self.outputNameLineEdit.setText('background_values')
+        gridLayout.addWidget(self.outputNameLineEdit, row, 1)
+        gridLayout.addWidget(widgets.infoPushButton(
+            info_title='Background table',
+            info_text=html_utils.paragraph(
+                'The per-frame background values of each Position are saved '
+                'in the Images folder as '
+                '<code>&lt;basename&gt;&lt;name&gt;.csv</code>, the pooled '
+                'summary in each experiment folder as '
+                '<code>&lt;name&gt;_summary.csv</code>. Existing files are '
+                'overwritten.'
+            )
+        ), row, 2)
+        gridLayout.setColumnStretch(1, 1)
+        mainLayout.addLayout(gridLayout)
+
+        self.normalizationGroupbox = QGroupBox(
+            'Compute normalization constants from an acdc_output table'
+        )
+        self.normalizationGroupbox.setCheckable(True)
+        self.normalizationGroupbox.setChecked(True)
+        groupLayout = QGridLayout()
+        groupLayout.addWidget(QLabel(html_utils.paragraph(
+            'Reads <code>&lt;channel&gt;_mean</code> of the cells from the '
+            'selected acdc_output table (the table is not modified).<br>'
+            'The percentiles below of these values minus the constant '
+            'background, pooled over all cells,<br>'
+            'frames and Positions, are the min/max values of the "Min-max '
+            'normalization" measurement processing.'
+        )), 0, 0, 1, 2)
+        groupLayout.addWidget(QLabel('Percentile mapped to 0:'), 1, 0)
+        self.lowPercentileSpinbox = widgets.DoubleSpinBox()
+        self.lowPercentileSpinbox.setMinimum(0)
+        self.lowPercentileSpinbox.setMaximum(100)
+        self.lowPercentileSpinbox.setValue(5)
+        groupLayout.addWidget(self.lowPercentileSpinbox, 1, 1)
+        groupLayout.addWidget(QLabel('Percentile mapped to 1:'), 2, 0)
+        self.highPercentileSpinbox = widgets.DoubleSpinBox()
+        self.highPercentileSpinbox.setMinimum(0)
+        self.highPercentileSpinbox.setMaximum(100)
+        self.highPercentileSpinbox.setValue(95)
+        groupLayout.addWidget(self.highPercentileSpinbox, 2, 1)
+        self.normalizationGroupbox.setLayout(groupLayout)
+        mainLayout.addWidget(self.normalizationGroupbox)
+
+        buttonsLayout = widgets.CancelOkButtonsLayout()
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+        mainLayout.addSpacing(10)
+        mainLayout.addLayout(buttonsLayout)
+
+        self.setLayout(mainLayout)
+        if presetParams:
+            self.setParams(presetParams)
+
+    def setParams(self, params):
+        """Prefill the widgets with `params` (any subset of the keys of
+        `self.params`)."""
+        if 'channels' in params:
+            selected = set(params['channels'])
+            for i in range(self.channelsListWidget.count()):
+                item = self.channelsListWidget.item(i)
+                checked = item.text() in selected
+                item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        if params.get('statistic') in ('mean', 'median'):
+            self.statisticCombobox.setCurrentText(params['statistic'])
+        if 'exclude_zero_pixels' in params:
+            self.excludeZeroCheckbox.setChecked(
+                bool(params['exclude_zero_pixels'])
+            )
+        if params.get('output_name'):
+            self.outputNameLineEdit.setText(params['output_name'])
+        if 'use_acdc_output' in params:
+            self.normalizationGroupbox.setChecked(
+                bool(params['use_acdc_output'])
+            )
+        if 'low_percentile' in params:
+            self.lowPercentileSpinbox.setValue(params['low_percentile'])
+        if 'high_percentile' in params:
+            self.highPercentileSpinbox.setValue(params['high_percentile'])
+
+    def selectedChannels(self):
+        channels = []
+        for i in range(self.channelsListWidget.count()):
+            item = self.channelsListWidget.item(i)
+            if item.checkState() == Qt.Checked:
+                channels.append(item.text())
+        return channels
+
+    def _warn(self, text):
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(self, 'Invalid parameters', html_utils.paragraph(text))
+
+    def ok_cb(self):
+        channels = self.selectedChannels()
+        if not channels:
+            self._warn('Select at least one channel.')
+            return
+        outputName = self.outputNameLineEdit.text().strip()
+        if not outputName:
+            self._warn('The name of the background table cannot be empty.')
+            return
+        existingFile = None
+        if self.findExistingFile is not None:
+            existingFile = self.findExistingFile(outputName)
+        if existingFile is not None:
+            self._warn(
+                f'The name "{outputName}" is already used by the file '
+                f'<code>{existingFile}</code>.<br><br>'
+                'Please choose a different name for the background table.'
+            )
+            return
+        low = self.lowPercentileSpinbox.value()
+        high = self.highPercentileSpinbox.value()
+        useAcdcOutput = self.normalizationGroupbox.isChecked()
+        if low >= high:
+            self._warn(
+                'The percentile mapped to 0 must be lower than the percentile '
+                'mapped to 1.'
+            )
+            return
+        self.params = {
+            'channels': channels,
+            'statistic': self.statisticCombobox.currentText(),
+            'exclude_zero_pixels': self.excludeZeroCheckbox.isChecked(),
+            'output_name': outputName,
+            'use_acdc_output': useAcdcOutput,
+            'low_percentile': low,
+            'high_percentile': high,
+        }
+        self.cancel = False
+        self.close()
+
 class ViewCcaTableWindow(pdDataFrameWidget):
     sigUpdateCcaTable = Signal(object)
     
@@ -18563,6 +20961,7 @@ class ViewCcaTableWindow(pdDataFrameWidget):
 class ObjectCountDialog(QBaseDialog):
     sigShowEvent = Signal()
     sigUpdateCounts = Signal()
+    sigClose = Signal(object)
     
     def __init__(
             self, 
@@ -18656,9 +21055,13 @@ class ObjectCountDialog(QBaseDialog):
     def saveCounts(self, checked=False):
         categories = self.activeCategories()
         for posData in self.data:
-            countMapper = posData.countObjectsInSegm(categories)
+            countMapper, numObjsPerFrame = (
+                posData.countObjectsInSegm(categories)
+            )
             countMapper.pop('In current frame', None)
-            df_count_endname = posData.saveObjCounts(countMapper)
+            df_count_endname = posData.saveObjCounts(
+                countMapper, numObjsPerFrame
+            )
         
         txt = html_utils.paragraph(f"""
             Done!<br><br>
@@ -18718,6 +21121,9 @@ class ObjectCountDialog(QBaseDialog):
     def ok_cb(self):
         self.cancel = False
         self.close()
+    
+    def closeEvent(self, event):
+        self.sigClose.emit(event)
 
 class PreProcessRecipeDialog(QBaseDialog):
     sigApplyImage = Signal(object)
@@ -18728,6 +21134,7 @@ class PreProcessRecipeDialog(QBaseDialog):
     sigValuesChanged = Signal(list)
     sigSavePreprocData = Signal(object)
     sigClose = Signal(object)
+    paramsWidgetClass = PreProcessParamsWidget
     
     def __init__(
             self, 
@@ -18763,7 +21170,7 @@ class PreProcessRecipeDialog(QBaseDialog):
         )
         self.keepInputDataTypeLayout = keepInputDataTypeLayout
         
-        self.preProcessParamsWidget = PreProcessParamsWidget(
+        self.preProcessParamsWidget = self.paramsWidgetClass(
             df_metadata=df_metadata, 
             addApplyButton=addApplyButton, 
             parent=self
@@ -18988,6 +21395,8 @@ class PreProcessRecipeDialog(QBaseDialog):
         self.sigClose.emit(self)
 
 class PreProcessRecipeDialogUtil(PreProcessRecipeDialog):
+    selectionLabel = 'Select channel(s) to pre-process:'
+
     def __init__(
             self,
             channel_names: Iterable[str],
@@ -19006,15 +21415,11 @@ class PreProcessRecipeDialogUtil(PreProcessRecipeDialog):
             hideOnClosing=False
         )
                 
-        self.listSelector = widgets.listWidget(
-            isMultipleSelection=True, minimizeHeight=True
-        )
-        self.listSelector.addItems(channel_names)
-        self.listSelector.setCurrentRow(0)
+        self.listSelector = self.createListSelector(channel_names)
         
         self.mainLayout.insertWidget(0, self.listSelector)
         self.mainLayout.insertWidget(
-            0, QLabel('Select channel(s) to pre-process:')
+            0, QLabel(self.selectionLabel)
         )
         self.mainLayout.insertSpacing(2, 10)
         self.mainLayout.insertWidget(2, widgets.QHLine())
@@ -19036,27 +21441,42 @@ class PreProcessRecipeDialogUtil(PreProcessRecipeDialog):
         
         buttonsLayout.addItem(saveRecipeButtonItem, 0, 2)
     
+    def createListSelector(self, names):
+        selector = widgets.listWidget(
+            isMultipleSelection=True, minimizeHeight=True
+        )
+        selector.addItems(names)
+        selector.setCurrentRow(0)
+        return selector
+
     def warnChannelSelectionEmpty(self):
         txt = html_utils.paragraph("""
             You did <b>not select any channel</b>.<br><br>
             <b>Channel selection cannot be empty</b>.<br><br>
             Thank you for your patience!
         """)
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(self, 'No channel selected', txt)
     
     def ok_cb(self):
-        selectedChannelItems = self.listSelector.selectedItems()
+        selectedChannelItems = self.listSelector.selectedIndexes()
         if not selectedChannelItems:
             self.warnChannelSelectionEmpty()
+            return
         
         recipe = self.recipe()
         if recipe is None:
             return
         
         self.selectedRecipe = recipe
-        self.selectedChannels = [item.text() for item in selectedChannelItems]
+        self.selectedChannels = [item.data() for item in selectedChannelItems]
         
         self.cancel = False
         self.close()
+
+
+
+
 
 
 # class ComboDelegate(QStyledItemDelegate):
@@ -19126,7 +21546,9 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
         self.combineChannelsWidget.groupbox.setCheckable(False)
         self.combineChannelsWidget.groupbox.setTitle('Combine and manipulate channels and/or segmentation files')
         
-        self.formulaEditWidget = FormulaEditWidget(parent=self)
+        self.formulaEditWidget = FormulaEditWidget(
+            parent=self, validator=self._validateFormula
+        )
         self._updateFormulaVariableNames()
         self.formulaEditWidget.sigFormulaChanged.connect(self.formulaChanged)
         self.formulaEditWidget.setToolTip(
@@ -19195,6 +21617,18 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
 
     def emitNumStepsChanged(self, numSteps):
         self.sigNumStepsChanged.emit(numSteps)
+
+    def _validateFormula(self, formula):
+        channels = {
+            step['selector'].currentText()
+            for step in self.combineChannelsWidget.stepsWidgets.values()
+        }
+        if self.forbiddenChannels.intersection(channels):
+            return False, (
+                'Channels that are forbidden are not allowed to be used!:\n'
+                f'{self.forbiddenChannels}'
+            )
+        return self.formulaEditWidget.checkSymbolicValidity()
 
     def setLoadLastRecipe(self):
         filepath = self._lastRecipePath()
@@ -19358,8 +21792,10 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
             num_recipes = len(folder_content)
             default_text = f'{num_recipes + 1}'
             proceed, filepath = self.saveRecipeUI(
-                combine_channels_recipes_path, '.json', 
-                'Save recipe', 'combine_channels_recipe',
+                combine_channels_recipes_path, 
+                '.json', 
+                'Save recipe', 
+                'combine_channels_recipe',
                 'Insert a <b>filename</b> for the recipe:',
                 default_text
             )
@@ -19610,7 +22046,7 @@ class QCropTrangeTool(QBaseDialog):
 
         self.cancel = True
 
-        self.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint)
+        _window_stacking.set_window_flags_on_top(self, Qt.Tool)
 
         self.SizeT = SizeT
         self.numDigits = len(str(self.SizeT))
@@ -19714,6 +22150,7 @@ class QTreeDialog(QBaseDialog):
             title='Select item',
             path_to_browse=None,
             additional_buttons=None,
+            cancelButtonText=None,
         ):
         self.cancel = True
         super().__init__(parent)
@@ -19742,6 +22179,16 @@ class QTreeDialog(QBaseDialog):
         # self.treeWidget.header().setStretchLastSection(False)
         
         buttonsLayout = widgets.CancelOkButtonsLayout()
+        if cancelButtonText is not None:
+            buttonsLayout.cancelButton.setText(cancelButtonText)
+        buttonsLayout.okButton.setEnabled(
+            self.treeWidget.currentItem() is not None
+        )
+        self.treeWidget.currentItemChanged.connect(
+            lambda current, previous: buttonsLayout.okButton.setEnabled(
+                current is not None
+            )
+        )
         
         if path_to_browse is not None:
             browseButton = widgets.showInFileManagerButton(
@@ -19777,6 +22224,8 @@ class QTreeDialog(QBaseDialog):
         self.selectedText = self.selectedItem.text(0)
         self.close()
 
+MODULES_TYPES = Literal['Dataprep', 'Segm&Track', 'GUI', 'Utility']
+
 class SelectFoldersToAnalyse(QBaseDialog):
     def __init__(
             self, parent=None, 
@@ -19784,15 +22233,18 @@ class SelectFoldersToAnalyse(QBaseDialog):
             onlyExpPaths=False, 
             scanFolderTree=True,
             instructionsText='Select experiment folders to analyse',
-            askSelectPosFolders=False
+            askSelectPosFolders=False,
+            title='Select experiments to analyse',
+            callingModule: MODULES_TYPES='Segm&Track',
         ):
         super().__init__(parent)
         
         self.cancel = True
         self.onlyExpPaths = onlyExpPaths
-        self.setWindowTitle('Select experiments to analyse')
+        self.setWindowTitle(title)
         self.scanTree = scanFolderTree
         self.askSelectPosFolders = askSelectPosFolders
+        self.callingModule = callingModule
         
         mainLayout = QVBoxLayout()
         
@@ -19832,12 +22284,18 @@ class SelectFoldersToAnalyse(QBaseDialog):
             'Add folder...', openFolder=True, 
             start_dir=myutils.getMostRecentPath()
         )
-        
-        buttonsLayout.insertWidget(3, delButton)
-        buttonsLayout.insertWidget(4, browseButton)
+        recentPathsButton = widgets.PushButton('Add from recent paths...')
+        recentPathsButton.setIcon(QIcon(':open_file.svg'))
+        recentPathsButton.setToolTip(
+            'Select one or more existing folders from recent paths.'
+        )
+        buttonsLayout.insertWidget(3, recentPathsButton)
+        buttonsLayout.insertWidget(4, delButton)
+        buttonsLayout.insertWidget(5, browseButton)
         
         buttonsLayout.okButton.clicked.connect(self.ok_cb)
         browseButton.sigPathSelected.connect(self.addFolderPath)
+        recentPathsButton.clicked.connect(self.addFromRecentPaths)
         delButton.clicked.connect(self.removePaths)
         buttonsLayout.cancelButton.clicked.connect(self.close)
         
@@ -19847,13 +22305,16 @@ class SelectFoldersToAnalyse(QBaseDialog):
         
         mainLayout.addSpacing(20)
         mainLayout.addLayout(buttonsLayout)
-        mainLayout.addStretch(1)
+        mainLayout.setStretch(0, 0)
+        mainLayout.setStretch(1, 0)
+        mainLayout.setStretch(2, 1)
+        mainLayout.setStretch(3, 0)
         
         self.setLayout(mainLayout)
         
         self.setAcceptDrops(True)
         
-        self.setFont(font)
+        self.setFont(fonts.font)
     
     def dragEnterEvent(self, event):
         event.acceptProposedAction()
@@ -19893,12 +22354,58 @@ class SelectFoldersToAnalyse(QBaseDialog):
         return expPathsPosFoldernamesMapper
     
     def ok_cb(self):
-        self.cancel = False
+        #verify all selected folders have Images folder:
+        faultyFolders = []
+        for path, selected_pos in self.expFolderToPosFoldernamesMapper().items():
+            if selected_pos == ['']:
+                images_path = myutils.get_images_folderpath(path)
+                if images_path is None or not os.path.exists(images_path):
+                    faultyFolders.append(path)
+                    
+            else:
+                for pos in selected_pos:
+                    pos_path = os.path.join(path, pos)
+                    images_path = myutils.get_images_folderpath(pos_path)
+                    if images_path is None or not os.path.exists(images_path):
+                        faultyFolders.append(pos_path)
+        
+        if faultyFolders:
+            self.warnNoAllValid(faultyFolders)
+            return
+            
         self.paths = self.pathsList()
         self.selectedExpFolderToPosFoldernamesMapper = (
             self.expFolderToPosFoldernamesMapper()
         )
+        if not self.selectedExpFolderToPosFoldernamesMapper:
+            self.warnEmptySelection()
+            return
+        self.cancel = False
         self.close()
+        
+    def warnNoAllValid(self, faultyFolders=None):
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(f"""
+            Some of the selected folders (see below) do not contain an Images folder.<br><br>
+            Please, make sure to select Position folders, the Images folder inside Position folders, or any folder containing Position folders as sub-directories.<br><br>
+            Thank you for your patience!<br><br>
+            Selected folders:
+            <ul>
+                {''.join(f'<li>{folder}</li>' for folder in faultyFolders)}
+            </ul>
+        """)
+        msg.warning(
+            self, 'Some folders are not valid', txt
+        )
+    
+    def warnEmptySelection(self):
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph("""
+            No folder was selected.<br><br>
+            """)
+        msg.warning(
+            self, 'No folder selected', txt
+        )
     
     def warnNoValidPathsFound(self, selected_path):
         msg = widgets.myMessageBox(wrapText=False)
@@ -19937,9 +22444,15 @@ class SelectFoldersToAnalyse(QBaseDialog):
             return list(exp_paths.keys())
         
         paths = []
+        doNotAskAgain = False
         for exp_path, pos_foldernames in exp_paths.items():
             if len(pos_foldernames) == 1:
                 paths.append(exp_path)
+                continue
+            
+            if doNotAskAgain:
+                for pos in pos_foldernames:
+                    paths.append(os.path.join(exp_path, pos))
                 continue
             
             informativeText = html_utils.paragraph(
@@ -19949,14 +22462,24 @@ class SelectFoldersToAnalyse(QBaseDialog):
                 'Please, select which Position folder(s) you want to analyse:<br>'
             )
             select_folder = load.select_exp_folder()
-            values = select_folder.get_values_dataprep(exp_path)
+            if self.callingModule == 'Utility':
+                values = select_folder.get_values_acdc_and_spotmax(exp_path)
+            else:
+                values = select_folder.get_values_dataprep(exp_path)
             select_folder.QtPrompt(
                 self, values, toggleMulti=True, 
                 informativeText=informativeText,
-                selectedValues=values
+                selectedValues=values, 
+                addDoNotAskAgain=True
             )
             if select_folder.cancel:
                 return
+            
+            if select_folder.doNotAskAgain:
+                doNotAskAgain = True
+                for pos in pos_foldernames:
+                    paths.append(os.path.join(exp_path, pos))
+                continue
             
             for pos in select_folder.selected_pos:
                 paths.append(os.path.join(exp_path, pos))
@@ -19967,11 +22490,11 @@ class SelectFoldersToAnalyse(QBaseDialog):
         myutils.addToRecentPaths(selected_path)
         
         folder_type = myutils.determine_folder_type(selected_path)     
-        is_pos_folder, is_images_folder, folder_path = folder_type 
+        is_pos_folder, is_images_folder, folder_path = folder_type
         if is_pos_folder:
             paths = [selected_path]
         elif is_images_folder:
-            paths = [os.path.dirname(selected_path)]
+            paths = [os.path.dirname(selected_path) if selected_path.endswith('Images') else selected_path]
         elif self.scanTree:
             print(f'Scanning selected folder "{selected_path}"...')
             exp_paths = path.get_posfolderpaths_walk(selected_path)
@@ -19998,9 +22521,33 @@ class SelectFoldersToAnalyse(QBaseDialog):
                     f'[WARNING]: The following path was already selected: '
                     f'"{selectedPath}"'
                 )
-                return
+                continue
                 
             self.listWidget.addItem(selectedPath)
+
+    def addFromRecentPaths(self):
+        """Open a multi-select dialog containing existing recent folders."""
+        recent_paths, dates = myutils.get_recent_paths()
+        if not recent_paths:
+            return
+        
+        self.recentPathsDialog = SearchableListboxDialog(
+            recent_paths,
+            title='Add from recent paths',
+            searchLineEditText='Search recent paths (Ctrl+click to select multiple)...',
+            parent=self,
+            multiSelection=True,
+            dates=dates,
+        )
+        self.recentPathsDialog.sigOk.connect(
+            self.addRecentFolderPaths
+        )
+        self.recentPathsDialog.show()
+
+    def addRecentFolderPaths(self, selected_paths):
+        """Add selected recent folders through the standard validation path."""
+        for selected_path in selected_paths:
+            self.addFolderPath(selected_path)
     
     def removePaths(self):
         for item in self.listWidget.selectedItems():
@@ -20089,8 +22636,8 @@ class OverlayLabelsAppearanceDialog(QBaseDialog):
         color = self.colorButton.color()
         self.colorButton.origColor = color
         self.colorButton.colorDialog.setCurrentColor(color)
-        self.colorButton.colorDialog.setWindowFlags(
-            Qt.Window | Qt.WindowStaysOnTopHint
+        _window_stacking.set_window_flags_on_top(
+            self.colorButton.colorDialog, Qt.Window, parent=self
         )
         self.colorButton.colorDialog.open()
         w = self.width()
@@ -20169,3 +22716,3004 @@ class AutoSaveIntervalDialog(QBaseDialog):
             self.autoSaveIntervalWidget.unitCombobox.currentText()
         )
         self.close()
+
+class TestSegmModelInitalDialog(QBaseDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        
+        self.cancel = True
+        
+        mainLayout = QVBoxLayout()
+        entriesLayout = widgets.FormLayout()
+        
+        row = 0
+        self.startFrameNumberSpinbox = widgets.SpinBox()
+        self.startFrameNumberSpinbox.setMinimum(1)
+        
+        self.startFrameNumberFormWidget = widgets.formWidget(
+            self.startFrameNumberSpinbox, 
+            labelTextLeft='Start frame number',
+            addActivateCheckbox=True
+        )
+        entriesLayout.addFormWidget(self.startFrameNumberFormWidget, row=row)
+        
+        row += 1
+        self.stopFrameNumberSpinbox = widgets.SpinBox()
+        self.stopFrameNumberSpinbox.setMinimum(1)
+        
+        self.stopFrameNumberFormWidget = widgets.formWidget(
+            self.stopFrameNumberSpinbox, 
+            labelTextLeft='Stop frame number',
+            addActivateCheckbox=True
+        )
+        entriesLayout.addFormWidget(self.stopFrameNumberFormWidget, row=row)
+        
+        row += 1
+        self.startZsliceNumberSpinbox = widgets.SpinBox()
+        self.startZsliceNumberSpinbox.setMinimum(1)
+        
+        self.startZsliceNumberFormWidget = widgets.formWidget(
+            self.startZsliceNumberSpinbox, 
+            labelTextLeft='Start z-slice number',
+            addActivateCheckbox=True
+        )
+        entriesLayout.addFormWidget(self.startZsliceNumberFormWidget, row=row)
+        
+        row += 1
+        self.stopZsliceNumberSpinbox = widgets.SpinBox()
+        self.stopZsliceNumberSpinbox.setMinimum(1)
+        
+        self.stopZsliceNumberFormWidget = widgets.formWidget(
+            self.stopZsliceNumberSpinbox, 
+            labelTextLeft='Stop z-slice number',
+            addActivateCheckbox=True
+        )
+        entriesLayout.addFormWidget(self.stopZsliceNumberFormWidget, row=row)
+        
+        row += 1
+        
+        self.isTimelapseToggleFormWidget = widgets.formWidget(
+            widgets.Toggle(), 
+            labelTextLeft='Is timelapse?',
+            stretchWidget=False,
+            valueGetterName='isChecked'
+        )
+        entriesLayout.addFormWidget(self.isTimelapseToggleFormWidget, row=row)
+        
+        
+        # self.stopFrameNumberSpinbox
+        # self.startZsliceNumberSpinbox
+        # self.stopZsliceNumberSpinbox
+        # self.isTimelapseToggle
+        
+        buttonsLayout = widgets.CancelOkButtonsLayout()
+
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+        
+        mainLayout.addLayout(entriesLayout)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+        
+        self.setLayout(mainLayout)
+    
+    def ok_cb(self):
+        self.cancel = False
+        
+        self.start_frame_n = self.startFrameNumberFormWidget.value()
+        self.stop_frame_n = self.stopFrameNumberFormWidget.value()
+        self.start_z_slice_n = self.startZsliceNumberFormWidget.value()
+        self.stop_z_slice_n = self.stopZsliceNumberFormWidget.value()
+        self.is_timelapse = self.isTimelapseToggleFormWidget.value()
+        
+        self.close()
+        
+        
+class AnnotateObjTrackSettingsDialog(QBaseDialog):
+    sigValuesChanged = Signal(dict)
+    
+    def __init__(self, settings: dict, parent=None):
+        super().__init__(parent)
+        self.cancel = True
+
+        self.setWindowTitle('Annotate object track settings')
+
+        mainLayout = QVBoxLayout()
+        formLayout = widgets.FormLayout()
+
+        row = 0
+        lengthInfoTxt = html_utils.paragraph(
+            'Number of past frames to include when drawing each cell track. '
+            'Higher values show longer history and can add visual clutter.'
+        )
+        self.lengthSpinBox = widgets.SpinBox()
+        self.lengthSpinBox.setMinimum(1)
+        self.lengthSpinBox.setMaximum(999)
+        self.lengthWidget = widgets.formWidget(
+            self.lengthSpinBox,
+            labelTextLeft='Track length (frames): ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=lengthInfoTxt,
+        )
+        formLayout.addFormWidget(self.lengthWidget, row=row)
+
+        row += 1
+        colorInfoTxt = html_utils.paragraph(
+            'RGB color used for cell movement tracks. '
+            'This affects both line color and fade rendering.'
+        )
+        self.colorButton = widgets.myColorButton(color=tuple(settings['color']))
+        try:
+            self.colorButton.clicked.disconnect()
+        except TypeError:
+            pass
+        self.colorButton.clicked.connect(self.selectColor)
+        self.colorWidget = widgets.formWidget(
+            self.colorButton,
+            labelTextLeft='Track color: ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=colorInfoTxt,
+        )
+        formLayout.addFormWidget(self.colorWidget, row=row)
+
+        row += 1
+        fadeInfoTxt = html_utils.paragraph(
+            'Number of track segments over which fading out is applied. '
+            'Lower values create a longer "full boldness" trail.'
+        )
+        self.nFadeSpinBox = widgets.SpinBox()
+        self.nFadeSpinBox.setMinimum(1)
+        self.nFadeSpinBox.setMaximum(999)
+        self.nFadeWidget = widgets.formWidget(
+            self.nFadeSpinBox,
+            labelTextLeft='Full boldness trail (segments): ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=fadeInfoTxt,
+        )
+        formLayout.addFormWidget(self.nFadeWidget, row=row)
+
+        row += 1
+        maxWidthInfoTxt = html_utils.paragraph(
+            'Maximum line width for the newest part of each track. '
+            'Must be greater than or equal to "Min line width".'
+        )
+        self.maxWidthSpinBox = widgets.SpinBox()
+        self.maxWidthSpinBox.setMinimum(1)
+        self.maxWidthSpinBox.setMaximum(100)
+        self.maxWidthWidget = widgets.formWidget(
+            self.maxWidthSpinBox,
+            labelTextLeft='Max line width: ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=maxWidthInfoTxt,
+        )
+        formLayout.addFormWidget(self.maxWidthWidget, row=row)
+
+        row += 1
+        minWidthInfoTxt = html_utils.paragraph(
+            'Minimum line width for the oldest visible track segments. '
+            'Automatically constrained to stay below or equal to "Max line width".'
+        )
+        self.minWidthSpinBox = widgets.SpinBox()
+        self.minWidthSpinBox.setMinimum(1)
+        self.minWidthSpinBox.setMaximum(100)
+        self.minWidthWidget = widgets.formWidget(
+            self.minWidthSpinBox,
+            labelTextLeft='Min line width: ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=minWidthInfoTxt,
+        )
+        formLayout.addFormWidget(self.minWidthWidget, row=row)
+
+        row += 1
+        maxAlphaInfoTxt = html_utils.paragraph(
+            'Opacity of the newest track segments, in percent (0-100). '
+            '100 is fully opaque, 0 is fully transparent.'
+        )
+        self.maxAlphaSpinBox = widgets.SpinBox()
+        self.maxAlphaSpinBox.setRange(0, 100)
+        self.maxAlphaWidget = widgets.formWidget(
+            self.maxAlphaSpinBox,
+            labelTextLeft='Max alpha (%): ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=maxAlphaInfoTxt,
+        )
+        formLayout.addFormWidget(self.maxAlphaWidget, row=row)
+
+        row += 1
+        minAlphaInfoTxt = html_utils.paragraph(
+            'Opacity of the oldest visible track segments, in percent (0-100). '
+            'Automatically constrained to stay below or equal to "Max alpha".'
+        )
+        self.minAlphaSpinBox = widgets.SpinBox()
+        self.minAlphaSpinBox.setRange(0, 100)
+        self.minAlphaWidget = widgets.formWidget(
+            self.minAlphaSpinBox,
+            labelTextLeft='Min alpha (%): ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=minAlphaInfoTxt,
+        )
+        formLayout.addFormWidget(self.minAlphaWidget, row=row)
+        row += 1
+        showOnlyVisible3DInfoTxt = html_utils.paragraph(
+            'Show only visible objects in 3D view.'
+        )
+        self.showOnlyVisible3DCheckBox = widgets.Toggle()
+        self.showOnlyVisible3DCheckBox.setChecked(
+            settings['3D_show_only_visible']
+        )
+        self.showOnlyVisible3DWidget = widgets.formWidget(
+            self.showOnlyVisible3DCheckBox,
+            labelTextLeft='3D show only visible: ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=showOnlyVisible3DInfoTxt,
+        )
+        formLayout.addFormWidget(self.showOnlyVisible3DWidget, row=row)
+        
+        row += 1
+        againstPrevInfoTxt = html_utils.paragraph(
+            'When enabled, each object is linked only to its position in the '
+            'immediately previous frame. '
+            'When disabled, the full track history up to "Track length" is drawn. '
+            'Is mutually exclusive with all other options!'
+        )
+        self.againstPrevToggle = widgets.Toggle()
+        self.againstPrevWidget = widgets.formWidget(
+            self.againstPrevToggle,
+            labelTextLeft='Only against previous frame: ',
+            parent=self,
+            stretchWidget=False,
+            valueGetterName='isChecked',
+            addInfoButton=True,
+            infoTxt=againstPrevInfoTxt,
+        )
+        formLayout.addFormWidget(self.againstPrevWidget, row=row)
+
+        row += 1
+        againstPrevLineColorInfoTxt = html_utils.paragraph(
+            'RGB color of the line connecting each object to its previous-frame '
+            'position when "Only against previous frame" is enabled.'
+        )
+        self.againstPrevLineColorButton = widgets.myColorButton(
+            color=tuple(settings['against_prev_line_color'])
+        )
+        try:
+            self.againstPrevLineColorButton.clicked.disconnect()
+        except TypeError:
+            pass
+        self.againstPrevLineColorButton.clicked.connect(
+            lambda: self.selectColor(self.againstPrevLineColorButton)
+        )
+        self.againstPrevLineColorWidget = widgets.formWidget(
+            self.againstPrevLineColorButton,
+            labelTextLeft='Against-prev line color: ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=againstPrevLineColorInfoTxt,
+        )
+        formLayout.addFormWidget(self.againstPrevLineColorWidget, row=row)
+
+        row += 1
+        againstPrevLineWidthInfoTxt = html_utils.paragraph(
+            'Thickness of the line connecting each object to its previous-frame '
+            'position when "Only against previous frame" is enabled.'
+        )
+        self.againstPrevLineWidthSpinBox = widgets.SpinBox()
+        self.againstPrevLineWidthSpinBox.setMinimum(1)
+        self.againstPrevLineWidthSpinBox.setMaximum(100)
+        self.againstPrevLineWidthWidget = widgets.formWidget(
+            self.againstPrevLineWidthSpinBox,
+            labelTextLeft='Against-prev line thickness: ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=againstPrevLineWidthInfoTxt,
+        )
+        formLayout.addFormWidget(self.againstPrevLineWidthWidget, row=row)
+
+        row += 1
+        againstPrevContourColorInfoTxt = html_utils.paragraph(
+            'RGB color of previous-frame contours when "Only against previous '
+            'frame" is enabled.'
+        )
+        self.againstPrevContourColorButton = widgets.myColorButton(
+            color=tuple(settings['against_prev_contour_color'])
+        )
+        try:
+            self.againstPrevContourColorButton.clicked.disconnect()
+        except TypeError:
+            pass
+        self.againstPrevContourColorButton.clicked.connect(
+            lambda: self.selectColor(self.againstPrevContourColorButton)
+        )
+        self.againstPrevContourColorWidget = widgets.formWidget(
+            self.againstPrevContourColorButton,
+            labelTextLeft='Against-prev contour color: ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=againstPrevContourColorInfoTxt,
+        )
+        formLayout.addFormWidget(self.againstPrevContourColorWidget, row=row)
+
+        row += 1
+        againstPrevContourWidthInfoTxt = html_utils.paragraph(
+            'Thickness of previous-frame contours when "Only against previous '
+            'frame" is enabled.'
+        )
+        self.againstPrevContourWidthSpinBox = widgets.SpinBox()
+        self.againstPrevContourWidthSpinBox.setMinimum(1)
+        self.againstPrevContourWidthSpinBox.setMaximum(100)
+        self.againstPrevContourWidthWidget = widgets.formWidget(
+            self.againstPrevContourWidthSpinBox,
+            labelTextLeft='Against-prev contour thickness: ',
+            parent=self,
+            stretchWidget=False,
+            addInfoButton=True,
+            infoTxt=againstPrevContourWidthInfoTxt,
+        )
+        formLayout.addFormWidget(self.againstPrevContourWidthWidget, row=row)
+        row += 1
+
+        buttonsLayout = widgets.CancelOkButtonsLayout()
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+
+        mainLayout.addLayout(formLayout)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+        self.setLayout(mainLayout)
+
+        self.lengthSpinBox.valueChanged.connect(self.emitValuesChanged)
+        self.againstPrevToggle.toggled.connect(self._againstPrevToggled)
+        self.nFadeSpinBox.valueChanged.connect(self.emitValuesChanged)
+        self.maxWidthSpinBox.valueChanged.connect(self._maxWidthChanged)
+        self.minWidthSpinBox.valueChanged.connect(self._minWidthChanged)
+        self.maxAlphaSpinBox.valueChanged.connect(self._maxAlphaChanged)
+        self.minAlphaSpinBox.valueChanged.connect(self._minAlphaChanged)
+        self.colorButton.sigColorChanging.connect(self.emitValuesChanged)
+        self.againstPrevLineColorButton.sigColorChanging.connect(self.emitValuesChanged)
+        self.againstPrevLineWidthSpinBox.valueChanged.connect(self.emitValuesChanged)
+        self.againstPrevContourColorButton.sigColorChanging.connect(self.emitValuesChanged)
+        self.againstPrevContourWidthSpinBox.valueChanged.connect(self.emitValuesChanged)
+        self.showOnlyVisible3DCheckBox.toggled.connect(self.emitValuesChanged)
+
+        self._historyTrackWidgets = (
+            self.lengthWidget,
+            self.colorWidget,
+            self.nFadeWidget,
+            self.maxWidthWidget,
+            self.minWidthWidget,
+            self.maxAlphaWidget,
+            self.minAlphaWidget,
+            self.showOnlyVisible3DWidget,
+        )
+        self._againstPrevOnlyWidgets = (
+            self.againstPrevLineColorWidget,
+            self.againstPrevLineWidthWidget,
+            self.againstPrevContourColorWidget,
+            self.againstPrevContourWidthWidget,
+        )
+
+        self._isSyncing = False
+        self.setValues(settings)
+
+    def setValues(self, settings: dict):
+        settings = dict(settings)
+
+        self.lengthSpinBox.setValue(int(settings['length']))
+        self.againstPrevToggle.setChecked(bool(settings['against_prev']))
+        self.colorButton.setColor(tuple(settings['color']))
+        self.nFadeSpinBox.setValue(int(settings['n_fade']))
+        self.maxWidthSpinBox.setValue(int(settings['max_width']))
+        self.minWidthSpinBox.setValue(int(settings['min_width']))
+        self.maxAlphaSpinBox.setValue(int(settings['max_alpha_perc']))
+        self.minAlphaSpinBox.setValue(int(settings['min_alpha_perc']))
+        self.againstPrevLineColorButton.setColor(
+            tuple(settings['against_prev_line_color'])
+        )
+        self.againstPrevLineWidthSpinBox.setValue(
+            int(settings['against_prev_line_width'])
+        )
+        self.againstPrevContourColorButton.setColor(
+            tuple(settings['against_prev_contour_color'])
+        )
+        self.againstPrevContourWidthSpinBox.setValue(
+            int(settings['against_prev_contour_width'])
+        )
+        self.showOnlyVisible3DCheckBox.setChecked(
+            bool(settings.get('3D_show_only_visible', False))
+        )
+        self._syncRanges()
+        self._updateRelevantOptionsState()
+
+    def values(self):
+        r, g, b, _ = self.colorButton.color().getRgb()
+        line_r, line_g, line_b, _ = self.againstPrevLineColorButton.color().getRgb()
+        cont_r, cont_g, cont_b, _ = (
+            self.againstPrevContourColorButton.color().getRgb()
+        )
+        return {
+            'length': int(self.lengthSpinBox.value()),
+            'against_prev': bool(self.againstPrevToggle.isChecked()),
+            'color': (int(r), int(g), int(b)),
+            'n_fade': int(self.nFadeSpinBox.value()),
+            'max_width': int(self.maxWidthSpinBox.value()),
+            'min_width': int(self.minWidthSpinBox.value()),
+            'max_alpha_perc': int(self.maxAlphaSpinBox.value()),
+            'min_alpha_perc': int(self.minAlphaSpinBox.value()),
+            'against_prev_line_color': (
+                int(line_r), int(line_g), int(line_b)
+            ),
+            'against_prev_line_width': int(self.againstPrevLineWidthSpinBox.value()),
+            'against_prev_contour_color': (
+                int(cont_r), int(cont_g), int(cont_b)
+            ),
+            'against_prev_contour_width': (
+                int(self.againstPrevContourWidthSpinBox.value())
+            ),
+            '3D_show_only_visible': bool(self.showOnlyVisible3DCheckBox.isChecked()),
+        }
+
+    def _againstPrevToggled(self, checked):
+        self._updateRelevantOptionsState()
+        self.emitValuesChanged()
+
+    def _updateRelevantOptionsState(self):
+        is_against_prev = self.againstPrevToggle.isChecked()
+
+        def _set_row_disabled(form_widget, disabled):
+            form_widget.setDisabled(disabled)
+            # `formWidget.setDisabled` may not disable the inner control when the
+            # control is wrapped in a layout (stretchWidget=False).
+            try:
+                form_widget.widget.setDisabled(disabled)
+            except Exception:
+                pass
+
+        for widget in self._historyTrackWidgets:
+            _set_row_disabled(widget, is_against_prev)
+        for widget in self._againstPrevOnlyWidgets:
+            _set_row_disabled(widget, not is_against_prev)
+
+    def _syncRanges(self):
+        if self._isSyncing:
+            return
+        self._isSyncing = True
+
+        if self.minWidthSpinBox.value() > self.maxWidthSpinBox.value():
+            self.minWidthSpinBox.setValue(self.maxWidthSpinBox.value())
+
+        if self.minAlphaSpinBox.value() > self.maxAlphaSpinBox.value():
+            self.minAlphaSpinBox.setValue(self.maxAlphaSpinBox.value())
+
+        self._isSyncing = False
+
+    def _maxWidthChanged(self, value):
+        self._syncRanges()
+        self.emitValuesChanged()
+
+    def _minWidthChanged(self, value):
+        self._syncRanges()
+        self.emitValuesChanged()
+
+    def _maxAlphaChanged(self, value):
+        self._syncRanges()
+        self.emitValuesChanged()
+
+    def _minAlphaChanged(self, value):
+        self._syncRanges()
+        self.emitValuesChanged()
+
+    def emitValuesChanged(self, *args):
+        self.sigValuesChanged.emit(self.values())
+
+    def selectColor(self, colorButton=None):
+        colorButton = self.colorButton if colorButton is None else colorButton
+        color = colorButton.color()
+        colorButton.origColor = color
+        colorButton.colorDialog.setCurrentColor(color)
+        _window_stacking.set_window_flags_on_top(
+            colorButton.colorDialog, Qt.Window, parent=self
+        )
+        colorButton.colorDialog.open()
+        w = self.width()
+        left = self.pos().x()
+        colorDialogTop = colorButton.colorDialog.pos().y()
+        colorButton.colorDialog.move(w+left+10, colorDialogTop)
+
+    def ok_cb(self):
+        self.cancel = False
+        self.settings = self.values()
+        self.sigValuesChanged.emit(self.settings)
+        self.close()
+
+class DataStructureSetupDialogue(QBaseDialog):
+    def __init__(self, logger_func=print, parent=None):
+        super().__init__(parent)
+        
+        self.logger_func = logger_func
+        self.cancel = True
+        self.selectedOptions = None
+        self.actionsPosFoldersExisting = {
+            'overwrite': False,
+            'add_files': False,
+            'create_new': False,
+            'start_pos_n': 1
+        }
+        self.actionsFilesSourceFolder = {
+            'files': [],
+            'moveOtherFiles': False,
+            'copyOtherFiles': False
+        }
+        
+        mainLayout = QVBoxLayout()
+        entriesLayout = widgets.FormLayout()
+
+        headerText = ("""
+<b>Data conversion setup</b><br><br>
+<i>Choose your data structure, input and output folders, and conversion settings.</i>                     
+""")
+        headerLabel = QLabel(html_utils.paragraph(headerText))
+
+        gh_href = html_utils.href_tag('GitHub page', urls.issues_url)
+
+        row = 0
+        self.howRawDataStructCombobox = widgets.ComboBox()
+        options = [
+            'Single microscopy file with multiple positions',
+            'One or more microscopy files, one for each position',
+            'One or more microscopy files, one for each channel',
+            'NONE of the above'
+        ]
+        self.howRawDataStructCombobox.addItems(options)
+        infoOptions = [
+            'one file contains all positions/fields of view',
+            'each file contains a separate position/field of view',
+            'each file contains a separate imaging channel',
+            'Your data layout is not currently supported. '
+            f'Please report your setup on our {gh_href} '
+            'so we can add support for it',
+        ]
+        listTexts = [f'<b>{o}</b>: {i}.' for o, i in zip(options, infoOptions)]
+        infoText = html_utils.paragraph(f"""
+Select how your raw microscopy data is organized.<br><br>
+Typically, some microscopes (for example, Zeiss and Nikon systems) save an automated acquisition of multiple fields of view<br>
+as a single file containing multiple positions. If fields of view were acquired manually, each position is typically saved as a separate file.<br>
+{html_utils.to_list(listTexts)}
+""")
+        
+        self.howRawDataStructFormWidget = widgets.formWidget(
+            self.howRawDataStructCombobox, 
+            labelTextLeft='Raw data structure',
+            addInfoButton=True,
+            infoTxt=infoText,
+            wrapInfoTxt=False,
+            labelLeftSuffix=': '
+        )
+        entriesLayout.addFormWidget(self.howRawDataStructFormWidget, row=row)
+        self.howRawDataStructCombobox.currentTextChanged.connect(
+            self.howRawDataStructChanged
+        )
+
+        row += 1
+        self.sourceFolderPathControl = widgets.FolderPathControl(
+            add_browse_recent=True
+        )
+
+        noteText = ("""
+Microscopy files are those files that are typically generated 
+by the microscope,<br>for example '.czi' (Zeiss), '.nd2' (Nikon), 
+'.lif' (Leica), etc.
+""")
+        infoText = html_utils.paragraph(f"""
+Select the folder containing the raw microscopy files to convert.<br><br>
+Please make sure this folder contains <b>only microscopy files</b> and no other files or folders.<br><br>{html_utils.to_admonition(noteText)}                            
+""")
+        
+        self.sourceFolderPathFormWidget = widgets.formWidget(
+            self.sourceFolderPathControl, 
+            labelTextLeft='Source folder with raw files',
+            addInfoButton=True,
+            addCogButton=True,
+            infoTxt=infoText,
+            wrapInfoTxt=False,
+            labelLeftSuffix=': '
+        )
+        entriesLayout.addFormWidget(self.sourceFolderPathFormWidget, row=row)
+        myutils.setRetainSizePolicy(self.sourceFolderPathFormWidget.cogButton)
+        self.sourceFolderPathFormWidget.cogButton.hide()
+        self.sourceFolderPathFormWidget.sigCogButtonClicked.connect(
+            self.setupActionFilesSourceFolder
+        )
+        self.sourceFolderPathControl.sigValueChanged.connect(
+            self.srcFolderPathSelected
+        )
+
+        row += 1
+        self.dstFolderPathControl = widgets.FolderPathControl(
+            add_browse_recent=True
+        )
+
+        data_structure_url_href = html_utils.href_tag(
+            'documentation page', urls.data_structure_docs_url)
+
+        infoText = html_utils.paragraph(f"""
+Select the destination folder where Cell-ACDC will create the converted dataset.<br><br>
+The folder will contain one folder per position (called `Position_n`, where `n` is the position number), TIFF files, and the folder/file structure required by Cell-ACDC.<br><br>
+You can find more information about Cell-ACDC folder structure on our {data_structure_url_href}.                            
+""")
+        
+        self.dstFolderPathFormWidget = widgets.formWidget(
+            self.dstFolderPathControl, 
+            labelTextLeft='Destination folder',
+            addInfoButton=True,
+            addCogButton=True,
+            infoTxt=infoText,
+            wrapInfoTxt=False,
+            labelLeftSuffix=': '
+        )
+        entriesLayout.addFormWidget(self.dstFolderPathFormWidget, row=row)
+        myutils.setRetainSizePolicy(self.dstFolderPathFormWidget.cogButton)
+        self.dstFolderPathFormWidget.cogButton.hide()
+        self.dstFolderPathFormWidget.sigCogButtonClicked.connect(
+            self.setupActionPosFoldersExisting
+        )
+        self.dstFolderPathControl.sigValueChanged.connect(
+            self.dstFolderPathSelected
+        )
+        
+        row += 1
+
+        infoText = html_utils.paragraph(f"""
+Choose whether to load the entire position/field of view into RAM at once.<br><br>
+Loading the entire position into RAM is much faster, but it requires more memory.<br><br>
+Keep an eye on the ram usage and, if Cell-ACDC crashes or RAM is 
+full, you can re-start<br>
+the process and deactivate this option.
+""")
+        
+        self.loadEntirePosInRamFormWidget = widgets.formWidget(
+            widgets.Toggle(), 
+            labelTextLeft='Load entire field of view in RAM at once',
+            stretchWidget=False,
+            valueGetterName='isChecked',
+            addInfoButton=True,
+            infoTxt=infoText,
+            labelLeftSuffix=': '
+        )
+        entriesLayout.addFormWidget(self.loadEntirePosInRamFormWidget, row=row)
+
+        row += 1
+
+        important_text = ("""
+            If you choose to use symbolic links, the source data file(s) cannot 
+            be moved from their current location, otherwise the link will 
+            be broken.
+        """)
+        important_admon = html_utils.to_admonition(
+            important_text, admonition_type='important'
+        )
+        infoText = html_utils.paragraph(f"""
+Choose whether to use symbolic links or not.<br><br>
+Cell-ACDC can either copy the image data to TIFF or H5 files, or use 
+symbolic links to the source image data.<br><br>
+A symbolic link is a special type of file that acts as a pointer or alias, 
+referring to another file by its path rather than its content.<br><br>
+With symbolic links, <b>no image data will be copied</b> and only files 
+you will generate later (e.g., segmentation data)<br>
+will be created in the respective Position folders.<br>
+{important_admon}<br>
+""")
+        
+        self.useSymbolicLinksFormWidget = widgets.formWidget(
+            widgets.Toggle(), 
+            labelTextLeft='Use symbolic links',
+            stretchWidget=False,
+            valueGetterName='isChecked',
+            addInfoButton=True,
+            infoTxt=infoText,
+            labelLeftSuffix=': '
+        )
+        entriesLayout.addFormWidget(self.useSymbolicLinksFormWidget, row=row)
+
+        row += 1
+
+        infoText = html_utils.paragraph(f"""
+Choose whether to move raw microscopy files to a <code>raw_microscopy_files</code> sub-folder or not.<br><br>
+If you activate this option, before the conversion process, Cell-ACDC will automatically move the raw microscopy files<br>
+into a folder called <code>raw_microscopy_files</code> inside the destination folder.
+""")
+        
+        self.moveRawMicroscopyFilesFormWidget = widgets.formWidget(
+            widgets.Toggle(), 
+            labelTextLeft='Move raw microscopy files',
+            stretchWidget=False,
+            valueGetterName='isChecked',
+            addInfoButton=True,
+            infoTxt=infoText,
+            labelLeftSuffix=': '
+        )
+        entriesLayout.addFormWidget(self.moveRawMicroscopyFilesFormWidget, row=row)
+
+        buttonsLayout = widgets.CancelOkButtonsLayout()
+
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+
+        mainLayout.addWidget(headerLabel)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(entriesLayout)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+        
+        self.setLayout(mainLayout)
+    
+    def howRawDataStructChanged(self, *args):
+        srcFolderPath = self.sourceFolderPathControl.path()
+        if not srcFolderPath:
+            return
+            
+        self.srcFolderPathSelected(srcFolderPath)
+
+    @exception_handler
+    def srcFolderPathSelected(self, srcFolderPath):
+        self.actionsFilesSourceFolder = {
+            'files': [],
+            'moveOtherFiles': False,
+            'copyOtherFiles': False,
+        }
+        if not os.path.isdir(srcFolderPath):
+            self.sourceFolderPathControl.setInvalid(True)
+            self.warnSourceFolderNotSetupCorrectly()
+            return
+        
+        ls = natsorted(myutils.listdir(srcFolderPath))
+        files = [
+            filename for filename in ls
+            if os.path.isfile(os.path.join(srcFolderPath, filename))
+        ]
+        if not files:
+            self.sourceFolderPathControl.setInvalid(True)
+            self.warnSelectedPathEmpty(srcFolderPath)
+            return
+        
+        self.sourceFolderPathControl.setInvalid(False)
+        myutils.addToRecentPaths(srcFolderPath)
+
+        all_ext = [
+            os.path.splitext(filename)[1] for filename in ls
+            if os.path.isfile(os.path.join(srcFolderPath, filename))
+        ]
+        counter = Counter(all_ext)
+        unique_ext = list(counter.keys())
+        is_ext_unique = len(unique_ext) == 1
+        most_common_ext, _ = counter.most_common(1)[0]
+
+        if is_ext_unique:
+            rawDataStruct = self.howRawDataStructCombobox.currentIndex()
+            if rawDataStruct == 0 and len(files) > 1:
+                files = self.warnMultipleFiles(files)
+                if not files: 
+                    return
+            
+            files = self.checkFileNames(files, srcFolderPath)
+            if not files:
+                return
+            
+            if not self.checkFilesExtensions(files):
+                return
+            
+            self.actionsFilesSourceFolder['files'] = files
+            return
+        
+        files = self.warnMultipleFileExtensions(
+            srcFolderPath, 
+            files,
+            most_common_ext, 
+            unique_ext
+        )
+        if not files: 
+            return
+
+        if self.howRawDataStructCombobox.currentIndex() == 0 and len(files) > 1:
+            files = self.warnMultipleFiles(files)
+            if not files:
+                return
+        
+        files = self.checkFileNames(files, srcFolderPath)
+        if not files: 
+            return
+        
+        proceed = self.checkFilesExtensions(files)
+        if not proceed:
+            return
+
+        self.actionsFilesSourceFolder['files'] = files
+
+    def checkFileNames(self, raw_filenames, raw_src_path):
+        allowed = (
+            '.ome.tif',
+        )
+        for file in raw_filenames:
+            if is_alphanumeric_filename(file, allowed=allowed):
+                continue
+
+            msg = widgets.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                f"""
+                The filename <code>{file}</code> contains <b>invalid 
+                characters</b>.<br><br>
+                Valid characters are letters, numbers, spaces, underscores 
+                and dashes.<br><br>
+                Please stop the process, <b>rename the file</b>, 
+                and try again, or choose one of the options below.<br><br>
+                Thank you for your patience!
+                """
+            )
+            renameWithUnderscoresButton = widgets.editPushButton(
+                'Rename file (replace invalid characters with "_")'
+            )
+            renameWithDashesButton = widgets.editPushButton(
+                'Rename file (replace invalid characters with "-")'
+            )
+            msg.warning(
+                self, 'Invalid filename', txt, 
+                path_to_browse=raw_src_path,
+                buttonsTexts=(
+                    'Let me rename files myself', 
+                    renameWithUnderscoresButton, 
+                    renameWithDashesButton
+                )
+            )
+            if msg.cancel:
+                return []
+            
+            if msg.clickedButton == renameWithUnderscoresButton:
+                self.logger_func(
+                    'Renaming files to replace invalid characters with "_"...'
+                )
+                renamed_filenames = io.rename_files_replace_invalid_chars(
+                    raw_filenames, raw_src_path, replacement_char='_'
+                )
+                return renamed_filenames
+            elif msg.clickedButton == renameWithDashesButton:
+                self.logger_func(
+                    'Renaming files to replace invalid characters with "-"...'
+                )
+                renamed_filenames = io.rename_files_replace_invalid_chars(
+                    raw_filenames, raw_src_path, replacement_char='-'
+                )
+                return renamed_filenames
+            else:
+                return []
+            
+        return raw_filenames
+
+    def checkFilesExtensions(self, raw_filenames):
+        from cellacdc.acdc_bioio_bioformats._utils import (
+            get_supported_image_extensions
+        )
+        extensions = get_supported_image_extensions()
+        not_supported_files = []
+        for filename in raw_filenames:
+            _, ext = os.path.splitext(filename)
+
+            if ext not in extensions:
+                not_supported_files.append(filename)
+        
+        if not_supported_files:
+            self.warnExtensionNotSupported(filename)
+            return False
+        
+        return True
+
+    def warnExtensionNotSupported(self, not_supported_files):
+        txt = html_utils.paragraph(f"""
+            The selected source folder contains files not supported by 
+            <code>bioio</code>.<br><br>
+            Please, select another folder or remove these files (see below).<br><br>
+            Thank you for your patience!<br><br>
+            Not supported files:
+        """)
+        detailsText = '<br>'.join(not_supported_files)
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'File not supported', txt,
+            detailsText=detailsText
+        )
+
+    def warnMultipleFileExtensions(
+            self, 
+            srcFolderPath,
+            files,
+            most_common_ext, 
+            unique_ext,
+        ):
+        if not most_common_ext:
+            most_common_ext_msg = '<empty>'
+        else:
+            most_common_ext_msg = most_common_ext
+        
+        msg = widgets.myMessageBox(showCentered=False)
+        txt = html_utils.paragraph(f"""
+            The following folder<br>
+
+            <copiable>{srcFolderPath}</copiable>
+
+            contains files with different file extensions 
+            (extensions detected: {unique_ext})<br><br>
+            However, the most common extension is 
+            <b>{most_common_ext_msg}</b>,
+            do you want to proceed with
+            loading only files with extension <b>{most_common_ext_msg}</b>?
+            <br>
+        """)
+        _, yesButton, noButton = msg.warning(
+            self, 'Multiple extensions detected', txt, 
+            buttonsTexts=(
+                'Cancel', 'Yes, load only most common', 
+                'No, load all files'
+            )
+        )
+        if msg.cancel:
+            return []
+        
+        if msg.clickedButton == yesButton:
+            files = [
+                filename for filename in files
+                if os.path.splitext(filename)[1] == most_common_ext
+            ]
+            otherExt = [
+                ext for ext in unique_ext if ext != most_common_ext]
+            files = self.askActionWithOtherFiles(files, otherExt)
+
+        return files
+
+    def askActionWithOtherFiles(self, files, otherExt):
+        txt = html_utils.paragraph(f"""
+            What should I do with the other files (ext: {otherExt})
+            in the folder?<br><br>
+            <i>NOTE: Only the files with the same basename and position number
+            as the raw files will be moved or copied.</i>
+        """)
+        msg = widgets.myMessageBox(wrapText=False)
+        leaveButton = widgets.currentPushButton('Leave them where they are')
+        moveButton = widgets.movePushButton(
+            'Attempt MOVING to their Position folder'
+        )
+        copyButton = widgets.copyPushButton(
+            'Attempt COPYING to their Position folder'
+        )
+        msg.question(
+            self, 'Action with the other files?', txt,
+            buttonsTexts=(
+                'Cancel', leaveButton, moveButton, copyButton
+            )
+        )
+        if msg.cancel:
+            return []
+        
+        self.actionsFilesSourceFolder['moveOtherFiles'] = (
+            msg.clickedButton == moveButton
+        )
+        self.actionsFilesSourceFolder['copyOtherFiles'] = (
+            msg.clickedButton == copyButton
+        )
+
+        return files
+
+    def warnMultipleFiles(self, files):
+        infoText = html_utils.paragraph(
+            'You selected "Single microscopy file", '
+            'but the <b>folder contains multiple files</b>.<br>'
+        )
+        win = QDialogCombobox(
+            'Multiple microscopy files detected!', files, infoText,
+            CbLabel='Select which file to load: ', parent=self,
+            iconPixmap=QPixmap(':warning.svg')
+        )
+        win.exec_()
+        if win.cancel:
+            return []
+        else:
+            files = [win.selectedItemText]
+            return files
+
+    def warnSelectedPathEmpty(self, srcFolderPath):
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(
+            f"""
+            The selected folder (see below) is either <b>empty</b> 
+            or does not contain any files.<br><br>
+            Please select a folder that contains raw microscopy files.<br><br>
+            Thank you for your patience!
+            """
+        )
+        self.sourceFolderPathControl.le.setToolTip(
+            'Selected folder does not contain any files.\n\n'
+            'Please select a folder that contains raw microscopy files.'
+        )
+        msg.warning(
+            self, 'Empty folder', txt, 
+            commands=(srcFolderPath, ),
+            path_to_browse=srcFolderPath
+        )
+
+    def setupActionFilesSourceFolder(self):
+        # Not needed for now since the user can simply select the 
+        # folder again to trigger validation steps in srcFolderPathSelected
+        pass
+
+    def dstFolderPathSelected(self, dstFolderPath):
+        pos_foldernames = myutils.get_pos_foldernames(dstFolderPath)
+        if not pos_foldernames:
+            self.actionsPosFoldersExisting = {
+                'overwrite': False,
+                'add_files': False,
+                'create_new': False,
+                'start_pos_n': 1,
+            }
+            self.dstFolderPathFormWidget.cogButton.hide()
+            return
+        
+        self.dstFolderPathFormWidget.cogButton.show()
+        self.setupActionPosFoldersExisting()
+
+        self.blinker = qutils.QControlBlink(
+            self.dstFolderPathFormWidget.cogButton, qparent=self
+        )
+        self.blinker.start()
+
+
+    def setupActionPosFoldersExisting(self, *args):
+        dstFolderPath = self.dstFolderPathControl.path()
+        pos_foldernames = myutils.get_pos_foldernames(dstFolderPath)
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(
+            'The selected destination folder <b>already contains Position folders</b>.<br><br>'
+            'Do you want to <b>overwrite</b> all of its content, '
+            '<b>add files</b> to the existing Position folders,<br>'
+            'or <b>create new</b> Position folders?'
+        )
+        _, overwriteButton, addFilesButton, createNewButton = msg.warning(
+           self, 'Warning: existing Position folders detected!', txt,
+           buttonsTexts=(
+               'Cancel', 
+               'Overwrite', 
+               'Add image files to existing Positions', 
+               widgets.newFilePushButton('Create new Position folders'),
+            ),
+           path_to_browse=dstFolderPath
+        )
+        self.actionsPosFoldersExisting = {
+            'overwrite': False,
+            'add_files': False,
+            'create_new': False,
+            'start_pos_n': 1
+        }
+        if msg.cancel:
+            return 
+        
+        overwrite = overwriteButton == msg.clickedButton
+        add_files = addFilesButton == msg.clickedButton
+        create_new = createNewButton == msg.clickedButton
+        
+        start_pos_n = 1
+        if create_new:
+            pos_ns = [int(pos.split('_')[-1]) for pos in pos_foldernames]
+            start_pos_n = max(pos_ns) + 1
+        
+        self.actionsPosFoldersExisting['overwrite'] = overwrite
+        self.actionsPosFoldersExisting['add_files'] = add_files
+        self.actionsPosFoldersExisting['create_new'] = create_new
+        self.actionsPosFoldersExisting['start_pos_n'] = start_pos_n
+
+    def warnSourceFolderNotSetupCorrectly(self):
+        txt = html_utils.paragraph(f"""
+            The source folder path is not valid.<br><br>
+            Please select a source folder to go through the setup process.<br><br>
+            Thank you for your patience!
+        """)
+
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(self, 'Invalid source folder', txt)
+    
+    def warnDstFolderPathNotSelected(self):
+        txt = html_utils.paragraph(f"""
+            The destination folder path is not valid.<br><br>
+            Please select a destination folder to go through the setup process.<br><br>
+            Thank you for your patience!
+        """)
+
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(self, 'Invalid destination folder', txt)
+
+    def ok_cb(self):
+        if self.howRawDataStructFormWidget.widget.currentIndex() != 3:
+            if not self.actionsFilesSourceFolder['files']:
+                self.warnSourceFolderNotSetupCorrectly()
+                return
+            
+            if not self.dstFolderPathFormWidget.widget.path():
+                self.warnDstFolderPathNotSelected()
+                return
+        
+        self.cancel = False
+        self.selectedOptions = {
+            self.howRawDataStructFormWidget.labelTextLeft:
+                self.howRawDataStructFormWidget.widget.currentIndex(),
+            self.sourceFolderPathFormWidget.labelTextLeft:
+                self.sourceFolderPathFormWidget.widget.path(),
+            self.dstFolderPathFormWidget.labelTextLeft:
+                self.dstFolderPathFormWidget.widget.path(),
+            self.loadEntirePosInRamFormWidget.labelTextLeft:
+                self.loadEntirePosInRamFormWidget.widget.isChecked(),
+            self.useSymbolicLinksFormWidget.labelTextLeft:
+                self.useSymbolicLinksFormWidget.widget.isChecked(),
+            self.moveRawMicroscopyFilesFormWidget.labelTextLeft:
+                self.moveRawMicroscopyFilesFormWidget.widget.isChecked(),
+        }
+        
+        self.close()
+
+class SearchableListboxDialog(QBaseDialog):
+    """Search and select one or more items from a recency-ordered list.
+
+    Search ignores punctuation and separators, so paths can be searched with
+    spaces in place of slashes or underscores. Results are ranked by match
+    quality when the match-sorting checkbox is checked, with the original
+    item order used to break ties. Otherwise, results stay in their original
+    order.
+
+    The ``fuzzyThreshold`` argument sets the minimum similarity ratio for
+    fuzzy matches (0.0-1.0, default 0.5). Existing filesystem paths also show
+    their modification date in a separate column.
+
+    Args:
+        items: Display strings in their initial, usually most-recent-first,
+            order. Selected values are emitted unchanged by :attr:`sigOk`.
+        title: Dialog window title.
+        searchLineEditText: Initial prompt shown by the search field.
+        parent: Optional parent widget.
+        fuzzyThreshold: Initial minimum ratio accepted for fuzzy matches,
+            from 0.0 (least strict) to 1.0 (most strict).
+        multiSelection: Allow selecting multiple rows and emit their values
+            as a list. When false, preserve the single-string result.
+    """
+
+    sigOk = Signal(object)
+
+    def __init__(
+            self, 
+            items: list[str],
+            dates: list[str] | None = None,
+            title='Search items',
+            searchLineEditText='Search...',
+            parent=None,
+            fuzzyThreshold: float = 0.5,
+            multiSelection: bool = False,
+        ):
+        super().__init__(parent=parent)
+
+        self.fuzzyThreshold = float(fuzzyThreshold)
+        if not math.isfinite(self.fuzzyThreshold) or not (
+                0 <= self.fuzzyThreshold <= 1
+            ):
+            raise ValueError('fuzzyThreshold must be between 0 and 1.')
+
+        self.cancel = True
+        self.allItems = items
+        self.dates = dates
+        self.multiSelection = multiSelection
+
+        self.searchModel = widgets.QStandardItemModel()
+        searchRoles = (widgets.ButtonSearchCompleter.SEARCH_NAME_ROLE,)
+        self.searchProxyModel = widgets._RecentItemsSearchCompleter(
+            searchRoles=searchRoles,
+            tooltipRole=None,
+        )
+        self.searchProxyModel.FUZZY_THRESHOLD = self.fuzzyThreshold
+        self.searchProxyModel.setSourceModel(self.searchModel)
+        self.searchProxyModel.setDynamicSortFilter(True)
+        self.searchProxyModel.sort(0, Qt.AscendingOrder)
+        self.searchProxyModel.setAlwaysRecency(True)
+
+        # add all items to the search model
+        for item_text in self.allItems:
+            model_item = widgets.StandardItem(item_text)
+            model_item.setData(
+                self._normalizeSearchText(item_text),
+                widgets.ButtonSearchCompleter.SEARCH_NAME_ROLE,
+            )
+            last_edited_item = widgets.QStandardItem('')
+            last_edited, last_edited_tooltip = self._lastEditedDate(
+                item_text
+            )
+            last_edited_item.setText(last_edited)
+            if last_edited_tooltip:
+                last_edited_item.setToolTip(last_edited_tooltip)
+            self.searchModel.appendRow([model_item, last_edited_item])
+
+        self.setWindowTitle(title)
+
+        mainLayout = QVBoxLayout()
+
+        self.searchLineEdit = widgets.SearchLineEdit(
+            text=searchLineEditText
+        )
+
+        self.searchLineEdit.textEdited.connect(self.searchItems)
+
+        self.sortByGoodnessCheckBox = QCheckBox(
+            'Sort by goodness of match'
+        )
+        self.sortByGoodnessCheckBox.toggled.connect(
+            self._onSortByGoodnessChanged
+        )
+
+        self.sortByGoodnessCheckBox.setToolTip(
+            'When enabled, better matches appear '
+            'first, with recency used to break ties.\n'
+            'When disabled, matching items stay in the original recent-first order.'
+        )
+
+        self.listWidget = QTreeWidget()
+        self.listWidget.setHeaderLabels(['Item', 'Last edited'])
+        self.listWidget.setRootIsDecorated(False)
+        self.listWidget.setItemsExpandable(False)
+        self.listWidget.setSortingEnabled(False)
+        self.listWidget.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+            if self.multiSelection
+            else QAbstractItemView.SelectionMode.SingleSelection
+        )
+        self.listWidget.header().setStretchLastSection(False)
+        self.listWidget.header().setSectionResizeMode(
+            0, QHeaderView.Stretch
+        )
+        self.listWidget.header().setSectionResizeMode(1, QHeaderView.Fixed)
+        self.listWidget.setColumnWidth(1, 135)
+        self.listWidget.headerItem().setToolTip(
+            1, 'Filesystem modification date and time.'
+        )
+        self.searchItems(self.searchLineEdit.text())
+
+        buttonsLayout = widgets.CancelOkButtonsLayout()
+
+        is_any_item_path = any([os.path.exists(item) for item in items])
+        if is_any_item_path:
+            showInFileManagerButton = widgets.showInFileManagerButton(
+                myutils.get_open_filemaneger_os_string()
+            )
+            buttonsLayout.insertWidget(3, showInFileManagerButton)
+            showInFileManagerButton.clicked.connect(self.showInFileManager)
+
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+        if not self.multiSelection:
+            self.listWidget.itemDoubleClicked.connect(
+                lambda *_: self.ok_cb()
+            )
+
+        mainLayout.addWidget(self.searchLineEdit)
+        mainLayout.addWidget(self.sortByGoodnessCheckBox)
+        mainLayout.addWidget(self.listWidget)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+
+        self.setLayout(mainLayout)
+
+        self.setFont(fonts.font)
+    
+    def showInFileManager(self):
+        selected_items = self.listWidget.selectedItems()
+        selected_texts = [
+            item.data(0, Qt.UserRole) or item.text(0)
+            for item in selected_items
+        ]
+        valid_paths = [
+            text for text in selected_texts if os.path.exists(text)
+        ]
+        if not valid_paths:
+            print('WARNING: None of the selected items is a valid path')
+            msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+            txt = html_utils.paragraph(
+                'None of the selected items is a valid path :(.'
+            )
+            msg.warning(self, 'Not a valid path', txt)
+            return
+        
+        first_valid_path = valid_paths[0]
+        myutils.showInExplorer(first_valid_path)
+
+    def _lastEditedDate(self, item_text):
+        """Return a display date and tooltip for an item's modification time.
+
+        Nonexistent paths have no date; filesystem errors are reported in the
+        returned tooltip instead of being silently discarded.
+        """
+        if self.dates is not None:
+            index = self.allItems.index(item_text) if item_text in self.allItems else None
+            if index is not None:
+                date = pd.to_datetime(self.dates[index], errors='coerce')
+                # format the date for display
+                if not pd.isna(date):
+                    date = date.strftime('%d.%m.%Y %H:%M')
+                    return date, ''
+        
+        if not os.path.exists(item_text):
+            return '', ''
+
+        try:
+            modified_time = os.path.getmtime(item_text)
+        except OSError as err:
+            return (
+                'Unavailable',
+                qutils.wrap_tooltip(
+                    f'Could not read filesystem modification time: {err}'
+                ),
+            )
+
+        return (
+            datetime.datetime.fromtimestamp(
+                modified_time
+            ).strftime('%d.%m.%Y %H:%M'),
+            '',
+        )
+
+    def _populateListWidget(self):
+        """Rebuild visible rows in the order supplied by the search proxy."""
+        self.listWidget.clear()
+        for row in range(self.searchProxyModel.rowCount()):
+            proxy_index = self.searchProxyModel.index(row, 0)
+            source_index = self.searchProxyModel.mapToSource(proxy_index)
+            source_item = self.searchModel.item(source_index.row(), 0)
+            item_text = source_item.text()
+            last_edited = self.searchModel.item(
+                source_index.row(), 1
+            ).text()
+            if os.path.exists(item_text):
+                tree_item = widgets.PathTreeWidgetItem(item_text, [last_edited])
+            else:
+                tree_item = QTreeWidgetItem([item_text, last_edited])
+            tree_item.setToolTip(
+                1,
+                self.searchModel.item(
+                    source_index.row(), 1
+                ).toolTip(),
+            )
+            self.listWidget.addTopLevelItem(tree_item)
+
+    def _onSortByGoodnessChanged(self, sortByGoodness):
+        """Switch between match-quality and original-order result ranking."""
+        self.searchProxyModel.setAlwaysRecency(not sortByGoodness)
+        self.searchItems(self.searchLineEdit.text())
+    
+    def searchItems(self, text):
+        """Filter, rank, and highlight results for the current query."""
+        from ._palettes import get_color_scheme
+        scheme = get_color_scheme()
+        if scheme == 'dark':
+            highlight_color = '#4DA3FF'
+        else:
+            highlight_color = '#0067C5'
+        query = text.strip()
+        # Match against separator-free text so spaces, underscores, and path
+        # separators are interchangeable without changing displayed names.
+        normalized_query = self._normalizeSearchText(query)
+        self.searchProxyModel.setFilterText(normalized_query)
+        self._populateListWidget()
+        for row in range(self.listWidget.topLevelItemCount()):
+            tree_item = self.listWidget.topLevelItem(row)
+            item = tree_item.text(0)
+            # The proxy provides the ranking; highlight ranges are mapped back
+            # onto the original display string.
+            ranges = widgets._searchHighlightRanges(
+                normalized_query,
+                item,
+                self.searchProxyModel.FUZZY_THRESHOLD,
+            )
+
+            if ranges:
+                highlighted_text = widgets._highlightSearchText(
+                    item, ranges, highlight_color
+                )
+                label = QLabel()
+                label.setTextFormat(Qt.RichText)
+                label.setAttribute(Qt.WA_TransparentForMouseEvents)
+                label.setSizePolicy(
+                    QSizePolicy.Expanding, QSizePolicy.Preferred
+                )
+                label.setStyleSheet('background: transparent;')
+                label.setToolTip(item)
+                label.setText(highlighted_text)
+                tree_item.setData(0, Qt.UserRole, item)
+                tree_item.setText(0, '')
+                self.listWidget.setItemWidget(tree_item, 0, label)
+
+    @staticmethod
+    def _normalizeSearchText(text):
+        """Case-fold text and remove non-alphanumeric search separators."""
+        return widgets._normalizeSearchText(text)
+
+    def warnSelectionEmpty(self):
+        """Explain that a row must be selected before confirming."""
+        msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+        txt = html_utils.paragraph(
+            'You need to <b>select at least one item</b> before pressing "Ok".<br><br>'
+            'Otherwise, you can cancel any time with the Cancel button.<br><br>'
+            'Thank you for your patience!'
+        )
+        msg.warning(self, 'Selection cannot be empty', txt)
+
+    def ok_cb(self, *args, **kwargs):
+        """Emit selected original strings and close the dialog.
+
+        Single-selection mode emits a string for backwards compatibility;
+        multi-selection mode emits a list of strings in displayed order.
+        """
+        selected_items = self.listWidget.selectedItems()
+        if not selected_items:
+            self.warnSelectionEmpty()
+            return
+
+        self.cancel = False
+        selected_texts = [
+            item.data(0, Qt.UserRole) or item.text(0)
+            for item in selected_items
+        ]
+        if self.multiSelection:
+            self.selectedItemTexts = selected_texts
+            result = selected_texts
+        else:
+            self.selectedItemText = selected_texts[0]
+            result = self.selectedItemText
+        self.close()
+        self.sigOk.emit(result)
+    
+    def show(self, block=False):
+        super().show(block=False)
+        desiredWidthFractionOfScreen = 1/2
+        screenGeometry = self.screen().geometry()
+        x0, y0 = screenGeometry.left(), screenGeometry.top()
+        screenWidth = screenGeometry.width()
+        screenHeight = screenGeometry.height()
+        screenXCenter = x0 + screenWidth/2
+        screenYCenter = y0 + screenHeight/2
+        windowLeft = round(
+            screenXCenter 
+            - screenWidth*desiredWidthFractionOfScreen/2
+        )
+        windowWidth = round(screenWidth*desiredWidthFractionOfScreen)
+        windowHeight = round(screenHeight/2)
+        windowTop = y0
+        self.resize(windowWidth, windowHeight)
+        self.move(windowLeft, windowTop)
+        self.raise_()
+        self.activateWindow()
+        super().show(block=block)
+        
+class SetupSplitVideoIntoTiffsDialog(QBaseDialog):
+    def __init__(self, video_filepath, logger_func=print, parent=None):
+        super().__init__(parent)
+
+        self.setWindowTitle('Split video into single-frame TIFFs setup')
+
+        self.logger_func = logger_func
+        self.cancel = True
+
+        mainLayout = QVBoxLayout()
+        entriesLayout = widgets.FormLayout()
+
+        headerText = ("""
+<b>Split video into single-frame TIFFs setup</b><br><br>
+<i>Choose destination folder and conversion settings.</i>                     
+""")
+        headerLabel = QLabel(html_utils.paragraph(headerText))
+        self._headerLabel = headerLabel
+        self._headerText = headerText
+
+        row = 0
+        self.dstFolderPathControl = widgets.FolderPathControl()
+        self.dstFolderPathFormWidget = widgets.formWidget(
+            self.dstFolderPathControl, 
+            labelTextLeft='Destination folder: ',
+        )
+        entriesLayout.addFormWidget(self.dstFolderPathFormWidget, row=row)
+
+        row += 1
+        self.prefixLineEdit = widgets.PrefixFilenameLineEdit('000.tif')
+        self.prefixLineEdit.setAlignment(Qt.AlignCenter)
+        self.prefixFormWidget = widgets.formWidget(
+            self.prefixLineEdit, 
+            labelTextLeft='Prefix for output TIFF files: ',
+        )
+        entriesLayout.addFormWidget(self.prefixFormWidget, row=row)
+
+        row += 1
+        dtypes = (
+            'uint8',
+            'uint16',
+            'uint32',
+            'float32',
+            'float64'
+        )
+        _, ext = os.path.splitext(video_filepath)
+        image_data = load.load_image_file(video_filepath)
+        self._SizeT = len(image_data)
+        self.dtypeCombobox = widgets.ComboBox()
+        self.dtypeCombobox.addItems(dtypes)
+        if ext != '.npz':
+            dtype = str(image_data.dtype)
+            if dtype not in dtypes:
+                self.dtypeCombobox.setCurrentText('float64')
+            else:
+                self.dtypeCombobox.setCurrentText(dtype)
+        else:
+            dtype = 'uint16'
+            self.dtypeCombobox.setCurrentText(dtype)
+        
+        self.dtypeFormWidget = widgets.formWidget(
+            self.dtypeCombobox, 
+            stretchWidget=False,
+            labelTextLeft='Data type of output TIFF files: ',
+        )
+        entriesLayout.addFormWidget(self.dtypeFormWidget, row=row)
+        
+        row += 1
+        infoText = html_utils.paragraph(f"""
+Choose whether to stop until the last frame that has been tracked.<br><br>
+The last tracked frame is the maximum `frame_i` present in the selected 
+`acdc_output.csv` file (see parameter below).
+""")
+        self.onlyUntilTrackedFormWidget = widgets.formWidget(
+            widgets.Toggle(), 
+            labelTextLeft='Only until tracked: ',
+            stretchWidget=False,
+            valueGetterName='isChecked',
+            addInfoButton=True,
+            infoTxt=infoText
+        )
+        entriesLayout.addFormWidget(self.onlyUntilTrackedFormWidget, row=row)
+        self.onlyUntilTrackedFormWidget.widget.toggled.connect(
+            self.onlyUntilTrackedToggled
+        )
+
+        row += 1
+        infoText = html_utils.paragraph(f"""
+Choose whether to stop until the last frame where the cell cycle/lineage has been annotated.<br><br>
+The last annotated frame is the maximum `frame_i` present in the "cell_cycle_stage" column in the selected 
+`acdc_output.csv` file (see parameter below).
+""")
+        self.onlyUntilAnnotatedFormWidget = widgets.formWidget(
+            widgets.Toggle(), 
+            labelTextLeft='Only until lineage annotated: ',
+            stretchWidget=False,
+            valueGetterName='isChecked',
+            addInfoButton=True,
+            infoTxt=infoText
+        )
+        entriesLayout.addFormWidget(self.onlyUntilAnnotatedFormWidget, row=row)
+        self.onlyUntilAnnotatedFormWidget.widget.toggled.connect(
+            self.onlyUntilTrackedToggled
+        )
+
+        row += 1
+        images_path = os.path.dirname(video_filepath)
+        self._images_path = images_path
+        acdcOutputFiles = load.get_acdc_output_files(images_path)
+        basename, chNames = myutils.getBasenameAndChNames(images_path)
+        acdcOutputEndnames = [f[len(basename):] for f in acdcOutputFiles]
+        self.acdcOutputEndnamesCombobox = widgets.ComboBox()
+        self.acdcOutputEndnamesCombobox.addItems(acdcOutputEndnames)
+        self.acdcOutputEndnamesFormWidget = widgets.formWidget(
+            self.acdcOutputEndnamesCombobox, 
+            stretchWidget=False,
+            labelTextLeft='`acdc_output` file with tracking/lineage info: ',
+        )
+        self.acdcOutputEndnamesFormWidget.setDisabled(True)
+        entriesLayout.addFormWidget(self.acdcOutputEndnamesFormWidget, row=row)
+        self.dtypeCombobox.setFixedWidth(
+            self.acdcOutputEndnamesCombobox.sizeHint().width()
+        )
+        self.acdcOutputEndnamesCombobox.currentTextChanged.connect(
+            self.acdcOutputEndnameChanged
+        )
+
+        row += 1
+        infoText = html_utils.paragraph(f"""
+            Enter number of frames to split.<br><br>
+            This number will overwrite the number of frames calculated with 
+            "Only until tracked" and "Only until annotated" options.
+        """)
+        self.untilFrameNumberFormWidget = widgets.formWidget(
+            widgets.SpinBox(), 
+            labelTextLeft='Number of frames to save: ',
+            addInfoButton=True,
+            infoTxt=infoText,
+            addActivateCheckbox=True,
+        )
+        self.untilFrameNumberFormWidget.widget.setMinimum(1)
+        self.untilFrameNumberFormWidget.widget.setMaximum(self._SizeT)
+        self.untilFrameNumberFormWidget.widget.setValue(self._SizeT)
+        entriesLayout.addFormWidget(self.untilFrameNumberFormWidget, row=row)
+
+        buttonsLayout = widgets.CancelOkButtonsLayout()
+
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+
+        mainLayout.addWidget(headerLabel)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(entriesLayout)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+        
+        self.setLayout(mainLayout)
+    
+    def onlyUntilTrackedToggled(self, checked):
+        disabled = (
+            not self.onlyUntilTrackedFormWidget.widget.isChecked()
+            and not self.onlyUntilAnnotatedFormWidget.widget.isChecked()
+        )
+        self.acdcOutputEndnamesFormWidget.setDisabled(disabled)
+        if disabled:
+            self.untilFrameNumberFormWidget.widget.setValue(self._SizeT)
+            return
+
+        self.acdcOutputEndnameChanged(
+            self.acdcOutputEndnamesCombobox.currentText()
+        )
+
+    def acdcOutputEndnameChanged(self, acdcOutputEndname):
+        acdcOutputEndname = self.acdcOutputEndnamesCombobox.currentText()
+        acdc_df = load.load_acdc_df_file(
+            self._images_path, 
+            end_name_acdc_df_file=acdcOutputEndname
+        )
+        if self.onlyUntilTrackedFormWidget.widget.isChecked():
+            numFrames = acdc_df['frame_i'].max() + 1
+        else:
+            try:
+                ccs = acdc_df[['cell_cycle_stage']]
+            except KeyError:
+                ccs = acdc_df[['generation_num_tree']]
+            last_index_cca_df = ccs.last_valid_index()
+            numFrames = (
+                acdc_df.loc[:last_index_cca_df, 'frame_i'].max() + 1
+            )
+
+        self.untilFrameNumberFormWidget.widget.setValue(numFrames)
+
+    def sizeHint(self):
+        height = super().sizeHint().height()
+        width = super().sizeHint().width()
+        return QSize(round(width*1.5), height)
+
+    def warnDstFolderPathNotSelected(self):
+        txt = html_utils.paragraph(f"""
+            The destination folder path is empty.<br><br>
+            Please select a destination folder for the output files.<br><br>
+            Thank you for your patience!
+        """)
+
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(self, 'Invalid destination folder', txt)
+
+    def ok_cb(self):
+        if not self.dstFolderPathFormWidget.widget.path():
+            self.warnDstFolderPathNotSelected()
+            return
+        
+        self.dstFolderPath = self.dstFolderPathFormWidget.widget.path()
+        self.prefixText = self.prefixLineEdit.prefix()
+        self.dtypeOut = self.dtypeCombobox.currentText()
+        self.onlyUntilTracked = (
+            self.onlyUntilTrackedFormWidget.widget.isChecked()
+        )
+        self.onlyUntilAnnotated = (
+            self.onlyUntilAnnotatedFormWidget.widget.isChecked()
+        )
+        self.acdcOutputEndname = self.acdcOutputEndnamesCombobox.currentText()
+        numFramesSpinbox = self.untilFrameNumberFormWidget.widget
+        self.numFramesToSplit = (
+            numFramesSpinbox.value()
+            if self.untilFrameNumberFormWidget.activateCheckbox.isChecked()
+            else None
+        )
+        
+        self.cancel = False
+        self.close()
+
+class SetupCreateTrackastraInputDataDialog(SetupSplitVideoIntoTiffsDialog):
+    def __init__(self, video_filepath, logger_func=print, parent=None):
+        super().__init__(
+            video_filepath, 
+            logger_func=logger_func, 
+            parent=parent
+        )
+
+        self.prefixLineEdit.setText('t')
+        self.prefixLineEdit.setDisabled(True)
+
+        self.onlyUntilTrackedFormWidget.widget.setChecked(False)
+        self.onlyUntilAnnotatedFormWidget.widget.setChecked(True)
+
+        self.onlyUntilAnnotatedFormWidget.setDisabled(True)
+        self.onlyUntilTrackedFormWidget.setDisabled(True)
+
+        self._headerLabel.setText(html_utils.paragraph(
+            self._headerText.replace(
+                'Split video into single-frame TIFFs setup',
+                'Generate Trackastra training data setup'
+            )
+        ))
+
+        self.setWindowTitle('Generate Trackastra training data setup')
+
+class askZPlaneView(QDialog):
+    def __init__(
+            self, user_ch_file_paths, user_ch_name, 
+            mainWin, version, parent=None, logger_func=print
+        ):
+        self._parent = parent
+        self.cancel = True
+        self._user_ch_name = user_ch_name
+        self._mainWin = mainWin
+        self._version = version
+        self._logger_func = logger_func
+
+        super().__init__(parent)
+        self.setWindowTitle('Select z-plane view')
+
+        self.visualizeWindows = []
+
+        mainLayout = QVBoxLayout()
+        buttonsLayout = QHBoxLayout()
+
+        # Message
+        infoTxt = html_utils.paragraph("""
+            Enter a <b>z-slice</b> or <b>projection mode</b> to segment for each Position loaded.<br><br>
+            <i>NOTE: for more complex selection launch the data prep module</i>
+        """)
+        infoLabel = QLabel(infoTxt, self)
+        infoLabel.setAlignment(Qt.AlignCenter)
+        # padding: top, left, bottom, right
+        infoLabel.setStyleSheet("padding:0px 0px 8px 0px;")
+
+        self.dataDict = {}
+
+        exp_path_pos_mapper = path.get_exp_path_pos_foldernames_mapper(
+            user_ch_file_paths
+        )
+
+        columnsLayout = QHBoxLayout()
+        mainScrollArea = widgets.ScrollArea()
+        mainScrollAreaWidget = QWidget()
+        mainScrollAreaWidget.setLayout(columnsLayout)
+        mainScrollArea.setWidget(mainScrollAreaWidget)
+        self.mainScrollArea = mainScrollArea
+
+        # Form layout widget
+        self.spinBoxes = []
+        self.tab_idx = 0
+        iter_items = exp_path_pos_mapper.items()
+        self.groupboxScrollAreas = []
+        
+        for col, (exp_path, pos_folders_files) in enumerate(iter_items):
+            groupboxScrollArea = widgets.ScrollArea()
+            self.groupboxScrollAreas.append(groupboxScrollArea)
+            groupbox = QGroupBox()
+            groupbox.setCheckable(False)
+            groupbox.setToolTip(exp_path)
+            groupboxLayout = QFormLayout()
+            groupbox.setLayout(groupboxLayout)
+            groupboxScrollArea.setWidget(groupbox)
+            columnsLayout.addWidget(groupboxScrollArea)
+            pos_folders = pos_folders_files['pos_foldernames']
+            filenames = pos_folders_files['filenames']
+            for i, pos_foldername in enumerate(pos_folders):
+                img_filename = filenames[i]
+                images_path = os.path.join(exp_path, pos_foldername, 'Images')
+                img_path = os.path.join(images_path, img_filename)
+                spinBox = widgets.SpinBox()
+                spinBox.sigTabEvent.connect(self.keyTabEventSpinbox)
+                posData = load.loadData(img_path, user_ch_name, QParent=parent)
+                posData.getBasenameAndChNames(qparent=self)
+                posData.buildPaths()
+                posData.loadOtherFiles(
+                    load_segm_data=False,
+                    load_metadata=True,
+                    loadSegmInfo=True,
+                )
+                spinBox.setMaximum(posData.SizeZ)
+                zProjComboBox = QComboBox()
+                zProjComboBox.addItems([
+                    'single z-slice',
+                    'max z-projection',
+                    'mean z-projection',
+                    'median z-proj.'
+                ])
+
+                spinBox.setValue(round(posData.SizeZ/2))
+                
+                visualizeButton = widgets.viewPushButton(' View')
+                visualizeButton.clicked.connect(
+                    partial(self.visualize_cb, images_path=images_path)
+                )
+
+                dataPrepButton = widgets.dataPrepButton('Launch data prep...')
+                dataPrepButton.clicked.connect(
+                    partial(self.launch_dataprep, images_path=images_path)
+                )
+
+                formLabel = QLabel(html_utils.paragraph(f'{pos_foldername}  '))
+                layout = QHBoxLayout()
+                layout.addWidget(formLabel, alignment=Qt.AlignRight)
+                layout.addWidget(spinBox)
+                layout.addWidget(zProjComboBox)
+                layout.addWidget(visualizeButton)
+                layout.addWidget(dataPrepButton)
+                self.dataDict[images_path] = (
+                    spinBox, zProjComboBox, posData
+                )
+                groupboxLayout.addRow(layout)
+                self.spinBoxes.append(spinBox)
+            
+            fm = QFontMetrics(self.font())
+            elidedTitle = fm.elidedText(
+                exp_path, Qt.ElideLeft, groupbox.sizeHint().width()
+            )
+            groupbox.setTitle(elidedTitle)
+
+        self.disableControlsDataPreppedPos()
+
+        mainLayout.addWidget(infoLabel, alignment=Qt.AlignCenter)
+        mainLayout.addWidget(mainScrollArea)
+
+        okButton = widgets.okPushButton('Ok')
+        okButton.setShortcut(Qt.Key_Enter)
+
+        cancelButton = widgets.cancelPushButton('Cancel')
+
+        buttonsLayout.addStretch(1)    
+        buttonsLayout.addWidget(cancelButton)
+        buttonsLayout.addSpacing(20)
+
+        if posData.SizeT == 1:
+            launchDataPrepButton = widgets.dataPrepButton(
+                'Launch data prep with all Positions...'
+            )
+            buttonsLayout.addWidget(launchDataPrepButton)
+            launchDataPrepButton.clicked.connect(self.launch_dataprep)
+
+        buttonsLayout.addWidget(okButton)
+
+        okButton.clicked.connect(self.ok_cb)
+        cancelButton.clicked.connect(self.close)
+
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+
+        self.setLayout(mainLayout)
+
+    def disableControlsDataPreppedPos(self):
+        for images_path, values in self.dataDict.items():
+            posData = values[-1]
+            posData.loadOtherFiles(
+                load_segm_data=False,
+                loadSegmInfo=True,
+            )
+            disabled = False
+            if posData.segmInfo_df is not None:
+                segmInfofilenames = (
+                    posData.segmInfo_df.index.get_level_values(0).unique()
+                )
+                for _filename in segmInfofilenames:
+                    if _filename.endswith(self._user_ch_name):
+                        disabled = True
+                        break
+            spinBox, zProjComboBox = values[:2]
+            if disabled:
+                tooltip = (
+                    'Disabled because already selected in data prep.\n\n'
+                    'Launch data prep if you need to modify it.'
+                )
+                spinBox.setToolTip(tooltip)
+                zProjComboBox.setToolTip(tooltip)
+            
+            spinBox.setDisabled(disabled)
+            zProjComboBox.setDisabled(disabled)
+
+    def keyTabEventSpinbox(self, event, sender):
+        self.tab_idx += 1      
+        if self.tab_idx >= len(self.spinBoxes):
+            self.tab_idx = 0
+        focusSpinbox = self.spinBoxes[self.tab_idx]
+        focusSpinbox.setFocus()
+
+    def ok_cb(self, event):
+        self.cancel = False
+        for spinBox, zProjComboBox, posData in self.dataDict.values():
+            if not spinBox.isEnabled():
+                continue
+            
+            filename = posData.filename
+            if posData.segmInfo_df is None:
+                df = myutils.getDefault_SegmInfo_df(posData, filename)
+                posData.segmInfo_df = df
+            
+            if filename not in posData.segmInfo_df.index:
+                df = myutils.getDefault_SegmInfo_df(posData, filename)
+                posData.segmInfo_df = pd.concat([df, posData.segmInfo_df])
+            
+            posData.segmInfo_df.loc[filename, 'z_slice_used_dataPrep'] = (
+                spinBox.value()
+            )
+            posData.segmInfo_df.loc[filename, 'which_z_proj'] = (
+                zProjComboBox.currentText()
+            )
+            posData.segmInfo_df.loc[filename, 'is_from_dataPrep'] = (
+                False
+            )
+            posData.segmInfo_df.to_csv(posData.segmInfo_df_csv_path)
+
+        self.close()
+    
+    def closeEvent(self, event):
+        for window in self.visualizeWindows:
+            window.close()
+
+    @disableWindow
+    def visualize_cb(self, checked=True, images_path=None):
+        if images_path is None:
+            return
+
+        spinBox, zProjComboBox, posData = self.dataDict[images_path]
+        print('Loading image data...')
+        posData.loadImgData()
+        posData.frame_i = spinBox.value()-1
+        win = plot.imshow(
+            posData.img_data, 
+            lut='gray',
+            figure_title=posData.relPath,
+            block=False,
+            parent=self
+        )
+        self.visualizeWindows.append(win)
+
+    def launch_dataprep(self, checked=True, images_path=None):
+        if images_path is not None:
+            exp_path = os.path.dirname(images_path)
+            posData = self.dataDict[images_path][-1]
+            user_ch_file_paths = [posData.imgPath]
+        else:
+            user_ch_file_paths = []
+            for images_path, values in self.dataDict.items():
+                posData = values[-1]
+                user_ch_file_paths.append(posData.imgPath)
+        
+        self._launch_dataprep(exp_path, user_ch_file_paths)
+
+    @disableWindow
+    def _launch_dataprep(self, exp_path, user_ch_file_paths):
+        from cellacdc.dataPrep import launchDataPrepSelectZPlane
+
+        cancel = launchDataPrepSelectZPlane(
+            exp_path, 
+            user_ch_file_paths, 
+            self._user_ch_name, 
+            mainWin=self._mainWin, 
+            version=self._version,
+            logger_func=self._logger_func,
+            parent=self._parent
+        )
+        if not cancel:
+            self.disableControlsDataPreppedPos()
+
+    def exec_(self):
+        self.show(block=True)
+
+    def show(self, block=False):
+        screenSize = self.screen().size()
+        maxWidth = screenSize.width() - 50
+        maxHeight = screenSize.height() - 100
+        width, height = 0, 0
+        for scrollArea in self.groupboxScrollAreas:
+            width += scrollArea.minimumWidthNoScrollbar()
+            scrollAreaHeight = scrollArea.minimumHeightNoScrollbar()
+            if scrollAreaHeight > height:
+                height = scrollAreaHeight
+        
+        width += 70
+        height += (
+            self.sizeHint().height() 
+            - self.mainScrollArea.sizeHint().height()
+        )
+
+        if width > maxWidth:
+            width = maxWidth
+        
+        if height > maxHeight:
+            height = maxHeight
+
+        _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        super().show()
+        self.resize(width, height)
+        self.move(25, 50)
+        if block:
+            self.loop = QEventLoop()
+            self.loop.exec_()
+
+    def closeEvent(self, event):
+        if hasattr(self, 'loop'):
+            self.loop.exit()
+
+
+class ReStructTiffDataStructureSetupDialogue(QBaseDialog):
+    DIMENSIONS = (
+        ('channels', 'Channels', 'One file per channel', 'e.g. C or S'),
+        ('timepoints', 'Timepoints', 'One file per timepoint', 'e.g. T'),
+        ('z_slices', 'Z-slices', 'One file per z-slice', 'e.g. Z'),
+    )
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.setWindowTitle('Loose TIFF data structure setup')
+        self.cancel = True
+        self.selectedOptions = {}
+        self.dimensionControls = {}
+        self.channelEntries = []
+
+        mainLayout = QVBoxLayout()
+
+        infoText = html_utils.paragraph("""
+            Select the source and destination folders, then specify how each
+            dimension is represented in your TIFF files.<br><br>
+            
+            Choose <b>One file per ...</b> when that dimension is encoded in
+            filenames, and enter the filename marker that comes before its
+            index
+            <br>(for example, <code>_z</code> in 
+            <code>tile_x001_y001_z001.tif</code>).<br><br>
+            
+            Choose <b>In file</b> when
+            the dimension is stored in the TIFF and enter its axis index<br>
+            (for example, if the shape of the image is 
+            <code>(T, Z, Y, X)</code>, the 
+            axis index for <code>T</code> is 0, and for <code>Z</code> 
+            it's 1).
+            <br>
+        """)
+        mainLayout.addWidget(QLabel(infoText))
+
+        pathsForm = QFormLayout()
+
+        self.sourceFolderPathControl = widgets.FolderPathControl(
+            add_browse_recent=True,
+            add_open_in_file_manager=True
+        )
+        pathsForm.addRow('Source folder:', self.sourceFolderPathControl)
+
+        self.dstFolderPathControl = widgets.FolderPathControl(
+            add_browse_recent=True,
+            add_open_in_file_manager=True
+        )
+        pathsForm.addRow('Destination folder:', self.dstFolderPathControl)
+
+        self.segmFolderPathControl = widgets.FolderPathControl(
+            add_browse_recent=True,
+            add_open_in_file_manager=True
+        )
+        pathsForm.addRow('Segmentation mask folder (optional):',
+                         self.segmFolderPathControl)
+
+        self.baseNameLE = widgets.alphaNumericLineEdit()
+        self.baseNameLE.setPlaceholderText('Optional')
+        pathsForm.addRow('Basename (optional):', self.baseNameLE)
+
+        pathsForm.addItem(QSpacerItem(20, 20))
+
+        self.positionNameLE = widgets.ReadOnlyLineEdit()
+        self.positionNameLE.setPlaceholderText(
+            'After set up, here you can preview first position identifier'
+        )
+        pathsForm.addRow('Position identifier preview:', self.positionNameLE)
+
+        self.shapeLE = widgets.ReadOnlyLineEdit()
+        self.shapeLE.setPlaceholderText(
+            'After set up, here you can see the shape of the first TIFF file'
+        )
+        pathsForm.addRow('Shape of first TIFF file:', self.shapeLE)
+
+        mainLayout.addLayout(pathsForm)
+        mainLayout.addSpacing(20)
+
+        self.numberChannelsSpinBox = QSpinBox()
+        self.numberChannelsSpinBox.setRange(1, 64)
+        self.numberChannelsSpinBox.setValue(1)
+        self.numberChannelsSpinBox.valueChanged.connect(
+            self._rebuild_channel_rows
+        )
+        self.channelRowsLayout = QVBoxLayout()
+
+        for key, title, perFileText, axisPlaceholder in self.DIMENSIONS:
+            group = self._make_dimension_group(
+                key, title, perFileText, axisPlaceholder
+            )
+            mainLayout.addWidget(group)
+
+        mainLayout.addWidget(self._make_metadata_group())
+
+        mainLayout.addStretch()
+
+        self.sourceFolderPathControl.sigValueChanged.connect(
+            self.srcFolderPathSelected
+        )
+        self.dstFolderPathControl.sigValueChanged.connect(
+            self.dstFolderPathSelected
+        )
+
+        buttonsLayout = widgets.CancelOkButtonsLayout()
+
+        loadRecipeButton = widgets.OpenFilePushButton('Load saved recipe...')
+        self.loadRecipeButton = loadRecipeButton
+        buttonsLayout.insertWidget(3, loadRecipeButton)
+        
+        saveRecipeButton = widgets.savePushButton('Save current recipe...')
+        self.saveRecipeButton = saveRecipeButton
+        buttonsLayout.insertWidget(3, saveRecipeButton)
+        
+        loadLastParametersButton = widgets.reloadPushButton(
+            'Load last parameters'
+        )
+        self.loadLastParametersButton = loadLastParametersButton
+        buttonsLayout.insertWidget(3, loadLastParametersButton)
+
+        viewFirstImageButton = widgets.viewPushButton('View first image...')
+        buttonsLayout.insertWidget(3, viewFirstImageButton)
+
+        loadLastParametersButton.clicked.connect(self.loadLastParameters)
+        loadRecipeButton.clicked.connect(self.loadRecipe)
+        saveRecipeButton.clicked.connect(self.saveRecipe)
+        viewFirstImageButton.clicked.connect(self.viewFirstImage)
+
+        buttonsLayout.okButton.clicked.connect(self.ok_cb)
+        buttonsLayout.cancelButton.clicked.connect(self.close)
+        mainLayout.addSpacing(20)
+        mainLayout.addLayout(buttonsLayout)
+
+        self.setLayout(mainLayout)
+
+    def _make_dimension_group(
+            self, key, title, perFileText, axisPlaceholder
+        ):
+        groupBox = QGroupBox(title)
+        groupLayout = QVBoxLayout(groupBox)
+
+        radioLayout = QHBoxLayout()
+        buttonGroup = QButtonGroup(groupBox)
+        buttons = {}
+
+        options = (
+            ('not_present', 'Not present'),
+            ('per_file', perFileText),
+            ('in_file', 'In file'),
+        )
+
+        for mode, text in options:
+            button = QRadioButton(text)
+            buttonGroup.addButton(button)
+            radioLayout.addWidget(button)
+            buttons[mode] = button
+            button.setChecked(mode == 'not_present')
+
+        groupLayout.addLayout(radioLayout)
+
+        detailRow = QWidget(groupBox)
+        detailLayout = QHBoxLayout(detailRow)
+        detailLayout.setContentsMargins(0, 0, 0, 0)
+
+        detailLabel = QLabel()
+        detailLE = QLineEdit()
+        detailLayout.addWidget(detailLabel)
+        detailLayout.addWidget(detailLE, stretch=1)
+        groupLayout.addWidget(detailRow)
+
+        controls = {
+            'buttons': buttons,
+            'detailRow': detailRow,
+            'detailLabel': detailLabel,
+            'detailLE': detailLE,
+        }
+        self.dimensionControls[key] = controls
+
+        if key == 'channels':
+            countLayout = QHBoxLayout()
+            countLayout.addWidget(QLabel('Number of channels:'))
+            countLayout.addWidget(self.numberChannelsSpinBox)
+            countLayout.addStretch()
+            groupLayout.addSpacing(10)
+            groupLayout.addLayout(countLayout)
+            groupLayout.addSpacing(10)
+
+            groupLayout.addWidget(
+                QLabel('Channel names (and filename identifiers, if split):')
+            )
+            groupLayout.addLayout(self.channelRowsLayout)
+
+        for mode, button in buttons.items():
+            button.toggled.connect(
+                lambda checked, k=key, m=mode:
+                    self._update_dimension_control(k, m) if checked else None
+            )
+
+        detailLE.textChanged.connect(self.updatePositionNamePreview)
+        self._update_dimension_control(key, 'not_present')
+        return groupBox
+
+    def _make_metadata_group(self):
+        groupBox = QGroupBox('Metadata')
+        groupLayout = QGridLayout(groupBox)
+
+        row = 0
+        self.PhysicalSizeX_DSB = QDoubleSpinBox()
+        self.PhysicalSizeX_DSB.setAlignment(Qt.AlignCenter)
+        self.PhysicalSizeX_DSB.setMaximum(2147483647.0)
+        self.PhysicalSizeX_DSB.setSingleStep(0.001)
+        self.PhysicalSizeX_DSB.setDecimals(7)
+        self.PhysicalSizeX_DSB.setValue(1.0)
+        groupLayout.addWidget(
+            QLabel('Pixel width (X):  '), row, 0, alignment=Qt.AlignRight
+        )
+        groupLayout.addWidget(self.PhysicalSizeX_DSB, row, 1)
+        groupLayout.addWidget(QLabel('μm'), row, 2)
+
+        row += 1
+        self.PhysicalSizeY_DSB = QDoubleSpinBox()
+        self.PhysicalSizeY_DSB.setAlignment(Qt.AlignCenter)
+        self.PhysicalSizeY_DSB.setMaximum(2147483647.0)
+        self.PhysicalSizeY_DSB.setSingleStep(0.001)
+        self.PhysicalSizeY_DSB.setDecimals(7)
+        self.PhysicalSizeY_DSB.setValue(1.0)
+        groupLayout.addWidget(
+            QLabel('Pixel height (Y):  '), row, 0, alignment=Qt.AlignRight
+        )
+        groupLayout.addWidget(self.PhysicalSizeY_DSB, row, 1)
+        groupLayout.addWidget(QLabel('μm'), row, 2)
+
+        row += 1
+        self.PhysicalSizeZ_DSB = QDoubleSpinBox()
+        self.PhysicalSizeZ_DSB.setAlignment(Qt.AlignCenter)
+        self.PhysicalSizeZ_DSB.setMaximum(2147483647.0)
+        self.PhysicalSizeZ_DSB.setSingleStep(0.001)
+        self.PhysicalSizeZ_DSB.setDecimals(7)
+        self.PhysicalSizeZ_DSB.setValue(1.0)
+        groupLayout.addWidget(
+            QLabel('Voxel depth (Z):  '), row, 0, alignment=Qt.AlignRight
+        )
+        groupLayout.addWidget(self.PhysicalSizeZ_DSB, row, 1)
+        groupLayout.addWidget(QLabel('μm'), row, 2)
+
+        row += 1
+        self.TimeIncrement_DSB = widgets.FloatLineEdit(
+            allowNegative=False, warningValues={1.0}
+        )
+        self.TimeIncrement_DSB.setValue(1.0)
+        self.TimeIncrement_DSB.setMinimum(0.0)
+        groupLayout.addWidget(
+            QLabel('Frame interval:  '), row, 0, alignment=Qt.AlignRight
+        )
+        groupLayout.addWidget(self.TimeIncrement_DSB, row, 1)
+
+        self.TimeIncrementUnit_CB = QComboBox()
+        self.TimeIncrementUnit_CB.addItems(
+            ['ms', 'seconds', 'minutes', 'hours']
+        )
+        self.TimeIncrementUnit_CB.setCurrentText('seconds')
+        groupLayout.addWidget(
+            self.TimeIncrementUnit_CB, row, 2, alignment=Qt.AlignLeft
+        )
+
+        groupLayout.setColumnStretch(1, 1)
+        return groupBox
+
+    def metadata(self):
+        """Return the metadata entered by the user.
+
+        Physical sizes are in μm, while the time increment is in the unit
+        returned in `TimeIncrementUnit`.
+        """
+        return {
+            'PhysicalSizeX': self.PhysicalSizeX_DSB.value(),
+            'PhysicalSizeY': self.PhysicalSizeY_DSB.value(),
+            'PhysicalSizeZ': self.PhysicalSizeZ_DSB.value(),
+            'TimeIncrement': self.TimeIncrement_DSB.value(),
+            'TimeIncrementUnit': self.TimeIncrementUnit_CB.currentText(),
+        }
+
+    def setMetadata(self, metadata):
+        if not metadata:
+            return
+
+        for key in ('PhysicalSizeX', 'PhysicalSizeY', 'PhysicalSizeZ'):
+            value = metadata.get(key)
+            if value is not None:
+                getattr(self, f'{key}_DSB').setValue(float(value))
+
+        TimeIncrement = metadata.get('TimeIncrement')
+        if TimeIncrement is not None:
+            self.TimeIncrement_DSB.setValue(float(TimeIncrement))
+
+        TimeIncrementUnit = metadata.get('TimeIncrementUnit')
+        if TimeIncrementUnit is not None:
+            self.TimeIncrementUnit_CB.setCurrentText(TimeIncrementUnit)
+
+    def metadataDataFrame(self):
+        """Return the metadata as a Cell-ACDC metadata DataFrame.
+
+        The DataFrame has index named 'Description' and a single column
+        'values', like the `metadata.csv` files saved by Cell-ACDC.
+        `TimeIncrement` is converted to seconds (Cell-ACDC convention).
+        """
+        metadata = self.metadata()
+        TimeIncrementUnit = metadata['TimeIncrementUnit']
+        toSecondsFactor = {
+            'ms': 1e-3, 'seconds': 1.0, 'minutes': 60.0, 'hours': 3600.0
+        }[TimeIncrementUnit]
+        TimeIncrement = metadata['TimeIncrement']*toSecondsFactor
+
+        values = {
+            'TimeIncrement': TimeIncrement,
+            'PhysicalSizeZ': metadata['PhysicalSizeZ'],
+            'PhysicalSizeY': metadata['PhysicalSizeY'],
+            'PhysicalSizeX': metadata['PhysicalSizeX'],
+        }
+        for c, (nameLE, _) in enumerate(self.channelEntries):
+            values[f'channel_{c}_name'] = nameLE.text().strip()
+
+        df = pd.DataFrame({
+            'Description': list(values.keys()),
+            'values': list(values.values())
+        }).set_index('Description')
+
+        return df
+
+    def _get_dimension_mode(self, key):
+        controls = self.dimensionControls[key]
+        for mode, button in controls['buttons'].items():
+            if button.isChecked():
+                return mode
+        return 'not_present'
+
+    def _update_dimension_control(self, key, mode):
+        controls = self.dimensionControls[key]
+        detailRow = controls['detailRow']
+        detailLabel = controls['detailLabel']
+        detailLE = controls['detailLE']
+
+        showDetail = (
+            mode != 'not_present'
+            and not (key == 'channels' and mode == 'per_file')
+        )
+        detailRow.setVisible(showDetail)
+        detailLE.setEnabled(showDetail)
+        detailLabel.setEnabled(showDetail)
+
+        if mode == 'per_file':
+            detailLabel.setText('Filename marker:')
+            detailLE.setPlaceholderText(
+                'e.g. _z; the slice/frame index follows the marker'
+            )
+            detailLE.setValidator(None)
+        elif mode == 'in_file':
+            detailLabel.setText('Axis index in TIFF:')
+            validPattern = '[0-4]'
+            regExpr = QRegularExpression(validPattern)
+            detailLE.setValidator(QRegularExpressionValidator(regExpr))
+            if key == 'channels':
+                shape_eg = '(C, T, Y, X)'
+                eg_text = 'C is 0, and for T it is 1'
+            elif key == 'timepoints':
+                shape_eg = '(C, T, Y, X)'
+                eg_text = 'T is 1, and for C it is 0'
+            else:
+                shape_eg = '(T, Z, Y, X)'
+                eg_text = 'T is 0, and for Z it is 1'
+            detailLE.setPlaceholderText(
+                f'e.g., if the shape is {shape_eg}, the axis index for '
+                f'{eg_text}'
+            )
+            if key == 'channels':
+                detailLE.textChanged.connect(self.updateNumberOfChannels)
+
+        if key == 'channels':
+            self.numberChannelsSpinBox.setReadOnly(mode == 'in_file')
+            channelsPresent = mode != 'not_present'
+            self.numberChannelsSpinBox.setEnabled(channelsPresent)
+            if not channelsPresent:
+                self.numberChannelsSpinBox.setValue(1)
+            self._rebuild_channel_rows()
+        
+        self.updatePositionNamePreview()
+
+    def _rebuild_channel_rows(self, *args):
+        previousValues = [
+            (nameLE.text(), tokenLE.text())
+            for nameLE, tokenLE in self.channelEntries
+        ]
+
+        while self.channelRowsLayout.count():
+            item = self.channelRowsLayout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        self.channelEntries = []
+        mode = self._get_dimension_mode('channels')
+        count = self.numberChannelsSpinBox.value()
+
+        for index in range(count):
+            rowWidget = QWidget()
+            rowLayout = QHBoxLayout(rowWidget)
+            rowLayout.setContentsMargins(0, 0, 0, 0)
+
+            rowLayout.addWidget(QLabel(f'{index + 1}.'))
+
+            nameLE = widgets.alphaNumericLineEdit()
+            nameLE.setPlaceholderText(f'Channel {index + 1} name')
+            if index < len(previousValues) and previousValues[index][0]:
+                nameLE.setText(previousValues[index][0])
+            else:
+                nameLE.setText(f'Channel_{index + 1}')
+            rowLayout.addWidget(nameLE, stretch=2)
+
+            tokenLE = QLineEdit()
+            tokenLE.setPlaceholderText(
+                'Filename identifier, e.g. GFP'
+            )
+            if index < len(previousValues):
+                tokenLE.setText(previousValues[index][1])
+            tokenLE.setVisible(mode == 'per_file')
+            rowLayout.addWidget(tokenLE, stretch=1)
+
+            self.channelRowsLayout.addWidget(rowWidget)
+            self.channelEntries.append((nameLE, tokenLE))
+
+            tokenLE.textChanged.connect(self.updatePositionNamePreview)
+
+    def updatePositionNamePreview(self, *args):
+        folder = self.sourceFolderPathControl.path()
+        if not folder or not os.path.isdir(folder):
+            self.positionNameLE.clear()
+            return
+
+        tiffFiles = [
+            name for name in myutils.listdir(folder)
+            if os.path.isfile(os.path.join(folder, name))
+            and name.lower().endswith(('.tif', '.tiff'))
+        ]
+        if not tiffFiles:
+            self.positionNameLE.clear()
+            return
+
+        # Use the first TIFF in natural filename order as the preview example.
+        filename = natsorted(tiffFiles)[0]
+        stem = filename
+        for suffix in ('.ome.tiff', '.ome.tif', '.tiff', '.tif'):
+            if stem.lower().endswith(suffix):
+                stem = stem[:-len(suffix)]
+                break
+
+        def removeMarker(text, marker):
+            if not marker:
+                return None
+
+            matches = list(re.finditer(
+                re.escape(marker) + r'\d+',
+                text,
+                flags=re.IGNORECASE,
+            ))
+            if len(matches) != 1:
+                return None
+
+            match = matches[0]
+            return text[:match.start()] + text[match.end():]
+
+        # Remove timepoint and z identifiers when those dimensions are per-file.
+        for key in ('timepoints', 'z_slices'):
+            if self._get_dimension_mode(key) != 'per_file':
+                continue
+
+            marker = self.dimensionControls[key]['detailLE'].text().strip()
+            stem = removeMarker(stem, marker)
+            if stem is None:
+                self.positionNameLE.clear()
+                self.positionNameLE.setToolTip(
+                    f'Could not find exactly one numeric {key} marker '
+                    f'in {filename!r}.'
+                )
+                return
+
+        # For per-file channels, remove the matching channel filename identifier.
+        if self._get_dimension_mode('channels') == 'per_file':
+            matches = []
+            for _, tokenLE in self.channelEntries:
+                token = tokenLE.text().strip()
+                if not token:
+                    continue
+                found = list(re.finditer(
+                    re.escape(token), stem, flags=re.IGNORECASE
+                ))
+                if len(found) == 1:
+                    matches.append(found[0])
+
+            if len(matches) != 1:
+                self.positionNameLE.clear()
+                self.positionNameLE.setToolTip(
+                    f'Could not identify exactly one channel token in '
+                    f'{filename!r}.'
+                )
+                return
+
+            match = matches[0]
+            stem = stem[:match.start()] + stem[match.end():]
+
+        positionName = re.sub(r'[_\-. ]{2,}', '_', stem).strip('_-. ')
+        self.positionNameLE.setText(positionName or 'Position')
+        self.positionNameLE.setToolTip(f'Preview from {filename}')
+
+    def _warn(self, message):
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(
+            self,
+            'Incomplete setup',
+            html_utils.paragraph(message),
+        )
+    
+    def warnSourceFolderNotSetupCorrectly(self):
+        txt = html_utils.paragraph(f"""
+            The source folder path is not valid.<br><br>
+            Please select a source folder to go through the setup process.<br><br>
+            Thank you for your patience!
+        """)
+
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(self, 'Invalid source folder', txt)
+
+    def ok_cb(self):
+        sourceFolder = self.sourceFolderPathControl.path()
+        destinationFolder = self.dstFolderPathControl.path()
+
+        if not sourceFolder:
+            self._warn('Select a source folder.')
+            return
+        if not destinationFolder:
+            self._warn('Select a destination folder.')
+            return
+        
+        if self.selectedOptions.get('files') is None:
+            self.warnSourceFolderNotSetupCorrectly()
+            return
+
+        dimensionOptions = self.dimensionOptions()
+        if dimensionOptions is None:
+            return
+        self.saveLastParameters(dimensionOptions)
+
+        self.selectedOptions['source_folder'] = sourceFolder
+        self.selectedOptions['destination_folder'] = destinationFolder
+        self.selectedOptions['segmentation_mask_folder'] = (
+            self.segmFolderPathControl.path()
+        )
+        self.selectedOptions['basename'] = (
+            self.baseNameLE.text().strip() or None
+        )
+        self.selectedOptions['dimensions'] = dimensionOptions
+        self.selectedOptions['metadata'] = self.metadata()
+        self.selectedOptions['metadata_df'] = self.metadataDataFrame()
+
+        self.cancel = False
+        self.close()
+    
+    @exception_handler
+    def srcFolderPathSelected(self, srcFolderPath):
+        self.selectedOptions['files'] = None
+        self.shapeLE.setText('')
+
+        ls = natsorted(myutils.listdir(srcFolderPath))
+        files = [
+            filename for filename in ls
+            if os.path.isfile(os.path.join(srcFolderPath, filename))
+        ]
+        if not files:
+            msg = widgets.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                'The following folder<br><br>'
+                f'<code>{srcFolderPath}</code><br><br>'
+                '<b>does not contain any file!</b><br>'
+            )
+            msg.addShowInFileManagerButton(srcFolderPath)
+            msg.critical(
+                self, 'Multiple extensions detected', txt
+            )
+            return []
+        all_ext = [
+            os.path.splitext(filename)[1] for filename in ls
+            if os.path.isfile(os.path.join(srcFolderPath, filename))
+        ]
+        counter = Counter(all_ext)
+        unique_ext = list(counter.keys())
+        is_ext_unique = len(unique_ext) == 1
+        most_common_ext, _ = counter.most_common(1)[0]
+        if not is_ext_unique:
+            msg = widgets.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                'The following folder<br><br>'
+                f'<code>{srcFolderPath}</code><br><br>'
+                'contains <b>files with different file extensions</b> '
+                f'(extensions detected: {unique_ext})<br><br>'
+                f'However, the most common extension is <b>{most_common_ext}</b>, '
+                'do you want to proceed with<br>'
+                f'loading only files with extension <b>{most_common_ext}</b>?'
+            )
+            _, proceedWithMostCommon = msg.warning(
+                self, 'Multiple extensions detected', txt,
+                buttonsTexts=('Cancel', 'Yes')
+            )
+            if proceedWithMostCommon == msg.clickedButton:
+                files = [
+                    filename for filename in files
+                    if os.path.splitext(filename)[1] == most_common_ext
+                ]
+                otherExt = [ext for ext in unique_ext if ext != most_common_ext]
+            else:
+                return []
+
+        self.selectedOptions['files'] = files
+
+        myutils.addToRecentPaths(srcFolderPath)
+
+        self.updatePositionNamePreview()
+        self.updateShapePreview()
+    
+    def updateShapePreview(self):
+        first_file = self.selectedOptions['files'][0]
+        first_tiff_filepath = os.path.join(
+            self.sourceFolderPathControl.path(), first_file
+        )
+
+        with tifffile.TiffFile(first_tiff_filepath) as tif:
+            if not tif.series:
+                raise ValueError(f'No image series found in {path.name}.')
+            series = tif.series[0]
+            shape = tuple(series.shape)
+        
+        self.shapeLE.setText(str(shape))
+
+        if self._get_dimension_mode('channels') == 'in_file':
+            axis_text = self.dimensionControls['channels']['detailLE'].text()
+            try:
+                channel_axis = int(axis_text)
+            except ValueError:
+                return
+            if 0 <= channel_axis < len(shape):
+                self.updateNumberOfChannels(axis_text)
+    
+    def dstFolderPathSelected(self, dstFolderPath):
+        self.selectedOptions['overwrite_destination'] = False
+        self.selectedOptions['create_new_position_destination'] = False
+
+        pos_foldernames = myutils.get_pos_foldernames(dstFolderPath)
+
+        if not pos_foldernames:
+            return
+        
+        msg = widgets.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(
+            'The selected destination folder <b>already contains Position folders</b>.<br><br>'
+            'Do you want to <b>overwrite</b> all of its content, '
+            'or <b>create new</b> Position folders?'
+        )
+        _, overwriteButton, createNewButton = msg.warning(
+           self, 'Warning: existing Position folders detected!', txt,
+           buttonsTexts=(
+               'Cancel', 
+               'Overwrite', 
+               widgets.newFilePushButton('Create new Position folders'),
+            ),
+           path_to_browse=dstFolderPath
+        )
+
+        overwrite = overwriteButton == msg.clickedButton
+        create_new = createNewButton == msg.clickedButton
+
+        self.selectedOptions['overwrite_destination'] = overwrite
+        self.selectedOptions['create_new_position_destination'] = create_new
+    
+    def viewFirstImage(self):
+        if self.selectedOptions.get('files') is None:
+            self.warnSourceFolderNotSetupCorrectly()
+            return
+        
+        first_file = self.selectedOptions['files'][0]
+        first_tiff_filepath = os.path.join(
+            self.sourceFolderPathControl.path(), first_file
+        )
+
+        with tifffile.TiffFile(first_tiff_filepath) as tif:
+            image = tif.series[0].asarray()
+        
+        from cellacdc import plot
+        plot.imshow(image, axis_titles=[first_file])
+    
+    def updateNumberOfChannels(self, axis_index_str):
+        if not axis_index_str:
+            return
+            
+        axis_index = int(axis_index_str)
+        shape_str = self.shapeLE.text()
+        try:
+            shape = ast.literal_eval(shape_str)
+        except Exception as err:
+            return 
+
+        if not 0 <= axis_index < len(shape):
+            return
+
+        num_channels = shape[axis_index]
+        self.numberChannelsSpinBox.setValue(num_channels)
+    
+    def saveRecipe(self):
+        os.makedirs(restruct_files_recipes_path, exist_ok=True)
+        folder_content = myutils.listdir(restruct_files_recipes_path)
+        num_recipes = len(folder_content)
+        default_text = f'{num_recipes + 1}'
+
+        win = filenameDialog(
+            title='Save recipe',
+            basename='datastruct_restructure_recipe',
+            ext='.json',
+            allowEmpty=False,
+            defaultEntry=default_text,
+            hintText='Insert a <b>filename</b> for the current recipe:',
+            parent=self,
+        )
+        win.exec_()
+        if win.cancel:
+            return 
+
+        json_filepath = os.path.join(restruct_files_recipes_path, win.filename)
+        dimensionOptions = self.dimensionOptions()
+        if dimensionOptions is None:
+            return
+
+        recipe = {**dimensionOptions, 'metadata': self.metadata()}
+        with open(json_filepath, 'w') as f:
+            json.dump(recipe, f, indent=2)
+        
+        self.saveRecipeButton.confirmAction()
+    
+    def warnNoRecipesAvailable(self):
+        message = (
+            'There are no recipes available.<br><br>'
+            'You can save recipes by clicking on the '
+            '<code>Save current recipe...</code> button.'
+        )
+        msg = widgets.myMessageBox(wrapText=False)
+        msg.warning(
+            self,
+            'No recipes available',
+            html_utils.paragraph(message),
+        )
+
+    def selectRecipeFilepath(self):
+        if not os.path.exists(restruct_files_recipes_path):
+            self.warnNoRecipesAvailable()
+            return
+
+        availableRecipes = []
+        displayNameToFilenameMapper = {}
+        for file in myutils.listdir(restruct_files_recipes_path):
+            if not file.startswith('datastruct_restructure_recipe'):
+                continue
+
+            if not file.lower().endswith('.json'):
+                continue
+
+            parts = file.split(f'datastruct_restructure_recipe_', 1)
+            if len(parts) != 2:
+                continue
+
+            endname = parts[1]
+            filepath = os.path.join(restruct_files_recipes_path, file)
+            modified_on = datetime.datetime.fromtimestamp(
+                os.path.getmtime(filepath)
+            ).strftime(r'%Y/%m/%d %H:%M')
+            availableRecipes.append((endname, modified_on))
+            displayNameToFilenameMapper[endname] = file
+        
+        if not availableRecipes:
+            self.warnNoRecipesAvailable()
+            return
+
+        selectRecipeWin = QTreeDialog(
+            availableRecipes,
+            headerLabels=['Name', 'Date Modified'],
+            title='Select recipe',
+            infoText='Select recipe to load:<br>',
+            parent=self,
+            path_to_browse=restruct_files_recipes_path,
+        )
+        selectRecipeWin.exec_()
+        if selectRecipeWin.cancel:
+            return
+        
+        selected_endname = selectRecipeWin.selectedText
+        filename = displayNameToFilenameMapper.get(selected_endname)
+
+        return os.path.join(restruct_files_recipes_path, filename)
+
+    def loadRecipe(self):
+        filepath = self.selectRecipeFilepath()
+        if filepath is None:
+            return
+
+        with open(filepath, 'r') as f:
+            savedOptions  = json.load(f)
+        
+        self.setDimensionOptions(savedOptions)
+
+        self.loadRecipeButton.confirmAction()
+    
+    def loadLastParameters(self):
+        if not os.path.exists(restruct_files_recipes_path):
+            self.warnNoRecipesAvailable()
+            return
+
+        if not myutils.listdir(restruct_files_recipes_path):
+            self.warnNoRecipesAvailable()
+            return
+        
+        for file in myutils.listdir(restruct_files_recipes_path):
+            if file.startswith('_last_setup'):
+                break
+        else:
+            self.warnNoRecipesAvailable()
+            return
+        
+        filepath = os.path.join(restruct_files_recipes_path, file)
+        with open(filepath, 'r') as f:
+            savedOptions  = json.load(f)
+        
+        self.setDimensionOptions(savedOptions)
+
+        self.loadLastParametersButton.confirmAction()
+    
+    def saveLastParameters(self, dimensionOptions):
+        os.makedirs(restruct_files_recipes_path, exist_ok=True)
+        filepath = os.path.join(restruct_files_recipes_path, '_last_setup.json')
+        recipe = {**dimensionOptions, 'metadata': self.metadata()}
+        with open(filepath, 'w') as f:
+            json.dump(recipe, f, indent=2)
+
+    def dimensionOptions(self):
+        dimensionOptions = {}
+        for key, _, _, _ in self.DIMENSIONS:
+            mode = self._get_dimension_mode(key)
+            controls = self.dimensionControls[key]
+            detail = controls['detailLE'].text().strip()
+
+            if mode == 'in_file' and not detail:
+                self._warn(f'Enter the TIFF axis label for {key}.')
+                return
+            if mode == 'per_file' and key != 'channels' and not detail:
+                self._warn(f'Enter the filename marker for {key}.')
+                return
+
+            dimensionOptions[key] = {'mode': mode}
+            if mode == 'in_file':
+                dimensionOptions[key]['axis'] = detail
+            elif mode == 'per_file' and key != 'channels':
+                dimensionOptions[key]['filename_marker'] = detail
+
+        channelNames = [
+            nameLE.text().strip()
+            for nameLE, _ in self.channelEntries
+        ]
+        if any(not name for name in channelNames):
+            self._warn('Enter a name for every channel.')
+            return
+        if len({name.casefold() for name in channelNames}) != len(channelNames):
+            self._warn('Channel names must be unique.')
+            return
+
+        channelsMode = dimensionOptions['channels']['mode']
+        channelOptions = []
+        for nameLE, tokenLE in self.channelEntries:
+            channel = {'name': nameLE.text().strip()}
+            if channelsMode == 'per_file':
+                token = tokenLE.text().strip()
+                if not token:
+                    self._warn(
+                        'Enter a filename identifier for every channel.'
+                    )
+                    return
+                channel['filename_identifier'] = token
+            channelOptions.append(channel)
+
+        dimensionOptions['channels']['count'] = len(channelOptions)
+        dimensionOptions['channels']['names'] = channelOptions
+
+        return dimensionOptions
+    
+    def setDimensionOptions(self, options):
+        for key, _, _, _ in self.DIMENSIONS:
+            dimension = options.get(key, {'mode': 'not_present'})
+            mode = dimension.get('mode', 'not_present')
+
+            controls = self.dimensionControls[key]
+            button = controls['buttons'].get(mode)
+            if button is None:
+                raise ValueError(f'Unknown mode {mode!r} for {key}')
+
+            button.setChecked(True)
+            self._update_dimension_control(key, mode)
+
+            if mode == 'in_file':
+                value = dimension.get(
+                    'axis_index',
+                    dimension.get('axis', ''),
+                )
+            elif mode == 'per_file' and key != 'channels':
+                value = dimension.get('filename_marker', '')
+            else:
+                value = ''
+
+            controls['detailLE'].setText(
+                '' if value is None else str(value)
+            )
+
+        channels = options.get('channels', {})
+        channelOptions = channels.get('names', [])
+        channelCount = channels.get('count', len(channelOptions) or 1)
+
+        if (
+            self._get_dimension_mode('channels') == 'not_present'
+            and channelCount != 1
+        ):
+            raise ValueError(
+                'A channel configuration marked "Not present" must have '
+                'exactly one channel.'
+            )
+
+        self.numberChannelsSpinBox.setValue(channelCount)
+        self._rebuild_channel_rows()
+
+        for (nameLE, tokenLE), channel in zip(
+                self.channelEntries, channelOptions
+            ):
+            nameLE.setText(channel.get('name', ''))
+            tokenLE.setText(channel.get('filename_identifier', ''))
+
+        self.setMetadata(options.get('metadata'))
+
+        self.updatePositionNamePreview()

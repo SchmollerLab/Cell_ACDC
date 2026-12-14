@@ -3,6 +3,7 @@ import configparser
 import pprint
 import os
 import json
+import sys
 
 from typing import get_type_hints 
 
@@ -52,7 +53,11 @@ help_text = (
 try:
     ap = argparse.ArgumentParser(
         prog='acdc', description=help_text, 
-        formatter_class=argparse.RawTextHelpFormatter
+        formatter_class=argparse.RawTextHelpFormatter,
+        add_help=not (
+            'acdc-setup-models' in os.path.basename(sys.argv[0])
+            or 'cellacdc.service.setup_models' in getattr(sys, 'orig_argv', [])
+        ),
     )
     
     ap.add_argument(
@@ -280,3 +285,11 @@ def preprocess_ini_items_to_recipe(ini_items):
 
 PREPROCESS_MAPPER = preprocessing_mapper()
 PREPROCESS_INIT_MAPPER = preprocessing_init_func_mapper()
+if GUI_INSTALLED:
+    from qtpy.QtCore import Qt
+    STANDARD_MOUSE_BUTTONS = (
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.RightButton,
+        Qt.MouseButton.MiddleButton,
+        Qt.MouseButton.NoButton,
+    )

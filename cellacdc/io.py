@@ -1,9 +1,16 @@
 import os
+import shutil
 import pathlib
 import sys
 import re
 import h5py
 import json
+
+from typing import Sequence
+
+from natsort import natsorted
+
+import pandas as pd
 import numpy as np
 import skimage.io
 
@@ -194,3 +201,171 @@ def rename_files_replace_invalid_chars(files, src_path, replacement_char='_'):
             os.rename(src_filepath, dst_filepath)
         renamed_files.append(new_file)
     return renamed_files
+
+def move_separate_channels_tiffs_to_pos_folders(
+        tiffs_folderpath: os.PathLike,
+        channel_names: Sequence[str],
+        get_only_basenames=False,
+        extension='.tif'
+    ):
+    basenames = set()
+    for file in myutils.listdir(tiffs_folderpath):
+        if not file.endswith(extension):
+            continue
+        
+        filename_no_ext = os.path.splitext(file)[0]
+        for channel in channel_names:
+            splits = filename_no_ext.split(channel)
+            if len(splits) == 2:
+                basename = splits[0]
+                basenames.add(basename)
+                break
+    
+    basenames = natsorted(basenames)    
+    
+    if get_only_basenames:
+        return basenames
+    
+    for p, basename in enumerate(basenames):
+        pos_folderpath = os.path.join(tiffs_folderpath, f'Position_{p+1}')
+        images_path = os.path.join(pos_folderpath, 'Images')
+        
+        os.makedirs(images_path, exist_ok=True)
+        for file in myutils.listdir(tiffs_folderpath):
+            if not file.startswith(basename):
+                continue
+            
+            src_filepath = os.path.join(tiffs_folderpath, file)
+            if file.endswith('.tif'):
+                dst_filepath = os.path.join(images_path, file)
+                shutil.move(src_filepath, dst_filepath)
+            elif file.endswith('_metadata.csv'):
+                dst_filename = f'{basename}metadata.csv'
+                dst_filepath = os.path.join(images_path, dst_filename)
+                df_metadata = pd.read_csv(src_filepath, index_col='Description')
+                df_metadata.at['basename', 'values'] = basename
+                df_metadata.to_csv(dst_filepath)
+                try:
+                    os.remove(src_filepath)
+                except Exception as err:
+                    pass
+    return True
+
+def move_raw_microscopy_file(
+        src_filepath: os.PathLike,
+        dst_folderpath: os.PathLike,
+    ):
+    if not os.path.exists(dst_folderpath):
+        os.mkdir(dst_folderpath)
+
+    src_folderpath = os.path.dirname(src_filepath)
+    filename = os.path.basename(src_filepath)
+    filename_noext, ext = os.path.splitext(filename)
+    dst_filepath = os.path.join(dst_folderpath, filename)
+
+    shutil.move(src_filepath, dst_filepath)
+
+    src_related_folderpath = os.path.join(src_folderpath, f'_{filename_noext}_')
+
+    if not os.path.exists(src_related_folderpath):
+        return dst_filepath
+
+    shutil.move(src_related_folderpath, dst_folderpath)
+
+    return dst_filepath
+    
+def delete_folder_content(folder_path, not_exist_ok=True):
+    if not os.path.exists(folder_path) and not not_exist_ok:
+        return
+
+    if not os.path.exists(folder_path):
+        raise FileNotFoundError(
+            f'The input path does not exist. "{folder_path}"'
+        )
+
+    if not os.path.isdir(folder_path):
+        raise TypeError(
+            f'The input path is not a folder. "{folder_path}"'
+        )
+
+    for item in os.listdir(folder_path):
+        item_path = os.path.join(folder_path, item)
+        if os.path.isdir(item_path):
+            shutil.rmtree(item_path)
+        else:
+            os.remove(item_path)
+
+def export_current_view_gui_cellpose(
+        posData, 
+        dst_folderpath,
+        logger_func=print, 
+        verbose=True
+    ):
+    images = [posData.img_data[posData.frame_i]]
+
+    if posData.ol_data is not None:
+        for channel_ol_data in posData.ol_data.values():
+            images.append(channel_ol_data[posData.frame_i])
+    
+    tif_data = np.squeeze(np.asarray(images))
+    lab = posData.lab
+    if lab is None:
+        lab = posData.segm_data[posData.frame_i]
+    
+    lab = lab.astype(
+        np.uint16 if lab.max() < 2**16 - 1 else np.uint32,
+        copy=False,
+    )
+
+    last_saved_num = 0
+    for file in myutils.listdir(dst_folderpath):
+        end_num = re.findall(r'.+_(\d+)\.tif', file)
+        if not end_num:
+            continue
+
+        num = int(end_num[0])
+        if num > last_saved_num:
+            last_saved_num = num
+
+    new_num = last_saved_num + 1
+    num_digits = max(len(str(last_saved_num)), len(str(new_num)), 3)
+    new_num = str(new_num).zfill(num_digits)
+    segm_filename = os.path.basename(posData.segm_npz_path)
+    tif_filename = segm_filename.replace('.npz', f'_{new_num}.tif')
+    seg_npy_filename = segm_filename.replace('.npz', f'_{new_num}_seg.npy')
+
+    tif_filepath = os.path.join(dst_folderpath, tif_filename)
+    seg_npy_filepath = os.path.join(dst_folderpath, seg_npy_filename)
+
+    skimage.io.imsave(tif_filepath, tif_data)
+
+    # Cellpose expects a dictionary with key "masks", see `cellpose.io.imread`
+    segmentation = {"masks": lab}
+    np.save(seg_npy_filepath, segmentation)
+
+    if not verbose:
+        return
+
+    logger_func(
+        '------------------------\n'
+        'Files saved:\n\n'
+        f'  - {tif_filepath}\n'
+        f'  - {seg_npy_filepath}\n'
+        '========================'
+    )
+
+def export_current_view(
+        posData, 
+        model_name: str, 
+        dst_folderpath: os.PathLike,
+        logger_func=print,
+        verbose=False
+    ):
+    if model_name == 'Cellpose':
+        export_current_view_gui_cellpose(
+            posData, 
+            dst_folderpath,
+            logger_func=logger_func,
+            verbose=verbose
+        )
+

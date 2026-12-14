@@ -1,4 +1,6 @@
 import os
+import traceback
+
 from typing import List
 
 from tqdm import tqdm
@@ -7,80 +9,154 @@ import numpy as np
 from skimage.measure import regionprops
 from skimage.segmentation import relabel_sequential
 
-from cellacdc import core, printl
+from cellacdc import core, printl, debugutils, GUI_INSTALLED
+
+try:
+    from cellacdc.precompiled.precompiled_functions import (
+        calc_IoA_matrix_2D as _calc_IoA_matrix_2D_cython,
+        calc_IoA_matrix_3D as _calc_IoA_matrix_3D_cython,
+    )
+    _HAS_CYTHON_IOA = True
+    msg = 'tracking: imported precompiled IoA helpers.'
+except ImportError:
+    _HAS_CYTHON_IOA = False
+    msg = (
+        '[WARNING]: tracking could not import precompiled IoA helpers, '
+        'falling back to NumPy implementation.'
+    )
+
+if msg and GUI_INSTALLED:
+    from qtpy.QtCore import QCoreApplication
+    app = QCoreApplication.instance()
+    try:
+        app.mainWindow.logger.info(msg)
+    except Exception as err:
+        pass
 
 DEBUG = False
 
-def calc_Io_matrix(lab, prev_lab, rp, prev_rp, IDs_curr_untracked=None,
-                   denom:str='area_prev', IDs=None):
-    # maybe its faster to calculate IoU not via mask but via area1 / (area1 + area2 - intersection)
-    IDs_prev = []
+def _normalize_specific_IDs(specific_IDs):
+    if specific_IDs is None:
+        return None
+    if isinstance(specific_IDs, (list, tuple, set, np.ndarray)):
+        return set(specific_IDs)
+    return {specific_IDs}
+
+def _filter_subset_assignments(
+    old_IDs, 
+    tracked_IDs, 
+    all_curr_IDs, 
+    specific_IDs
+    ):
+    if specific_IDs is None:
+        return old_IDs, tracked_IDs
+
+    selected_curr_IDs = set(specific_IDs)
+    other_curr_IDs = set(all_curr_IDs).difference(selected_curr_IDs)
+    filtered_old_IDs = []
+    filtered_tracked_IDs = []
+    for old_ID, tracked_ID in zip(old_IDs, tracked_IDs):
+        if tracked_ID in other_curr_IDs:
+            continue
+        filtered_old_IDs.append(old_ID)
+        filtered_tracked_IDs.append(tracked_ID)
+
+    return filtered_old_IDs, filtered_tracked_IDs
+
+def calc_Io_matrix(
+        lab, 
+        prev_lab, 
+        rp, 
+        prev_rp, 
+        IDs_curr_untracked=None,
+        specific_IDs=None,
+        denom: str='area_prev'
+    ):
+    specific_IDs = _normalize_specific_IDs(specific_IDs)
     if IDs_curr_untracked is None:
         IDs_curr_untracked = [obj.label for obj in rp]
+    elif not isinstance(IDs_curr_untracked, list):
+        IDs_curr_untracked = list(IDs_curr_untracked)
 
-    IoA_matrix = np.zeros((len(rp), len(prev_rp)))
-    rp_mapper = {obj.label: obj for obj in rp}
-    idx_mapper = {obj.label: i for i, obj in enumerate(rp)}
-    # For each ID in previous frame get IoA with all current IDs
-    # Rows: IDs in current frame, columns: IDs in previous frame
+    if specific_IDs is not None:
+        IDs_curr_untracked = [
+            ID for ID in IDs_curr_untracked if ID in specific_IDs
+        ]
 
-    ### just an idea for having area_curr as a denom possibility: just switch all around...
-    # if denom == 'area_curr':
-    #     # switch prev with curr
-    #     prev_lab_temp, prev_rp_temp = prev_lab.copy(), prev_rp.copy()
-    #     prev_lab, prev_rp = lab.copy, rp.copy()
-    #     lab, rp = prev_lab_temp, prev_rp_temp
+    IDs_prev = [obj.label for obj in prev_rp]
 
-    if not denom in ['area_prev', 'union']:
+    if not IDs_curr_untracked:
+        return np.zeros((0, len(prev_rp))), IDs_curr_untracked, IDs_prev
+
+    if denom not in ('area_prev', 'union'):
         raise ValueError(
             "Invalid denom value. Use 'area_prev' or 'union'."
         )
 
-    # prev_label_positions = {ID_prev: np.where(prev_lab == ID_prev)[0] for ID_prev in set(prev_lab) if ID_prev != 0}    
-    # if denom == 'union':
-    #     temp_lab = np.zeros(lab.shape, dtype=bool)
-    for j, obj_prev in enumerate(prev_rp):
-        ID_prev = obj_prev.label
-        IDs_prev.append(ID_prev)
-        # if IDs is not None and ID_prev not in IDs:
-        #     continue
+    if _HAS_CYTHON_IOA:
+        use_union = denom == 'union'
+        curr_IDs_arr  = np.array(IDs_curr_untracked, dtype=np.uint32)
+        prev_IDs_arr  = np.array(IDs_prev,           dtype=np.uint32)
+        prev_areas_arr = np.array(
+            [obj.area for obj in prev_rp], 
+            dtype=np.uint32
+            )
+        if use_union:
+            rp_mapper = {obj.label: obj for obj in rp}
+            curr_areas_arr = np.array(
+                [rp_mapper[ID].area for ID in IDs_curr_untracked], 
+                dtype=np.uint32
+                )
+        else:
+            curr_areas_arr = np.empty(0, dtype=np.uint32)
+        lab_u32      = np.asarray(lab,      dtype=np.uint32)
+        prev_lab_u32 = np.asarray(prev_lab, dtype=np.uint32)
+        if lab.ndim == 2:
+            IoA_matrix = _calc_IoA_matrix_2D_cython(
+                lab_u32, prev_lab_u32, curr_IDs_arr, prev_IDs_arr,
+                prev_areas_arr, curr_areas_arr, use_union,
+            )
+        else:
+            IoA_matrix = _calc_IoA_matrix_3D_cython(
+                lab_u32, prev_lab_u32, curr_IDs_arr, prev_IDs_arr,
+                prev_areas_arr, curr_areas_arr, use_union,
+            )
+        return IoA_matrix, IDs_curr_untracked, IDs_prev
 
-        if denom == 'area_prev': # or denom == 'area_curr':
+    # --- pure-Python fallback (used when Cython extension is not compiled) ---
+    IoA_matrix = np.zeros((len(IDs_curr_untracked), len(prev_rp)))
+    rp_mapper = {obj.label: obj for obj in rp}
+    idx_mapper = {ID: i for i, ID in enumerate(IDs_curr_untracked)}
+    for idx_prev, obj_prev in enumerate(prev_rp):
+        if denom == 'area_prev':
             denom_val = obj_prev.area
-        
-        # Get intersecting IDs between current and object in previous frame
         intersect_IDs, intersects = np.unique(
             lab[obj_prev.slice][obj_prev.image], return_counts=True
         )
         for intersect_ID, I in zip(intersect_IDs, intersects):
-            if intersect_ID == 0:
+            if intersect_ID == 0 or I == 0:
                 continue
-
-            if I == 0:
-                continue
-
             if denom == 'union':
+                if intersect_ID not in rp_mapper:
+                    continue
                 obj_curr = rp_mapper[intersect_ID]
-                # temp_lab[obj_prev.slice][obj_prev.image] = True
-                # temp_lab[obj_curr.slice][obj_curr.image] = True
-                # denom_val = np.count_nonzero(temp_lab)
-                # temp_lab[:] = False
                 denom_val = obj_prev.area + obj_curr.area - I
                 if denom_val == 0:
                     continue
-            
-            idx = idx_mapper[intersect_ID]	
-            IoA = I/denom_val
-            IoA_matrix[idx, j] = IoA
+            idx = idx_mapper.get(intersect_ID)
+            if idx is None:
+                continue
+            IoA_matrix[idx, idx_prev] = I / denom_val
     return IoA_matrix, IDs_curr_untracked, IDs_prev
 
 def assign(
         IoA_matrix, IDs_curr_untracked, IDs_prev, IoA_thresh=0.4, 
         aggr_track=None, IoA_thresh_aggr=0.4, daughters_list=None,
-        IDs=None):
+        specific_IDs=None):
     # Determine max IoA between IDs and assign tracked ID if IoA >= IoA_thresh
     if IoA_matrix.size == 0:
         return [], []
+        
     max_IoA_col_idx = IoA_matrix.argmax(axis=1)
     unique_col_idx, counts = np.unique(max_IoA_col_idx, return_counts=True)
     counts_dict = dict(zip(unique_col_idx, counts))
@@ -91,28 +167,27 @@ def assign(
         printl(f'IDs in previous frame: {IDs_prev}')
 
     for i, j in enumerate(max_IoA_col_idx):
-        if daughters_list is not None:
-            if i in daughters_list:
+        if daughters_list is not None and i in daughters_list:
+            continue
+
+        IoA_thresh_temp = (IoA_thresh_aggr 
+                           if (aggr_track and i in aggr_track) 
+                           else IoA_thresh
+                           )
+        max_IoU = IoA_matrix[i, j]
+        if max_IoU < IoA_thresh_temp:
+            continue
+
+        count = counts_dict[j]
+        if count > 1:
+            best_i_for_j = IoA_matrix[:, j].argmax() # assure no duplicates in tracked_IDs
+            if i != best_i_for_j:
                 continue
 
-        if aggr_track:
-            if i in aggr_track:
-                IoA_thresh_temp = IoA_thresh_aggr
-            else:
-                IoA_thresh_temp = IoA_thresh
-        else:
-            IoA_thresh_temp = IoA_thresh
-        max_IoU = IoA_matrix[i,j]
-        count = counts_dict[j]
-        if max_IoU >= IoA_thresh_temp:
-            tracked_ID = IDs_prev[j]
-            if count == 1:
-                old_ID = IDs_curr_untracked[i]
-            elif count > 1:
-                old_ID_idx = IoA_matrix[:,j].argmax()
-                old_ID = IDs_curr_untracked[old_ID_idx]
-            tracked_IDs.append(tracked_ID)
-            old_IDs.append(old_ID)
+        tracked_ID = IDs_prev[j]
+        old_ID = IDs_curr_untracked[i]
+        tracked_IDs.append(tracked_ID)
+        old_IDs.append(old_ID)
 
     return old_IDs, tracked_IDs
 
@@ -187,7 +262,10 @@ def indexAssignment(
         remove_untracked=False, 
         assign_unique_new_IDs=True, 
         return_assignments=False,
-        IDs=None
+        dont_return_tracked_lab=False,
+        specific_IDs=None,
+        all_curr_IDs=None,
+        IDs=None,
     ):
     """Replace `old_IDs` in `lab` with `tracked_IDs` while making sure to 
     avoid merging IDs.
@@ -229,15 +307,25 @@ def indexAssignment(
     assignments: dict
         Returned only if `return_assignments` is True.
     """    
+    specific_IDs = _normalize_specific_IDs(specific_IDs)
     log_debugging(
         'start', 
         IDs_curr_untracked=IDs_curr_untracked,
         old_IDs=old_IDs
     )
     
-    # Replace untracked IDs with tracked IDs and new IDs with increasing num
+    if all_curr_IDs is None:
+        all_curr_IDs = list(IDs_curr_untracked)
+    old_IDs, tracked_IDs = _filter_subset_assignments(
+        old_IDs, tracked_IDs, all_curr_IDs, specific_IDs
+    )
+
+    # Replace untracked IDs with tracked IDs and new IDs with increasing num.
+    # When tracking only a subset of current IDs, leave unrelated labels untouched.
     new_untracked_IDs = [ID for ID in IDs_curr_untracked if ID not in old_IDs]
-    tracked_lab = lab
+    
+    if not dont_return_tracked_lab:
+        tracked_lab = lab
     assignments = {}
     log_debugging(
         'assign_unique', 
@@ -251,9 +339,10 @@ def indexAssignment(
             new_tracked_IDs = [
                 uniqueID+i for i in range(len(new_untracked_IDs))
             ]
-        core.lab_replace_values(
-            tracked_lab, rp, new_untracked_IDs, new_tracked_IDs
-        )
+        if not dont_return_tracked_lab:
+            core.lab_replace_values(
+                tracked_lab, rp, new_untracked_IDs, new_tracked_IDs
+            )
         assignments.update(dict(zip(new_untracked_IDs, new_tracked_IDs)))
         log_debugging(
             'new_untracked_and_assign_unique', 
@@ -271,9 +360,10 @@ def indexAssignment(
         new_tracked_IDs = [
             uniqueID+i for i in range(len(new_IDs_in_trackedIDs))
         ]
-        core.lab_replace_values(
-            tracked_lab, rp, new_IDs_in_trackedIDs, new_tracked_IDs
-        )
+        if not dont_return_tracked_lab:
+            core.lab_replace_values(
+                tracked_lab, rp, new_IDs_in_trackedIDs, new_tracked_IDs
+            )
         assignments.update(dict(zip(new_IDs_in_trackedIDs, new_tracked_IDs)))
         log_debugging(
             'new_untracked_and_tracked', 
@@ -283,10 +373,15 @@ def indexAssignment(
             new_tracked_IDs=new_tracked_IDs
         )
     if tracked_IDs:
-        core.lab_replace_values(
-            tracked_lab, rp, old_IDs, tracked_IDs, in_place=True
-        )
-        assignments.update(dict(zip(old_IDs, tracked_IDs)))
+        if not dont_return_tracked_lab:
+            core.lab_replace_values(
+                tracked_lab, rp, old_IDs, tracked_IDs, in_place=True
+            )
+        assignments.update({
+            old_ID: tracked_ID
+            for old_ID, tracked_ID in zip(old_IDs, tracked_IDs)
+            if old_ID != tracked_ID
+        })
         log_debugging(
             'tracked', 
             tracked_IDs=tracked_IDs,
@@ -295,6 +390,8 @@ def indexAssignment(
 
     if not return_assignments:
         return tracked_lab
+    elif dont_return_tracked_lab:
+        return assignments
     else: 
         return tracked_lab, assignments
 
@@ -305,17 +402,40 @@ def track_frame(
         return_all=False, aggr_track=None, IoA_matrix=None, 
         IoA_thresh_aggr=None, IDs_prev=None, return_prev_IDs=False,
         mother_daughters=None, denom_overlap_matrix = 'area_prev',
-        IDs=None
+        return_assignments=False, specific_IDs=None, 
+        dont_return_tracked_lab=False, all_curr_IDs=None
     ):
+    from cellacdc.regionprops import acdcRegionprops
+    
     if not np.any(lab):
         # Skip empty frames
         return lab
 
-    if IoA_matrix is None:
-        IoA_matrix, IDs_curr_untracked, IDs_prev = calc_Io_matrix(
-            lab, prev_lab, rp, prev_rp, IDs_curr_untracked=IDs_curr_untracked,
-            denom=denom_overlap_matrix, IDs=IDs
+    # `all_curr_IDs` is used for merge-avoidance (see `_filter_subset_assignments`)
+    # and must reflect every ID present in the current frame, not just the
+    # (possibly `specific_IDs`-restricted) `IDs_curr_untracked`. Callers that
+    # only track a subset of IDs can pass the full current IDs explicitly here.
+    if all_curr_IDs is None:
+        all_curr_IDs = (
+            list(IDs_curr_untracked)
+            if IDs_curr_untracked is not None else None
         )
+        if isinstance(rp, acdcRegionprops) and all_curr_IDs is None:
+            all_curr_IDs = rp.IDs
+        elif all_curr_IDs is None:
+            all_curr_IDs = [obj.label for obj in rp]
+        elif not isinstance(all_curr_IDs, list):
+            all_curr_IDs = list(all_curr_IDs)
+    elif not isinstance(all_curr_IDs, list):
+        all_curr_IDs = list(all_curr_IDs)
+
+    if IoA_matrix is None:
+        IoA_matrix, tracked_curr_IDs, IDs_prev = calc_Io_matrix(
+            lab, prev_lab, rp, prev_rp, IDs_curr_untracked=IDs_curr_untracked,
+            denom=denom_overlap_matrix,specific_IDs=specific_IDs,
+        )
+    else:
+        tracked_curr_IDs = IDs_curr_untracked
 
     daughters_list = []
     if mother_daughters:
@@ -323,40 +443,61 @@ def track_frame(
             daughters_list.extend(daughters)
 
     old_IDs, tracked_IDs = assign(
-        IoA_matrix, IDs_curr_untracked, IDs_prev,
+        IoA_matrix, tracked_curr_IDs, IDs_prev,
         IoA_thresh=IoA_thresh, aggr_track=aggr_track, 
         IoA_thresh_aggr=IoA_thresh_aggr, daughters_list=daughters_list,
+        specific_IDs=specific_IDs,
     )
-    
     if posData is None and unique_ID is None:
         unique_ID = max(
-            (max(IDs_prev, default=0), max(IDs_curr_untracked, default=0))
+            (max(IDs_prev, default=0), max(all_curr_IDs, default=0))
         ) + 1
     elif unique_ID is None:
         # Compute starting unique ID
         setBrushID_func(useCurrentLab=True)
         unique_ID = posData.brushID+1
 
-    if not return_all:
+    if not return_all and not return_assignments:
         tracked_lab = indexAssignment(
-            old_IDs, tracked_IDs, IDs_curr_untracked,
+            old_IDs, tracked_IDs, tracked_curr_IDs,
             lab.copy(), rp, unique_ID,
             assign_unique_new_IDs=assign_unique_new_IDs,
+            specific_IDs=specific_IDs,
+            all_curr_IDs=all_curr_IDs,
+        )
+    elif dont_return_tracked_lab:
+        assignments = indexAssignment(
+            old_IDs, tracked_IDs, tracked_curr_IDs,
+            lab.copy(), rp, unique_ID,
+            assign_unique_new_IDs=assign_unique_new_IDs, 
+            return_assignments=True, specific_IDs=specific_IDs,
+            dont_return_tracked_lab=True,
+            all_curr_IDs=all_curr_IDs,
         )
     else:
         tracked_lab, assignments = indexAssignment(
-            old_IDs, tracked_IDs, IDs_curr_untracked,
+            old_IDs, tracked_IDs, tracked_curr_IDs,
             lab.copy(), rp, unique_ID,
             assign_unique_new_IDs=assign_unique_new_IDs, 
-            return_assignments=return_all,
+            return_assignments=True, specific_IDs=specific_IDs,
+            all_curr_IDs=all_curr_IDs,
         )
 
     # old_new_ids = dict(zip(old_IDs, tracked_IDs)) # for now not used, but could be useful in the future
     
-    if return_all:
-        return tracked_lab, IoA_matrix, assignments, tracked_IDs # remove tracked_IDs and change code in CellACDC_tracker.py if causing problems
-    else:
+    add_info = {
+        'IoA_matrix': IoA_matrix,
+        'assignments': assignments if return_assignments else None,
+        'tracked_IDs': tracked_IDs,
+    }
+    
+    if dont_return_tracked_lab:
+        # special case where we want to only get the assignments but need the rest too!
+        return add_info
+    elif not return_all and not return_assignments:
         return tracked_lab
+    else:
+        return tracked_lab, add_info
 
 class tracker:
     def __init__(self, **params):

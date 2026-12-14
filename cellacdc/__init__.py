@@ -1,5 +1,13 @@
 import os
+import shutil
 import sys
+from importlib.metadata import version
+
+# Server mode is selected with the `--server` command-line flag, e.g.
+# `python -m cellacdc.service.worker --server ...`. It must be read here, at
+# import time, because it decides which (GUI/config) modules are loaded.
+SERVER_FLAG = '--server'
+RUNNING_AS_SERVER = SERVER_FLAG in getattr(sys, 'argv', [])[1:]
 
 import subprocess
 
@@ -14,8 +22,9 @@ def is_conda_env():
         return False
     
     stdout = subprocess.DEVNULL
+    conda = os.environ.get("CONDA_EXE") or shutil.which("conda")
     try:
-        args = ['conda', '-V']
+        args = [conda, '-V']
         is_conda_present = subprocess.check_call(
             args, shell=True, stdout=stdout) == 0
         return True
@@ -23,7 +32,7 @@ def is_conda_env():
         pass
     
     try:
-        args = ['conda -V']
+        args = [f'"{conda}" -V']
         is_conda_present = subprocess.check_call(
             args, shell=True, stdout=stdout) == 0
         return True
@@ -33,7 +42,6 @@ def is_conda_env():
     return True
 
 def import_torch():
-
     if is_conda_env():
        return
     
@@ -42,7 +50,12 @@ def import_torch():
     except ModuleNotFoundError:
         return
 
-import_torch()
+try:
+    import_torch()
+except Exception as err:
+    import traceback
+    traceback.print_exc()
+    print('Failed to import torch.')
 
 
 import shutil
@@ -70,13 +83,18 @@ IMAGE_EXTENSIONS = (
 VIDEO_EXTENSIONS = (
     '.mp4', '.avi', '.mov', '.mkv', '.webm', '.flv',
 )
+ACDC_IMAGE_EXTENSIONS = (
+    *IMAGE_EXTENSIONS, '.h5', '.npy', '.npz'
+)
 
-def _warn_ask_install_package(commands: Iterable[str], note_txt=''):
+def _warn_ask_install_package(
+        commands: Iterable[str], note_txt='', caller='SpotMAX'
+    ):
     open_str = '='*100
     sep_str = '-'*100
     commands_txt = '\n'.join([f'  {command}' for command in commands])
     text = (
-        f'SpotMAX needs to run the following commands{note_txt}:\n\n'
+        f'{caller} needs to run the following commands{note_txt}:\n\n'
         f'{commands_txt}\n\n'
     )
     question = (
@@ -89,7 +107,7 @@ def _warn_ask_install_package(commands: Iterable[str], note_txt=''):
     
     message_on_exit = (
         '[WARNING]: Execution aborted. Run the following commands before '
-        f'running spotMAX again:\n\n{commands_txt}\n'
+        f'running {caller} again:\n\n{commands_txt}\n'
     )
     msg_on_invalid = (
         '$answer is not a valid answer. '
@@ -100,7 +118,7 @@ def _warn_ask_install_package(commands: Iterable[str], note_txt=''):
             answer = input(question)
             if answer == 'q':
                 print(open_str)
-                exit(message_on_exit)
+                sys.exit(message_on_exit)
             elif answer == '1':
                 break
             else:
@@ -108,9 +126,11 @@ def _warn_ask_install_package(commands: Iterable[str], note_txt=''):
                 print(msg_on_invalid.replace('$answer', answer))
                 print(sep_str)
     except Exception as err:
+        # Asking failed (e.g., no interactive console, where `input` raises
+        # EOFError) --> abort instead of installing without consent
         traceback.print_exc()
         print(open_str)
-        print(message_on_exit)
+        sys.exit(message_on_exit)
 
 def _run_pip_commands(commands: Iterable[str]):
     import subprocess
@@ -131,7 +151,88 @@ except Exception as err:
         'pip install --upgrade charset-normalizer'
     )
     _warn_ask_install_package(
-        commands, note_txt=' (fixing charset-normalizer package)'
+        commands, note_txt=' (fixing charset-normalizer package)',
+        caller='Cell-ACDC'
+    )
+    _run_pip_commands(commands)
+
+try:
+    import sympy
+except Exception as err:
+    import traceback
+    traceback.print_exc()
+    print('Since Cell-ACDC v1.7.2, the sympy library is required.')
+    commands = (
+        'pip install --upgrade sympy',
+    )
+    _warn_ask_install_package(
+        commands, 
+        note_txt=' (installing sympy)',
+        caller='Cell-ACDC'
+    )
+    _run_pip_commands(commands)
+    
+try:
+    import uvicorn
+except Exception as err:
+    import traceback
+    traceback.print_exc()
+    print('Since Cell-ACDC v1.7.2, the uvicorn library is required.')
+    commands = (
+        'pip install --upgrade uvicorn',
+    )
+    _warn_ask_install_package(
+        commands, 
+        note_txt=' (installing uvicorn)',
+        caller='Cell-ACDC'
+    )
+    _run_pip_commands(commands)
+
+try:
+    import pydantic
+except Exception as err:
+    import traceback
+    traceback.print_exc()
+    print('Since Cell-ACDC v1.7.2, the pydantic library is required.')
+    commands = (
+        'pip install --upgrade pydantic',
+    )
+    _warn_ask_install_package(
+        commands, 
+        note_txt=' (installing pydantic)',
+        caller='Cell-ACDC'
+    )
+    _run_pip_commands(commands)
+    
+try:
+    import fastapi
+except Exception as err:
+    import traceback
+    traceback.print_exc()
+    print('Since Cell-ACDC v1.7.2, the fastapi library is required.')
+    commands = (
+        'pip install --upgrade fastapi',
+    )
+    _warn_ask_install_package(
+        commands, 
+        note_txt=' (installing fastapi)',
+        caller='Cell-ACDC'
+    )
+    _run_pip_commands(commands)
+    
+try:
+    version('python-multipart')
+except Exception as err:
+    import traceback
+    traceback.print_exc()
+    print('Since Cell-ACDC v1.7.2, the python-multipart library is required.')
+    commands = (
+        'pip install --upgrade python-multipart',
+    )
+    _warn_ask_install_package(
+        commands, 
+        note_txt=' (installing python-multipart)',
+        caller='Cell-ACDC'
     )
     _run_pip_commands(commands)
 
@@ -251,7 +352,15 @@ if not os.path.exists(settings_csv_path):
 # Get color scheme
 if not os.path.exists(settings_csv_path):
     scheme = 'light'
-df_settings = pd.read_csv(settings_csv_path, index_col='setting')
+
+try:
+    df_settings = pd.read_csv(settings_csv_path, index_col='setting')
+except Exception as err:
+    # Overwrite corrupted setttings file
+    df_settings = pd.DataFrame(
+        {'setting': [], 'value': []}).set_index('setting')
+    df_settings.to_csv(settings_csv_path)
+    
 if 'colorScheme' not in df_settings.index:
     scheme = 'light'
 else:
@@ -333,19 +442,22 @@ def try_input_install_package(pkg_name, install_command, question=None):
             f'Install it with the command `{install_command}`.'
         )
 
-try:
-    # Force PyQt6 if available
+if not RUNNING_AS_SERVER:
     try:
-        from PyQt6 import QtCore
-        os.environ["QT_API"] = "pyqt6"
+        # Force PyQt6 if available
+        try:
+            from PyQt6 import QtCore
+            os.environ["QT_API"] = "pyqt6"
+        except Exception as e:
+            pass
+        from qtpy import QtCore
+        import pyqtgraph
+        import matplotlib
+        GUI_INSTALLED = True
     except Exception as e:
-        pass
-    from qtpy import QtCore
-    import pyqtgraph
-    import matplotlib
-    GUI_INSTALLED = True
-except Exception as e:
-    GUI_INSTALLED = False        
+        GUI_INSTALLED = False        
+else:
+    GUI_INSTALLED = False
 
 import pandas as pd
 
@@ -382,8 +494,6 @@ def printl(*objects, pretty=False, is_decorator=False, idx=1, **kwargs):
         text = f'{open_printl_str}\n{fileinfo_str}\n{text}\n{close_printl_str}'
         print(text)
 
-    printl.info = print
-
 parent_path = os.path.dirname(cellacdc_path)
 html_path = os.path.join(cellacdc_path, '_html')
 models_path = os.path.join(cellacdc_path, 'models')
@@ -399,17 +509,28 @@ models_list_file_path = os.path.join(settings_folderpath, 'custom_models_paths.i
 promptable_models_list_file_path = os.path.join(
     settings_folderpath, 'custom_promptable_models_paths.ini'
 )
+# Trained promptable models (e.g., ConvPaint) saved from the GUI, one
+# sub-folder per model name
+saved_promptable_models_path = os.path.join(
+    settings_folderpath, 'saved_promptable_models'
+)
 favourite_func_metrics_csv_path = os.path.join(
     settings_folderpath, 'favourite_func_metrics.csv'
 )
 recentPaths_path = os.path.join(settings_folderpath, 'recentPaths.csv')
 recentWorkflowPaths_path = os.path.join(settings_folderpath, 'recentWorkflowsPaths.csv')
+export_current_view_gui_recent_paths_csv_path = os.path.join(
+    settings_folderpath, 'export_current_view_gui_recent_paths.csv'
+)
 preproc_recipes_path = os.path.join(settings_folderpath, 'preprocessing_recipes')
 combine_channels_recipes_path = os.path.join(settings_folderpath, 'combine_channels')
+seg_for_lost_IDs_settings_path = os.path.join(settings_folderpath, 'seg_for_lost_IDs')
 segm_recipes_path = os.path.join(settings_folderpath, 'segmentation_recipes')
+restruct_files_recipes_path = os.path.join(
+    settings_folderpath, 'restructure_files_recipes'
+)
 user_manual_url = 'https://github.com/SchmollerLab/Cell_ACDC/blob/main/UserManual/Cell-ACDC_User_Manual.pdf'
 github_home_url = 'https://github.com/SchmollerLab/Cell_ACDC'
-data_structure_docs_url = 'https://cell-acdc.readthedocs.io/en/latest/data-structure.html'
 moth_bud_tot_selected_columns_filepath = os.path.join(
     settings_folderpath, 'mother_bud_total_columns_selection.json'
 )
@@ -450,7 +571,7 @@ base_cca_dict = {
     'corrected_on_frame_i': -1,
     'will_divide': 0,
     'daughter_disappears_before_division': 0,
-    'disappears_before_division': 0
+    'disappears_before_division': 0,
 }
 cca_df_colnames = list(base_cca_dict.keys())
 
@@ -785,3 +906,31 @@ single_pos_index_cols = (
     'experiment_folderpath', 
     'Position_n'
 )
+
+precompiled_import_success = False
+try:
+    from cellacdc.precompiled.precompiled_functions import (
+        find_all_objects_2D,
+        find_all_objects_3D,
+        calc_IoA_matrix_2D,
+        calc_IoA_matrix_3D,
+        most_common_projection_3D,
+    )
+    precompiled_import_success = True
+except Exception:
+    pass
+
+valid_image_data_ends = (
+    '_aligned.npz', 
+    '_aligned.h5', 
+    '.h5', 
+    '.tif', 
+    '.npz',
+    '_symlink.ini'
+)
+
+if GUI_INSTALLED:
+    try:
+        from cellacdc.volume_renderer.canvas import VolumeRendererWindow
+    except ModuleNotFoundError:
+        pass

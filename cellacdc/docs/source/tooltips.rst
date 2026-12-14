@@ -40,9 +40,15 @@
     :height: 16px
     :width: 16px
 
-.. |findIdAction| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/find.svg
+.. |exportCurrentViewButton| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/folder-move.svg
+    :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/folder-move.svg
+    :alt: exportCurrentViewButton icon
+    :height: 16px
+    :width: 16px
+
+.. |searchAction| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/find.svg
     :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/find.svg 
-    :alt: findIdAction icon
+    :alt: searchAction icon
     :height: 16px
     :width: 16px
 
@@ -61,6 +67,12 @@
 .. |slideshowButton| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/eye-plus.svg
     :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/eye-plus.svg 
     :alt: slideshowButton icon
+    :height: 16px
+    :width: 16px
+
+.. |launch3dViewerAction| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/3d.svg
+    :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/3d.svg
+    :alt: launch3dViewerAction icon
     :height: 16px
     :width: 16px
 
@@ -159,6 +171,12 @@
     :height: 16px
     :width: 16px
 
+.. |annotateSingleMotherBudPairButton| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/lock_id_annotate_future.svg
+    :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/lock_id_annotate_future.svg
+    :alt: annotateSingleMotherBudPairButton icon
+    :height: 16px
+    :width: 16px
+
 .. |segmentToolAction| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/segment.svg
     :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/segment.svg 
     :alt: segmentToolAction icon
@@ -219,8 +237,9 @@
     :height: 16px
     :width: 16px
 
-.. |mergeIDsButton| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/merge-IDs.svg
-    :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/merge-IDs.svg
+
+.. |mergeIDsButton| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/merge-multiple-IDs.svg
+    :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/merge-multiple-IDs.svg
     :alt: mergeIDsButton icon
     :height: 16px
     :width: 16px
@@ -255,9 +274,9 @@
     :height: 16px
     :width: 16px
 
-.. |drawClearRegionButton| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/clear_freehand_region.svg
+.. |clearFreehandRoiButton| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/clear_freehand_region.svg
     :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/clear_freehand_region.svg
-    :alt: drawClearRegionButton icon
+    :alt: clearFreehandRoiButton icon
     :height: 16px
     :width: 16px
 
@@ -364,6 +383,12 @@
     :height: 16px
     :width: 16px
 
+.. |interpZButton| image:: https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/icons/interpolate-Z.svg
+    :target: https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/resources/icons/interpolate-Z.svg
+    :alt: interpZButton icon
+    :height: 16px
+    :width: 16px
+
 GUI tools
 =========
 
@@ -386,17 +411,19 @@ File control
 
 View options
 ------------
-* **Find ID (** |findIdAction| **"Ctrl+F"):** Find and highlight ID. Press "Esc" to clear highlighted object.
+* **Export data from current view (** |exportCurrentViewButton| **"Ctrl+Shift+E"):** Setup the parameters to export the current view to the data structure required by the selected segmentation model for its own training.
+* **Search (** |searchAction| **"Ctrl+F"):** Find and highlight ID by typing its ID. As long as only numbers are in the search field, the first option is searching for an ID. Press enter to confirm the search. Press "Esc" to clear highlighted object. You can also **search for a functionality** in Cell-ACDC by typing its name.
 * **Zoom to rectangle (** |zoomRectButton| **"Shift+Z"):** Draw a rectangular area with left-click in order to zoom to that area. Right-click to cycle back to previously zoomed areas.
 * **Open Slideshow (** |slideshowButton| **"Ctrl+W"):** Opens slideshow.
+* **Launch 3D Viewer (** |launch3dViewerAction| **):** Launch 3D viewer for the currently visualised volume.
 * **Auto-pilot (** |autoPilotButton| **"Ctrl+Shift+A"):** Press arrow up/down or Page Up/Page Down to navigate and view segmented objects one by one.
 * **Skip forward to new object (** |skipToNewIdAction| **"Page up"):** Skip forward to the frame where a new object appears.
 * **Pre-processes image (** |preprocessImageAction| **"Alt+Shift+P"):** Apply a custom pre-processing recipe to the image data. Shortcut: "Alt+Shift+P".
 * | **Overlay channels (** |overlayButton| **):** Right-click on the button to overlay additional channels. To overlay a different channel right-click on the colorbar on the left of the image. Use the colorbar ticks to adjust the selected channel's intensity. You can also adjust the opacity of the selected channel with the "Alpha <channel_name>" scrollbar below the image. 
-  | Note: This button has a green background if you successfully 'loaded fluorescence data'
+  | Note: This button has a green background if you successfully 'loaded fluorescence data'.
 * **View object count (** |countObjsButton| **"Ctrl+Shift+C"):** View object count in current frame and in entire video.
 * **Activate points layer (** |togglePointsLayerAction| **):** Activate points layer tools. You can add as many points layers as you want and customise their appearance. This can be used to visualize points from a table or add points with clicking and then use these points for models like Segment Anything (input prompts).
-* **Add contours from different segmentation file (** |overlayLabelsButton| **):** Add contours layer from another segmentation file
+* **Display additional segmentation masks (** |overlayLabelsButton| **):** Display segmentation masks from an additional file. You can choose to draw as contours or overlay the masks with transparency. To do so, right-click on the colorbar that will appear on the left-hand side of the image.
 * **Ruler (** |rulerButton| **):** Draw a straight line and show its length. Length is displayed on the bottom-right corner.
 
 Edit tools: Segmentation and tracking
@@ -427,7 +454,7 @@ Edit tools: Segmentation and tracking
         * To enforce erasing all objects no matter where you start from double-press "X" key. If double-press is successfull, then eraser button is red and eraser cursor always red.
 * **Curvature Tool (** |curvToolButton| **"C"):** Left-clicks for manual spline anchors, right button for drawing auto-contour.
 * **Magic Wand (** |wandToolButton| **"Ctrl+D"):** Create a new object using neighbouring pixels whose intensity is within a selected tolerance. Left-click for single selection or left-click and then drag for continous selection.
-* **Magic prompts (** |magicPromptsToolButton| **"W"):** Use promptable models (e.g., Segment Anything) to refine objects or generate new ones interactively with prompts (e.g., points). Prompts are added with both the left, right, and middle-click
+* **Magic prompts (** |magicPromptsToolButton| **"W"):** Use promptable models (e.g., Segment Anything) to refine objects or generate new ones interactively with prompts (e.g., points). Prompts are added with both the left, right, and middle-click. Some models (e.g., micro-sam) also accept box prompts: select the "Boxes" prompt type and draw a box around an object with the left button (new object) or the right button (object of the "Right-click ID"). Points and boxes with the same ID are combined, and with 3D segmentation masks micro-sam propagates the masks from the z-slices with prompts to the other z-slices. Models that learn from brush strokes (e.g., ConvPaint) use the "Brush strokes" prompt type instead: paint the foreground with the left button and the background with the right button, then click "Segment image", "Segment z-stack" or "Segment stack" on the toolbar (the model is trained automatically; right-click on "Segment image" to train without segmenting). The brush strokes do not need to cover all the cells, they simply provide some example pixels of foreground and background. You can also add cells of the existing segmentation masks to the training data with the "Select cells" button (Ctrl+A selects all the cells): the selected cells are used as foreground and the pixels without masks as background. With 3D segmentation masks, "Segment image" segments only the displayed z-slice, while "Segment z-stack" segments all the z-slices of the current frame. Trained models can be saved and loaded later with the "Save trained model" and "Load trained model" buttons of the toolbar (loading also accepts model files saved somewhere else, e.g., ConvPaint models trained in napari).
 * **Copy lost contour (** |copyLostObjButton| **"V"):** Hover onto lost object contour --> right-click to copy the contour as a new object.
 * **Lock ID and annotate single object (** |manualAnnotPastButton| **"Y"):**
     1. Activate to automatically set the brush ID to the hovered ID. 
@@ -447,14 +474,22 @@ Edit tools: Segmentation and tracking
     * Note: right-click on a background ROI to remove it.
     * HELP: Use this function if you need to set the background level specific for each object. Cell-ACDC will save the metrics `amount`, `concentration` and `corrected_mean` where the background correction will be performed by subtracting the mean of the signal in the background ROI (for each object).
 * **Delete everything outside segmented areas (** |delObjsOutSegmMaskAction| **):** Select a segmentation file and delete everything outside segmented area.
-* **Hull contour (** |hullContToolButton| **"K"):** Right-click on a cell to replace it with its hull contour. Use it to fill cracks and holes.
-* **Fill holes (** |fillHolesToolButton| **"F"):** Right-click on a cell to fill holes.
+* **Hull contour (** |hullContToolButton| **"K"):** Right-click on a cell to replace it with its hull contour. Use it to fill cracks and holes. When working with 3D segmentation masks, the default behaviour is to apply to the entire 3D object. When viewing a 3D object z-slice, hold "Shift" while right-clicking to apply only to the viewed z-slice.
+* **Fill holes (** |fillHolesToolButton| **"F"):** Right-click on a cell to fill holes. When working with 3D segmentation masks, the default behaviour is to fill the entire 3D object. When viewing a 3D object z-slice, hold "Shift" while right-clicking to fill only the viewed z-slice.
 * **Move object mask (** |moveLabelToolButton| **"P"):** Right-click drag and drop a labels to move it around.
 * **Expand/Shrink object mask (** |expandLabelToolButton| **"E"):** Leave mouse cursor on the label you want to expand/shrink and press arrow up/down on the keyboard to expand/shrink the mask.
-* **Edit ID (** |editIDbutton| **"N"):** Manually change ID of a cell by right-clicking on cell. When working with 3D segmentation masks, the default behaviour is to edit the ID in all z-slices. To edit the ID only on the viewed z-slice, hold "Shift" while right-clicking.
-* **Manual bud separation (** |separateBudButton| **"S"):** Separate mother-bud fused together or separate objects that have the same ID. Right-click to attempt automatic separation or Shift+right-click to skip automatic attemp and go straight to manual mode.
-* **Merge IDs (** |mergeIDsButton| **"M"):** Merge/fuse two objects together. 
-    * Usage: right-click on one of the two objects, keep the button clicked and release on the second object to merge (drag-and-drop).
+* **Edit ID (** |editIDbutton| **"N"):** Manually change the ID of a cell by right-clicking on it. When working with 3D segmentation masks, the default behaviour is to edit the ID across the entire object. Hold **Shift** while right-clicking to edit the ID only on the currently viewed z-slice. Hold **Ctrl+Shift** to edit from the current Z-slice to the last Z-slice of the object's bounding box, or **Alt+Shift** to edit from the current Z-slice to the first Z-slice of the object's bounding box. You can also edit the ID in custom range of z-slices. For that, see the top toolbar that appears when you activate the Edit ID button.
+* **Split merged objects (** |separateBudButton| **"S"):** Separate objects fused together or separate objects that have the same ID:
+    - **Right-click** to attempt automatic separation
+    - **Ctrl+right-click** to skip automatic attempt and go straight to manual mode. 
+    
+    When working with 3D segmentation masks:
+
+    - **Shift+right-click** to only apply the separation on the viewed z-slice.
+    - **Ctrl+Shift** to split and apply a new ID from the current Z-slice to the last Z-slice of the object's bounding box
+    - **Alt+Shift** to split and apply a new ID from the current Z-slice to the first Z-slice of the object's bounding box
+* **Merge IDs (** |mergeIDsButton| **"M"):** Merge multiple objects together. 
+    * Usage: Draw a freehand region to merge all objects present in that region. Drawing with right button will merge all objects touched by the ROI, while drawing with the left button will merge only objects fully enclosed by the ROI. Once activated, additional options will appear in a new toolbar. Check 'Only current z-slice' to only merge in current z-slice. This can be toggled on by holding down "shift". Note that you don't need to close the ROI manually, it will be automatically closed once you release the mouse button. So when drawing lines with the right button, all objects touched by the line will be merged as the area is closed.
 * **Select objects to keep (** |keepIDsButton| **"K"):** Select the objects to keep. Press "Enter" to confirm selection or "Esc" to clear the selection. After confirming, all the NON selected objects will be deleted. Left-click on objects to keep.
 * **Select objects to add to the tracking whitelist (** |whitelistIDsButton| **"Ctr+K"):** Select objects to add to a tracking whitelist. Only objects in this list will be kept and tracked over time. You can add additional objects to the list an any point in time. Left-click on objects to add them to the whitelist.
 * **Remove object from analysis (** |binCellButton| **):** Annotate that a cell is removed from downstream analysis. ``is_cell_excluded`` set to ``True`` in ``acdc_output.csv`` table. Done by right-clicking.
@@ -470,13 +505,16 @@ Edit tools: Segmentation and tracking
     * Add custom poly-line deletion ROI. Every ID touched by the ROI will be automatically deleted.
     * Moving and reshaping the ROI will restore deleted IDs if they are not touched by it anymore. 
     * To delete the ROI ``right-click on it --> remove``.
-* **Clear freehand region (** |drawClearRegionButton| **"O"):** Draw a freehand region and clear all objects present in the region. Once activated, additional options will appear in a new toolbar.
+* **Clear freehand region (** |clearFreehandRoiButton| **"O"):** Draw a freehand region and clear all objects present in the region. Once activated, additional options will appear in a new toolbar.
 * **Delete bordering objects (** |delBorderObjAction| **):** Remove segmented objects touching the border of the image. This tool can be set to run automatically when visiting a new frame. To enable this, go to ``Settings (top ribbon) --> Delete bordering objects tool --> Apply when visiting new frame``. If this feature is enabled, the button will have a green background.
 * **Delete newly segmented objects (** |delNewObjAction| **):** Remove newly segmented objects. This tool can be set to run automatically when visiting a new frame. To enable this, go to ``Settings (top ribbon) --> Delete newly segmented objects tool --> Apply when visiting new frame``. If this feature is enabled, the button will have a green background.
 * **Repeat tracking (** |repeatTrackingAction| **"Shift+T"):** Repeat tracking on current frame. Tracking method can be changed in ``Tracking --> Select real-time tracking algorithm``
 * **Manual tracking (** |manualTrackingButton| **"T"):** Select ID to track and right-click on an object to assign that ID.
 * **Reset last segmented frame (** |reinitLastSegmFrameAction| **):** Reset last segmented frame to current one. NOTE: This will re-enable real-time tracking for all the future frames.
 * **Segment range of frames (** |labelRoiTrangeCheckbox| **):** Segment a range of frames with the "Magic labeller" tool. 
+* **Interpolate sparsely labelled Z volume (** |interpZButton| **"Shift+Q"):** Activate the interpolation of a 3D mask from sparse z-slice annotations mode. Draw on two or more slices (of the same object), then press "Enter" to automatically fill the slices in between. 
+    TIP: Make sure to draw the largest z-slice of the object because the filled 
+    object will have the same bounding-box of the input object.
 
 Edit tools: Cell cycle analysis
 -------------------------------
@@ -485,6 +523,17 @@ Edit tools: Cell cycle analysis
 * **Automatically assign bud to mother (** |assignBudMothAutoAction| **):** Automatically assign buds to mothers using YeastMate.
 * **Manually edit cell cycle annotations table (** |editCcaToolAction| **"Ctrl+Shift+P"):** Manually edit cell cycle annotations table.
 * **Re-initialize cell cycle annotations table (** |reInitCcaAction| **):** Re-initialize cell cycle annotations table from this frame onward. NOTE: This will erase all the already annotated future frames information (from the current session not the saved information).
+* **Annotate one mother-bud pair at the time (** |annotateSingleMotherBudPairButton| **"Y"):**
+    1. Hover with the mouse cursor on a mother of bud cell in S phase.
+    2. Activate with the shortcut to start the process.
+    3. Annotate past and future frames of the selected pair.
+    4. Deactivate to go back to the frame you were annotating before activating this tool.
+    
+    The button will turn orange if there are future frames annotated with this tool that have not been visited in "Cell cycle analysis" mode yet.
+    
+    NOTE: When annotating future frames, the other cells will be ignored. 
+
+    Last annotated frame n. = n.a.
 
 Edit tools: Normal division: Lineage tree
 -----------------------------------------
@@ -493,3 +542,10 @@ Edit tools: Normal division: Lineage tree
 * **No tool selected (** |noToolLinTreeButton| **"N"):** No tool selected. Use this to deselect the current tool.
 * **Propagate changes (** |propagateLinTreeButton| **"P"):** Propagate changes in lineage tree. Use this to propagate changes in the lineage tree, especially after you moved to another frame without propagating first!
 * **View lineage tree info for current frame (** |viewLinTreeInfoButton| **"I"):** View lineage tree info for current frame.
+  
+
+
+
+
+
+

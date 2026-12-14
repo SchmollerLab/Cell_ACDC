@@ -1,9 +1,12 @@
 import os
+import sys
 import traceback
 import time
 from tqdm import tqdm
 
 import re
+import graphlib
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -52,10 +55,184 @@ class KernelCliSignals:
         self.critical = HeadlessSignal(object)
 
 class _WorkflowKernel:
-    def __init__(self, logger, log_path, is_cli=False):
+    def __init__(
+            self, 
+            logger, 
+            log_path, 
+            is_cli=False,
+            backend_type='in_process',
+            backend_url=None,
+            env_python=None
+        ):
+        if logger is None:
+            import logging
+            logger = logging.getLogger('cellacdc')
         self.logger = logger
         self.log_path = log_path
         self.is_cli = is_cli
+        self.backend_type = backend_type
+        self.backend_url = backend_url
+        self.env_python = env_python
+        self.backend = None
+        
+    def init_backend_args(
+            self,
+            backend_type='in_process',
+            backend_url=None,
+            env_python=None
+        ):
+        self.backend_type = backend_type
+        self.backend_url = backend_url
+        self.env_python = env_python
+        
+        use_worker_backend = self.uses_worker_backend()
+        if use_worker_backend and not (self.backend_url or self.env_python):
+            raise ValueError(
+                "Worker backend requires either a backend URL or an "
+                "environment Python executable."
+            )
+
+    def parse_backend_params(self, workflow_params):
+        backend_section = workflow_params.get('backend', {})
+        initialization_section = workflow_params.get('initialization', {})
+        backend_type = backend_section.get(
+            'type', initialization_section.get('backend_type', 'in_process')
+        )
+        backend_url = backend_section.get(
+            'url', initialization_section.get('backend_url', None)
+        )
+        env_python = backend_section.get(
+            'env_python', initialization_section.get('env_python', None)
+        )
+        return {
+            'backend_type': backend_type,
+            'backend_url': backend_url,
+            'env_python': env_python,
+        }
+
+    def uses_worker_backend(self):
+        """True if the model runs in a (local or remote) worker process."""
+        return (
+            self.backend_type in ('remote', 'local')
+        )
+
+    def verify_worker_environment(self, logger_func=None):
+        """Check the worker's Cell-ACDC before using it (see
+        `cellacdc/service/protocol.py`).
+
+        Remote worker: raises if it uses another protocol version. Local
+        worker: a model environment created by Cell-ACDC is repaired if it
+        has another Cell-ACDC build; for an environment of the user, a
+        different build is only reported (the worker's own protocol check
+        still applies when it starts).
+        """
+        if logger_func is None:
+            logger_func = getattr(self, 'logger_func', self.logger.info)
+        if self.backend_url is not None or self.backend_type == 'remote':
+            from cellacdc.service.client import (
+                WorkerVersionError, check_worker_version,
+            )
+            try:
+                check_worker_version(self.backend_url, timeout=30.0)
+            except WorkerVersionError as err:
+                raise RuntimeError(
+                    f'{err}\nInstall the same Cell-ACDC version on the server.'
+                ) from err
+            return
+        env_python = self.env_python
+        if env_python is None or (
+            os.path.normcase(os.path.abspath(env_python))
+            == os.path.normcase(os.path.abspath(sys.executable))
+        ):
+            return
+        from cellacdc.service import environment
+        if environment.is_managed_model_env(env_python):
+            if not environment.ensure_cellacdc_cli(
+                env_python, logger_func=logger_func
+            ):
+                raise RuntimeError(
+                    f'Cell-ACDC could not be installed in {env_python} '
+                    '(see the log above).'
+                )
+            return
+        mismatch = environment.cellacdc_runtime_mismatch(env_python)
+        if mismatch is not None:
+            logger_func(
+                f'WARNING: The Cell-ACDC in {env_python} differs from this '
+                f'Cell-ACDC: {mismatch}. Install the same Cell-ACDC version '
+                'in that environment.'
+            )
+
+    def init_backend(
+            self, 
+            module_name, 
+            init_kwargs=None, 
+            signals=None, 
+            logger_func=None
+        ):
+        if logger_func is None:
+            logger_func = getattr(self, 'logger_func', self.logger.info)
+
+        if self.backend_url is not None or self.backend_type == 'remote':
+            msg = (
+                f'\nConnecting to remote {module_name} worker at '
+                f'{self.backend_url}...'
+            )
+            if signals is not None and hasattr(signals, 'progress'):
+                signals.progress.emit(msg)
+            else:
+                logger_func(msg)
+
+            from cellacdc.service.client import RemoteBackend
+            self.backend = RemoteBackend(self.backend_url)
+            client = self.backend.get_client(init_model_kwargs=init_kwargs)
+            return client
+
+        if self.env_python is not None or self.backend_type == 'local':
+            msg = (
+                f'\nSpawning local {module_name} worker using '
+                f'{self.env_python}...'
+            )
+            if signals is not None and hasattr(signals, 'progress'):
+                signals.progress.emit(msg)
+            else:
+                logger_func(msg)
+
+            from cellacdc.service.client import LocalBackend
+            self.backend = LocalBackend(
+                model_name=module_name,
+                env_python=self.env_python,
+                init_model_kwargs=init_kwargs
+            )
+            client = self.backend.start()
+            return client
+
+        return None
+
+    def close(self):
+        if hasattr(self, 'backend') and self.backend is not None:
+            try:
+                self.backend.stop()
+            except Exception as e:
+                logger_func = getattr(self, 'logger_func', self.logger.info)
+                logger_func(f'Error stopping backend: {e}')
+            self.backend = None
+        for attr in ('model', 'tracker', 'client'):
+            obj = getattr(self, attr, None)
+            if obj is not None and hasattr(obj, 'close'):
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+
+    def __del__(self):
+        self.close()
     
     @exception_handler_cli
     def parse_paths(self, workflow_params):
@@ -63,12 +240,8 @@ class _WorkflowKernel:
         if 'initialization' in workflow_params:
             ch_name = workflow_params['initialization']['user_ch_name']
         elif 'measurements' in workflow_params:
-            channels = workflow_params['measurements']['channels']
-            channel_names_to_skip = (
-                workflow_params['measurements']['channel_names_to_skip']
-            )
-            channels = [ch for ch in channels if ch not in channel_names_to_skip]
-            ch_name = channels[0]
+            # Channel file is picked per Position, see _get_any_ch_filepaths
+            ch_name = None
         else:
             printl(workflow_params, pretty=True)
             raise KeyError(
@@ -82,9 +255,31 @@ class _WorkflowKernel:
                 continue
             
             images_paths = load.get_images_paths(path)
-            ch_filepaths = load.get_user_ch_paths(images_paths, ch_name)
+            if 'measurements' in workflow_params:
+                # Positions can have different channels. The file path only
+                # identifies the Position (kernel.run reloads it), hence use
+                # the first channel found, as in ComputeMetricsWorker.run
+                ch_filepaths = self._get_any_ch_filepaths(images_paths)
+            else:
+                ch_filepaths = load.get_user_ch_paths(images_paths, ch_name)
             parsed_paths.extend(ch_filepaths)
         return parsed_paths
+
+    def _get_any_ch_filepaths(self, images_paths):
+        ch_filepaths = []
+        for images_path in images_paths:
+            _, chNames = myutils.getBasenameAndChNames(
+                images_path, useExt=('.tif', '.h5')
+            )
+            if not chNames:
+                raise FileNotFoundError(
+                    f'Could not find any channel file in images path '
+                    f'"{images_path}".'
+                )
+            ch_filepaths.append(
+                myutils.getChannelFilePath(images_path, chNames[0])
+            )
+        return ch_filepaths
 
     @exception_handler_cli
     def parse_stop_frame_numbers(self, workflow_params):
@@ -187,6 +382,8 @@ class SegmKernel(_WorkflowKernel):
             'reduce_memory_usage', False
         )
         
+        args.update(self.parse_backend_params(workflow_params))
+        
         self.init_args(**args)
     
     @exception_handler_cli
@@ -221,7 +418,10 @@ class SegmKernel(_WorkflowKernel):
             innerPbar_available=False,
             is_segment3DT_available=False, 
             reduce_memory_usage=False,
-            use_freehand_ROI=True
+            use_freehand_ROI=True,
+            backend_type='in_process',
+            backend_url=None,
+            env_python=None
         ):
         self.user_ch_name = user_ch_name
         self.segm_endname = segm_endname
@@ -243,6 +443,14 @@ class SegmKernel(_WorkflowKernel):
         self.SizeZ = SizeZ
         self.init_model_kwargs = init_model_kwargs
         self.init_tracker_kwargs = init_tracker_kwargs
+        self.init_backend_args(
+            backend_type=backend_type,
+            backend_url=backend_url,
+            env_python=env_python
+        )
+        # Read again by `init_segm_model` (CLI), which sets
+        # `is_segment3DT_available` from the model it creates
+        self.reduce_memory_usage = reduce_memory_usage
         self.is_segment3DT_available = (
             is_segment3DT_available and not reduce_memory_usage
         )
@@ -261,29 +469,89 @@ class SegmKernel(_WorkflowKernel):
         )
     
     @exception_handler_cli
-    def init_segm_model(self, posData):
+    def init_segm_model(self, posData=None):
+        if self.model is not None:
+            return
+
+        if getattr(self, 'second_channel_name', None) is not None:
+            self.init_model_kwargs = dict(self.init_model_kwargs or {})
+            self.init_model_kwargs['is_rgb'] = True
+
+        if self.uses_worker_backend():
+            if (
+                (self.backend_url is not None or self.backend_type == 'remote')
+                and self.backend_url is None
+            ):
+                raise RuntimeError('A remote backend URL is required.')
+            # Before reading the model's arguments from the worker or its
+            # environment, which must run this Cell-ACDC build
+            self.verify_worker_environment()
+            if self.backend_url is not None or self.backend_type == 'remote':
+                from cellacdc.service.client import get_model_arg_spec
+                init_argspecs, segment_argspecs = get_model_arg_spec(
+                    self.backend_url
+                )
+            else:
+                init_argspecs, segment_argspecs, _ = (
+                    myutils.getModelArgSpecFromEnv(
+                        self.model_name, self.env_python or sys.executable
+                    )
+                )
+        else:
+            acdcSegment = myutils.import_segment_module(self.model_name)
+            init_argspecs, segment_argspecs = myutils.getModelArgSpec(
+                acdcSegment
+            )
+
+        raw_init_kwargs = self.init_model_kwargs or {}
+        self.init_model_kwargs = myutils.parse_model_params(
+            init_argspecs, raw_init_kwargs
+        )
+        for key in (
+            'segm_endname', 'segm_data', 'input_points_df', 'input_points_path'
+        ):
+            if key in raw_init_kwargs:
+                self.init_model_kwargs[key] = raw_init_kwargs[key]
+        self.model_kwargs = myutils.parse_model_params(
+            segment_argspecs, self.model_kwargs or {}
+        )
+
+        backend_kwargs = self.init_model_kwargs
+        # Workers (local or remote) cannot read the client's files: send the
+        # loaded segmentation/points instead of their file names.
+        if self.uses_worker_backend() and posData is not None and backend_kwargs:
+            backend_kwargs = dict(backend_kwargs)
+            segm_data = myutils.resolve_segm_model_init_data(
+                posData, backend_kwargs
+            )
+            if segm_data is not None:
+                backend_kwargs['segm_data'] = segm_data
+        client = self.init_backend(
+            module_name=self.model_name,
+            init_kwargs=backend_kwargs,
+            signals=self.signals,
+            logger_func=self.logger_func
+        )
+        if client is not None:
+            self.model = client
+            self.is_segment3DT_available = (
+                getattr(self.model, 'is_segment3DT_available', False)
+                and not getattr(self, 'reduce_memory_usage', False)
+            )
+            return
+
         self.signals.progress.emit(
             f'\nInitializing {self.model_name} segmentation model...'
         )
-        acdcSegment = myutils.import_segment_module(self.model_name)
-        init_argspecs, segment_argspecs = myutils.getModelArgSpec(acdcSegment)
-        self.init_model_kwargs = myutils.parse_model_params(
-            init_argspecs, self.init_model_kwargs
-        )
-        self.model_kwargs = myutils.parse_model_params(
-            segment_argspecs, self.model_kwargs
-        )
-        if self.second_channel_name is not None:
-            self.init_model_kwargs['is_rgb'] = True
-
         self.model = myutils.init_segm_model(
             acdcSegment, posData, self.init_model_kwargs
         )
         if self.model is None:
             # The model was not initialized correctly
             return
-        self.is_segment3DT_available = any(
-            [name=='segment3DT' for name in dir(self.model)]
+        self.is_segment3DT_available = (
+            any([name=='segment3DT' for name in dir(self.model)])
+            and not getattr(self, 'reduce_memory_usage', False)
         )
     
     @exception_handler_cli
@@ -689,6 +957,9 @@ class SegmKernel(_WorkflowKernel):
 
         self.logger_func(f'\n{posData.relPath} done.')
 
+# Region property column, also `<prop>-<i>` of multi-valued properties
+_PROP_COL_PATTERN = re.compile(r'^(.+?)(?:-\d+)*$')
+
 class ComputeMeasurementsKernel(_WorkflowKernel):
     def __init__(self, logger, log_path, is_cli):
         super().__init__(logger, log_path, is_cli=is_cli)
@@ -698,7 +969,20 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         self.ch_names = channel_names
         self.end_filename_segm = end_filename_segm
         self.notLoadedChNames = []
-        self.save_object_counts_table = False
+        if not hasattr(self, 'save_object_counts_table'):
+            self.save_object_counts_table = False
+        if not hasattr(self, 'delete_unselected_existing_measurements'):
+            # None = not asked, True = delete the existing measurement
+            # columns that are not selected, False = keep them
+            self.delete_unselected_existing_measurements = None
+        if not hasattr(self, 'existing_measurements_to_delete'):
+            # Columns listed in the Delete/Keep question and answered with
+            # Delete (None = every unselected measurement, workflow files
+            # saved without the list)
+            self.existing_measurements_to_delete = set()
+        if not hasattr(self, 'existing_measurements_answered'):
+            # Columns listed in the Delete/Keep question (any answer)
+            self.existing_measurements_answered = set()
     
     def log(self, message, level='INFO'):
         try:
@@ -765,9 +1049,20 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             params['mixed_combine_metrics_to_skip'] = (
                 '\n'.join(self.mixedChCombineMetricsToSkip)
             )
+        mixed_to_save = getattr(self, 'mixedChCombineMetricsToSave', None)
+        if mixed_to_save is not None:
+            params['mixed_combine_metrics_to_save'] = '\n'.join(mixed_to_save)
         
         params['save_object_counts_table'] = self.save_object_counts_table
-        
+        params['delete_unselected_existing_measurements'] = bool(
+            getattr(self, 'delete_unselected_existing_measurements', False)
+        )
+        to_delete = getattr(self, 'existing_measurements_to_delete', None)
+        if to_delete is not None:
+            params['existing_measurements_to_delete'] = '\n'.join(
+                sorted(to_delete)
+            )
+
         return params
         
     def set_metrics_from_workflow_config_params(self, config_params):
@@ -792,6 +1087,20 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         self.save_object_counts_table = config_params.get(
             'save_object_counts_table', False
         )
+        self.delete_unselected_existing_measurements = config_params.get(
+            'delete_unselected_existing_measurements', False
+        ) is True
+        if 'existing_measurements_to_delete' in config_params:
+            to_delete = config_params['existing_measurements_to_delete']
+            if isinstance(to_delete, str):
+                to_delete = to_delete.split('\n')
+            self.existing_measurements_to_delete = {
+                col for col in (to_delete or ()) if col
+            }
+        else:
+            # Saved before the list was saved --> every unselected one
+            self.existing_measurements_to_delete = None
+        self.existing_measurements_answered = set()
         if 'channel_indipendent_custom_metrics_to_save' in config_params:
             self.chIndipendCustomMetricsToSave = (
                 config_params['channel_indipendent_custom_metrics_to_save']
@@ -801,6 +1110,10 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             self.mixedChCombineMetricsToSkip = (
                 config_params['mixed_combine_metrics_to_skip']
             )
+        # None = workflow file saved before the list was saved
+        self.mixedChCombineMetricsToSave = config_params.get(
+            'mixed_combine_metrics_to_save'
+        )
         
         for channel_value in config_params['calc_for_each_zslice_channels']:
             channel, value = channel_value.split(',')
@@ -824,13 +1137,17 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         self.save_object_counts_table = yes
     
     def set_metrics_from_set_measurements_dialog(self, setMeasurementsDialog):
+        """Set the measurements to compute from the selection of
+        `apps.SetMeasurementsDialog` (its `selectedMetrics` helpers:
+        checkboxes left checked in an unchecked group are not selected).
+        """
         self.chNamesToSkip = []
         self.chNamesToProcess = []
         self.metricsToSkip = {chName:[] for chName in self.ch_names}
         self.metricsToSave = {chName:[] for chName in self.ch_names}
         self.calc_for_each_zslice_mapper = {}
         self.calc_size_for_each_zslice = False
-        
+
         # Remove unchecked metrics and load checked not loaded channels
         for chNameGroupbox in setMeasurementsDialog.chNameGroupboxes:
             chName = chNameGroupbox.chName
@@ -838,79 +1155,478 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 # Skip entire channel
                 self.chNamesToSkip.append(chName)
                 continue
-            
+
             self.chNamesToProcess.append(chName)
             self.calc_for_each_zslice_mapper[chName] = (
                 chNameGroupbox.calcForEachZsliceRequested
             )
+            selected = set(chNameGroupbox.selectedMetrics())
+            self.metricsToSkip.setdefault(chName, [])
+            self.metricsToSave.setdefault(chName, [])
             for checkBox in chNameGroupbox.checkBoxes:
                 colname = checkBox.text()
-                if not checkBox.isChecked():
+                if colname not in selected:
                     self.metricsToSkip[chName].append(colname)
                 else:
                     self.metricsToSave[chName].append(colname)
-                    func_name = colname[len(chName):]
 
+        sizeMetricsQGBox = setMeasurementsDialog.sizeMetricsQGBox
         self.calc_size_for_each_zslice = (
-            setMeasurementsDialog.sizeMetricsQGBox.calcForEachZsliceRequested
+            sizeMetricsQGBox.calcForEachZsliceRequested
+            and sizeMetricsQGBox.isChecked()
         )
-        if not setMeasurementsDialog.sizeMetricsQGBox.isChecked():
-            self.sizeMetricsToSave = []
-        else:
-            self.sizeMetricsToSave = []
-            title = setMeasurementsDialog.sizeMetricsQGBox.title()
-            for checkBox in setMeasurementsDialog.sizeMetricsQGBox.checkBoxes:
-                if checkBox.isChecked():
-                    self.sizeMetricsToSave.append(checkBox.text())
+        self.sizeMetricsToSave = sizeMetricsQGBox.selectedMetrics()
+        self.regionPropsToSave = tuple(
+            setMeasurementsDialog.regionPropsQGBox.selectedMetrics()
+        )
 
-        if not setMeasurementsDialog.regionPropsQGBox.isChecked():
-            self.regionPropsToSave = ()
-        else:
-            self.regionPropsToSave = []
-            title = setMeasurementsDialog.regionPropsQGBox.title()
-            for checkBox in setMeasurementsDialog.regionPropsQGBox.checkBoxes:
-                if checkBox.isChecked():
-                    self.regionPropsToSave.append(checkBox.text())
-                    
-            self.regionPropsToSave = tuple(self.regionPropsToSave)
-
-        if setMeasurementsDialog.chIndipendCustomeMetricsQGBox is not None:
-            skipAll = (
-                not setMeasurementsDialog.chIndipendCustomeMetricsQGBox.isChecked()
-            )
-            if not skipAll:
-                title = setMeasurementsDialog.chIndipendCustomeMetricsQGBox.title()
-            chIndipendCustomMetricsToSave = []
-            win = setMeasurementsDialog
-            checkBoxes = win.chIndipendCustomeMetricsQGBox.checkBoxes
-            for checkBox in checkBoxes:
-                if skipAll:
-                    continue
-    
-                if checkBox.isChecked():
-                    chIndipendCustomMetricsToSave.append(checkBox.text())           
-
+        win = setMeasurementsDialog
+        if win.chIndipendCustomeMetricsQGBox is not None:
             self.chIndipendCustomMetricsToSave = tuple(
-                chIndipendCustomMetricsToSave
+                win.chIndipendCustomeMetricsQGBox.selectedMetrics()
             )
-        
-        self.mixedChCombineMetricsToSkip = []
-        if setMeasurementsDialog.mixedChannelsCombineMetricsQGBox is not None:
-            skipAll = (
-                not setMeasurementsDialog.mixedChannelsCombineMetricsQGBox.isChecked()
-            )
-            if not skipAll:
-                title = setMeasurementsDialog.mixedChannelsCombineMetricsQGBox.title()
-            mixedChCombineMetricsToSkip = []
-            win = setMeasurementsDialog
-            checkBoxes = win.mixedChannelsCombineMetricsQGBox.checkBoxes
-            for checkBox in checkBoxes:
-                if skipAll:
-                    mixedChCombineMetricsToSkip.append(checkBox.text())
-                elif not checkBox.isChecked():
-                    mixedChCombineMetricsToSkip.append(checkBox.text())
 
-            self.mixedChCombineMetricsToSkip = tuple(mixedChCombineMetricsToSkip)
+        self.mixedChCombineMetricsToSkip = []
+        # Mixed combined measurements without a checkbox (e.g. reading other
+        # mixed ones) are not selected (only evaluated as inputs)
+        self.mixedChCombineMetricsToSave = ()
+        if win.mixedChannelsCombineMetricsQGBox is not None:
+            self.mixedChCombineMetricsToSave = tuple(
+                win.mixedChannelsSelectedMetrics()
+            )
+            selected = set(win.mixedChannelsSelectedMetrics())
+            checkBoxes = win.mixedChannelsCombineMetricsQGBox.checkBoxes
+            self.mixedChCombineMetricsToSkip = tuple(
+                checkBox.text() for checkBox in checkBoxes
+                if checkBox.text() not in selected
+            )
+
+        self._unselected_existing_cache = None
+        self.delete_unselected_existing_measurements = None
+        self.existing_measurements_to_delete = set()
+        self.existing_measurements_answered = set()
+        if getattr(win, 'uncheckedExistingAsked', False):
+            self.record_existing_measurements_answer(
+                win.existingUncheckedColnames, bool(win.delExistingCols)
+            )
+
+    def _combined_equations(self, posData):
+        """Equations of the combined measurements that the kernel evaluates.
+
+        The sources are the sections of `posData.combineMetricsConfig`:
+        `equations` and `user_path_equations` (only names starting with a
+        loaded channel that is not skipped) and `mixed_channels_equations`.
+
+        Returns
+        -------
+        tuple
+            `({name: equation} of the channel combined measurements,
+            {name: equation} of the mixed channels combined measurements,
+            set of the names of the channel combined measurements of every
+            channel, also the skipped ones)`
+        """
+        config = getattr(posData, 'combineMetricsConfig', None)
+        if config is None:
+            return {}, {}, set()
+
+        def section(name):
+            if name not in config:
+                return {}
+            return dict(config[name])
+
+        # Channels of the Position that are processed (loaded later in `run`,
+        # `loadedChNames` might be still empty)
+        skipped = set(getattr(self, 'chNamesToSkip', None) or ())
+        channels = (
+            getattr(posData, 'chNames', None)
+            or getattr(posData, 'loadedChNames', None) or []
+        )
+        to_process = getattr(self, 'chNamesToProcess', None)
+        if to_process is not None:
+            channels = [ch for ch in channels if ch in to_process]
+        channels = [ch for ch in channels if ch and ch not in skipped]
+        channel_equations = {}
+        all_channel_names = set()
+        for section_name in ('equations', 'user_path_equations'):
+            for name, equation in section(section_name).items():
+                all_channel_names.add(name)
+                if any(name.startswith(ch) for ch in channels):
+                    channel_equations[name] = equation
+        mixed_equations = section('mixed_channels_equations')
+        return channel_equations, mixed_equations, all_channel_names
+
+    def _combined_plan(self, posData):
+        """Combined measurements to evaluate and in which order.
+
+        The selected ones (channel combined measurements not unchecked in
+        `metricsToSkip`, mixed ones in `mixedChCombineMetricsToSave`, or not
+        in `mixedChCombineMetricsToSkip` when the first is None)
+        and, recursively, the combined measurements they read (helpers:
+        evaluated, then saved only if the table already had them, see
+        `_drop_helper_columns`). Every combined measurement is evaluated
+        after the combined measurements it reads.
+
+        Returns
+        -------
+        types.SimpleNamespace
+            `order` (list of `(name, equation, is_mixed)`), `selected` and
+            `helpers` (sets of names), `inputs` (names read by the equations
+            that are not combined measurements) and `all_names` (names of
+            all combined measurements, also of skipped channels).
+        """
+        channel_eqs, mixed_eqs, all_channel_names = (
+            self._combined_equations(posData)
+        )
+        equations = {**channel_eqs, **mixed_eqs}
+        unchecked = set()
+        for colnames in (getattr(self, 'metricsToSkip', None) or {}).values():
+            unchecked.update(colnames)
+        mixed_unchecked = set(
+            getattr(self, 'mixedChCombineMetricsToSkip', None) or ()
+        )
+        mixed_to_save = getattr(self, 'mixedChCombineMetricsToSave', None)
+        selected = [name for name in channel_eqs if name not in unchecked]
+        if mixed_to_save is not None:
+            mixed_to_save = set(mixed_to_save)
+            selected.extend(
+                name for name in mixed_eqs if name in mixed_to_save
+            )
+        else:
+            selected.extend(
+                name for name in mixed_eqs if name not in mixed_unchecked
+            )
+        to_eval = list(selected)
+        helpers = []
+        inputs = []
+        deps = {}
+        i = 0
+        while i < len(to_eval):
+            name = to_eval[i]
+            i += 1
+            deps[name] = set()
+            spans = measurements.equation_variable_spans(equations[name])
+            for var, _, _ in spans:
+                if var == name:
+                    # Reads its own existing values
+                    continue
+                if var in equations:
+                    deps[name].add(var)
+                    if var not in to_eval:
+                        to_eval.append(var)
+                        helpers.append(var)
+                elif var not in inputs:
+                    inputs.append(var)
+
+        try:
+            order = list(graphlib.TopologicalSorter(deps).static_order())
+        except graphlib.CycleError as err:
+            self.log(
+                '[WARNING]: The following combined measurements read each '
+                f'other (circular definition): {err.args[1]}. They are '
+                'evaluated in the order of the configuration file.'
+            )
+            order = to_eval
+        return SimpleNamespace(
+            order=[
+                (name, equations[name], name in mixed_eqs)
+                for name in order if name in equations
+            ],
+            selected=set(selected),
+            helpers=set(helpers),
+            inputs=inputs,
+            all_names={*all_channel_names, *mixed_eqs},
+        )
+
+    def _ensure_metrics_funcs(self):
+        if getattr(self, 'metrics_func', None) is None:
+            self.metrics_func, _ = measurements.standard_metrics_func()
+        if getattr(self, 'custom_func_dict', None) is None:
+            self.custom_func_dict = measurements.get_custom_metrics_func()
+
+    def _resolve_inputs(self, posData):
+        """Measurements to compute: the selected ones plus their inputs.
+
+        Inputs are the measurements read by the selected combined
+        measurements (channel metrics, region properties, size metrics,
+        channel independent custom metrics and, recursively, other combined
+        measurements, see `_combined_plan`), the amount of a concentration
+        (and the background median of the amount) and the cell volume of a
+        concentration. Inputs that are not selected are computed anyway
+        (they might have been deleted from the existing table or never
+        computed) and dropped before saving unless the table already had
+        them (`_drop_helper_columns`). Inputs that cannot be computed (e.g.,
+        metrics of an unchecked channel or annotations) are never deleted
+        from the existing table (`unselected_existing_measurements`), so the
+        combined measurements can read their existing values.
+
+        Returns
+        -------
+        types.SimpleNamespace
+            `metrics_to_compute` (`{channel: [colnames]}`),
+            `size_to_compute`, `props_to_compute`, `ch_indipend_to_compute`,
+            `helpers` (helper column names, except region properties),
+            `helper_props` (helper region properties), `combined` (see
+            `_combined_plan`), `protected` (inputs that cannot be computed)
+            and `needs_rotational_volume`.
+        """
+        self._ensure_metrics_funcs()
+        isSegm3D = getattr(self, 'isSegm3D', False)
+        isZstack = (getattr(posData, 'SizeZ', 1) or 1) > 1
+        metrics_to_compute = {
+            channel: list(colnames)
+            for channel, colnames in (self.metricsToSave or {}).items()
+        }
+        selected_size = list(getattr(self, 'sizeMetricsToSave', None) or ())
+        selected_props = tuple(getattr(self, 'regionPropsToSave', None) or ())
+        selected_chind = list(
+            getattr(self, 'chIndipendCustomMetricsToSave', None) or ()
+        )
+        helpers = set()
+        helper_props = []
+        helper_size = []
+        helper_chind = []
+        protected = set()
+        skipped = set(getattr(self, 'chNamesToSkip', None) or ())
+        channels = sorted(metrics_to_compute, key=len, reverse=True)
+        if isSegm3D:
+            props_names = set(measurements.get_props_names_3D())
+        else:
+            props_names = set(measurements.get_props_names())
+        size_names = set(measurements.get_size_metrics_desc(isSegm3D, True))
+        size_names.update(self._volume_metrics_columns())
+        chind_names = None
+
+        def is_computable(channel, colname):
+            params = measurements.get_metrics_params(
+                {channel: [colname]}, self.metrics_func, self.custom_func_dict
+            )
+            bkgr, foregr, concentration, custom = params
+            return (
+                colname in bkgr[channel] or colname in foregr[channel]
+                or colname in concentration or colname in custom[channel]
+            )
+
+        def add(colname):
+            nonlocal chind_names
+            for channel in channels:
+                if not colname.startswith(f'{channel}_'):
+                    continue
+                if colname in metrics_to_compute[channel]:
+                    return
+                if channel in skipped or not is_computable(channel, colname):
+                    # E.g. unchecked channel, measurements of other tools or
+                    # annotations: the existing values are used
+                    protected.add(colname)
+                    return
+                metrics_to_compute[channel].append(colname)
+                helpers.add(colname)
+                return
+
+            m = _PROP_COL_PATTERN.match(colname)
+            if m is not None and m.group(1) in props_names:
+                prop = m.group(1)
+                if prop not in selected_props and prop not in helper_props:
+                    helper_props.append(prop)
+                return
+
+            if colname in size_names:
+                if colname not in selected_size and colname not in helper_size:
+                    helper_size.append(colname)
+                    helpers.add(colname)
+                return
+
+            if chind_names is None:
+                chind_names = set(measurements.ch_indipend_custom_metrics_desc(
+                    isZstack, isSegm3D=isSegm3D
+                ))
+            if colname in chind_names:
+                if colname not in selected_chind and colname not in helper_chind:
+                    helper_chind.append(colname)
+                    helpers.add(colname)
+                return
+
+            protected.add(colname)
+
+        plan = self._combined_plan(posData)
+        helpers.update(plan.helpers)
+        for colname in plan.inputs:
+            add(colname)
+
+        # Concentration --> amount (--> background median) and cell volume
+        for channel in channels:
+            for colname in list(metrics_to_compute[channel]):
+                idx = colname.find('_from_vol_')
+                if colname.find('_concentration_') == -1 or idx == -1:
+                    continue
+                unit_how = colname[idx+len('_from_vol_'):]
+                unit, _, how = unit_how.partition('_')
+                how = f'_{how}' if how else ''
+                add(colname[:idx].replace('_concentration_', '_amount_') + how)
+                if how == '_3D':
+                    add(f'cell_vol_{unit}_3D')
+                else:
+                    add(f'cell_vol_{unit}')
+
+        for channel in channels:
+            for colname in list(metrics_to_compute[channel]):
+                if colname.find('_amount_') == -1:
+                    continue
+                if colname.find('manualBkgr') != -1:
+                    continue
+                add(re.sub(
+                    r'amount_([A-Za-z]+)(_?[A-Za-z0-9]*)$',
+                    r'\g<1>_bkgrVal_median\g<2>', colname
+                ))
+
+        size_to_compute = [*selected_size, *helper_size]
+        chind_to_compute = [*selected_chind, *helper_chind]
+        _, _, _, custom_params = measurements.get_metrics_params(
+            metrics_to_compute, self.metrics_func, self.custom_func_dict
+        )
+        rotational_volume = {'cell_vol_vox', 'cell_vol_fl'}
+        needs_rotational_volume = (
+            bool(rotational_volume.intersection(size_to_compute))
+            # Custom metrics receive the cell volumes
+            or any(custom_params.values())
+            or bool(chind_to_compute)
+        )
+        return SimpleNamespace(
+            metrics_to_compute=metrics_to_compute,
+            size_to_compute=size_to_compute,
+            props_to_compute=(*selected_props, *helper_props),
+            ch_indipend_to_compute=chind_to_compute,
+            helpers=helpers,
+            helper_props=set(helper_props),
+            combined=plan,
+            protected=protected,
+            needs_rotational_volume=needs_rotational_volume,
+        )
+
+    def needs_rotational_volume(self, posData):
+        """Whether the cell volume from the rotational symmetry
+        (`cell_vol_vox`/`cell_vol_fl`) is needed by the selected measurements
+        (directly, as input of a concentration or of a combined measurement,
+        or by custom metrics, which receive the cell volumes).
+
+        The GUI and the "Compute measurements" utility compute it in the main
+        thread (`computeVolumeRegionprop`, it crashes in a thread on macOS).
+        """
+        size_metrics = set(getattr(self, 'sizeMetricsToSave', None) or ())
+        if size_metrics.intersection(('cell_vol_vox', 'cell_vol_fl')):
+            return True
+        if getattr(self, 'metricsToSave', None) is None:
+            # Nothing selected --> everything is saved
+            return True
+        return self._resolve_inputs(posData).needs_rotational_volume
+
+    def _measurement_channels(self, posData):
+        channels = list(getattr(posData, 'chNames', None) or [])
+        ch_names = getattr(self, 'ch_names', None) or []
+        for channel in (*ch_names, *(self.metricsToSave or {})):
+            if channel not in channels:
+                channels.append(channel)
+        return channels
+
+    def unselected_existing_measurements(self, colnames, posData):
+        """Measurement columns in `colnames` that the current selection does
+        not save (see `measurements.unselected_measurement_columns`).
+
+        Combined measurements are selected if the kernel evaluates them (see
+        `_combined_plan`) and the inputs of the selected combined
+        measurements that cannot be computed are never returned (see
+        `_resolve_inputs`).
+        """
+        if getattr(self, 'metricsToSave', None) is None:
+            # No selection --> every measurement is saved
+            return []
+
+        resolved = self._resolve_inputs(posData)
+        plan = resolved.combined
+        channels = self._measurement_channels(posData)
+        isSegm3D = getattr(self, 'isSegm3D', False)
+        selected = set(plan.selected)
+        for colnames_ch in self.metricsToSave.values():
+            selected.update(colnames_ch)
+        selected.update(self.sizeMetricsToSave or ())
+        selected.update(self.regionPropsToSave or ())
+        selected.update(getattr(self, 'chIndipendCustomMetricsToSave', ()))
+
+        # Combined measurements
+        other = set(plan.all_names)
+        if getattr(posData, 'combineMetricsConfig', None) is not None:
+            for channel in channels:
+                combine_desc, _ = measurements.channel_combine_metrics_desc(
+                    channel, posData=posData, isSegm3D=isSegm3D
+                )
+                other.update(combine_desc)
+
+        zslice_channels = [
+            channel for channel, value
+            in (getattr(self, 'calc_for_each_zslice_mapper', None) or {}).items()
+            if value
+        ]
+        unselected = measurements.unselected_measurement_columns(
+            colnames, channels, selected,
+            other_measurement_cols=other,
+            zslice_channels=zslice_channels,
+            calc_size_for_each_zslice=getattr(
+                self, 'calc_size_for_each_zslice', False
+            )
+        )
+        return [col for col in unselected if col not in resolved.protected]
+
+    def record_existing_measurements_answer(self, colnames, delete):
+        """Record the answer to the Delete/Keep question about the listed
+        existing measurements `colnames` that are not selected. Only the
+        listed columns are deleted (`_drop_unselected_existing_measurements`)
+        and the "Compute measurements" utility asks again when a following
+        experiment folder has columns that were not listed."""
+        colnames = set(colnames)
+        answered = getattr(self, 'existing_measurements_answered', None)
+        if answered is None:
+            answered = set()
+        answered.update(colnames)
+        self.existing_measurements_answered = answered
+        if delete:
+            to_delete = getattr(self, 'existing_measurements_to_delete', None)
+            if to_delete is None:
+                to_delete = set()
+            to_delete.update(colnames)
+            self.existing_measurements_to_delete = to_delete
+            self.delete_unselected_existing_measurements = True
+        elif getattr(self, 'delete_unselected_existing_measurements', None) is None:
+            self.delete_unselected_existing_measurements = False
+        self._unselected_existing_cache = None
+
+    def _drop_unselected_existing_measurements(self, acdc_df, posData):
+        """Drop the measurement columns of an existing table that are not
+        selected and that the user chose to delete (Delete/Keep question of
+        `apps.SetMeasurementsDialog.ok_cb`, only the listed columns, see
+        `record_existing_measurements_answer`)."""
+        to_delete = getattr(self, 'existing_measurements_to_delete', None)
+        if to_delete is None:
+            # Workflow file without the list of the columns to delete
+            if not getattr(self, 'delete_unselected_existing_measurements', False):
+                return acdc_df
+        elif not to_delete:
+            return acdc_df
+
+        columns = tuple(acdc_df.columns)
+        cache = getattr(self, '_unselected_existing_cache', None)
+        if cache is None or cache[0] != id(posData) or cache[1] != columns:
+            unselected = self.unselected_existing_measurements(
+                columns, posData
+            )
+            if to_delete is not None:
+                unselected = [col for col in unselected if col in to_delete]
+            cache = (id(posData), columns, unselected)
+            self._unselected_existing_cache = cache
+
+        unselected = cache[2]
+        if not unselected:
+            return acdc_df
+
+        return acdc_df.drop(columns=unselected)
 
     def _init_metrics_to_save(self, posData):
         posData.setLoadedChannelNames()
@@ -940,16 +1656,6 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         # Get metrics parameters --> function name, how etc
         self.metrics_func, _ = measurements.standard_metrics_func()
         self.custom_func_dict = measurements.get_custom_metrics_func()
-        params = measurements.get_metrics_params(
-            self.metricsToSave, self.metrics_func, self.custom_func_dict
-        )
-        (bkgr_metrics_params, foregr_metrics_params, 
-        concentration_metrics_params, custom_metrics_params) = params
-        self.bkgr_metrics_params = bkgr_metrics_params
-        self.foregr_metrics_params = foregr_metrics_params
-        self.concentration_metrics_params = concentration_metrics_params
-        self.custom_metrics_params = custom_metrics_params
-        
         self.ch_indipend_custom_func_dict = (
             measurements.get_channel_indipendent_custom_metrics_func()
         )
@@ -959,11 +1665,45 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                     posData.SizeZ>1, isSegm3D=self.isSegm3D,
                 ).keys()
             )
+
+        # Selected measurements and their inputs (helpers)
+        resolved = self._resolve_inputs(posData)
+        self._metrics_to_compute = resolved.metrics_to_compute
+        self._helper_metrics = resolved.helpers
+        self._helper_props = resolved.helper_props
+        self._size_metrics_to_compute = resolved.size_to_compute
+        self._regionprops_to_compute = resolved.props_to_compute
+        self._ch_indipend_to_compute = resolved.ch_indipend_to_compute
+        self._combined_names = {
+            name for name, _, _ in resolved.combined.order
+        }
+        # Never dropped as helpers (`_drop_helper_columns`)
+        self._selected_outputs = {
+            *resolved.combined.selected,
+            *(col for cols in self.metricsToSave.values() for col in cols),
+            *(self.sizeMetricsToSave or ()),
+            *(self.regionPropsToSave or ()),
+            *self.chIndipendCustomMetricsToSave,
+        }
+        params = measurements.get_metrics_params(
+            self._metrics_to_compute, self.metrics_func, self.custom_func_dict
+        )
+        (bkgr_metrics_params, foregr_metrics_params, 
+        concentration_metrics_params, custom_metrics_params) = params
+        self.bkgr_metrics_params = bkgr_metrics_params
+        self.foregr_metrics_params = foregr_metrics_params
+        self.concentration_metrics_params = concentration_metrics_params
+        self.custom_metrics_params = custom_metrics_params
+        # Helper custom metrics (their `_vs_<channel>` columns are helpers too)
+        self._helper_custom = {
+            col for cols in custom_metrics_params.values() for col in cols
+            if col in self._helper_metrics
+        }
             
         self.ch_indipend_custom_func_params = (
             measurements.get_channel_indipend_custom_metrics_params(
                 self.ch_indipend_custom_func_dict,
-                self.chIndipendCustomMetricsToSave
+                self._ch_indipend_to_compute
             )
         )
     
@@ -1109,12 +1849,12 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         )
         
         posData.init_segmInfo_df()
-        
+
+        self._init_metrics_to_save(posData)
+
         if computeMetricsWorker is not None:
             computeMetricsWorker.emitSigComputeVolume(posData, stop_frame_n)
-            
-        self._init_metrics_to_save(posData)
-    
+        
         if computeMetricsWorker is not None:
             computeMetricsWorker.signals.initProgressBar.emit(stop_frame_n)
         
@@ -1126,9 +1866,17 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         self.log(f'Loading channels {channels_to_load}...')
         
         self._load_image_data(posData, channels_to_load)
-        
+
+        # Arrays loaded from the dataPrep background archives are cached
+        # to avoid re-reading (and decompressing) them for every frame
+        self._bkgr_archive_cache = {}
+        self._unselected_existing_cache = None
+
         acdc_df_li = []
         keys = []
+        # Columns present before computing: helper columns computed only
+        # as inputs of the selected measurements are kept if present
+        existing_cols = set()
         for frame_i in range(stop_frame_n):
             if saveDataWorker is not None:
                 stop = saveDataWorker.checkAbort()
@@ -1146,6 +1894,9 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             elif saveDataWorker is not None:
                 rp = posData.allData_li[frame_i]['regionprops']
                 acdc_df = posData.allData_li[frame_i]['acdc_df']
+                acdc_df = saveDataWorker.addSingleMotherBudPairCcaInfo(
+                    acdc_df, posData, frame_i
+                )
                 if acdc_df is None:
                     continue
             else:
@@ -1179,6 +1930,10 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 continue
             
             try:
+                acdc_df = self._drop_unselected_existing_measurements(
+                    acdc_df, posData
+                )
+                existing_cols.update(acdc_df.columns)
                 acdc_df = self._add_volume_metrics(acdc_df, rp, posData)
                 acdc_df, calc_metrics_addtional_args = self._init_calc_metrics(
                     acdc_df, rp, frame_i, lab, posData, 
@@ -1229,7 +1984,10 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             
             if saveDataWorker is not None:
                 saveDataWorker.emitUpdateProgressBar()
-        
+
+        self._bkgr_archive_cache = None
+        self._unselected_existing_cache = None
+
         if not acdc_df_li:
             print('-'*30)
             self.log(
@@ -1241,16 +1999,18 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             return
         
         self._concat_and_save_acdc_df(
-            acdc_df_li, keys, posData, save_metrics, 
-            computeMetricsWorker=computeMetricsWorker, 
+            acdc_df_li, keys, posData, save_metrics,
+            computeMetricsWorker=computeMetricsWorker,
             saveDataWorker=saveDataWorker,
-            last_cca_frame_i=last_cca_frame_i
+            last_cca_frame_i=last_cca_frame_i,
+            stop_frame_n=stop_frame_n,
+            existing_cols=existing_cols
         )
     
     def _concat_and_save_acdc_df(
             self, acdc_df_li, keys, posData, save_metrics,
             computeMetricsWorker=None, saveDataWorker=None,
-            last_cca_frame_i=None
+            last_cca_frame_i=None, stop_frame_n=None, existing_cols=None
         ):
         
         all_frames_acdc_df = pd.concat(
@@ -1260,6 +2020,9 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         if save_metrics:
             self._add_combined_metrics(
                 posData, all_frames_acdc_df, saveDataWorker=saveDataWorker
+            )
+            all_frames_acdc_df = self._drop_helper_columns(
+                all_frames_acdc_df, existing_cols
             )
         
         all_frames_acdc_df = self._add_additional_metadata(
@@ -1283,13 +2046,17 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             saveDataWorker=saveDataWorker,
             last_cca_frame_i=last_cca_frame_i
         )
-        
+
         if not self.save_object_counts_table:
             return
         
-        countMapper = posData.countObjectsInSegm()
+        countMapper, numObjsPerFrame = posData.countObjectsInSegm(
+            stop_frame_n=stop_frame_n
+        )
         countMapper.pop('In current frame', None)
-        df_count_endname = posData.saveObjCounts(countMapper)
+        df_count_endname = posData.saveObjCounts(
+            countMapper, numObjsPerFrame, saveToAcdcDf=True
+        )
         
         self.log(
             'Saved object counts table to file ending with: '
@@ -1354,47 +2121,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         
     def _load_channel_data(self, channel_path):
         self.log(f'Loading fluorescence image data from "{channel_path}"...')
-        images_path = os.path.dirname(channel_path)
-        bkgrData = None
-        # Load overlay frames and align if needed
-        filename = os.path.basename(channel_path)
-        filename_noEXT, ext = os.path.splitext(filename)
-        if ext == '.npy' or ext == '.npz':
-            img_data = np.load(channel_path)
-            try:
-                img_data = np.squeeze(img_data['arr_0'])
-            except Exception as e:
-                img_data = np.squeeze(img_data)
-
-            # Load background data
-            bkgrData_path = os.path.join(
-                images_path, f'{filename_noEXT}_bkgrRoiData.npz'
-            )
-            if os.path.exists(bkgrData_path):
-                bkgrData = np.load(bkgrData_path)
-        elif ext == '.tif' or ext == '.tiff':
-            aligned_filename = f'{filename_noEXT}_aligned.npz'
-            aligned_path = os.path.join(images_path, aligned_filename)
-            if os.path.exists(aligned_path):
-                img_data = np.load(aligned_path)['arr_0']
-
-                # Load background data
-                bkgrData_path = os.path.join(
-                    images_path, f'{aligned_filename}_bkgrRoiData.npz'
-                )
-                if os.path.exists(bkgrData_path):
-                    bkgrData = np.load(bkgrData_path)
-            else:
-                img_data = np.squeeze(skimage.io.imread(channel_path))
-
-                # Load background data
-                bkgrData_path = os.path.join(
-                    images_path, f'{filename_noEXT}_bkgrRoiData.npz'
-                )
-                if os.path.exists(bkgrData_path):
-                    bkgrData = np.load(bkgrData_path)
-        else:
-            return None, None
+        img_data, bkgrData = load.load_image_and_bkgr_data(channel_path)
 
         return img_data, bkgrData
     
@@ -1410,6 +2137,81 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             obj.vol_fl = vol_fl
         return rp
     
+    def _volume_metrics_columns(self):
+        cols = ['cell_area_pxl', 'cell_vol_vox', 'cell_area_um2', 'cell_vol_fl']
+        if getattr(self, 'isSegm3D', False):
+            cols.extend(['cell_vol_vox_3D', 'cell_vol_fl_3D'])
+        return cols
+
+    def _drop_helper_columns(self, df, existing_cols=None):
+        """Drop the columns computed only as inputs of the selected
+        measurements (`_helper_metrics` and `_helper_props`, see
+        `_resolve_inputs`) and the size columns that are not selected (e.g.
+        written by `_add_volume_metrics` and by "Calculate for each z-slice",
+        needed by concentration, custom and combined measurements), unless
+        the table already had them (kept on purpose)."""
+        if existing_cols is None:
+            existing_cols = set()
+
+        helpers = set(getattr(self, '_helper_metrics', None) or ())
+        helper_props = set(getattr(self, '_helper_props', None) or ())
+        helper_custom = set(getattr(self, '_helper_custom', None) or ())
+        selected_outputs = set(getattr(self, '_selected_outputs', None) or ())
+        channels = sorted(
+            getattr(self, 'metricsToSave', None) or {}, key=len, reverse=True
+        )
+        size_metrics_to_save = getattr(self, 'sizeMetricsToSave', None)
+        if size_metrics_to_save is not None:
+            size_names = {
+                *measurements.get_size_metrics_desc(True, True),
+                *self._volume_metrics_columns()
+            }
+            helpers.update(
+                col for col in size_names if col not in size_metrics_to_save
+            )
+        calc_size_for_each_zslice = getattr(
+            self, 'calc_size_for_each_zslice', False
+        )
+
+        to_drop = []
+        for col in df.columns:
+            if col in existing_cols or col in selected_outputs:
+                continue
+            if col in helpers or col in helper_props:
+                to_drop.append(col)
+                continue
+            m = measurements._CHANNEL_ZSLICE_COL_PATTERN.match(col)
+            if m is not None and m.group(1) in helpers:
+                # Computed for each z-slice
+                to_drop.append(col)
+                continue
+            m = measurements._SIZE_ZSLICE_COL_PATTERN.match(col)
+            if m is not None and size_metrics_to_save is not None:
+                is_selected = (
+                    calc_size_for_each_zslice
+                    and m.group(1) in size_metrics_to_save
+                )
+                if not is_selected:
+                    to_drop.append(col)
+                continue
+            idx = col.rfind('_vs_')
+            if idx != -1 and col[:idx] in helper_custom:
+                # Custom metric computed against another channel (and maybe
+                # for each z-slice)
+                other = col[idx+len('_vs_'):]
+                is_vs_channel = any(
+                    other == ch
+                    or (other.startswith(ch) and other[len(ch):].isdigit())
+                    for ch in channels
+                )
+                if is_vs_channel:
+                    to_drop.append(col)
+                    continue
+            m = measurements._REGIONPROP_COL_PATTERN.match(col)
+            if m is not None and m.group(1) in helper_props:
+                to_drop.append(col)
+        return df.drop(columns=to_drop)
+
     def _add_volume_metrics(self, df, rp, posData):
         PhysicalSizeY = posData.PhysicalSizeY
         PhysicalSizeX = posData.PhysicalSizeX
@@ -1441,9 +2243,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 IDs_vol_fl_3D[i] = obj.area*vox_to_fl_3D
             
         df['cell_area_pxl'] = pd.Series(data=IDs_area_pxl, index=IDs, dtype=float)
-        df['cell_vol_vox'] = pd.Series(data=IDs_vol_vox, index=IDs, dtype=float)
         df['cell_area_um2'] = pd.Series(data=IDs_area_um2, index=IDs, dtype=float)
-        df['cell_vol_fl'] = pd.Series(data=IDs_vol_fl, index=IDs, dtype=float)
+        for col, values in (
+                ('cell_vol_vox', IDs_vol_vox), ('cell_vol_fl', IDs_vol_fl)
+            ):
+            vol = pd.Series(data=values, index=IDs, dtype=float)
+            if col in df.columns:
+                # The volume is computed only when selected --> keep the
+                # existing values where it was not computed
+                vol = vol.reindex(df.index).fillna(df[col])
+            df[col] = vol
         if self.isSegm3D:
             df['cell_vol_vox_3D'] = pd.Series(
                 data=IDs_vol_vox_3D, index=IDs, dtype=float
@@ -1534,8 +2343,23 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             manualBackgrRp = skimage.measure.regionprops(manualBackgrLab)
         isZstack = posData.SizeZ > 1
         isSegm3D = self.isSegm3D
-        all_channels_metrics = self.metricsToSave
+        # Helper metrics (`_resolve_inputs`) are not pre-filled: their
+        # existing values are kept until they are computed. Neither are the
+        # combined measurements: a failed equation must not save zeros
+        combined_names = getattr(self, '_combined_names', None) or set()
+        all_channels_metrics = {
+            channel: [col for col in metrics if col not in combined_names]
+            for channel, metrics in self.metricsToSave.items()
+        }
         size_metrics_to_save = self.sizeMetricsToSave
+        size_metrics_to_compute = [
+            col for col in (
+                getattr(self, '_size_metrics_to_compute', None)
+                or size_metrics_to_save
+            )
+            # Velocity needs the previous frame (`_add_velocity_measurement`)
+            if col in size_metrics_to_save or not col.startswith('velocity_')
+        ]
         regionprops_to_save = self.regionPropsToSave
         custom_func_dict = self.custom_func_dict
         
@@ -1545,13 +2369,27 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         all_columns = list(size_metrics_to_save)
         for channel, metrics in all_channels_metrics.items():
             all_columns.extend(metrics)
-        all_columns.extend(regionprops_to_save)
+        all_columns.extend(
+            prop for prop in regionprops_to_save
+            if measurements.PROPS_DTYPES.get(prop) in (int, float)
+            and prop != 'label'
+        )
 
         df_shape = (len(acdc_df), len(all_columns))
         data = np.zeros(df_shape)
         df = pd.DataFrame(data=data, index=acdc_df.index, columns=all_columns)
         # df = df.loc[:, ~df.columns.duplicated()].copy()
         df = df.combine_first(acdc_df)
+
+        # Channels selected (e.g., found in other Positions) but not present
+        # in this Position --> NaN instead of 0
+        missing_ch_columns = [
+            col for channel, metrics in all_channels_metrics.items()
+            if channel not in posData.chNames
+            for col in metrics
+        ]
+        if missing_ch_columns:
+            df[missing_ch_columns] = np.nan
 
         # Check if z-slice is present for 3D z-stack data
         proceed = self._check_zSlice(
@@ -1561,7 +2399,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             return df, []
         
         df = measurements.add_size_metrics(
-            df, rp, size_metrics_to_save, isSegm3D, yx_pxl_to_um2, 
+            df, rp, size_metrics_to_compute, isSegm3D, yx_pxl_to_um2,
             vox_to_fl_3D, calc_size_for_each_zslice=calc_size_for_each_zslice
         )
         
@@ -1595,12 +2433,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         # or at initMetricsToSave
         self.metricsToSave = None
         self.save_object_counts_table = False
+        self.delete_unselected_existing_measurements = None
+        self.existing_measurements_to_delete = set()
+        self.existing_measurements_answered = set()
         if isSegm3D:
             self.regionPropsToSave = measurements.get_props_names_3D()
         else:
             self.regionPropsToSave = measurements.get_props_names()  
 
         self.mixedChCombineMetricsToSkip = []
+        self.mixedChCombineMetricsToSave = None
         self.chIndipendCustomMetricsToSave = list(
             measurements.ch_indipend_custom_metrics_desc(
                 posData.SizeZ>1, isSegm3D=isSegm3D,
@@ -1627,9 +2469,11 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 )
     
     def _add_custom_metrics(
-            self, posData, frame_i, isSegm3D, df, rp, custom_metrics_params, 
-            lab, calc_for_each_zslice_mapper
+            self, posData, frame_i, isSegm3D, df, rp, custom_metrics_params,
+            lab, calc_for_each_zslice_mapper, all_channels_projections=None
         ):
+        if all_channels_projections is None:
+            all_channels_projections = {}
         iter_channels = zip(
             posData.loadedChNames, 
             posData.fluo_data_dict.items()
@@ -1654,7 +2498,6 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             z = posData.zSliceSegmentation(filename, frame_i)
             
             foregr_data = measurements.get_foregr_data(foregr_img, isSegm3D, z)
-            
             df = measurements.add_custom_metrics(
                 df, rp, channel, foregr_data, 
                 custom_metrics_params[channel], 
@@ -1669,15 +2512,18 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             
             # Repeat measureemnts for each z-slice
             pbar_z = tqdm(
-                total=posData.SizeZ, desc='Computing for z-slices: ', 
+                total=posData.SizeZ, desc='Computing for z-slices: ',
                 ncols=100, leave=False, unit='z-slice'
             )
+            # Only 'zSlice' is used --> pass the projections computed
+            # earlier to avoid re-computing them for every z-slice
+            projections = all_channels_projections.get(channel)
             for z in range(posData.SizeZ):
                 foregr_data = measurements.get_foregr_data(
-                    foregr_img, isSegm3D, z
+                    foregr_img, isSegm3D, z, projections=projections
                 )
                 foregr_data = {'zSlice': foregr_data['zSlice']}
-                
+
                 df = measurements.add_custom_metrics(
                     df, rp, channel, foregr_data, 
                     custom_metrics_params[channel], 
@@ -1697,13 +2543,19 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         all_channels_foregr_data = {}
         all_channels_foregr_imgs = {}
         all_channels_z_slices = {}
+        all_channels_projections = {}
+        bkgr_archive_cache = getattr(self, '_bkgr_archive_cache', None)
         isSegm3D = self.isSegm3D
         bkgr_metrics_params = self.bkgr_metrics_params
         metrics_func = self.metrics_func
         foregr_metrics_params = self.foregr_metrics_params
         calc_for_each_zslice_mapper = self.calc_for_each_zslice_mapper
         concentration_metrics_params = self.concentration_metrics_params
-        regionprops_to_save = self.regionPropsToSave
+        # Selected region properties and the inputs of combined measurements
+        regionprops_to_save = (
+            getattr(self, '_regionprops_to_compute', None)
+            or self.regionPropsToSave
+        )
         custom_metrics_params = self.custom_metrics_params
         ch_indipend_custom_func_params = (
             self.ch_indipend_custom_func_params
@@ -1723,15 +2575,27 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
 
             # Get the z-slice if we have z-stacks
             z = posData.zSliceSegmentation(filename, frame_i)
-            
+
+            # Compute z-projections only once per channel
+            projections = None
+            if foregr_img.ndim == 3:
+                projections = measurements.get_zstack_projections(
+                    foregr_img
+                )
+            all_channels_projections[channel] = projections
+
             # Get the background data
             bkgr_data = measurements.get_bkgr_data(
                 foregr_img, posData, filename, frame_i, autoBkgr_mask, z,
-                autoBkgr_mask_proj, dataPrepBkgrROI_mask, isSegm3D, lab
+                autoBkgr_mask_proj, dataPrepBkgrROI_mask, isSegm3D, lab,
+                projections=projections,
+                bkgr_archive_cache=bkgr_archive_cache
             )
-            
-            foregr_data = measurements.get_foregr_data(foregr_img, isSegm3D, z)
-            
+
+            foregr_data = measurements.get_foregr_data(
+                foregr_img, isSegm3D, z, projections=projections
+            )
+
             all_channels_foregr_data[channel] = foregr_data
             all_channels_foregr_imgs[channel] = foregr_img
             all_channels_z_slices[channel] = z
@@ -1761,18 +2625,21 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 ncols=100, leave=False, unit='z-slice'
             )
             for z in range(posData.SizeZ):
-                # Get the background data
+                # Get the background data (only 'zSlice' is used)
                 bkgr_data = measurements.get_bkgr_data(
                     foregr_img, posData, filename, frame_i, autoBkgr_mask, z,
-                    autoBkgr_mask_proj, dataPrepBkgrROI_mask, isSegm3D, lab
+                    autoBkgr_mask_proj, dataPrepBkgrROI_mask, isSegm3D, lab,
+                    projections=projections,
+                    bkgr_archive_cache=bkgr_archive_cache,
+                    only_zslice=True
                 )
                 bkgr_data = {
                     'autoBkgr': {'zSlice': bkgr_data['autoBkgr']['zSlice']},
                     'dataPrepBkgr': {'zSlice': bkgr_data['dataPrepBkgr']['zSlice']}
                 }
-                
+
                 foregr_data = measurements.get_foregr_data(
-                    foregr_img, isSegm3D, z
+                    foregr_img, isSegm3D, z, projections=projections
                 )
                 foregr_data = {'zSlice': foregr_data['zSlice']}
 
@@ -1808,6 +2675,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 logger_func=self.logger.exception
             )
             if rp_errors:
+                rp_errors['frame_number'] = frame_i + 1
                 print('\n')
                 err_message = (
                     'WARNING: Some objects had the following errors:\n'
@@ -1822,8 +2690,9 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             self.regionPropsCritical.emit(traceback_format, str(error))
 
         acdc_df = self._add_custom_metrics(
-            posData, frame_i, isSegm3D, acdc_df, rp, custom_metrics_params, 
-            lab, calc_for_each_zslice_mapper
+            posData, frame_i, isSegm3D, acdc_df, rp, custom_metrics_params,
+            lab, calc_for_each_zslice_mapper,
+            all_channels_projections=all_channels_projections
         )
         
         acdc_df = measurements.add_ch_indipend_custom_metrics(
@@ -1840,10 +2709,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         return acdc_df
     
     def _add_velocity_measurement(self, acdc_df, prev_lab, lab, posData):
-        if 'velocity_pixel' not in self.sizeMetricsToSave:
-            return acdc_df
-        
-        if 'velocity_um' not in self.sizeMetricsToSave:
+        # Selected or input of a combined measurement (`_resolve_inputs`)
+        size_metrics = (
+            getattr(self, '_size_metrics_to_compute', None)
+            or self.sizeMetricsToSave
+        )
+        if 'velocity_pixel' not in size_metrics:
+            if 'velocity_um' not in size_metrics:
+                return acdc_df
+
+        if 'velocity_um' not in size_metrics:
             spacing = None 
         elif self.isSegm3D:
             spacing = np.array([
@@ -1864,57 +2739,44 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         return acdc_df
     
     def _add_combined_metrics(self, posData, df, saveDataWorker=None):
-        # Add channel specifc combined metrics (from equations and 
-        # from user_path_equations sections)
-        config = posData.combineMetricsConfig
-        for chName in posData.loadedChNames:
-            metricsToSkipChannel = self.metricsToSkip.get(chName, [])
-            posDataEquations = config['equations']
-            userPathChEquations = config['user_path_equations']
-            for newColName, equation in posDataEquations.items():
-                if not newColName.startswith(chName):
+        """Evaluate the selected combined measurements and the combined
+        measurements they read, each one after its inputs (see
+        `_combined_plan`). Mixed channels combined measurements with missing
+        inputs are skipped (e.g. user profile equations of other channels).
+        """
+        plan = self._combined_plan(posData)
+        for newColName, equation, is_mixed in plan.order:
+            if is_mixed:
+                cols = [
+                    name for name, _, _
+                    in measurements.equation_variable_spans(equation)
+                ]
+                if not all([col in df.columns for col in cols]):
                     continue
-                if newColName in metricsToSkipChannel:
-                    continue
-                self._df_eval_equation(
-                    df, newColName, equation, saveDataWorker=saveDataWorker
-                )
-            for newColName, equation in userPathChEquations.items():
-                if not newColName.startswith(chName):
-                    continue
-                if newColName in metricsToSkipChannel:
-                    continue
-                self._df_eval_equation(
-                    df, newColName, equation, saveDataWorker=saveDataWorker
-                )
+            self._df_eval_equation(
+                df, newColName, equation, saveDataWorker=saveDataWorker
+            )
 
-        # Add mixed channels combined metrics
-        mixedChannelsEquations = config['mixed_channels_equations']
-        for newColName, equation in mixedChannelsEquations.items():
-            if newColName in self.mixedChCombineMetricsToSkip:
-                continue
-            cols = re.findall(r'[A-Za-z0-9]+_[A-Za-z0-9_]+', equation)
-            if all([col in df.columns for col in cols]):
-                self._df_eval_equation(
-                    df, newColName, equation, saveDataWorker=saveDataWorker
-                )
-    
     def _df_eval_equation(self, df, newColName, expr, saveDataWorker=None):
+        # Yes/no columns as bool, as in the dialog's test (`~` = logical not)
+        evalDf = load.bool_cols_as_plain_bool(df)
         try:
-            df[newColName] = df.eval(expr)
+            df[newColName] = evalDf.eval(expr)
+            return
         except pd.errors.UndefinedVariableError as error:
             if saveDataWorker is not None:
                 saveDataWorker.sigCombinedMetricsMissingColumn.emit(
                     str(error), newColName
                 )
-        
-        try:
-            df[newColName] = df.eval(expr)
         except Exception as error:
             if saveDataWorker is not None:
                 saveDataWorker.customMetricsCritical.emit(
                     traceback.format_exc(), newColName
                 )
+
+        # Failed --> existing values are not results of the equation
+        if newColName in df.columns:
+            df[newColName] = np.nan
     
     def _add_additional_metadata(
             self, posData: load.loadData, df: pd.DataFrame, saved_segm_data
@@ -1952,24 +2814,28 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             .sort_index()
         )
         acdc_df['disappears_before_end'] = 0
+        # IDs of the previous frame are re-used from the previous iteration
+        # instead of computing regionprops twice for each frame
+        prev_IDs = None
         for frame_i, lab in enumerate(saved_segm_data):
             if frame_i == 0:
                 continue
-            
+
             try:
                 df_frame = acdc_df.loc[frame_i]
             except KeyError:
                 break
-                
-            prev_lab = saved_segm_data[frame_i-1]
-            prev_rp = skimage.measure.regionprops(prev_lab)
-            
+
+            if prev_IDs is None:
+                prev_lab = saved_segm_data[frame_i-1]
+                prev_rp = skimage.measure.regionprops(prev_lab)
+                prev_IDs = [obj.label for obj in prev_rp]
+
             curr_rp = skimage.measure.regionprops(lab)
-            curr_rp_mapper = {obj.label: obj for obj in curr_rp}
-            lost_IDs = []
-            for prev_obj in prev_rp:
-                if curr_rp_mapper.get(prev_obj.label) is None:
-                    lost_IDs.append(prev_obj.label)
+            curr_IDs = [obj.label for obj in curr_rp]
+            curr_IDs_set = set(curr_IDs)
+            lost_IDs = [ID for ID in prev_IDs if ID not in curr_IDs_set]
+            prev_IDs = curr_IDs
             
             if 'parent_ID_tree' in df_frame.columns:
                 parent_IDs = set(df_frame['parent_ID_tree'].values)
@@ -1992,6 +2858,6 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 all_frames_acdc_df.copy()
             )
         except Exception as err:
-            self.sigLog.emit(traceback.format_exc())
+            self.log(f'\n{traceback.format_exc()}')
         
         return all_frames_acdc_df

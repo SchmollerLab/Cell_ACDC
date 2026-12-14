@@ -1,7 +1,6 @@
 import os
 import numpy as np
 import skimage.measure
-from . import printl, myutils
 import json
 from typing import Set, List, Tuple
 import time
@@ -13,9 +12,10 @@ from . import (
     exception_handler, 
     disableWindow, 
     gui_utils,
-    exec_time
+    exec_time,
+    printl, 
+    myutils
 )
-from .trackers.CellACDC import CellACDC_tracker
 
 class Whitelist:
     """A class to manage the whitelist of IDs for a video.
@@ -93,7 +93,10 @@ class Whitelist:
             og_data = og_data[og_data.files[0]]
 
         self.originalLabs = og_data
-        self.originalLabsIDs = [{obj.label for obj in skimage.measure.regionprops(frame)} for frame in og_data]
+        self.originalLabsIDs = [
+            {obj.label for obj in skimage.measure.regionprops(frame)} 
+            for frame in og_data
+        ]
     
     def saveOGLabs(self, save_path:str):
         """Saves the original labels to a .npz file.
@@ -200,6 +203,8 @@ class Whitelist:
         ValueError
             If curr_rp is provided, frame_i must also be provided.
         """
+        from . import regionprops
+
         if self.new_centroids is not None:
             return
         
@@ -222,14 +227,15 @@ class Whitelist:
                 
             new_IDs = self.originalLabsIDs[i] - self.originalLabsIDs[i-1]
             
-            rp = None
             if frame_i==i and curr_rp is not None:
                 rp = curr_rp
             else:
-                rp = skimage.measure.regionprops(self.originalLabs[i])
+                rp = regionprops.acdcRegionprops(
+                    self.originalLabs[i], precache_centroids=False
+                )
 
             self.new_centroids.append({
-                tuple(map(int, obj.centroid)) for obj in rp if obj.label in new_IDs
+                tuple(map(int, rp.get_centroid(label))) for label in new_IDs
             })
                 
 
@@ -251,7 +257,7 @@ class Whitelist:
             if val is None:
                 wl_copy[key] = "None"
             else:
-                wl_copy[key] = list(val)
+                wl_copy[key] = list([int(v) for v in val])
         json.dump(wl_copy, open(whitelist_path, 'w+'), indent=4)
         
         for i, val in enumerate(self.new_centroids):
@@ -411,7 +417,7 @@ class Whitelist:
                 printl('Using curr_lab')
             IDs_curr = {obj.label for obj in skimage.measure.regionprops(lab)}
         else:
-            IDs_curr = allData_li[frame_i]['IDs']
+            IDs_curr = allData_li[frame_i]['regionprops'].IDs_set
             if self._debug:
                 printl('Using allData_li')
             
@@ -488,11 +494,14 @@ class Whitelist:
                 IDs = set(IDs_curr)
             elif allData_li is not None:
                 try:
-                    IDs = set(allData_li[i]['IDs'])
+                    IDs = allData_li[i]['regionprops'].IDs_set
                 except KeyError:
                     pass
             if IDs is None:
-                IDs = {obj.label for obj in skimage.measure.regionprops(self.originalLabs[i])}
+                IDs = {
+                    obj.label 
+                    for obj in skimage.measure.regionprops(self.originalLabs[i])
+                }
             self.originalLabsIDs[i] = IDs
         
     def get(self,frame_i:int,try_create_new_whitelists:bool=False):
@@ -746,7 +755,7 @@ class Whitelist:
                 printl('Using index_lab_combo')
             IDs_curr = {obj.label for obj in skimage.measure.regionprops(lab)}
         elif curr_rp is not None:
-            IDs_curr = {obj.label for obj in curr_rp}
+            IDs_curr = curr_rp.IDs_set
             if self._debug:
                 printl('Using rp')
         elif curr_lab is not None:
@@ -755,7 +764,7 @@ class Whitelist:
                 printl('Using curr_lab')
             IDs_curr = {obj.label for obj in skimage.measure.regionprops(lab)}
         else:
-            IDs_curr = allData_li[frame_i]['IDs']
+            IDs_curr = allData_li[frame_i]['regionprops'].IDs_set
             if self._debug:
                 printl('Using allData_li')
             
@@ -872,7 +881,7 @@ class Whitelist:
                 if frame_i == i:
                     IDs_curr_loc = IDs_curr
                 else:
-                    IDs_curr_loc = set(allData_li[i]['IDs'])
+                    IDs_curr_loc =allData_li[i]['regionprops'].IDs_set
 
             new_whitelist = self.get(i, try_create_new_whitelists).copy()
             old_whitelist = new_whitelist.copy()
@@ -939,12 +948,12 @@ class WhitelistGUIElements:
         if not self.whitelistCheckOriginalLabels():
             return
         old_cell_IDs = posData.whitelist.originalLabsIDs[frame_i]
-        prev_cell_IDs = posData.allData_li[frame_i-1]['IDs']
+        prev_cell_IDs = posData.allData_li[frame_i-1]['regionprops'].IDs_set
         self.whitelistTrackOGCurr(against_prev=True)
         new_cell_IDs = posData.whitelist.originalLabsIDs[frame_i]
 
         new_IDs = new_cell_IDs - old_cell_IDs
-        new_IDs = new_IDs & set(prev_cell_IDs)
+        new_IDs = new_IDs & prev_cell_IDs
 
         self.whitelistUpdateLab(
             track_og_curr=False, IDs_to_add=new_IDs,
@@ -1066,8 +1075,12 @@ class WhitelistGUIElements:
                 self.store_data(autosave=False)
 
             if frame_i > 0:
-                missing_IDs = set(posData.IDs) - set(posData.allData_li[frame_i-1]['IDs'])
-                self.trackManuallyAddedObject(missing_IDs,isNewID=True, wl_update=False)
+                missing_IDs = (
+                    set(posData.IDs) 
+                    - posData.allData_li[frame_i-1]['regionprops'].IDs_set
+                )
+                self.trackManuallyAddedObject(
+                    missing_IDs,isNewID=True, wl_update=False)
 
             self.setAllTextAnnotations()
             self.updateAllImages()
@@ -1314,8 +1327,11 @@ class WhitelistGUIElements:
             ts.append(time.perf_counter())
 
         ####
-        whitelist = posData.whitelist.get(frame_i=frame_i)
-        IDs_to_add_remove_provided = IDs_to_add is not None or IDs_to_remove is not None
+        whitelist = posData.whitelist.get(frame_i=frame_i, 
+                                          try_create_new_whitelists=True)
+        IDs_to_add_remove_provided = (
+            IDs_to_add is not None or IDs_to_remove is not None
+            )
         if not IDs_to_add_remove_provided:
             self.get_data()
             got_data = True
@@ -1470,6 +1486,9 @@ class WhitelistGUIElements:
             Cannot provide both rp and lab when tracking against previous frame.
             Instead only provide rp and lab, and dont set against_prev.
         """
+        from . import regionprops
+        from .trackers.CellACDC import CellACDC_tracker
+
         posData = self.data[self.pos_i]
         if posData.whitelist is None:
             return
@@ -1502,7 +1521,7 @@ class WhitelistGUIElements:
         ### against what should I track?
 
         if lab is not None and not rp:
-            rp = skimage.measure.regionprops(lab)
+            rp = regionprops.acdcRegionprops(lab, precache_centroids=False)
         
         changed_frame = False
         if lab is None:
@@ -1520,7 +1539,7 @@ class WhitelistGUIElements:
                 rp = posData.rp
                 lab = posData.lab
         og_lab = posData.whitelist.originalLabs[frame_i]
-        og_rp = skimage.measure.regionprops(og_lab)
+        og_rp = regionprops.acdcRegionprops(og_lab, precache_centroids=False)
         # lab = lab.copy()
 
         denom_overlap_matrix = 'union' if not against_prev else 'area_prev'
@@ -1530,12 +1549,13 @@ class WhitelistGUIElements:
                 denom_overlap_matrix=denom_overlap_matrix,
                 posData = posData,
                 setBrushID_func=self.setBrushID,
-                IDs=IDs,
                 # assign_unique_new_IDs=False,
         )
 
         posData.whitelist.originalLabs[frame_i] = og_lab
-        posData.whitelist.originalLabsIDs[frame_i] = {obj.label for obj in skimage.measure.regionprops(og_lab)}
+        posData.whitelist.originalLabsIDs[frame_i] = {
+            obj.label for obj in skimage.measure.regionprops(og_lab)
+        }
 
         if changed_frame:
             posData.frame_i = og_frame_i
@@ -1550,6 +1570,9 @@ class WhitelistGUIElements:
         against_prev : bool, optional
             if the original frame should be tracked against frame_i-1. 
         """
+        from . import regionprops
+        from .trackers.CellACDC import CellACDC_tracker
+
         posData = self.data[self.pos_i]
         if posData.whitelist is None:
             return
@@ -1583,7 +1606,7 @@ class WhitelistGUIElements:
         else:
             og_lab = posData.whitelist.originalLabs[frame_i]
 
-        og_rp = skimage.measure.regionprops(og_lab)
+        og_rp = regionprops.acdcRegionprops(og_lab, precache_centroids=False)
 
         denom_overlap_matrix = 'union' if not against_prev else 'area_prev'
 
@@ -1777,6 +1800,10 @@ class WhitelistGUIElements:
 
         """
         #doesnt update the frame displayed, only wl
+        mode = self.modeComboBox.currentText()
+        if mode != 'Segmentation and Tracking':
+            return
+        
         try: # safety XD
             IDs_curr = IDs_curr.copy()
         except AttributeError:
@@ -1860,8 +1887,11 @@ class WhitelistGUIElements:
         self.whitelistUpdateTempLayer()
 
         if not checked:
-            self.setLostNewOldPrevIDs()
             self.updateAllImages()
+
+    def getWhitelistIDsLab2D(self):
+        posData = self.data[self.pos_i]
+        return self.get_2Dlab(posData.lab, force_z=False)
 
     def whitelistHighlightIDs(self, checked:bool=True):
         """Highlights the IDs in the current frame based on the whitelist.
@@ -1972,7 +2002,9 @@ class WhitelistGUIElements:
         """Updates the temp layer with the current whitelist IDs.
         """
         if not self.whitelistIDsButton.isChecked():
-            self.keepIDsTempLayerLeft.clear()
+            if not self.keepIDsButton.isChecked():
+                # Do not clear the "Keep IDs" selection that shares the layer
+                self.keepIDsTempLayerLeft.clear()
             return
 
         if not hasattr(self, 'keptLab'):
@@ -1996,7 +2028,7 @@ class WhitelistGUIElements:
             if obj.label not in current_whitelist:
                 continue
 
-            if not self.isObjVisible(obj.bbox):
+            if not self.isObjInCurrSlice(obj.bbox):
                 continue
 
             _slice = self.getObjSlice(obj.slice)

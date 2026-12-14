@@ -1,5 +1,7 @@
 import os
 import sys
+
+from io import StringIO
 from typing import List
 import traceback
 import tempfile
@@ -18,20 +20,23 @@ from datetime import datetime
 from tifffile import TiffFile
 import tifffile
 import zipfile
-from natsort import natsorted
+from natsort import natsorted, natsort_keygen
 import time
+
+from functools import partial
 
 import skimage
 import skimage.io
 import skimage.measure    
-    
+from copy import deepcopy
+
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
 from . import prompts
 from . import myutils, measurements, config
 from . import base_cca_dict, base_acdc_df, html_utils, settings_folderpath
-from . import cca_df_colnames, printl
+from . import cca_df_colnames, printl, lineage_tree_cols
 from . import ignore_exception, cellacdc_path
 from . import models_path
 from . import tooltips_rst_filepath
@@ -39,10 +44,10 @@ from . import cca_functions
 from . import sorted_cols
 from . import io
 from . import core
-from . import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
-from . import debugutils
-
+from . import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, ACDC_IMAGE_EXTENSIONS
+from . import fonts
 from . import GUI_INSTALLED
+from . import acdc_regex
 
 if GUI_INSTALLED:
     from qtpy import QtGui
@@ -57,6 +62,7 @@ if GUI_INSTALLED:
     from . import qrc_resources_path, qrc_resources_light_path
     from . import qrc_resources_dark_path
     from . import whitelist
+    from pyqtgraph import Point
 
 acdc_df_bool_cols = [
     'is_cell_dead',
@@ -516,8 +522,7 @@ def _fix_corrected_assignment_i(acdc_df: pd.DataFrame):
 
 def _fix_will_divide(acdc_df):
     """Resetting annotaions in GUI sometimes does not fully reset `will_divide` 
-    column. Here we set `will_divide` back to 0 for those cells whose 
-    next generation does not exist (division was not annotated)
+    column. Here we reset `will_divide`
 
     Parameters
     ----------
@@ -533,19 +538,21 @@ def _fix_will_divide(acdc_df):
     if 'cell_cycle_stage' not in acdc_df.columns:
         return acdc_df
     
-    required_cols = ['frame_i', 'Cell_ID', 'generation_num', 'will_divide']
+    required_cols = [
+        'frame_i', 'Cell_ID', 'generation_num', 'will_divide', 'relationship',
+        'relative_ID'
+    ]
     
     cca_df_mask = ~acdc_df['cell_cycle_stage'].isna()
     cca_df = acdc_df[cca_df_mask].reset_index()[required_cols]
-    
-    IDs_will_divide_wrong = (
-        cca_functions.get_IDs_gen_num_will_divide_wrong(cca_df)
-    )
-    if not IDs_will_divide_wrong:
+
+    IDs_gen_num_will_divide = cca_functions.get_IDs_gen_num_will_divide(cca_df)
+    if not IDs_gen_num_will_divide:
         return acdc_df
     
-    cca_df = cca_df.reset_index().set_index(['Cell_ID', 'generation_num'])   
-    cca_df.loc[IDs_will_divide_wrong, 'will_divide'] = 0
+    cca_df['will_divide'] = 0.0
+    cca_df = cca_df.reset_index().set_index(['Cell_ID', 'generation_num'])
+    cca_df.loc[IDs_gen_num_will_divide, 'will_divide'] = 1.0
     cca_df = cca_df.reset_index()
     acdc_df = acdc_df.reset_index()
 
@@ -554,15 +561,20 @@ def _fix_will_divide(acdc_df):
     
     cca_df_index = cca_df_mask[cca_df_mask].index
     acdc_df.loc[cca_df_index, 'will_divide'] = cca_df['will_divide']
-    
+
     return acdc_df
 
 def _add_missing_columns(acdc_df):
+    if 'is_cell_excluded' not in acdc_df.columns:
+        acdc_df['is_cell_excluded'] = 0
+    
+    if 'is_cell_dead' not in acdc_df.columns:
+        acdc_df['is_cell_dead'] = 0
+        
     if 'cell_cycle_stage' not in acdc_df.columns:
         return acdc_df
     
     last_index_cca_df = acdc_df[['cell_cycle_stage']].last_valid_index()
-    
     for col, default in base_cca_dict.items():
         if col == 'will_divide':
             # Already taken care by _add_will_divide_column
@@ -605,14 +617,29 @@ def read_acdc_df_csv(acdc_df_filepath, index_col=None):
     )
     return acdc_df
 
+def _lineage_tree_columns(df):
+    # Same as `CellACDC_normal_division_tracker.lineage_tree_columns`
+    # (not imported here to keep `load` free of tracker imports)
+    return [
+        col for col in df.columns
+        if col in lineage_tree_cols or str(col).startswith('sister_ID_tree')
+    ]
+
 def _load_acdc_df_file(acdc_df_file_path):
     acdc_df = read_acdc_df_csv(acdc_df_file_path)
     acdc_df = _remove_redundant_columns(acdc_df)
     try:
-        acdc_df_drop_cca = acdc_df.drop(columns=cca_df_colnames).fillna(0)
-        acdc_df[acdc_df_drop_cca.columns] = acdc_df_drop_cca
+        acdc_df_drop_cca = acdc_df.drop(columns=cca_df_colnames)
     except KeyError:
         pass
+    else:
+        # NaN lineage tree values mean "not annotated" (frames never
+        # annotated or reset after a segmentation edit): 0 would make the
+        # lineage tree treat them as annotated, so keep them NaN
+        acdc_df_drop_cca = acdc_df_drop_cca.drop(
+            columns=_lineage_tree_columns(acdc_df_drop_cca)
+        ).fillna(0)
+        acdc_df[acdc_df_drop_cca.columns] = acdc_df_drop_cca
     
     acdc_df = _ensure_acdc_df_latest_compatibility(acdc_df)
     return acdc_df
@@ -646,7 +673,9 @@ def load_acdc_df_file(
         return acdc_df
 
 def save_acdc_df_file(
-        acdc_df, csv_path, custom_annot_columns=None, 
+        acdc_df: pd.DataFrame, 
+        csv_path: os.PathLike, 
+        custom_annot_columns=None, 
         last_cca_frame_i=None
     ):
     if custom_annot_columns is not None:
@@ -667,7 +696,19 @@ def save_acdc_df_file(
     acdc_df = acdc_df[new_order_cols]
     
     if last_cca_frame_i is not None:
-        acdc_df.loc[last_cca_frame_i+1:, cca_df_colnames] = pd.NA
+        max_frame_i = acdc_df.index.get_level_values('frame_i').max()
+        if last_cca_frame_i < max_frame_i:
+            acdc_df.loc[last_cca_frame_i+1:, cca_df_colnames] = pd.NA
+    
+    try:
+        images_path = os.path.dirname(csv_path)
+        basename = get_basename(images_path)
+        if 'basename' in acdc_df.columns:
+            acdc_df['basename'] = basename
+        else:
+            acdc_df.insert(0, 'basename', basename)
+    except Exception as err:
+        printl(f'[WARNING]: Failed to set basename column for "{csv_path}": {err}')
     
     try:
         acdc_df.to_csv(csv_path)
@@ -690,25 +731,36 @@ def store_copy_acdc_df(posData, acdc_output_csv_path, log_func=printl):
     except Exception as e:
         log_func(traceback.format_exc())
 
+
 def _copy_acdc_dfs_to_temp_archive(
-        zip_path, temp_zip_path, csv_names, compression_opts
-    ):
-    if not os.path.exists(zip_path): 
+    zip_path, temp_zip_path, csv_names
+):
+    if not os.path.exists(zip_path):
         return
-    
-    with zipfile.ZipFile(zip_path, mode='r') as zip:
+
+    with zipfile.ZipFile(zip_path, mode='r') as src_zip, \
+         zipfile.ZipFile(
+             temp_zip_path,
+             mode='w',
+             compression=zipfile.ZIP_DEFLATED,
+         ) as dst_zip:
+
         for csv_name in csv_names:
             with warnings.catch_warnings():
-                warnings.simplefilter("ignore") 
+                warnings.simplefilter("ignore")
                 acdc_df = pd.read_csv(
-                    zip.open(csv_name), dtype=acdc_df_str_cols
+                    src_zip.open(csv_name),
+                    dtype=acdc_df_str_cols,
                 )
+
             acdc_df = _ensure_acdc_df_latest_compatibility(acdc_df)
-            acdc_df = pd_bool_and_float_to_int_to_str(acdc_df, inplace=False)
-            compression_opts['archive_name'] = csv_name
-            acdc_df.to_csv(
-                temp_zip_path, compression=compression_opts
+            acdc_df = pd_bool_and_float_to_int_to_str(
+                acdc_df,
+                inplace=False,
             )
+
+            csv_data = acdc_df.to_csv().encode("utf-8")
+            dst_zip.writestr(csv_name, csv_data)
 
 def _store_acdc_df_archive(zip_path, acdc_df_to_store):
     csv_names = []
@@ -722,23 +774,26 @@ def _store_acdc_df_archive(zip_path, acdc_df_to_store):
         # Do not save duplicates within the same second
         return
     
-    if len(csv_names) > 20:
-        # Delete oldest df and resave remaining 19
+    if len(csv_names) >= 20:
         csv_names.pop(0)
-    
+
     zip_filename = os.path.basename(zip_path)
     temp_zip_filename = zip_filename.replace('.csv', '_temp.csv')
     temp_dirpath = tempfile.mkdtemp()
     temp_zip_path = os.path.join(temp_dirpath, temp_zip_filename)
-    compression_opts = {'method': 'zip', 'compresslevel': zipfile.ZIP_STORED}
     _copy_acdc_dfs_to_temp_archive(
-        zip_path, temp_zip_path, csv_names, compression_opts
+        zip_path, temp_zip_path, csv_names
     )
-        
     
-    compression_opts['archive_name'] = csv_name
     acdc_df = pd_bool_and_float_to_int_to_str(acdc_df_to_store, inplace=False)
-    acdc_df.to_csv(temp_zip_path, compression=compression_opts)
+    with zipfile.ZipFile(
+        temp_zip_path,
+        mode='a',
+        compression=zipfile.ZIP_DEFLATED,
+    ) as zip:
+        csv_data = acdc_df.to_csv().encode("utf-8")
+        zip.writestr(csv_name, csv_data)
+
     shutil.move(temp_zip_path, zip_path)
     shutil.rmtree(temp_dirpath)
 
@@ -823,20 +878,13 @@ def read_acdc_df_from_archive(archive_path, key):
 def get_user_ch_paths(images_paths, user_ch_name):
     user_ch_file_paths = []
     for images_path in images_paths:
-        img_aligned_found = False
-        for filename in myutils.listdir(images_path):
-            if filename.find(f'{user_ch_name}_aligned.np') != -1:
-                img_path_aligned = f'{images_path}/{filename}'
-                img_aligned_found = True
-            elif filename.find(f'{user_ch_name}.tif') != -1:
-                img_path_tif = f'{images_path}/{filename}'
-
-        if img_aligned_found:
-            img_path = img_path_aligned
-        else:
-            img_path = img_path_tif
+        img_path = get_filename_from_channel(images_path, user_ch_name)
+        if not img_path:
+            raise FileNotFoundError(
+                f'Could not find a file for channel "{user_ch_name}" '
+                f'in images path "{images_path}".'
+            )
         user_ch_file_paths.append(img_path)
-        print(f'Loading {img_path}...')
     return user_ch_file_paths
 
 def get_acdc_output_files(images_path):
@@ -847,6 +895,26 @@ def get_acdc_output_files(images_path):
         if file.find('acdc_output') != -1 and file.endswith('.csv')
     ]
     return acdc_output_files
+
+def get_linked_acdc_df_columns(images_path, basename, end_filename_segm):
+    """Columns of the acdc_output table linked to the segmentation file
+    ending with `end_filename_segm` (only the header is read). Empty list
+    when the table does not exist."""
+    if not end_filename_segm:
+        return []
+
+    end_filename_segm = end_filename_segm.replace('.npz', '')
+    acdc_df_end_fn = end_filename_segm.replace('segm', 'acdc_output')
+    acdc_df_path = os.path.join(
+        images_path, f'{basename}{acdc_df_end_fn}.csv'
+    )
+    if not os.path.exists(acdc_df_path):
+        return []
+
+    try:
+        return list(pd.read_csv(acdc_df_path, nrows=0).columns)
+    except Exception as err:
+        return []
 
 def get_segm_files(images_path):
     ls = myutils.listdir(images_path)
@@ -889,18 +957,30 @@ def get_segm_endnames_from_exp_path(exp_path, pos_foldernames=None):
     
     return existingEndNames
 
-def get_files_with(images_path: os.PathLike, with_text: str, ext: str=None):
+def get_files_with(
+        images_path: os.PathLike, 
+        with_text: str, 
+        ext: str | tuple[str]=None
+    ):
     ls = myutils.listdir(images_path)
     found_files = []
     for file in ls:
         if file.find(with_text) == -1:
             continue
         
-        if ext is not None and not file.endswith(ext):
+        if ext is None:
+            found_files.append(file)
             continue
         
-        found_files.append(file)
-    
+        _, file_ext = os.path.splitext(file)
+        if isinstance(ext, tuple) and file_ext in ext:
+            found_files.append(file)
+            continue
+        
+        if isinstance(ext, str) and file_ext == ext:
+            found_files.append(file)
+            continue
+
     return found_files
 
 def load_segmInfo_df(pos_path):
@@ -924,6 +1004,7 @@ def get_filename_from_channel(
     if basename is None:
         basename = ''
     
+    symlink_channel_filepath = ''
     channel_filepath = ''
     h5_aligned_path = ''
     h5_path = ''
@@ -950,40 +1031,73 @@ def get_filename_from_channel(
         if is_channel_to_skip:
             continue
 
-        channelDataPath = os.path.join(images_path, file)
+        filepath = os.path.join(images_path, file)
+        if file.endswith('_symlink.ini'):
+            cp_symlink = config.ConfigParser()
+            cp_symlink.read(filepath)
+            channel_section = f'channel_name.{channel_name}'
+            if channel_section in cp_symlink.sections():
+                symlink_channel_filepath = f'{filepath};;{channel_name}'
+                
         if file == f'{basename}{channel_name}':
-            channel_filepath = channelDataPath
+            channel_filepath = filepath
         elif file.endswith(f'{basename}{channel_name}_aligned.h5'):
-            h5_aligned_path = channelDataPath
+            h5_aligned_path = filepath
         elif file.endswith(f'{basename}{channel_name}.h5'):
-            h5_path = channelDataPath
+            h5_path = filepath
         elif file.endswith(f'{basename}{channel_name}_aligned.npz'):
-            npz_aligned_path = channelDataPath
+            npz_aligned_path = filepath
         elif file.endswith(f'{basename}{channel_name}.tif'):
-            tif_path = channelDataPath
+            tif_path = filepath
+    
+    if symlink_channel_filepath:
+        return symlink_channel_filepath
     
     if channel_filepath:
         if logger is not None:
             logger(f'Using channel file ({channel_filepath})...')
         return channel_filepath
-    elif h5_aligned_path:
+    
+    
+    if h5_aligned_path:
         if logger is not None:
             logger(f'Using .h5 aligned file ({h5_aligned_path})...')
         return h5_aligned_path
-    elif h5_path:
+    
+    if h5_path:
         if logger is not None:
             logger(f'Using .h5 file ({h5_path})...')
         return h5_path
-    elif npz_aligned_path:
+    
+    if npz_aligned_path:
         if logger is not None:
             logger(f'Using .npz aligned file ({npz_aligned_path})...')
         return npz_aligned_path
-    elif tif_path:
+    
+    if tif_path:
         if logger is not None:
             logger(f'Using .tif file ({tif_path})...')
         return tif_path
+
+    return ''
+
+def read_img_data_from_symlink(symlink_filepath, channel_name):
+    cp_symlink = config.ConfigParser()
+    cp_symlink.read(symlink_filepath)
+    channel_section = f'channel_name.{channel_name}'
+    if cp_symlink[channel_section].getboolean('use_bioio', True):
+        from cellacdc.acdc_bioio_bioformats._utils import (
+            load_image_data_from_symlink as bioio_load_image_data_from_symlink
+        )
+        
+        img_data = bioio_load_image_data_from_symlink(cp_symlink, channel_name)
+        img_data = np.squeeze(img_data)
     else:
-        return ''
+        img_data = load_image_data_from_symlink(
+            cp_symlink=cp_symlink, 
+            channel_name=channel_name
+        )
+    return img_data
 
 def imread(path):
     if path.endswith('.tif') or path.endswith('.tiff'):
@@ -991,8 +1105,25 @@ def imread(path):
     else:
         return skimage.io.imread(path)
 
-def load_image_file(filepath):
-    if filepath.endswith('.h5'):
+def load_image_file(filepath: str | os.PathLike):
+    # The function `get_filename_from_channel` will append ';;channel_name' 
+    # when the imgPath is the symlink.ini file
+    filepath = os.fspath(filepath)
+    parts = filepath.split(';;')
+    if len(parts) == 2:
+        filepath, channel_name = parts
+        if filepath.endswith('symlink.ini'):
+            img_data = read_img_data_from_symlink(filepath, channel_name)
+        else:
+            raise ValueError(
+                "Malformed image filepath with ';;channel_name' suffix: "
+                f"{filepath} does not point to a symlink.ini file."
+            )
+    elif len(parts) > 2:
+        raise ValueError(
+            f"Malformed image filepath: expected at most one ';;' separator, got {filepath!r}"
+        )
+    elif filepath.endswith('.h5'):
         with h5py.File(filepath, 'r') as h5f:
             img_data = h5f['data'][()]
     elif filepath.endswith('.npz'):
@@ -1003,6 +1134,7 @@ def load_image_file(filepath):
         img_data = np.load(filepath)
     else:
         img_data = imread(filepath)
+    
     return np.squeeze(img_data)
 
 def load_image_data_from_channel(images_path: os.PathLike, channel_name: str):
@@ -1070,20 +1202,19 @@ def get_endname_from_filepath(filepath, allow_empty=False):
     
     return endname
     
-
 def get_endnames_from_basename(basename, filenames):
     return [os.path.splitext(f)[0][len(basename):] for f in filenames]
 
 def get_path_from_endname(end_name, images_path, ext=None):
     if ext is None:
         end_name, ext = myutils.remove_known_extension(end_name)
-    
+
     if os.path.exists(os.path.join(images_path, f'{end_name}{ext}')):
         return os.path.join(images_path, f'{end_name}{ext}')
-    
+
     basename = os.path.commonprefix(myutils.listdir(images_path))
     searched_file = f'{basename}{end_name}{ext}'
-    for file in myutils.listdir(images_path):
+    for file in myutils.listdir(images_path, include_directories=False):
         filename, ext = os.path.splitext(file)
         if file == searched_file:
             return os.path.join(images_path, file), file
@@ -1104,10 +1235,43 @@ def pd_int_to_bool(acdc_df, colsToCast=None):
         colsToCast = acdc_df_bool_cols
     for col in colsToCast:
         try:
-            acdc_df[col] = acdc_df[col] > 0
+            # Plain numpy bool, missing values False: the columns come as
+            # Int64 from `pd_bool_and_float_to_int_to_str`, where `> 0` gives
+            # nullable 'boolean'. `reindex(fill_value=0)` (main GUI's
+            # `store_data`) corrupts 'boolean' arrays, and concatenating the
+            # frames at save then raises "values should be boolean numpy
+            # array"
+            acdc_df[col] = (acdc_df[col] > 0).fillna(False).astype(bool)
         except KeyError:
             continue
     return acdc_df
+
+def bool_cols_as_plain_bool(df):
+    """Return `df` with its yes/no columns (`acdc_df_bool_cols`) as plain
+    numpy bool (missing values are False).
+
+    Combined measurement equations ("Add combined measurement" of the main
+    GUI and the compute utility) are evaluated on this both by the dialog's
+    test (`apps._CombineMetricsDialog.getTestData`) and at save
+    (`cli.ComputeMeasurementsKernel._df_eval_equation`, where the frames were
+    cast to Int64 0/1 by `pd_bool_and_float_to_int_to_str`), so both give
+    the same values: ``~is_cell_excluded`` is a logical not (on Int64 it is
+    a bitwise not, -1/-2) and nullable dtypes do not break `DataFrame.eval`.
+
+    `df` is not modified: a shallow copy is returned (or `df` itself when it
+    has none of these columns).
+    """
+    cols = [col for col in acdc_df_bool_cols if col in df.columns]
+    if not cols:
+        return df
+    # Same cast as at save: Int64 0/1 (pd.NA where missing)
+    casted = pd_bool_and_float_to_int_to_str(
+        df[cols], colsToCastBool=cols, colsToCastInt=[], inplace=False
+    )
+    df = df.copy(deep=False)
+    for col in cols:
+        df[col] = casted[col].fillna(0).astype(bool)
+    return df
 
 def pd_bool_and_float_to_int_to_str(
         acdc_df, 
@@ -1198,10 +1362,11 @@ def pd_bool_and_float_to_int_to_str(
         
     return acdc_df
 
-def parse_metadata_csv_file(csv_filepath):
-    with open(csv_filepath, 'r') as file:
-        txt = file.read()
-    
+def _normalize_metadata_csv_text(txt):
+    """Quote the values of the `basename` and `channel_N_name` lines that
+    contain commas (legacy metadata.csv files) so that pandas can parse them.
+    The text is processed in memory, nothing is written to disk.
+    """
     lines = txt.split('\n')
     for l, line in enumerate(lines.copy()):
         is_channel_name_line = re.search(r'channel_\d+_name', line)
@@ -1216,9 +1381,17 @@ def parse_metadata_csv_file(csv_filepath):
             quoted_value = f'"{"".join(parts[1:])}"'
             parsed_line = f'{parts[0]},{quoted_value}'
             lines[l] = parsed_line
-    
+
+    return '\n'.join(lines)
+
+def parse_metadata_csv_file(csv_filepath):
+    with open(csv_filepath, 'r') as file:
+        txt = file.read()
+
+    txt = _normalize_metadata_csv_text(txt)
+
     with open(csv_filepath, 'w') as file:
-        file.write('\n'.join(lines))
+        file.write(txt)
 
 def get_posData_metadata(images_path, basename):
     # First check if metadata.csv already has the channel names
@@ -1238,6 +1411,46 @@ def get_posData_metadata(images_path, basename):
         metadata_csv_path = os.path.join(images_path, f'{basename}_metadata.csv')
 
     return df_metadata, metadata_csv_path
+
+EDITABLE_METADATA_KEYS = (
+    'SizeT', 'SizeZ', 'TimeIncrement',
+    'PhysicalSizeZ', 'PhysicalSizeY', 'PhysicalSizeX'
+)
+
+def get_metadata_csv_filepath(images_path):
+    """Return the path of the metadata.csv file in `images_path` or None
+    if not found."""
+    for file in myutils.listdir(images_path):
+        if file.endswith('metadata.csv'):
+            return os.path.join(images_path, file)
+    return None
+
+def read_metadata_csv(metadata_csv_path):
+    """Read metadata.csv file without modifying it on disk (legacy
+    formatting is normalized in memory)."""
+    with open(metadata_csv_path, 'r') as file:
+        txt = file.read()
+
+    txt = _normalize_metadata_csv_text(txt)
+    return pd.read_csv(StringIO(txt)).set_index('Description')
+
+def get_editable_metadata_values(df_metadata):
+    """Get the values from metadata DataFrame that can be edited by the user,
+    i.e., the keys in `EDITABLE_METADATA_KEYS` plus the custom fields
+    (keys starting with '__').
+
+    Missing keys are not included in the returned dictionary.
+    """
+    values = {}
+    for key in EDITABLE_METADATA_KEYS:
+        if key in df_metadata.index:
+            values[key] = df_metadata.at[key, 'values']
+
+    for key in df_metadata.index:
+        if key.startswith('__') and len(key) > 2:
+            values[key] = df_metadata.at[key, 'values']
+
+    return values
 
 def is_pos_prepped(images_path):
     filenames = myutils.listdir(images_path)
@@ -1273,7 +1486,9 @@ class loadData:
         self.bkgrROIs = []
         self.loadedFluoChannels = set()
         self.parent = QParent
-        self.imgPath = imgPath
+        # The function `get_filename_from_channel` will append ';;channel_name' 
+        # when the imgPath is the symlink.ini file
+        self.imgPath = imgPath.split(';;')[0]
         self.user_ch_name = user_ch_name
         # check if imgPath is to the Images folder...
         if os.path.basename(imgPath) == 'Images' and os.path.isdir(imgPath):
@@ -1298,12 +1513,18 @@ class loadData:
         path_li = os.path.normpath(imgPath).split(os.sep)
         self.relPath = f'{f"{os.sep}".join(path_li[-relPathDepth:])}'
         filename_ext = os.path.basename(imgPath)
+        filename, ext = os.path.splitext(filename_ext)
+        if ext.startswith('.ini;;') and ';;' not in filename:
+            # This is needed to make the filename unique to the channel, 
+            # since the symlink.ini file is shared for all channels
+            filename = f'{filename};;{user_ch_name}'
         self.filename_ext = filename_ext
-        self.filename, self.ext = os.path.splitext(filename_ext)
+        self.filename, self.ext = filename, ext
         self._additionalMetadataValues = None
         self.loadLastEntriesMetadata()
         self.attempFixBasenameBug()
         self.non_aligned_ext = '.tif'
+        self.segmMetadata = None
         if filename_ext.endswith('aligned.npz'):
             for file in myutils.listdir(self.images_path):
                 if file.endswith(f'{user_ch_name}.h5'):
@@ -1377,6 +1598,10 @@ class loadData:
             if chName.endswith('_aligned'):
                 aligned_idx = chName.find('_aligned')
                 chName = chName[:aligned_idx]
+            
+            if ';;' in chName:
+                chName = chName.split(';;')[-1]
+            
             loadedChNames.append(chName)
 
         if returnList:
@@ -1477,8 +1702,7 @@ class loadData:
             filename, _ = os.path.splitext(file)
             if filename != self.basename:
                 continue
-            debugutils.print_call_stack()
-            printl(self.images_path)
+            
             sep = '*'*100
             error_text = (
                 f'The file "{file}" has the same name as '
@@ -1510,7 +1734,14 @@ class loadData:
             imgPath = self.imgPath
         self.z0_window = 0
         self.t0_window = 0
-        if self.ext == '.h5':
+        if imgPath.endswith('symlink.ini'):
+            img_data = read_img_data_from_symlink(
+                imgPath, self.user_ch_name
+            )
+            self.img_data = img_data
+            self.dset = self.img_data
+            self.img_data_shape = self.img_data.shape
+        elif self.ext == '.h5':
             self.h5f = h5py.File(imgPath, 'r')
             self.dset = self.h5f['data']
             self.img_data_shape = self.dset.shape
@@ -1544,7 +1775,6 @@ class loadData:
                 self.img_data = np.squeeze(self.dset[:self.loadSizeT])
             elif is2D:
                 self.img_data = np.squeeze(self.dset[:])
-
         elif self.ext == '.npz':
             self.img_data = np.squeeze(np.load(imgPath)['arr_0'])
             self.dset = self.img_data
@@ -1623,8 +1853,15 @@ class loadData:
             img_data[i] = frame
         return img_data
 
-    def countObjectsInSegmTimelapse(self, categories: set[str] | list[str]):
-        numObjsCurrentFrame = len(self.IDs)
+    def countObjectsInSegmTimelapse(
+            self, 
+            categories: set[str] | list[str], 
+            stop_frame_n: int | None=None
+        ):
+        try:
+            numObjsCurrentFrame = len(self.IDs)
+        except AttributeError as err:
+            numObjsCurrentFrame = np.nan
         
         uniqueIDsVisited = None
         uniqueIDsAll = None
@@ -1641,11 +1878,21 @@ class loadData:
         
         if 'In entire video' in categories:
             numObjsTotal = 0
-            
-        for frame_i in range(len(self.segm_data)):
+        
+        if stop_frame_n is None:
+            stop_frame_n = len(self.segm_data)
+
+        numObjsPerFrame = {}
+        for frame_i in range(stop_frame_n):
             lab = self.allData_li[frame_i]['labels']
             if lab is not None:
-                IDsFrame = self.allData_li[frame_i]['IDs']
+                if hasattr(self.allData_li[frame_i]['regionprops'], 'IDs'):
+                    IDsFrame = self.allData_li[frame_i]['regionprops'].IDs
+                else:
+                    IDsFrame = [
+                        obj.label 
+                        for obj in self.allData_li[frame_i]['regionprops']
+                    ]
                 
                 if uniqueIDsVisited is not None:
                     uniqueIDsVisited.update(IDsFrame)
@@ -1666,11 +1913,14 @@ class loadData:
                 if numObjsTotal is not None or numObjsTotal is not None:
                     rp = skimage.measure.regionprops(self.segm_data[frame_i])
                 
+                numObjsFrame = len(rp)
                 if numObjsTotal is not None:
-                    numObjsTotal += len(rp)
+                    numObjsTotal += numObjsFrame
                     
                 if uniqueIDsAll is not None:
                     uniqueIDsAll.update([obj.label for obj in rp])
+                
+            numObjsPerFrame[frame_i] = numObjsFrame
         
         numUniqueObjsVisitedFrames = None
         if uniqueIDsVisited is not None:
@@ -1688,7 +1938,7 @@ class loadData:
             'Unique objects in entire video': numUniqueObjsTotal
         }
         
-        return allCategoryCountMapper
+        return allCategoryCountMapper, numObjsPerFrame
     
     def countObjectsInSegmSnapshots(self, categories: set[str] | list[str]):
         if hasattr(self, 'IDs'):
@@ -1701,22 +1951,35 @@ class loadData:
         mapper = {
             'In current position': numObjs
         }
+
+        numObjsPerFrame = {0: numObjs}
         
-        return mapper
+        return mapper, numObjsPerFrame
     
-    def countObjectsInSegm(self, categories: set[str] | list[str] | None=None):
+    def countObjectsInSegm(
+            self, 
+            categories: set[str] | list[str] | None=None,
+            stop_frame_n: int | None=None
+        ):
         if self.SizeT > 1:
             if categories is None:
                 categories = ['In entire video']
                 
-            return self.countObjectsInSegmTimelapse(categories)
+            return self.countObjectsInSegmTimelapse(
+                categories, stop_frame_n=stop_frame_n
+            )
         else:
             if categories is None:
                 categories = ['In current position']
                 
             return self.countObjectsInSegmSnapshots(categories)
     
-    def saveObjCounts(self, countMapper: dict[str, int]):
+    def saveObjCounts(
+            self, 
+            countMapper: dict[str, int],
+            numObjsPerFrame: dict[str, int],
+            saveToAcdcDf: bool=False,
+        ):
         df = pd.DataFrame(countMapper, index=[0])
         segmFilename = os.path.basename(self.segm_npz_path)
         segmEndname = segmFilename[len(self.basename):]
@@ -1730,6 +1993,35 @@ class loadData:
         dfCountFilepath = os.path.join(self.images_path, dfCountFilename)
         
         df.to_csv(dfCountFilepath, index=False)
+
+        if not saveToAcdcDf:
+            return
+
+        acdc_df = (
+            _load_acdc_df_file(self.acdc_output_csv_path)
+            .reset_index().set_index('frame_i')
+        )
+
+        df_num_objs_per_frame = pd.DataFrame.from_dict(
+            numObjsPerFrame, 
+            orient='index', 
+            columns=['number_of_objects_per_frame']
+        )
+        df_num_objs_per_frame.index.name = 'frame_i'
+
+        df_count = df.rename(
+            columns={
+                col: f'number_of_objects_{acdc_regex.to_alphanumeric(col).lower()}' 
+                for col in df.columns}
+        )
+
+        acdc_df[df_count.columns] = df_count.iloc[0]
+        acdc_df = acdc_df.drop(
+            columns=df_num_objs_per_frame.columns, 
+            errors='ignore'
+        ).join(df_num_objs_per_frame)
+
+        acdc_df.to_csv(self.acdc_output_csv_path)
         
         return dfCountEndname
         
@@ -1797,12 +2089,8 @@ class loadData:
         else:
             predictor = samAcdcSegment.model
         
-        embedding = {
-            'original_size': predictor.original_size,
-            'input_size': predictor.input_size,
-            'features': predictor.features,
-            'is_image_set': True,
-        }
+        from cellacdc import sam_embeddings
+        embedding = sam_embeddings.from_predictor(predictor)
         self.sam_embeddings[frame_i][z] = embedding
     
     def saveSamEmbeddings(self, logger_func=print):  
@@ -1812,8 +2100,8 @@ class loadData:
         logger_func(
             f'\nSaving SAM image embeddings to "{self.sam_embeddings_path}"...'
         )
-        import torch
-        torch.save(self.sam_embeddings, self.sam_embeddings_path)
+        from cellacdc import sam_embeddings
+        sam_embeddings.save(self.sam_embeddings, self.sam_embeddings_path)
         
     def loadSamEmbeddings(self, force_reload=False, logger_func=None):
         if hasattr(self, 'sam_embeddings') and not force_reload:
@@ -1827,8 +2115,8 @@ class loadData:
                 f'\nLoading SAM image embeddings from "{self.sam_embeddings_path}"...'
             )
         
-        import torch
-        self.sam_embeddings = torch.load(self.sam_embeddings_path)
+        from cellacdc import sam_embeddings
+        self.sam_embeddings = sam_embeddings.load(self.sam_embeddings_path)
     
     def getSamEmbeddings(self, frame_i=0, z=0):
         if not hasattr(self, 'sam_embeddings'):
@@ -1867,6 +2155,8 @@ class loadData:
             new_endname='',
             labelBoolSegm=None,
             load_whitelistIDs=False,
+            load_segm_info_ini=False,
+            loadTrackedLostCentroids=False
         ):
         self.segmFound = False if load_segm_data else None
         self.acdc_df_found = False if load_acdc_df else None
@@ -2070,6 +2360,13 @@ class loadData:
 
         if load_whitelistIDs:
             self.loadWhitelist()
+            
+        if load_segm_info_ini:
+            self.readSegmMetadataIni()
+            
+        if loadTrackedLostCentroids:
+            self.trackedLostCentroidsPath()
+            self.loadTrackedLostCentroids()
     
     def checkAndFixZsliceSegmInfo(self):
         if not hasattr(self, 'segmInfo_df'):
@@ -2299,6 +2596,7 @@ class loadData:
         cca_dfs_auto_attr = hasattr(tracker, 'cca_dfs_auto')
 
         if hasattr(tracker, 'tracked_lost_centroids'):
+            self.trackedLostCentroidsPath()
             self.saveTrackedLostCentroids(tracker.tracked_lost_centroids)
 
         if not cca_dfs_attr and not cca_dfs_auto_attr:
@@ -2323,14 +2621,14 @@ class loadData:
             rp = skimage.measure.regionprops(lab)
             for obj in rp:
                 centroid = obj.centroid
-                yc, xc = obj.centroid[-2:]
+                yc, xc = centroid[-2:]
                 acdc_df.at[(frame_i, obj.label), 'x_centroid'] = int(xc)
                 acdc_df.at[(frame_i, obj.label), 'y_centroid'] = int(yc)
 
                 if len(centroid) == 3:
                     if 'z_centroid' not in acdc_df.columns:
                         acdc_df['z_centroid'] = 0
-                    zc = obj.centroid[0]
+                    zc = centroid[0]
                     acdc_df.at[(frame_i, obj.label), 'z_centroid'] = int(zc)                
 
         if not save:
@@ -3035,7 +3333,7 @@ class loadData:
             temp_folder, unsaved_acdc_df_filename
         )
         
-    def buildPaths(self):
+    def buildPaths(self, segm_endname='segm.npz'):
         if self.basename.endswith('_'):
             basename = self.basename
         else:
@@ -3049,7 +3347,7 @@ class loadData:
             self.align_npz_path = None
         self.align_old_path = f'{base_path}phc_aligned.npy'
         self.align_shifts_path = f'{base_path}align_shift.npy'
-        self.segm_npz_path = f'{base_path}segm.npz'
+        self.segm_npz_path = f'{base_path}{segm_endname}'
         self.last_tracked_i_path = f'{base_path}last_tracked_i.txt'
         self.acdc_output_csv_path = f'{base_path}acdc_output.csv'
         self.segmInfo_df_csv_path = f'{base_path}segmInfo.csv'
@@ -3060,10 +3358,12 @@ class loadData:
         self.metadata_csv_path = f'{base_path}metadata.csv'
         self.mot_events_path = f'{base_path}mot_events'
         self.mot_metrics_csv_path = f'{base_path}mot_metrics'
-        self.raw_segm_npz_path = f'{base_path}segm_raw.npz'
+        segm_raw_endname = segm_endname.replace('.npz', '_raw.npz')
+        self.raw_segm_npz_path = f'{base_path}{segm_raw_endname}'
         self.raw_postproc_segm_path = f'{base_path}segm_raw_postproc'
         self.post_proc_mot_metrics = f'{base_path}post_proc_mot_metrics'
         self.segm_hyperparams_ini_path = f'{base_path}segm_hyperparams.ini'
+        self.segm_metadata_ini_path = f'{base_path}segm_metadata_data.ini'
         self.custom_annot_json_path = f'{base_path}custom_annot_params.json'
         self.custom_combine_metrics_path = (
             f'{base_path}custom_combine_metrics.ini'
@@ -3071,7 +3371,9 @@ class loadData:
         self.sam_embeddings_path =(
             f'{base_path}{self.user_ch_name}_sam_embeddings.pt'
         )
-        self.tracked_lost_centroids_json_path = f'{base_path}tracked_lost_centroids.json'
+        self.tracked_lost_centroids_json_path = (
+            f'{base_path}tracked_lost_centroids.json'
+        )
         self.acdc_output_auto_csv_path = f'{base_path}acdc_output_auto.csv'
     
     def get_btrack_export_path(self):
@@ -3087,6 +3389,7 @@ class loadData:
     def setBlankSegmData(self, SizeT, SizeZ, SizeY, SizeX):
         if not hasattr(self, 'img_data'):
             self.segm_data = None
+            self.single_timepoint_size = None
             return
 
         Y, X = self.img_data.shape[-2:]
@@ -3098,7 +3401,16 @@ class loadData:
             elif SizeT > 1:
                 self.segm_data = np.zeros((SizeT, Y, X), int)
             else:
-                self.segm_data = np.zeros((Y, X), int)
+                self.segm_data = np.zeros((Y, X), int)        
+
+    def getSingleTimepointSegmSize(self):
+        if hasattr(self, 'single_timepoint_size') and self.single_timepoint_size is not None:
+            return self.single_timepoint_size
+        if self.SizeT > 1:
+            self.single_timepoint_size = np.prod(self.segm_data.shape[1:])
+        else: # not sure if time axis is present but would be 1 anyways
+            self.single_timepoint_size = np.prod(self.segm_data.shape)
+        return self.single_timepoint_size
 
     def loadAllImgPaths(self):
         tif_paths = []
@@ -3190,7 +3502,7 @@ class loadData:
             self.SizeT, self.SizeZ, self.TimeIncrement,
             self.PhysicalSizeZ, self.PhysicalSizeY, self.PhysicalSizeX,
             ask_SizeT, ask_TimeIncrement, ask_PhysicalSizes,
-            parent=self.parent, font=apps.font, imgDataShape=self.img_data_shape,
+            parent=self.parent, font=fonts.font, imgDataShape=self.img_data_shape,
             posData=self, singlePos=singlePos, askSegm3D=askSegm3D,
             additionalValues=self._additionalMetadataValues,
             forceEnableAskSegm3D=forceEnableAskSegm3D, 
@@ -3355,6 +3667,164 @@ class loadData:
         elif signals is not None:
             raise FileNotFoundError(err_title)
         
+    def delROIInfoPaths(self):
+        self.delROIs_info_path = self.segm_npz_path.replace('segm', 'delROIs_info').replace('.npz', '.json')
+        self.delROIs_cutout_path = self.segm_npz_path.replace('segm', 'delROIs_cutouts')
+        
+    def saveROIInfo(self):
+        def _serialize_state_value(val):
+            if hasattr(val, 'tolist'):  # numpy array
+                return [round(float(v), 3) for v in val.tolist()]
+            if hasattr(val, 'x') and callable(val.x) and hasattr(val, 'y'):
+                # pg.Point / QPointF
+                return [round(float(val.x()), 3), round(float(val.y()), 3)]
+            if isinstance(val, (list, tuple)):
+                return [_serialize_state_value(v) for v in val]
+            if isinstance(val, bool):
+                return val           # store real JSON booleans, not "True"/"False"
+            if isinstance(val, float):
+                return round(val, 4)
+            if isinstance(val, (int, str)) or val is None:
+                return val
+            return str(val)
+
+        def _serialize_slice(s):
+            return [s.start, s.stop, s.step]
+
+        def _serialize_coords(coords):
+            """coords is a tuple/list of slice objects, one per dimension."""
+            return [_serialize_slice(s) for s in coords]
+
+        self.delROIInfoPaths()
+        save_dict_info = {}
+        save_dict_masks = {}
+        for frame_i in range(self.SizeT):
+
+            frame_dict = {}
+            all_data_li_frame = self.allData_li[frame_i] if self.allData_li is not None and len(self.allData_li) > frame_i else None
+            if all_data_li_frame is None:
+                continue
+            delROIs_info = all_data_li_frame.get('delROIs_info')
+            if delROIs_info is None:
+                continue
+            for idx, roi in enumerate(delROIs_info['rois']):
+                roi_key = str(roi.key)
+                delMasks = delROIs_info['delMasks'][idx]
+                
+                delIDsROI = delROIs_info['delIDsROI'][idx].copy()
+                delMasksCoords = deepcopy(delROIs_info['delMasksCoords'][idx])
+                state = deepcopy(delROIs_info['state'][idx])
+                for key, val in state.items():
+                    state[key] = _serialize_state_value(val)
+                mask_keys = []
+                for ID_idx, ID in enumerate(delIDsROI):
+                    key = f'{frame_i};;{roi_key};;{ID}'
+                    save_dict_masks[key] = delMasks[ID_idx]
+                    mask_keys.append(key)
+
+                    delIDsROI[ID_idx] = str(ID)
+
+                frame_dict[roi_key] = {
+                    'delIDsROI': delIDsROI,
+                    'delMasksCoords': [_serialize_coords(coords) for coords in delMasksCoords],
+                    'state': state,
+                    'mask_keys': mask_keys
+                }
+            save_dict_info[frame_i] = frame_dict
+
+        with open(self.delROIs_info_path, 'w') as f:
+            json.dump(save_dict_info, f, indent=2)
+        np.savez_compressed(self.delROIs_cutout_path, **save_dict_masks)
+        
+    def loadROIInfo(self):
+        def _str_to_point(s):
+            """'Point(105.000000, 88.000000)' -> pg.Point(105.0, 88.0)"""
+            m = acdc_regex.POINT_RE.match(s.strip())
+            if m is None:
+                raise ValueError(f'Could not parse Point from {s!r}')
+            return Point(float(m.group(1)), float(m.group(2))) if GUI_INSTALLED else (float(m.group(1)), float(m.group(2)))
+
+        def _str_to_points_list(s):
+            """'[Point(1.0, 2.0), Point(3.0, 4.0)]' -> [pg.Point(1.0, 2.0), pg.Point(3.0, 4.0)]"""
+            return [Point(float(x), float(y)) if GUI_INSTALLED else (float(x), float(y)) for x, y in acdc_regex.POINT_RE.findall(s)]
+
+        def _deserialize_roi_state(state):
+            """Reverse the str-ification done in saveROIInfo so the dict is
+            suitable for ROI.setState()."""
+            new_state = {}
+            for key, val in state.items():
+                if key in ('pos', 'size'):
+                    if isinstance(val, str):
+                        new_state[key] = _str_to_point(val)
+                    elif isinstance(val, (list, tuple)) and len(val) == 2:
+                        new_state[key] = Point(float(val[0]), float(val[1])) if GUI_INSTALLED else (float(val[0]), float(val[1]))
+                    else:
+                        raise ValueError(f'Unexpected value for {key}: {val!r}')
+                elif key == 'angle':
+                    new_state[key] = float(val)
+                elif key == 'closed':
+                    if isinstance(val, str):
+                        new_state[key] = val.lower() == 'true'
+                    else:
+                        new_state[key] = bool(val)
+                elif key == 'points':
+                    if isinstance(val, str):
+                        new_state[key] = _str_to_points_list(val)
+                    elif isinstance(val, (list, tuple)):
+                        new_state[key] = [Point(float(x), float(y)) if GUI_INSTALLED else (float(x), float(y)) for x, y in val]
+                    else:
+                        raise ValueError(f'Unexpected value for points: {val!r}')
+                else:
+                    raise ValueError(f'Unexpected key in ROI state: {key}')
+            return new_state
+
+        self.delROIInfoPaths()
+        if not os.path.exists(self.delROIs_info_path) or not os.path.exists(self.delROIs_cutout_path):
+            return
+        
+        with open(self.delROIs_info_path, 'r') as f:
+            save_dict_info = json.load(f)
+        save_dict_masks = np.load(self.delROIs_cutout_path, allow_pickle=True)
+
+        ROI_key_frame_lookup = {}
+        
+        for frame_i_str, frame_dict in save_dict_info.items():
+            frame_i = int(frame_i_str)
+            all_data_li_frame = self.allData_li[frame_i] if self.allData_li is not None and len(self.allData_li) > frame_i else None
+            if all_data_li_frame is None:
+                continue
+            delROIs_info = {
+                'rois': [],
+                'delIDsROI': [],
+                'delMasks': [],
+                'delMasksCoords': [],
+                'state': []
+            }
+            for roi_key, roi_data in frame_dict.items():
+                delIDsROI = [int(ID) for ID in roi_data['delIDsROI']]
+                delMasksCoords = [tuple(slice(*s) for s in coords) for coords in roi_data['delMasksCoords']]
+                state = _deserialize_roi_state(roi_data['state'])
+                mask_keys = roi_data['mask_keys']
+                delMasks = [save_dict_masks[key] for key in mask_keys]
+
+                delROIs_info['rois'].append(roi_key)
+                delROIs_info['delIDsROI'].append(delIDsROI)
+                delROIs_info['delMasks'].append(delMasks)
+                delROIs_info['delMasksCoords'].append(delMasksCoords)
+                delROIs_info['state'].append(state)
+                
+                if roi_key not in ROI_key_frame_lookup:
+                    ROI_key_frame_lookup[roi_key] = []
+                ROI_key_frame_lookup[roi_key].append(frame_i)
+
+            all_data_li_frame['delROIs_info'] = delROIs_info
+        
+        save_dict_masks.close()
+        return ROI_key_frame_lookup
+
+    def trackedLostCentroidsPath(self):
+        self.tracked_lost_centroids_json_path = self.segm_npz_path.replace('segm', 'tracked_lost_centroids').replace('.npz', '.json')
+        
     def saveTrackedLostCentroids(self, tracked_lost_centroids_list=None, _tracked_lost_centroids_list=None):
 
         if not (self.tracked_lost_centroids or tracked_lost_centroids_list or _tracked_lost_centroids_list):
@@ -3426,7 +3896,8 @@ class loadData:
         self.whitelist = whitelist.Whitelist(
             total_frames=self.SizeT,
         )
-        whitelist_path = self.segm_npz_path.replace('.npz', '_whitelistIDs.json')
+        whitelist_path = self.segm_npz_path.replace(
+            '.npz', '_whitelistIDs.json')
         new_centroids_path = self.segm_npz_path.replace('.npz', '_new_centroids.json')
         success = self.whitelist.load(
             whitelist_path, new_centroids_path, self.segm_data, self.allData_li,
@@ -3437,38 +3908,145 @@ class loadData:
         if not success:
             self.whitelist = None
             
-
+    def readSegmMetadataIni(self):
+        if not os.path.exists(self.segm_metadata_ini_path):
+            return None
+        
+        cp = config.ConfigParser()
+        cp.read(self.segm_metadata_ini_path)
+        # one entry for each segmentation file
+        self.segmMetadata = {}
+        for segm_file in cp.sections():
+            sizeX = cp.getint(segm_file, 'sizeX', fallback=None)
+            sizeY = cp.getint(segm_file, 'sizeY', fallback=None)
+            sizeT = cp.getint(segm_file, 'SizeT', fallback=None)
+            sizeZ = cp.getint(segm_file, 'SizeZ', fallback=None)
+            is_3D = sizeZ > 1 if sizeZ is not None else False
+            last_modified_date = cp.get(segm_file, 'last_modified_date', fallback=None)
+            acdc_df_segm = cp.get(segm_file, 'acdc_df_segm', fallback=None)
+            acdc_df_save_date = cp.get(segm_file, 'acdc_df_save_date', fallback=None)
+            self.segmMetadata[segm_file] = {
+                'SizeT': sizeT,
+                'SizeZ': sizeZ,
+                'is_3D': is_3D,
+                'last_modified_date': last_modified_date,
+                'acdc_df_segm': acdc_df_segm,
+                'acdc_df_save_date': acdc_df_save_date,
+                'sizeX': sizeX,
+                'sizeY': sizeY,
+            }
+            
+    def saveSegmMetadataIni(self):
+        # need to be called in more locations, will be full yimplemented in workflow gui
+        cp = config.ConfigParser()
+        for segm_file, metadata in self.segmMetadata.items():
+            cp[segm_file] = {}
+            cp[segm_file]['SizeT'] = str(metadata.get('SizeT', ''))
+            cp[segm_file]['SizeZ'] = str(metadata.get('SizeZ', ''))
+            cp[segm_file]['last_modified_date'] = str(metadata.get('last_modified_date', ''))
+            cp[segm_file]['acdc_df_segm'] = str(metadata.get('acdc_df_segm', ''))
+            cp[segm_file]['sizeX'] = str(metadata.get('sizeX', ''))
+            cp[segm_file]['sizeY'] = str(metadata.get('sizeY', ''))
+            cp[segm_file]['acdc_df_save_date'] = str(
+                metadata.get('acdc_df_save_date', '')
+            )
+        
+        with open(self.segm_metadata_ini_path, 'w') as configfile:
+            cp.write(configfile)
+            
+    def updateSegmMetadata(self, segm_file=None, SizeT=None, SizeZ=None,
+                           acdc_df_segm=None, last_modified_date=None,
+                           sizeY=None, sizeX=None, all=False, acdc_df_save_date=None):
+        if segm_file is None:
+            segm_file = os.path.basename(self.segm_npz_path)
+            
+        if self.segmMetadata is None:
+            self.segmMetadata = {}
+        segm_metadata = self.segmMetadata.get(segm_file, {})
+        if SizeT is not None or all:
+            if SizeT is True or SizeT is None:
+                SizeT = self.SizeT
+            segm_metadata['SizeT'] = SizeT
+        if SizeZ is not None or all:
+            if SizeZ is True or SizeZ is None:
+                SizeZ = self.SizeZ if self.isSegm3D else 1
+            segm_metadata['SizeZ'] = SizeZ
+            segm_metadata['is_3D'] = SizeZ > 1
+        if acdc_df_segm is not None or all:
+            if acdc_df_segm is True or acdc_df_segm is None:
+                acdc_df_segm = os.path.basename(self.acdc_output_csv_path) #  for future if we allow multpiple outputs
+            # clear other segm metadata entries with acdc_df info to avoid confusion
+            for info in self.segmMetadata.values():
+                if info.get('acdc_df_segm', '') == acdc_df_segm:
+                    info['acdc_df_segm'] = None
+            segm_metadata['acdc_df_segm'] = acdc_df_segm
+        if last_modified_date is not None or all:
+            if last_modified_date is True or last_modified_date is None: # explicitly in this cane set curr datetime
+                last_modified_date = datetime.now()
+            segm_metadata['last_modified_date'] = last_modified_date
+        if sizeY is not None or all:
+            if sizeY is True or sizeY is None:
+                sizeY = self.SizeY
+            segm_metadata['sizeY'] = sizeY
+        if sizeX is not None or all:
+            if sizeX is True or sizeX is None:
+                sizeX = self.SizeX
+            segm_metadata['sizeX'] = sizeX
+        if acdc_df_save_date is not None or all:
+            if acdc_df_save_date is True or acdc_df_save_date is None:
+                acdc_df_save_date = datetime.now()
+            segm_metadata['acdc_df_save_date'] = acdc_df_save_date
+        self.segmMetadata[segm_file] = segm_metadata
+            
 class select_exp_folder:
     def __init__(self):
         self.exp_path = None
 
+    def doNotAskAgainCallback(self, selectWindow):
+        self.doNotAskAgain = True
+        selectWindow.setAllSelected(True)
+        selectWindow.ok_cb(None)
+    
     def QtPrompt(
             self, parentQWidget, values,
             current=0, title='Select Position folder',
             CbLabel="Select folder to load:",
-            showinexplorer_button=False, full_paths=None,
-            allow_cancel=True, show=False, toggleMulti=False,
+            showinexplorer_button=False, 
+            full_paths=None,
+            allow_cancel=True, 
+            show=False, 
+            toggleMulti=False,
             allowMultiSelection=True, 
             informativeText='',
-            selectedValues=None
+            selectedValues=None,
+            addDoNotAskAgain=False
         ):
+        # NOTE: `toggleMulti` is kept for backward compatibility but it is
+        # not used anymore since the items are always shown in a list widget
         from . import apps
         font = QtGui.QFont()
         font.setPixelSize(13)
-        win = apps.QtSelectItems(
-            title, values, informativeText, CbLabel=CbLabel, 
+        win = apps.SelectPositionFoldersDialogue(
+            title, values, informativeText, CbLabel=CbLabel,
             parent=parentQWidget,
-            showInFileManagerPath=self.exp_path
+            showInFileManagerPath=self.exp_path,
+            addSelectByInfoCheckboxes=allowMultiSelection,
+            allowMultiSelection=allowMultiSelection
         )
         win.setFont(font)
+        self.doNotAskAgain = False
+        if addDoNotAskAgain:
+            doNotAskAgainButton = widgets.SkipPushButton(
+                'Select all Positions for next experiment folders'
+            )
+            win.buttonsLayout.insertWidget(3, doNotAskAgainButton)
+            doNotAskAgainButton.clicked.connect(
+                partial(self.doNotAskAgainCallback, selectWindow=win)
+            )
+        
         toFront = win.windowState() & ~Qt.WindowMinimized | Qt.WindowActive
         win.setWindowState(toFront)
         win.activateWindow()
-        if not allowMultiSelection:
-            win.multiPosButton.setChecked(False)
-            win.multiPosButton.setDisabled(True)
-        if toggleMulti:
-            win.multiPosButton.setChecked(True)
         if selectedValues is not None:
             win.setSelectedItems(selectedValues)
         win.exec_()
@@ -3576,38 +4154,34 @@ class select_exp_folder:
         self.values = values
         return values
 
-    def get_values_cca(self, exp_path):
+    def get_values_spotmax_exists(self, exp_path):
         self.exp_path = exp_path
-        pos_foldernames = natsorted(myutils.listdir(exp_path))
-        pos_foldernames = [
-            pos for pos in pos_foldernames if re.match(r'^Position_(\d+)', pos)
-        ]
+        pos_foldernames = myutils.get_pos_foldernames(exp_path)
         self.pos_foldernames = pos_foldernames
         values = []
         for pos in pos_foldernames:
-            cc_stage_found = False
             pos_path = os.path.join(exp_path, pos)
-            if os.path.isdir(pos_path):
-                images_path = f'{exp_path}/{pos}/Images'
-                filenames = myutils.listdir(images_path)
-                for filename in filenames:
-                    if filename.find('cc_stage.csv') != -1:
-                        cc_stage_found = True
-                        cc_stage_path = f'{images_path}/{filename}'
-                        cca_df = pd.read_csv(
-                            cc_stage_path, index_col=['frame_i', 'Cell_ID']
-                        )
-                        last_analyzed_frame_i = (
-                            cca_df.index.get_level_values(0).max()
-                        )
-                if cc_stage_found:
-                    values.append(f'{pos} (Last analyzed frame: '
-                                  f'{last_analyzed_frame_i})')
-                else:
-                    values.append(pos)
+            pos_status = myutils.get_pos_status_spotmax(pos_path)
+            values.append(f'{pos}{pos_status}')
         self.values = values
         return values
-
+    
+    def get_values_acdc_and_spotmax(self, exp_path):
+        self.exp_path = exp_path
+        pos_foldernames = myutils.get_pos_foldernames(exp_path)
+        self.pos_foldernames = pos_foldernames
+        values = []
+        for pos in pos_foldernames:
+            pos_path = os.path.join(exp_path, pos)
+            pos_status_smax = myutils.get_pos_status_spotmax(pos_path)
+            pos_status_acdc = myutils.get_pos_status_acdc(pos_path)
+            value = (
+                f'{pos}{pos_status_acdc}{pos_status_smax}'
+                .replace(') (', ' - ')
+            )
+            values.append(value)
+        return values
+            
     def _close(self):
         val = self.pos_n_sv.get()
         idx = list(self.values).index(val)
@@ -3664,8 +4238,12 @@ class OMEXML_intrument:
 
 class OMEXML_Channel:
     def __init__(self, Channel) -> None:
-        self.Name = Channel.attrib.get('Name', '')
-        self.node = Channel.attrib
+        if not Channel or Channel is None:
+            self.Name = 'not_found'
+            self.node = None
+        else:
+            self.Name = Channel.attrib.get('Name', '')
+            self.node = Channel.attrib
 
 class OMEXML_Pixels:
     def __init__(self, Pixels, node, ome_schema) -> None:
@@ -3688,7 +4266,10 @@ class OMEXML_Pixels:
             self.PhysicalSizeZ = node.get('PhysicalSizeZ', 1.0)
         
     def Channel(self, channel_index=0):
-        Channel = self.Pixels.findall(f'{self.ome_schema}Channel')[channel_index]
+        try:
+            Channel = self.Pixels.findall(f'{self.ome_schema}Channel')[channel_index]
+        except Exception as err:
+            Channel = None
         return OMEXML_Channel(Channel)
 
 class OMEXML:
@@ -3702,12 +4283,20 @@ class OMEXML:
             return tif.ome_metadata
     
     def parse_metadata(self):
+        self.root = None
+        self.ome_schema = None
         self.omexml_string = self.read_omexml_string()
+        if self.omexml_string is None:
+            return
+        
         self.root = ET.fromstring(self.omexml_string)
         self.ome_schema = re.findall(r'({.+})OME', self.root.tag)[0]
     
     def instrument(self):
         instrument = OMEXML_intrument()
+        if self.root is None:
+            return instrument
+        
         instrument_xml = self.root.find(f'{self.ome_schema}Instrument')
         if instrument_xml is None:
             return instrument
@@ -3721,9 +4310,15 @@ class OMEXML:
         return instrument
 
     def get_image_count(self):
+        if self.root is None:
+            return 1
+        
         return len(self.root.findall(f'{self.ome_schema}Image'))
 
     def image(self):
+        if self.root is None:
+            return OMEXML_image(None, 'not_found')
+        
         Image = self.root.find(f'{self.ome_schema}Image')
         Pixels = Image.find(f'{self.ome_schema}Pixels')
         image = OMEXML_image(Pixels, self.ome_schema)
@@ -3871,163 +4466,18 @@ def rename_qrc_resources_file(scheme='light'):
     elif scheme == 'light' and os.path.exists(qrc_resources_light_path):
         shutil.copyfile(qrc_resources_light_path, qrc_resources_path)
 
-def autoLineBreak(text, length): #automatic line breaking for tooltips. Keeps indentation with spaces and preexisting line breaks
-    lines = []
-    current_line = []
-
-    # Split the text into lines while preserving existing newline characters
-    existing_lines = text.split('\n')
-
-    for existing_line in existing_lines:
-        # Calculate the indentation for the current line
-        indent = len(existing_line) - len(existing_line.lstrip())
-        words = existing_line.lstrip().split()  # Split each line into words
-
-        for word in words:
-            if len(' '.join(current_line + [word])) + indent <= length:
-                current_line.append(word)
-            else:
-                lines.append(' ' * indent + ' '.join(current_line))
-                current_line = [word]
-
-        if current_line:  # Add any remaining words as the last line
-            lines.append(' ' * indent + ' '.join(current_line))
-
-        # Reset the current line for the next existing line
-        current_line = []
-
-    return '\n'.join(lines)
-
-def format_bullet_points(text): #indentation for bullet points in tooltips. Implementation not robust
-    lines = text.split('\n')
-    formatted_lines = []
-    indent = False
-    indentNo = 0
-
-    for line in lines:
-        if line.strip().startswith("* "):
-            indent = True
-            formatted_line = line
-            indentNo = len(line) - len(line.lstrip())
-        else:
-            indentNoComp = len(line) - len(line.lstrip())
-            if indent == True and indentNo == indentNoComp:
-                formatted_line = " " * 2 + line
-            else:
-                formatted_line = line
-                indent = False
-
-        formatted_lines.append(formatted_line)
-
-    return '\n'.join(formatted_lines)   
-
-def format_number_list(text): #indentation for number points in tooltips. Implementation not robust
-    lines = text.split('\n')
-    formatted_lines = []
-    indent = False
-    indentNo = 0
-
-    for line in lines:
-        if line.strip().startswith((
-                "0. ", "1. ", "2. ", "3. ", "4. ", 
-                "5. ", "6. ", "7. ", "8. ", "9. "
-            )):
-            indent = True
-            formatted_line = line
-            indentNo = len(line) - len(line.lstrip())
-        else:
-            indentNoComp = len(line) - len(line.lstrip())
-            if indent == True and indentNo == indentNoComp:
-                formatted_line = " " * 3 + line
-            else:
-                formatted_line = line
-                indent = False
-
-        formatted_lines.append(formatted_line)
-
-    return '\n'.join(formatted_lines)
-
-
-def get_tooltips_from_docs(): 
-    # gets tooltips for GUI from .\Cell_ACDC\docs\source\tooltips.rst
-    var_pattern = r"\|(\S*)\|"
-    shortcut_pattern = r"\*\*(\".*\")\):\*\*"
-    title_pattern = r"\*\*(.*)\(\*\*"
-
-    if not os.path.exists(tooltips_rst_filepath):
-        return {}
+def get_channel_names_from_symlink(symlink_ini_filepath):
+    cp_symlink = config.ConfigParser()
+    cp_symlink.read(symlink_ini_filepath)
+    channel_names = []
+    for section_name in cp_symlink.sections():
+        if not section_name.startswith('channel_name.'):
+            continue
+        
+        channel_name = section_name.split('.')[-1]
+        channel_names.append(channel_name)
     
-    with open(tooltips_rst_filepath, "r") as file:
-        lines = file.readlines()
-
-    new_lines = []
-    for line in lines:
-        if not (line.startswith("..") or line.startswith("    :target:") or line.startswith("    :alt:") or line.startswith("    :width:") or line.startswith("    :height:") or line==""):
-            new_lines.append(line)
-    lines = new_lines
-
-    non_empty_lines = [line.replace("\n", "") for line in lines if line.strip()] #also removes \n from lines
-    lines = non_empty_lines
-
-    tipdict = {}
-
-    for i, line in enumerate(lines):
-        match = re.search(var_pattern, line)
-        if match:
-            name = match.group(1)
-
-            title = re.search(title_pattern, line).group(1)
-
-            shortcut = re.search(shortcut_pattern, line)
-            if shortcut:
-                shortcut = shortcut.group(1)
-            else:
-                shortcut = "\"No shortcut\""
-
-            desc = line.split("):**")[1].lstrip(" ")
-
-            appSameLine = False
-
-            if desc == "":
-                appSameLine = True
-
-            descList = []
-            i += 1
-            for followLine in lines[i:]:
-                followMatch = re.search(var_pattern, followLine)
-                if followMatch or followLine.startswith("* **"):
-                    break
-                else:                    
-                    descList.append(followLine)
-
-            if descList != []:
-                if descList[-1].startswith("----"):
-                    descList.pop(-1)
-                    descList.pop(-1)
-
-
-            for entry in descList:
-
-                entry = entry.replace("| ", "")
-
-                if entry.startswith(" " * 4):
-                    stripped_string = entry[4:]
-                else:
-                    stripped_string = entry
-                entry = stripped_string
-
-                if appSameLine == False:
-                    entry = "\n" + entry
-                else:
-                    appSameLine = False
-
-                desc += entry
-            desc = autoLineBreak(desc, 60)
-            desc = format_bullet_points(desc)
-            desc = format_number_list(desc)
-
-            tipdict[name] = f"Name: {title}\nShortcut: {shortcut}\n\n{desc}"
-    return tipdict
+    return channel_names
 
 def save_df_to_csv_temp_path(df, csv_filename, **to_csv_kwargs):
     tempDir = tempfile.mkdtemp()
@@ -4035,7 +4485,14 @@ def save_df_to_csv_temp_path(df, csv_filename, **to_csv_kwargs):
     df.to_csv(tempFilepath, **to_csv_kwargs)
     return tempFilepath
 
-def loaded_df_to_points_data(df, t_col, z_col, y_col, x_col):
+def loaded_df_to_points_data(
+        df, t_col, z_col, y_col, x_col, t_col_requires_grouping=False
+    ):
+    if t_col_requires_grouping:
+        df = df.sort_values(by=t_col, key=natsort_keygen())
+        df['frame_i'] = df.groupby(t_col, sort=False).ngroup()
+        t_col = 'frame_i'
+
     points_data = {}
     if 'id' not in df.columns:
         df['id'] = ''
@@ -4044,7 +4501,7 @@ def loaded_df_to_points_data(df, t_col, z_col, y_col, x_col):
         grouped = df.groupby(t_col)
     else:
         grouped = [(0, df)]
-    
+
     for frame_i, df_frame in grouped:
         if z_col != 'None':
             df_frame[z_col] = df_frame[z_col].round().astype(int)
@@ -4064,10 +4521,10 @@ def loaded_df_to_points_data(df, t_col, z_col, y_col, x_col):
                 }
         else:
             points_data[frame_i] = {
-                'x': df[x_col].to_list(),
-                'y': df[y_col].to_list(), 
-                'id': df['id'].to_list(), 
-                'data': [row.to_string() for _, row in df.iterrows()]
+                'x': df_frame[x_col].to_list(),
+                'y': df_frame[y_col].to_list(), 
+                'id': df_frame['id'].to_list(), 
+                'data': [row.to_string() for _, row in df_frame.iterrows()]
             }
     return points_data
 
@@ -4079,8 +4536,18 @@ def load_df_points_layer(filepath):
         with pd.HDFStore(filepath) as h5:
             keys = h5.keys()
             dfs = [h5.get(key) for key in keys]
-        df = pd.concat(dfs, keys=keys, names=['h5_key'])
-    return df
+        df = pd.concat(dfs, keys=keys, names=['h5_key']).reset_index()
+        try:
+            df['frame_i'] = (
+                df['h5_key'].str.extract(r'/frame_(\d+)').astype(int)
+            )
+        except Exception as e:
+            from .config import parser_args
+            debug = parser_args['debug']
+            if debug:
+                traceback.print_exc()
+            pass
+    return df.reset_index()
 
 def get_unique_exp_paths(paths: List):
     unique_exp_paths = set()
@@ -4107,6 +4574,14 @@ def search_filepath_in_pos_path_from_endname(
     for file in images_files:
         if file == to_match:
             return os.path.join(images_path, file)
+
+def get_basename(images_path):
+    basename, _ = myutils.getBasenameAndChNames(images_path)
+    return basename
+
+def get_channel_names(images_path):
+    _, chNames = myutils.getBasenameAndChNames(images_path)
+    return chNames
 
 def search_filepath_from_endname(exp_path, endname, include_spotmax_out=False):
     pos_foldernames = myutils.get_pos_foldernames(exp_path)
@@ -4149,8 +4624,10 @@ def read_measurements_workflow_from_config(filepath):
         'regionprops_to_save',
         'channel_indipendent_custom_metrics_to_save',
         'mixed_combine_metrics_to_skip',
+        'mixed_combine_metrics_to_save',
         'channel_names_to_skip',
-        'channel_names_to_process'
+        'channel_names_to_process',
+        'existing_measurements_to_delete',
     }
     ini_items = {}
     for section in configPars.sections():
@@ -4178,3 +4655,205 @@ def read_measurements_workflow_from_config(filepath):
             
             ini_items[section][option] = value
     return ini_items
+
+def load_image_and_bkgr_data(image_filepath: os.PathLike):
+    images_path = os.path.dirname(image_filepath)
+    bkgrData = None
+    # Load overlay frames and align if needed
+    filename = os.path.basename(image_filepath)
+    filename_noEXT, ext = os.path.splitext(filename)
+    img_data = load_image_file(image_filepath)
+    if ext == '.npy' or ext == '.npz':
+        # Load background data
+        bkgrData_path = os.path.join(
+            images_path, f'{filename_noEXT}_bkgrRoiData.npz'
+        )
+        if os.path.exists(bkgrData_path):
+            bkgrData = np.load(bkgrData_path)
+    elif ext == '.tif' or ext == '.tiff':
+        aligned_filename = f'{filename_noEXT}_aligned.npz'
+        aligned_path = os.path.join(images_path, aligned_filename)
+        if os.path.exists(aligned_path):
+            # Load background data
+            bkgrData_path = os.path.join(
+                images_path, f'{aligned_filename}_bkgrRoiData.npz'
+            )
+            if os.path.exists(bkgrData_path):
+                bkgrData = np.load(bkgrData_path)
+        else:
+            # Load background data
+            bkgrData_path = os.path.join(
+                images_path, f'{filename_noEXT}_bkgrRoiData.npz'
+            )
+            if os.path.exists(bkgrData_path):
+                bkgrData = np.load(bkgrData_path)
+    elif ext.startswith('.ini;;'):
+        # If the file is .ini, it's a raw file that was not cropped, 
+        # hence `_bkgrRoiData.npz` file does not exist.
+        pass
+    else:
+        return None, None
+
+    return img_data, bkgrData
+
+def save_symlink_ini_from_image_filepath(
+        image_filepath: os.PathLike,
+        images_folderpath: os.PathLike,
+        channel_name: str,
+        basename: str='',
+        frames_range: tuple[int] | None=None,
+        zslices_range: tuple[int] | None=None,
+    ):
+    filename = os.path.basename(image_filepath)
+    filename_no_ext, ext = os.path.splitext(filename)
+    if not basename:
+        symlink_ini_filename = f'{filename_no_ext}_symlink.ini'
+    else:
+        separator = '' if basename.endswith('_') else '_'
+        symlink_ini_filename = f'{basename}{separator}symlink.ini'
+    symlink_ini_filepath = os.path.join(images_folderpath, symlink_ini_filename)
+    cp_symlink = config.ConfigParser()
+    if os.path.exists(symlink_ini_filepath):
+        cp_symlink.read(symlink_ini_filepath)
+    
+    if frames_range is None:
+        frames_range = (0, 1)
+    
+    frames_range_str = ','.join(map(str, frames_range))
+    
+    if zslices_range is None:
+        zslices_range = (0, 1)
+    
+    zslices_range_str = ','.join(map(str, zslices_range))
+    
+    use_bioio = 'False' if ext in ACDC_IMAGE_EXTENSIONS else 'True'
+    cp_symlink[f'channel_name.{channel_name}'] = {
+        'source_filepath': image_filepath,
+        'frames_range': frames_range_str,
+        'zslices_range': zslices_range_str,
+        'channel_index': '0',
+        'series_index': '0',
+        'lazy_load': 'False',
+        'use_bioio': use_bioio,
+    }
+    with open(symlink_ini_filepath, 'w') as configfile:
+        cp_symlink.write(configfile)
+    
+    return symlink_ini_filepath
+
+def create_symlinked_pos_folder(
+        src_pos_folderpath: os.PathLike,
+        dst_pos_folderpath: os.PathLike,
+        segm_endanmes_to_copy: None | list[str]=None
+    ):
+    if segm_endanmes_to_copy is None:
+        segm_endanmes_to_copy = []
+    
+    src_images_path = os.path.join(src_pos_folderpath, 'Images')
+    dst_images_path = os.path.join(dst_pos_folderpath, 'Images')
+    os.makedirs(dst_images_path, exist_ok=True)
+    
+    basename = get_basename(src_images_path)
+    channel_names = get_channel_names(src_images_path)
+    for file in myutils.listdir(src_images_path):
+        filepath = os.path.join(src_images_path, file)
+        dst_filepath = os.path.join(dst_images_path, file)
+        if file.endswith('_symlink.ini'):
+            shutil.copy2(filepath, dst_filepath)
+            continue
+        
+        for channel in channel_names:
+            valid_image_files = (
+                f'{basename}{channel}.tif',
+                f'{basename}{channel}.tiff',
+                f'{basename}{channel}.h5',
+                f'{basename}_{channel}_aligned.npz',
+                f'{basename}_{channel}_aligned.npz',
+            )
+            if file in valid_image_files:
+                save_symlink_ini_from_image_filepath(
+                    filepath, dst_images_path, channel, 
+                    basename=basename
+                )
+        
+        if file.endswith('metadata.csv'):
+            shutil.copy2(filepath, dst_filepath)
+        elif file.endswith('metadataXML.txt'):
+            shutil.copy2(filepath, dst_filepath)
+        
+        if not segm_endanmes_to_copy:
+            continue
+        
+        if file.endswith('segm_hyperparams.ini'):
+            shutil.copy2(filepath, dst_filepath)
+        elif file.endswith('segmInfo.csv'):
+            shutil.copy2(filepath, dst_filepath)
+        
+        for segm_endname in segm_endanmes_to_copy:
+            acdc_output_endname = segm_endname.replace('segm', 'acdc_output')
+            if file == f'{basename}{segm_endname}.npz':
+                shutil.copy2(filepath, dst_filepath)
+            if file == f'{basename}{acdc_output_endname}.csv':
+                shutil.copy2(filepath, dst_filepath)
+
+def load_image_data_from_symlink(
+        cp_symlink: config.ConfigParser=None,
+        channel_name: str='', 
+        cp_symlink_filepath: os.PathLike=None
+    ):
+    if cp_symlink_filepath is not None:
+        cp_symlink = config.ConfigParser()
+        cp_symlink.read(cp_symlink_filepath)
+
+    section_name = f'channel_name.{channel_name}'
+    section = cp_symlink[section_name]
+    source_filepath = section['source_filepath']
+    img_data = load_image_file(source_filepath)
+    is_rgb = (
+        img_data.ndim == 3 and img_data.shape[-1] == 3
+    )
+    is_rgba = (
+        img_data.ndim == 3 and img_data.shape[-1] == 4
+    )
+    
+    if not is_rgb and not is_rgba:
+        return img_data
+    
+    if is_rgb:
+        img_data = skimage.color.rgb2gray(img_data)
+    else:
+        img_data = cv2.cvtColor(img_data, cv2.COLOR_RGBA2GRAY)
+    
+    img_data = skimage.img_as_ubyte(img_data)
+    return img_data
+
+def create_ctc_table_from_images_path(
+        images_path, 
+        acdc_output_endname='acdc_output',
+        save=True
+    ):
+    acdc_df, acdc_df_file_path = load_acdc_df_file(
+        images_path, 
+        end_name_acdc_df_file=acdc_output_endname,
+        return_path=True
+    )
+    if 'Cell_ID_tree' not in acdc_df.columns:
+        # Data annotated with normal division mode do not have the 
+        # Cell_ID_tree column --> The 'Cell_ID' is the correct column
+        acdc_df['Cell_ID_tree'] = acdc_df['Cell_ID']
+
+    df_ctc = core.acdc_df_to_ctc(acdc_df)
+    if not save:
+        return df_ctc, ''
+    
+    acdc_df_filename = os.path.basename(acdc_df_file_path)
+    df_ctc_filename = acdc_df_filename.replace('acdc_output', 'ctc')
+    df_ctc_filepath = os.path.join(
+        images_path, df_ctc_filename
+    )
+
+    df_ctc.to_csv(df_ctc_filepath)
+
+    return acdc_df, df_ctc_filepath
+
+    

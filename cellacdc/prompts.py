@@ -30,6 +30,7 @@ class select_channel_name:
         self.was_aborted = False
         self.allow_abort = allow_abort
         self.ask_user_if_basename_not_found = ask_user_if_basename_not_found
+        self.basename = None
 
     def _get_available_channels_from_metadata(
             self, metadata_csv_path, filenames, channelExt
@@ -109,7 +110,7 @@ class select_channel_name:
                 break
         
         chNames_found = False
-        channel_names = set()
+        channel_names = []
         basename = None
         if metadata_csv_path is not None:
             channel_names = self._get_available_channels_from_metadata(
@@ -118,8 +119,19 @@ class select_channel_name:
             if channel_names:
                 return channel_names, False
         
+        # Next, check if there is the symlink.ini file
+        for file in myutils.listdir(images_path):
+            if file.endswith('_symlink.ini'):
+                channel_names = load.get_channel_names_from_symlink(
+                    os.path.join(images_path, file)
+                )
+                if channel_names:
+                    basename = file[:-len('_symlink.ini')]
+                    self.basename = basename
+                    self.basenameNotFound = False
+                    return channel_names, False
+        
         # Find basename as intersection of filenames
-        channel_names = set()
         self.basenameNotFound = False
         if self.ask_user_if_basename_not_found:
             isBasenamePresent = myutils.checkDataIntegrity(filenames, images_path)
@@ -150,6 +162,10 @@ class select_channel_name:
             basename = file[i:i+k]
         self.basename = basename
         
+        if channel_names:
+            return channel_names, False
+        
+        channel_names = set()
         basenameNotFound = [False]
         for file in filenames:
             if file.endswith('edited.h5'):
@@ -344,7 +360,7 @@ def exportToVideoFinished(
 def askSamSaveEmbeddings(qparent=None):
     txt = html_utils.paragraph("""
     Segment Anything Model generates image embeddings that you 
-    can use later in module 3<br>
+    can use later in the GUI<br>
     for <b>much faster interactive segmentation</b> (with points or bounding boxes 
     prompts).<br><br>
     Do you want to <b>save the image embeddings</b>?
@@ -482,13 +498,14 @@ def init_segm_model_params(
     if win.cancel:
         return out
     
-    if load_sam_embed:
+    if load_sam_embed or (is_sam_model and sam_embeddings_loaded):
         win.model_kwargs['use_loaded_embeddings'] = True
         posData.loadSamEmbeddings()
     
     ask_sam_embeddings = (
         model_name in ('segment_anything', 'sam2')
         and not load_sam_embed
+        and not sam_embeddings_loaded
         and check_sam_embeddings
     )
     # If SAM and embeddings were not laoded, asks to save them

@@ -54,6 +54,11 @@ from .utils import applyTrackFromTable as utilsApplyTrackFromTab
 from .utils import applyTrackFromTrackMateXML as utilsApplyTrackFromTrackMate
 from .utils import fillHolesInSegm
 from .utils import generateMothBudTotalTable as utilsGenerateMothBudTotTable
+from .utils import splitVideoIntoFrameTiffs as utilSplitVideoTiffs
+from .utils import acdcOutputToCtcTable as utilAcdcToCtc
+from .utils import toTrackastraInputData as ultilToTrackastra
+from .utils import editMetadata as utilsEditMetadata
+from .utils import computeBackgroundValues as utilsComputeBackgroundValues
 from .info import utilsInfo
 from . import is_win, is_linux, settings_folderpath, issues_url, is_mac
 from . import settings_csv_path
@@ -147,72 +152,71 @@ class mainWin(QMainWindow):
         mainLayout.addStretch()
 
         iconSize = 26
-        
-        modulesButtonsGroupBox = QGroupBox()
-        modulesButtonsGroupBox.setTitle('Modules')
-        modulesButtonsGroupBoxLayout = QVBoxLayout()
-        modulesButtonsGroupBox.setLayout(modulesButtonsGroupBoxLayout)
-        
-        dataStructButton = widgets.setPushButton(
-            '  0. Create data structure from microscopy/image file(s)...  '
+        font = QFont()
+        font.setPixelSize(13)
+
+        # Module buttons in vertically stacked group boxes, one per analysis
+        # step, in the order of a typical analysis. Buttons, docs and messages
+        # name the modules (e.g. "the GUI"), never by number (list in
+        # docs/source/getting-started.rst, checked by
+        # tests/test_launcher_layout.py)
+        self.moduleButtons = []
+
+        self.preprocessingGroupBox, layout = self.addModulesGroupBox(
+            mainLayout, 'Image preprocessing'
         )
-        dataStructButton.setIconSize(QSize(iconSize,iconSize))
-        font = QFont()
-        font.setPixelSize(13)
-        dataStructButton.setFont(font)
-        dataStructButton.clicked.connect(self.launchDataStruct)
-        self.dataStructButton = dataStructButton
-        modulesButtonsGroupBoxLayout.addWidget(dataStructButton)
+        self.dataStructButton = self.addModuleButton(
+            layout, widgets.setPushButton(
+                'Create data structure from microscopy/image file(s)...  '
+            ),
+            self.launchDataStruct, font, iconSize
+        )
+        self.dataPrepButton = self.addModuleButton(
+            layout, QPushButton('Launch data prep module...'),
+            self.launchDataPrep, font, iconSize, icon=QIcon(':prep.svg')
+        )
 
-        dataPrepButton = QPushButton('  1. Launch data prep module...')
-        dataPrepButton.setIcon(QIcon(':prep.svg'))
-        dataPrepButton.setIconSize(QSize(iconSize,iconSize))
-        font = QFont()
-        font.setPixelSize(13)
-        dataPrepButton.setFont(font)
-        dataPrepButton.clicked.connect(self.launchDataPrep)
-        self.dataPrepButton = dataPrepButton
-        modulesButtonsGroupBoxLayout.addWidget(dataPrepButton)
+        self.segmTrackingGroupBox, layout = self.addModulesGroupBox(
+            mainLayout, 'Segmentation and tracking'
+        )
+        self.segmButton = self.addModuleButton(
+            layout,
+            QPushButton(
+                'Automatic: launch segmentation and tracking module...'
+            ),
+            self.launchSegm, font, iconSize, icon=QIcon(':segment.svg')
+        )
+        self.workflowButton = self.addModuleButton(
+            layout,
+            QPushButton('Automatic workflow: launch workflow module...'),
+            self.launchWorkflowGui, font, iconSize,
+            icon=QIcon(':workflow.svg')
+        )
+        self.guiButton = self.addModuleButton(
+            layout, QPushButton('Correction: launch GUI...'),
+            self.launchGui, font, iconSize, icon=QIcon(':logo.svg')
+        )
 
-        segmButton = QPushButton('  2. Launch segmentation module...')
-        segmButton.setIcon(QIcon(':segment.svg'))
-        segmButton.setIconSize(QSize(iconSize,iconSize))
-        segmButton.setFont(font)
-        segmButton.clicked.connect(self.launchSegm)
-        self.segmButton = segmButton
-        modulesButtonsGroupBoxLayout.addWidget(segmButton)
-        
-        workflowButton = QPushButton('  3. Launch workflow module...')
-        workflowButton.setIcon(QIcon(':workflow.svg'))
-        workflowButton.setIconSize(QSize(iconSize, iconSize))
-        workflowButton.setFont(font)
-        workflowButton.clicked.connect(self.launchWorkflowGui)
-        self.workflowButton = workflowButton
-        modulesButtonsGroupBoxLayout.addWidget(workflowButton)
-        workflowButton.setFixedHeight(47)
-
-        guiButton = QPushButton('  4. Launch GUI...')
-        guiButton.setIcon(QIcon(':logo.svg'))
-        guiButton.setIconSize(QSize(iconSize, iconSize))
-        guiButton.setFont(font)
-        guiButton.clicked.connect(self.launchGui)
-        self.guiButton = guiButton
-        modulesButtonsGroupBoxLayout.addWidget(guiButton)
-
+        self.measurementsGroupBox, layout = self.addModulesGroupBox(
+            mainLayout, 'Measurements visualisation'
+        )
+        self.measurementsViewerButton = self.addModuleButton(
+            layout, QPushButton('Launch measurements viewer...'),
+            self.launchMeasurementsViewer, font, iconSize,
+            icon=QIcon(':graphs.svg')
+        )
         if SPOTMAX_INSTALLED:
-            spotmaxButton = QPushButton('  5. Launch SpotMAX...')
-            spotmaxButton.setIcon(QIcon(spotmax_logo_path))
-            spotmaxButton.setIconSize(QSize(iconSize,iconSize))
-            spotmaxButton.setFont(font)
-            self.spotmaxButton = spotmaxButton
-            spotmaxButton.clicked.connect(self.launchSpotmaxGui)
-            modulesButtonsGroupBoxLayout.addWidget(spotmaxButton)
-        
-        mainLayout.addWidget(modulesButtonsGroupBox)
+            self.spotmaxButton = self.addModuleButton(
+                layout, QPushButton('Launch SpotMAX...'),
+                self.launchSpotmaxGui, font, iconSize,
+                icon=QIcon(spotmax_logo_path)
+            )
+
         mainLayout.addSpacing(10)
         
         controlsButtonsGroupBox = QGroupBox()
         controlsButtonsGroupBox.setTitle('Controls')
+        self.controlsGroupBox = controlsButtonsGroupBox
         controlsButtonsGroupBoxLayout = QVBoxLayout()
         controlsButtonsGroupBox.setLayout(controlsButtonsGroupBoxLayout)
         
@@ -259,24 +263,52 @@ class mainWin(QMainWindow):
         self.spotmaxWins = []
         self.dataPrepWins = []
         self.workflowWins = []
+        self.measurementsViewerWins = []
         self._version = None
         self.progressWin = None
         self.forceClose = False
-    
+
+    def addModulesGroupBox(self, mainLayout, title):
+        """Add a group box of module buttons below the previous ones and
+        return it with its (vertical) layout."""
+        groupBox = QGroupBox(title)
+        layout = QVBoxLayout()
+        groupBox.setLayout(layout)
+        mainLayout.addWidget(groupBox)
+        return groupBox, layout
+
+    def addModuleButton(
+            self, layout, button, slot, font, iconSize, icon=None
+        ):
+        """Set up a button that launches a module and add it to `layout` and
+        `self.moduleButtons` (heights are set in `show`)."""
+        if icon is not None:
+            button.setIcon(icon)
+        button.setIconSize(QSize(iconSize, iconSize))
+        button.setFont(font)
+        button.clicked.connect(slot)
+        layout.addWidget(button)
+        self.moduleButtons.append(button)
+        return button
+
     def addStatusBar(self, scheme):
         self.statusbar = self.statusBar()
-        # Permanent widget
-        label = QLabel('Dark mode')
         widget = QtWidgets.QWidget()
         layout = QHBoxLayout()
         widget.setLayout(layout)
-        layout.addWidget(label)
-        self.darkModeToggle = widgets.Toggle(label_text='Dark mode')
+        # layout.addWidget(label)
+        self.darkModeToggle = widgets.Toggle(
+            label_text='Dark mode',
+            label_spacing=10,
+            )
+        self.darkModeToggle.ignoreEvent = False
         self.darkModeToggle.warnMessageBox  = True
         if scheme == 'dark':
+            self.darkModeToggle.ignoreEvent = True
             self.darkModeToggle.setChecked(True)
         self.darkModeToggle.toggled.connect(self.onDarkModeToggled)
         layout.addWidget(self.darkModeToggle)
+        layout.addStretch()
         self.statusBarLayout = layout
         self.statusbar.addWidget(widget)
     
@@ -285,7 +317,9 @@ class mainWin(QMainWindow):
         return get_color_scheme()
     
     def onDarkModeToggled(self, checked):
-        self.darkModeToggle.setDisabled(True)
+        if self.darkModeToggle.ignoreEvent:
+            self.darkModeToggle.ignoreEvent = False
+            return
         from ._palettes import getPaletteColorScheme
         scheme = 'dark' if checked else 'light'
         load.rename_qrc_resources_file(scheme)
@@ -302,7 +336,7 @@ class mainWin(QMainWindow):
             )
             self.darkModeToggle.warnMessageBox = True
         self.setStatusBarRestartCellACDC()
-        
+        self.darkModeToggle.setDisabled(True)
     
     def setStatusBarRestartCellACDC(self):
         self.statusBarLayout.addWidget(QLabel(html_utils.paragraph(
@@ -418,6 +452,9 @@ class mainWin(QMainWindow):
         convertMenu.addAction(self.toImageJroiAction)
         convertMenu.addAction(self.fromImageJroiAction)
         convertMenu.addAction(self.toObjsCoordsAction)
+        convertMenu.addAction(self.splitVideoTiffsAction)
+        convertMenu.addAction(self.acdcOutputToCtcAction)
+        convertMenu.addAction(self.toTrackastraDataAction)
 
         segmMenu = utilsMenu.addMenu('Segmentation')
         segmMenu.addAction(self.createConnected3Dsegm)
@@ -429,7 +466,10 @@ class mainWin(QMainWindow):
         trackingMenu.addAction(self.trackSubCellFeaturesAction)
         trackingMenu.addAction(self.applyTrackingFromTableAction)
         trackingMenu.addAction(self.applyTrackingFromTrackMateXMLAction)
-        trackingMenu.addAction(self.toSymDivAction)        
+        trackingMenu.addAction(self.toSymDivAction)     
+        trackingMenu.addAction(self.splitVideoTiffsAction)   
+        trackingMenu.addAction(self.acdcOutputToCtcAction)
+        trackingMenu.addAction(self.toTrackastraDataAction)
         
         self.trackingMenu = trackingMenu
 
@@ -438,25 +478,32 @@ class mainWin(QMainWindow):
         measurementsMenu.addAction(self.countObjectsInSegmAction)
         measurementsMenu.addAction(self.combineMetricsMultiChannelAction) 
         measurementsMenu.addAction(self.generateMothBudTotTableAction) 
-        
+        measurementsMenu.addAction(self.launchMeasurementsViewerAction)
+        measurementsMenu.addAction(self.computeBackgroundValuesAction)
+
         concatMenu = utilsMenu.addMenu('Concatenate')
         concatMenu.addAction(self.concatAcdcDfsAction)    
         if SPOTMAX_INSTALLED:
             concatMenu.addAction(self.concatSpotmaxDfsAction) 
+            
+        folderDataStructMenu = utilsMenu.addMenu(
+            'Folder structure'
+        )
+        folderDataStructMenu.addAction(self.batchConverterAction)
+        folderDataStructMenu.addAction(self.symLinkPosAction)
 
         dataPrepMenu = utilsMenu.addMenu(
             'Image and segmentation files preprocessing'
         )
-                 
-        dataPrepMenu.addAction(self.batchConverterAction)
         dataPrepMenu.addAction(self.repeatDataPrepAction)
         dataPrepMenu.addAction(self.alignAction)
         dataPrepMenu.addAction(self.resizeImagesAction)
         dataPrepMenu.addAction(self.fucciPreprocessAction)
         dataPrepMenu.addAction(self.customPreprocessAction)
         dataPrepMenu.addAction(self.combineChannelsAction)
-        
+
         utilsMenu.addAction(self.renameAction)
+        utilsMenu.addAction(self.editMetadataAction)
 
         self.utilsMenu = utilsMenu
 
@@ -486,13 +533,14 @@ class mainWin(QMainWindow):
         helpMenu.addAction(self.showLogsAction)
         helpMenu.addAction(self.openUserProfileFolderAction)
         helpMenu.addSeparator()
-        helpMenu.addAction(self.aboutAction)
-        if SPOTMAX_INSTALLED:
-            helpMenu.addAction(self.aboutSmaxAction)
         helpMenu.addAction(self.updateACDCAction)
         if SPOTMAX_INSTALLED:
             helpMenu.addAction(self.updateSPOTMAXAction)
 
+        helpMenu.addSeparator()
+        helpMenu.addAction(self.aboutAction)
+        if SPOTMAX_INSTALLED:
+            helpMenu.addAction(self.aboutSmaxAction)
         
         utilsMenu.addAction(self.debugAction)
         self.debugAction.setVisible(parser_args['debug'])
@@ -782,6 +830,15 @@ class mainWin(QMainWindow):
         self.stack2Dto3DsegmAction = QAction(
             'Stack 2D segmentation objects into 3D objects...'
         )  
+        self.splitVideoTiffsAction = QAction(
+            'Split video files into single-frame TIFFs...'
+        )  
+        self.acdcOutputToCtcAction = QAction(
+            'Create Cell Tracking Challenge (CTC) table from `acdc_output`...'
+        )
+        self.toTrackastraDataAction = QAction(
+            'Create input data to train Trackastra...'
+        )
         self.trackSubCellFeaturesAction = QAction(
             'Track and/or count sub-cellular objects (assign same ID as the '
             'cell they belong to)...'
@@ -795,6 +852,10 @@ class mainWin(QMainWindow):
         self.batchConverterAction = QAction(
             'Create required data structure from image files...'
         )
+        self.symLinkPosAction = QAction(
+            'Create new folders with symbolic link to existing Position folders...'
+        )
+        
         self.repeatDataPrepAction = QAction(
             'Re-apply data prep steps to selected channels...'
         )
@@ -815,10 +876,19 @@ class mainWin(QMainWindow):
         self.generateMothBudTotTableAction = QAction(
             'Generate mothers, buds, and total cell table...'
         )
+        self.launchMeasurementsViewerAction = QAction(
+            'Measurements viewer...'
+        )
         self.toSymDivAction = QAction(
             'Add lineage tree table to one or more experiments...'
         )
         self.renameAction = QAction('Rename files by appending additional text...')
+        self.editMetadataAction = QAction(
+            'Edit metadata of one or more experiments...'
+        )
+        self.computeBackgroundValuesAction = QAction(
+            'Compute background intensity outside of segmented objects...'
+        )
         self.alignAction = QAction('Align or revert alignment...')
 
         self.arboretumAction = QAction(
@@ -896,6 +966,15 @@ class mainWin(QMainWindow):
         self.stack2Dto3DsegmAction.triggered.connect(
             self.launchStack2Dto3DsegmActionUtil
         )
+        self.splitVideoTiffsAction.triggered.connect(
+            self.launchSplitVideoIntoFrameTiffsUtil
+        )
+        self.acdcOutputToCtcAction.triggered.connect(
+            self.launchAcdcOutputToCtcTableUtil
+        )
+        self.toTrackastraDataAction.triggered.connect(
+            self.launchCreateTrackastraDataUtil
+        )
         self.fillHolesInSegmAction.triggered.connect(
             self.launchFillHolesActionUtil
         )
@@ -908,18 +987,29 @@ class mainWin(QMainWindow):
         self.generateMothBudTotTableAction.triggered.connect(
             self.launchGenerateMothBudTotTableUtil
         )        
+        self.launchMeasurementsViewerAction.triggered.connect(
+            self.launchMeasurementsViewer
+        )
         
         self.batchConverterAction.triggered.connect(
-                self.launchImageBatchConverter
-            )
+            self.launchImageBatchConverter
+        )
+        self.symLinkPosAction.triggered.connect(
+            self.launchSymLinkPosProcess
+        )
+        
         self.repeatDataPrepAction.triggered.connect(
-                self.launchRepeatDataPrep
-            )
+            self.launchRepeatDataPrep
+        )
         self.welcomeGuideAction.triggered.connect(self.launchWelcomeGuide)
         self.toSymDivAction.triggered.connect(self.launchToSymDicUtil)
         self.calcMetricsAcdcDf.triggered.connect(self.launchCalcMetricsUtil)
         self.aboutAction.triggered.connect(self.showAbout)
         self.renameAction.triggered.connect(self.launchRenameUtil)
+        self.editMetadataAction.triggered.connect(self.launchEditMetadataUtil)
+        self.computeBackgroundValuesAction.triggered.connect(
+            self.launchComputeBackgroundValuesUtil
+        )
         if SPOTMAX_INSTALLED:
             self.aboutSmaxAction.triggered.connect(self.showAboutSmax)
 
@@ -993,25 +1083,38 @@ class mainWin(QMainWindow):
         # Step 0. Remove the old options from the menu
         self.recentPathsMenu.clear()
         # Step 1. Read recent Paths
-        recentPaths_path = os.path.join(settings_folderpath, 'recentPaths.csv')
-        if os.path.exists(recentPaths_path):
-            df = pd.read_csv(recentPaths_path, index_col='index')
-            if 'opened_last_on' in df.columns:
-                df = df.sort_values('opened_last_on', ascending=False)
-            recentPaths = df['path'].to_list()
-        else:
-            recentPaths = []
+        recentPaths, dates = myutils.get_recent_paths()
         # Step 2. Dynamically create the actions
         actions = []
-        for path in recentPaths:
-            if not os.path.exists(path):
-                continue
+        for path in recentPaths[:20]:
             action = QAction(path, self)
             action.triggered.connect(partial(myutils.showInExplorer, path))
             actions.append(action)
+
         # Step 3. Add the actions to the menu
         self.recentPathsMenu.addActions(actions)
-
+        
+        # Step 4. Create the "More/Search..." dialog and action
+        self.openRecentMoreDialog = apps.SearchableListboxDialog(
+            recentPaths,
+            title='Recent paths',
+            dates=dates,
+            searchLineEditText='Search recent paths  (double-click to open)...',
+            parent=self,
+        )
+        self.openRecentMoreAction = QAction('More/Search...', self)
+        self.openRecentMoreAction.triggered.connect(
+            self.showOpenRecentMoreWidget
+        )
+        self.openRecentMoreDialog.sigOk.connect(
+            myutils.showInExplorer
+        )
+        self.recentPathsMenu.addSeparator()
+        self.recentPathsMenu.addAction(self.openRecentMoreAction)
+        
+    def showOpenRecentMoreWidget(self):
+        self.openRecentMoreDialog.show()
+        
     def showContribute(self):
         self.launchWelcomeGuide()
         self.welcomeGuide.showPage(self.welcomeGuide.contributeItem)
@@ -1095,131 +1198,27 @@ class mainWin(QMainWindow):
         
         return posPath
 
-    def getSelectedExpPaths(
-            self, utilityName, 
-            exp_folderpath=None, 
-            custom_txt=None,
-            allowProceedWithout=False,
-        ):
-        # self._debug()
-        
-        if exp_folderpath is None:
-            self.logger.info('Asking to select experiment folders...')
-            msg = widgets.myMessageBox()
-            if custom_txt:
-                txt = html_utils.paragraph(custom_txt)
-            else:
-                txt = html_utils.paragraph("""
-                    After you click "Ok" on this dialog you will be asked
-                    to <b>select the experiment folders</b>, one by one.<br><br>
-                    Next, you will be able to <b>choose specific Positions</b>
-                    from each selected experiment.
-                """)
-            if allowProceedWithout:
-                _, proceedWithoutButton, _ = msg.information(
-                    self, f'{utilityName}', txt,
-                    buttonsTexts=('Cancel', 'Proceed without', 'Select folders')
-                )
-                if msg.clickedButton == proceedWithoutButton:
-                    return {}
-            else:
-                msg.information(
-                    self, f'{utilityName}', txt,
-                    buttonsTexts=('Cancel', 'Ok')
-                )
-            if msg.cancel:
-                self.logger.info(f'{utilityName} aborted by the user.')
-                return
-        
-        expPaths = {}
-        mostRecentPath = myutils.getMostRecentPath()
-        warn_exp_already_selected = True
-        while True:
-            if exp_folderpath is None:
-                exp_path = qtpy.compat.getexistingdirectory(
-                    parent=self, 
-                    caption='Select experiment folder containing Position_n folders',
-                    basedir=mostRecentPath,
-                    # options=QFileDialog.DontUseNativeDialog
-                )
-                if not exp_path:
-                    break
-                myutils.addToRecentPaths(exp_path)
-            else: 
-                exp_path = exp_folderpath
-            selected_path = exp_path
-            baseFolder = os.path.basename(exp_path)
-            isPosFolder = myutils.is_pos_folderpath(exp_path)
-            isImagesFolder = baseFolder == 'Images'
-            if isImagesFolder:
-                posPath = os.path.dirname(exp_path)
-                posFolders = [os.path.basename(posPath)]
-                exp_path = os.path.dirname(posPath)
-                selected_exp_paths = {exp_path:posFolders}
-            elif isPosFolder:
-                posPath = exp_path
-                posFolders = [os.path.basename(posPath)]
-                exp_path = os.path.dirname(exp_path)
-                selected_exp_paths = {exp_path:posFolders}
-            else:
-                self.logger.info(f'Scanning selected folder "{exp_path}"...')
-                selected_exp_paths = path.get_posfolderpaths_walk(exp_path)
-                if not selected_exp_paths:
-                    cancel = self.warnNoValidExpPaths(exp_path)
-                    if cancel:
-                        self.logger.info(f'{utilityName} aborted by the user.')
-                        return
-                    continue
-            
-            is_multi_pos = False
-            for exp_path, pos_folders in selected_exp_paths.items():
-                if exp_path in expPaths:
-                    if warn_exp_already_selected:
-                        proceed = self.warnExpPathAlreadySelected(
-                            selected_path, exp_path
-                        )
-                        if not proceed:
-                            self.logger.info(f'{utilityName} aborted by the user.')
-                            return
-                        warn_exp_already_selected = False
-                    expPaths[exp_path].extend(pos_folders)
-                else:
-                    expPaths[exp_path] = pos_folders
-                
-                if len(pos_folders) > 1 and not is_multi_pos:
-                    is_multi_pos = True
-            
-            mostRecentPath = exp_path
-            msg = widgets.myMessageBox(wrapText=False)
-            txt = html_utils.paragraph("""
-                Do you want to select <b>additional experiment folders</b>?
-            """)
-            noButton, yesButton = msg.question(
-                self, 'Select additional experiments?', txt,
-                buttonsTexts=('No', 'Yes')
-            )
-            if msg.clickedButton == noButton:
-                break
-        
-        if not expPaths:
-            self.logger.info(f'{utilityName} aborted by the user.')
+    def getSelectedExpPaths(self, utilityName, **kwargs):
+        selectFoldersWin = apps.SelectFoldersToAnalyse(
+            parent=self, 
+            instructionsText=
+                'Select experiment folders to process',
+            askSelectPosFolders=True,
+            title='Cell-ACDC utility - Select experiment folders to process',
+            callingModule='Utility'
+        )
+        exp_folderpath = kwargs.get('exp_folderpath')
+        if exp_folderpath is not None:
+            selectFoldersWin.addFolderPath(exp_folderpath)
+        selectFoldersWin.exec_()
+        if selectFoldersWin.cancel:
+            self.logger.info(f'{utilityName} cancelled by the user.')
             return
-
-        if len(expPaths) > 1 or is_multi_pos:
-            infoPaths = self.getInfoPosStatus(expPaths, utilityName)
-            selectPosWin = apps.selectPositionsMultiExp(
-                expPaths, 
-                infoPaths=infoPaths, 
-                parent=self
-            )
-            selectPosWin.exec_()
-            if selectPosWin.cancel:
-                self.logger.info(f'{utilityName} aborted by the user.')
-                return
-            selectedExpPaths = selectPosWin.selectedPaths
-        else:
-            selectedExpPaths = expPaths
         
+        selectedExpPaths = (
+            selectFoldersWin.selectedExpFolderToPosFoldernamesMapper
+        )
+
         return selectedExpPaths
     
     def warnNoValidExpPaths(self, selected_path):
@@ -1264,7 +1263,7 @@ class mainWin(QMainWindow):
     def _debug(self):
         try:
             from . import _q_debug
-            _q_debug.q_debug(self, None)
+            _q_debug.q_debug(self)
         except Exception as err:
             raise err
     
@@ -1551,16 +1550,8 @@ class mainWin(QMainWindow):
 
     def launchCombineChannelsUtil(self):
         self.logger.info(f'Launching utility "{self.sender().text()}"')
-        custom_txt = """
-                    After you click "Ok" on this dialog you will be asked
-                    to <b>select the experiment folders</b>, one by one.<br><br>
-                    If you select multiple, later you will only be able to choose
-                    channels which are <b>present in all</b> positions you slected, and the
-                    recepies will be applied to all of them.
-                """
         selectedExpPaths = self.getSelectedExpPaths(
             'Combine and manipulate channels and/or segmentation files',
-            custom_txt=custom_txt
         )
         if selectedExpPaths is None:
             return
@@ -1670,6 +1661,57 @@ class mainWin(QMainWindow):
             SizeZwin.value, parent=self
         )
         self.stack2DsegmWin.show()
+    
+    def launchSplitVideoIntoFrameTiffsUtil(self):
+        self.logger.info(f'Launching utility "{self.sender().text()}"')
+        selectedExpPaths = self.getSelectedExpPaths(
+            'Split video into single-frame TIFFs'
+        )
+        if selectedExpPaths is None:
+            return
+        
+        title = 'Split video into single-frame TIFFs'
+        infoText = 'Launching splitting video into single-frame TIFFs process...'
+        progressDialogueTitle = 'Splitting video into single-frame TIFFs'
+        self.splitVideoWin = utilSplitVideoTiffs.SplitVideoIntoFrameTiffsUtil(
+            selectedExpPaths, self.app, title, infoText, progressDialogueTitle,
+            parent=self
+        )
+        self.splitVideoWin.show()
+
+    def launchAcdcOutputToCtcTableUtil(self):
+        self.logger.info(f'Launching utility "{self.sender().text()}"')
+        selectedExpPaths = self.getSelectedExpPaths(
+            'Split video into single-frame TIFFs'
+        )
+        if selectedExpPaths is None:
+            return
+        
+        title = 'Create CTC table from `acdc_output` table'
+        infoText = 'Creating CTC table from `acdc_output` table...'
+        progressDialogueTitle = 'Creating CTC table from `acdc_output` table'
+        self.splitVideoWin = utilAcdcToCtc.ConvertAcdcOutputToCtcTableUtil(
+            selectedExpPaths, self.app, title, infoText, progressDialogueTitle,
+            parent=self
+        )
+        self.splitVideoWin.show()
+
+    def launchCreateTrackastraDataUtil(self):
+        self.logger.info(f'Launching utility "{self.sender().text()}"')
+        selectedExpPaths = self.getSelectedExpPaths(
+            'Split video into single-frame TIFFs'
+        )
+        if selectedExpPaths is None:
+            return
+        
+        title = 'Create Trackastra input data for training'
+        infoText = 'Creating Trackastra input data for training...'
+        progressDialogueTitle = 'Creating Trackastra input data for training'
+        self.splitVideoWin = ultilToTrackastra.CreateTrackastraInputData(
+            selectedExpPaths, self.app, title, infoText, progressDialogueTitle,
+            parent=self
+        )
+        self.splitVideoWin.show()
 
     def launchTrackSubCellFeaturesUtil(self):
         self.logger.info(f'Launching utility "{self.sender().text()}"')
@@ -1708,6 +1750,40 @@ class mainWin(QMainWindow):
         )
         self.calcMeasWin.show()
     
+    def launchEditMetadataUtil(self):
+        self.logger.info(f'Launching utility "{self.sender().text()}"')
+        selectedExpPaths = self.getSelectedExpPaths('Edit metadata utility')
+        if selectedExpPaths is None:
+            return
+
+        title = 'Edit metadata utility'
+        infoText = 'Editing metadata routine running...'
+        progressDialogueTitle = 'Editing metadata'
+        self.editMetadataWin = utilsEditMetadata.EditMetadataUtil(
+            selectedExpPaths, self.app, title, infoText, progressDialogueTitle,
+            parent=self
+        )
+        self.editMetadataWin.show()
+
+    def launchComputeBackgroundValuesUtil(self):
+        self.logger.info(f'Launching utility "{self.sender().text()}"')
+        selectedExpPaths = self.getSelectedExpPaths(
+            'Compute background intensity'
+        )
+        if selectedExpPaths is None:
+            return
+
+        title = 'Compute background intensity'
+        infoText = 'Launching compute background intensity process...'
+        progressDialogueTitle = 'Computing background intensity'
+        self.computeBackgroundValuesWin = (
+            utilsComputeBackgroundValues.ComputeBackgroundValuesUtil(
+                selectedExpPaths, self.app, title, infoText,
+                progressDialogueTitle, parent=self
+            )
+        )
+        self.computeBackgroundValuesWin.show()
+
     def launchToSymDicUtil(self):
         self.logger.info(f'Launching utility "{self.sender().text()}"')
         selectedExpPaths = self.getSelectedExpPaths('Lineage tree utility')
@@ -1774,15 +1850,20 @@ class mainWin(QMainWindow):
         self.batchConverterWin = utilsConvert.ImagesToPositions(parent=self)
         self.batchConverterWin.show()
     
+    def launchSymLinkPosProcess(self):
+        self.dataStructWin = dataStruct.CreateSymLinkToPosWin(
+            parent=self, version=self._version
+        )
+        self.dataStructWin.show()
+        self.dataStructWin.main()
+    
     def launchRepeatDataPrep(self):
-        self.batchConverterWin = utilsRepeat.repeatDataPrepWindow(parent=self)
-        self.batchConverterWin.show()
+        self.repeatDataPrepWin = utilsRepeat.repeatDataPrepWindow(parent=self)
+        self.repeatDataPrepWin.show()
 
     def launchDataStruct(self, checked=False):
         self.dataStructButton.setPalette(self.moduleLaunchedPalette)
-        self.dataStructButton.setText(
-            '0. Creating data structure running...'
-        )
+        self.dataStructButton.setText('Creating data structure running...')
 
         QTimer.singleShot(100, self._showDataStructWin)
 
@@ -1813,6 +1894,15 @@ class mainWin(QMainWindow):
             """, 'important'
         )
         
+        symlink_info_admon = html_utils.to_admonition(
+            f"""
+            A symbolic link is a special type of file that acts as a pointer or alias, 
+            referring to another file by its path rather than its content.<br>
+            If you already created a Cell-ACDC compatible data structure and you just want to re-use the same Position folders,<br> 
+            you can create symbolic links to them.
+            """, 'note'
+        )
+        
         issues_href = f'<a href="{issues_url}">GitHub page</a>'
         txt = html_utils.paragraph(f"""
     To process microscopy files, Cell-ACDC uses the {bioio_href} library.<br><br>
@@ -1827,7 +1917,12 @@ class mainWin(QMainWindow):
     
     {conda_important_admon}<br>
     
-    Alternatively, if you <b>already pre-processed your microscopy files into .tif 
+    Alternatively, you can choose to create new Position folders with 
+    symbolic links to existing Position folders.<br>
+    
+    {symlink_info_admon}<br>
+    
+    Finally, if you <b>already pre-processed your microscopy files into .tif 
     files</b>,<br>
     you can choose to simply re-structure them into the Cell-ACDC compatible 
     format.<br><br>
@@ -1842,10 +1937,15 @@ class mainWin(QMainWindow):
         useBioFormatsButton = QPushButton(
             QIcon(':ome.svg'), ' Use BioIO ', msg
         )
+        symLinkToPosButton = QPushButton(
+            QIcon(':segment.svg'), 
+            'Create a symbolic link to existing Position(s) ', 
+            msg
+        )
         restructButton = QPushButton(
             QIcon(':folders.svg'), ' Re-structure image files ', msg
         )
-        buttons = [useBioFormatsButton, restructButton]
+        buttons = [useBioFormatsButton, symLinkToPosButton, restructButton]
         if is_mac:
             useFijiMacroButton = QPushButton(
                 QIcon(':fiji-logo.svg'), ' Use Fiji Macro ', msg
@@ -1872,11 +1972,13 @@ class mainWin(QMainWindow):
                 if self.dataStructWin.bioformats_backend == 'python-bioformats':
                     self.dataStructButton.setPalette(self.defaultButtonPalette)
                     self.dataStructButton.setText(
-                        '0. Restart Cell-ACDC to enable module 0 again.')
+                        'Restart Cell-ACDC to create a data structure again'
+                    )
                     self.dataStructButton.setToolTip(
-                        'Due to an interal limitation of the Java Virtual Machine\n'
-                        'moduel 0 can be launched only once.\n'
-                        'To use it again close and reopen Cell-ACDC'
+                        'Due to an internal limitation of the Java Virtual '
+                        'Machine, the data structure\n'
+                        'module can be launched only once. To use it again, '
+                        'close and reopen Cell-ACDC.'
                     )
                     self.dataStructButton.setDisabled(True)
                 
@@ -1886,7 +1988,16 @@ class mainWin(QMainWindow):
                     self.restoreDefaultButtons()
             elif useFijiMacro:
                 self.runFijiMacroWorkflow()
-        if msg.clickedButton == restructButton:
+        
+        if msg.clickedButton == symLinkToPosButton:
+            self.dataStructWin = dataStruct.CreateSymLinkToPosWin(
+                parent=self, version=self._version
+            )
+            self.dataStructWin.show()
+            self.dataStructWin.main()
+            self.restoreDefaultButtons()
+        
+        elif msg.clickedButton == restructButton:
             self.progressWin = apps.QDialogWorkerProgress(
                 title='Re-structure image files log', parent=self,
                 pbarDesc='Re-structuring image files running...'
@@ -1949,10 +2060,16 @@ class mainWin(QMainWindow):
         self.restoreDefaultButtons()
     
     @exception_handler
-    def workerCritical(self, error):
+    def workerCritical(self, out):
         if self.progressWin is not None:
             self.progressWin.workerFinished = True
             self.progressWin.close()
+
+        try:
+            worker, error = out
+        except TypeError as err:
+            error = out
+
         raise error        
     
     def workerUpdateProgressbar(self, step):
@@ -1967,9 +2084,8 @@ class mainWin(QMainWindow):
         self.logger.log(getattr(logging, loggerLevel), text)
 
     def restoreDefaultButtons(self):
-        self.dataStructButton.setText(
-            '0. Create data structure from microscopy/image file(s)...'
-        )
+        # The initial label (stored by `setColorsAndText`, run by `show`)
+        self.dataStructButton.setText(self.defaultTextDataStructButton)
         self.dataStructButton.setPalette(self.defaultButtonPalette)
 
     def launchDataPrep(self, checked=False):
@@ -2059,6 +2175,22 @@ class mainWin(QMainWindow):
     def guiClosed(self, guiWin):
         try:
             self.guiWins.remove(guiWin)
+        except ValueError:
+            pass
+        self._gc_collect()
+
+    def launchMeasurementsViewer(self, checked=False):
+        self.logger.info('Opening measurements viewer...')
+        # Imported lazily: the viewer module is large and only needed here
+        from . import measurements_viewer
+        win = measurements_viewer.MeasurementsViewerWin()
+        self.measurementsViewerWins.append(win)
+        win.sigClosed.connect(self.measurementsViewerClosed)
+        win.show()
+
+    def measurementsViewerClosed(self, win):
+        try:
+            self.measurementsViewerWins.remove(win)
         except ValueError:
             pass
         self._gc_collect()
@@ -2203,12 +2335,8 @@ class mainWin(QMainWindow):
         super().show()
         h = self.dataPrepButton.geometry().height()
         f = 1.5
-        self.dataStructButton.setMinimumHeight(int(h*f))
-        self.dataPrepButton.setMinimumHeight(int(h*f))
-        self.segmButton.setMinimumHeight(int(h*f))
-        self.guiButton.setMinimumHeight(int(h*f))
-        if hasattr(self, 'spotmaxButton'):
-            self.spotmaxButton.setMinimumHeight(int(h*f))
+        for moduleButton in self.moduleButtons:
+            moduleButton.setMinimumHeight(int(h*f))
         self.showAllWindowsButton.setMinimumHeight(int(h*f))
         self.restartButton.setMinimumHeight(int(int(h*f)))
         self.closeButton.setMinimumHeight(int(int(h*f)))
@@ -2244,6 +2372,8 @@ class mainWin(QMainWindow):
             openModules.extend(self.spotmaxWins)
         if self.workflowWins:
             openModules.extend(self.workflowWins)
+        if self.measurementsViewerWins:
+            openModules.extend(self.measurementsViewerWins)
         return openModules
 
 

@@ -5,16 +5,23 @@ import subprocess
 try:
     import detectron2
 except ModuleNotFoundError:
+    from cellacdc import myutils
+    if myutils.is_server_mode():
+        myutils._raise_server_missing('detectron2 (YeastMate setup_steps)')
     if sys.platform.startswith("win"):
         from qtpy.QtWidgets import QMessageBox, QApplication
         from qtpy.QtCore import QCoreApplication
-        from cellacdc.apps import warnVisualCppRequired
+        from cellacdc.widgets import warnVisualCppRequired
 
         if QCoreApplication.instance() is None:
             app = QApplication(sys.argv)
 
         win = warnVisualCppRequired(pkg_name='YeastMate')
         win.exec_()
+        if win.cancel:
+            raise ModuleNotFoundError(
+                'User cancelled Visual C++ installation'
+            )
 
         subprocess.check_call(
             [sys.executable, '-m', 'pip', 'install', 'Cython']
@@ -31,6 +38,9 @@ except ModuleNotFoundError:
 try:
     import yeastmatedetector
 except ModuleNotFoundError:
+    from cellacdc import myutils
+    if myutils.is_server_mode():
+        myutils._raise_server_missing('yeastmatedetector (YeastMate setup_steps)')
     from qtpy.QtWidgets import QMessageBox, QApplication
     from qtpy.QtCore import QCoreApplication
 

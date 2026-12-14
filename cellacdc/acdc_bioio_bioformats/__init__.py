@@ -9,7 +9,7 @@ if conda_prefix is not None:
     else:
         os.environ["JAVA_HOME"] = conda_prefix
     
-    print('Setting JAVA_HOME:', os.environ["JAVA_HOME"])
+    # print('Setting JAVA_HOME:', os.environ["JAVA_HOME"])
 
 EXTENSION_PACKAGE_MAPPER = {
     '.czi': 'bioio-czi',
@@ -19,14 +19,20 @@ EXTENSION_PACKAGE_MAPPER = {
     '.nd2': 'bioio-nd2',
     '.tif': 'bioio-tifffile', 
     '.tiff': 'bioio-tifffile',
+    '.png': 'bioio-imageio',
+    '.jpg': 'bioio-imageio',
+    '.gif': 'bioio-imageio',
+    '.jpeg': 'bioio-imageio',
     '.ome.tiff': 'bioio-ome-tiff',
     '.zarr': 'bioio-ome-zarr',
     '.sldy': 'bioio-sldy',
     '.dir': 'bioio-sldy',
+    '.ims': 'imaris-ims-file-reader'
 }
 
 EXTENSION_BIOIMAGE_KWARGS_MAPPER = {
     '.czi': {'use_aicspylibczi': True},
+    '.ims': {'reader': 'cellacdc.acdc_bioio_bioformats._readers.ImsReader'}
 }
 
 EXTENSION_METADATA_ATTR_MAPPER = {

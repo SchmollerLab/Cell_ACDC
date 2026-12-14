@@ -27,6 +27,7 @@ from itertools import product
 import pathlib
 from natsort import natsorted
 import sympy as sp
+from copy import deepcopy
 
 from math import sqrt
 from scipy.stats import norm
@@ -50,6 +51,7 @@ from . import io
 from . import measurements
 from . import favourite_func_metrics_csv_path
 from . import default_index_cols
+from . import myutils_models
 
 from ._types import (
     ChannelsDict
@@ -159,14 +161,19 @@ def nearest_nonzero_z_idx_from_z_centroid(obj, current_z=-1):
 def compute_twoframes_velocity(prev_lab, lab, spacing=None):
     prev_rp = skimage.measure.regionprops(prev_lab)
     rp = skimage.measure.regionprops(lab)
-    prev_IDs = [obj.label for obj in prev_rp]
+    # Map ID --> first prev_rp index (same as `prev_IDs.index(ID)`) to
+    # avoid quadratic list lookups
+    prev_ID_to_idx = {}
+    for idx, prev_obj in enumerate(prev_rp):
+        prev_ID_to_idx.setdefault(prev_obj.label, idx)
     velocities_pxl = [0]*len(rp)
     velocities_um = [0]*len(rp)
     for i, obj in enumerate(rp):
-        if obj.label not in prev_IDs:
+        prev_idx = prev_ID_to_idx.get(obj.label)
+        if prev_idx is None:
             continue
 
-        prev_obj = prev_rp[prev_IDs.index(obj.label)]
+        prev_obj = prev_rp[prev_idx]
         diff = np.subtract(obj.centroid, prev_obj.centroid)
         v_pixel = np.linalg.norm(diff)
         velocities_pxl[i] = v_pixel
@@ -756,6 +763,19 @@ def get_obj_contours(
         only_longest_contour=True, 
         local=False,
     ):
+    if obj is not None and obj_image is None and not local:
+        if all_external and not all:
+            obj_image = np.ascontiguousarray(obj.image, dtype=np.uint8)
+            contours, _ = cv2.findContours(
+                obj_image, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
+            )
+            min_y, min_x, _, _ = obj.bbox
+            return [np.squeeze(cont, axis=1)+[min_x, min_y] for cont in contours]
+        if all and hasattr(obj, 'contour_all'):
+            return obj.contour_all
+        if only_longest_contour and hasattr(obj, 'contour'):
+            return obj.contour
+
     if all:
         retrieveMode = cv2.RETR_CCOMP
     else:
@@ -909,15 +929,7 @@ def annotate_lineage_tree_from_labels(tracked_labels, labels_to_IDs_mapper):
     return cca_dfs
 
 def getBaseCca_df(IDs, with_tree_cols=False):
-    row_data = base_cca_dict
-    if with_tree_cols:
-        row_data = {**base_cca_dict, **base_cca_tree_dict}
-    data = [row_data]*len(IDs)
-    cca_df = pd.DataFrame(data, index=IDs)    
-    if with_tree_cols:
-       cca_df['Cell_ID_tree'] = IDs
-    cca_df.index.name = 'Cell_ID'
-    return cca_df
+    return myutils_models.getBaseCca_df(IDs, with_tree_cols=with_tree_cols)
 
 def apply_tracking_from_table(
         segmData, trackColsInfo, src_df, signal=None, logger=print, 
@@ -1263,6 +1275,8 @@ def add_cca_info_from_parentID_col(
     return acdc_df
 
 def cca_df_to_acdc_df(cca_df, rp, acdc_df=None):
+    from . import regionprops
+    
     if acdc_df is None:
         IDs = []
         is_cell_dead_li = []
@@ -1273,8 +1287,12 @@ def cca_df_to_acdc_df(cca_df, rp, acdc_df=None):
             IDs.append(obj.label)
             is_cell_dead_li.append(0)
             is_cell_excluded_li.append(0)
-            xx_centroid.append(int(obj.centroid[1]))
-            yy_centroid.append(int(obj.centroid[0]))
+            if isinstance(rp, regionprops.acdcRegionprops):
+                centroid = rp.get_centroid(obj.label, exact=True)
+            else:
+                centroid = obj.centroid
+            xx_centroid.append(int(centroid[1]))
+            yy_centroid.append(int(centroid[0]))
         acdc_df = pd.DataFrame({
             'Cell_ID': IDs,
             'is_cell_dead': is_cell_dead_li,
@@ -1878,17 +1896,38 @@ def pop_signals_kwarg_if_not_needed(func, kwargs):
     kwargs.pop('signals', None)
     return kwargs
 
+def preprocess_frames_from_recipe(frames, recipe: List[Dict[str, Any]]):
+    """Apply `recipe` to each frame of `frames` (first axis = time).
+
+    The output has the dtype of the pre-processed frames, except that
+    float64 becomes float32: a float64 copy of a whole time-lapse is 4 times
+    the size of a uint16 one, and the whole array is sent at once to the
+    model (to a model worker as well).
+    """
+    filtered_frames = None
+    for i, img in enumerate(frames):
+        img = preprocess_image_from_recipe(img, recipe)
+        if filtered_frames is None:
+            dtype = np.float32 if img.dtype == np.float64 else img.dtype
+            filtered_frames = np.empty((len(frames), *img.shape), dtype=dtype)
+        filtered_frames[i] = img
+
+    if filtered_frames is None:
+        return frames
+
+    return filtered_frames
+
 def segm_model_segment(
         model, image, model_kwargs, frame_i=None, preproc_recipe=None, 
         is_timelapse_model_and_data=False, posData=None, start_z_slice=0,
     ):
-    if preproc_recipe is not None:
+    # Empty recipe = no pre-processing. The GUI parameters dialogs return
+    # `[]` when pre-processing is unchecked (the CLI gets None), and copying
+    # the time-lapse for no step made the GUI send a float64 copy of the
+    # whole video to the model
+    if preproc_recipe:
         if is_timelapse_model_and_data:
-            filtered_image = np.zeros(image.shape)
-            for i, img in enumerate(image):
-                img = preprocess_image_from_recipe(img, preproc_recipe)
-                filtered_image[i] = img
-            image = filtered_image # .astype(image.dtype)
+            image = preprocess_frames_from_recipe(image, preproc_recipe)
         else:
             image = preprocess_image_from_recipe(image, preproc_recipe)
     
@@ -2268,7 +2307,7 @@ def preprocess_image_from_recipe_multithread(
     return preprocessed_image
 
 def combine_channels_multithread(
-        steps: Dict[str, Dict[str, Any]],
+        inputs_info: Dict[str, Dict[str, Any]],
         formula: str,
         images_paths: List[str],
         keep_input_data_type: bool,
@@ -2286,6 +2325,8 @@ def combine_channels_multithread(
                 total=len(images_paths), ncols=100, desc='Combining channels'
             )
         
+        inputs_info_copies = [deepcopy(inputs_info) for _ in images_paths]
+        
         func = partial(
             combine_channels_executor_map,
             keep_input_data_type=keep_input_data_type,
@@ -2293,9 +2334,8 @@ def combine_channels_multithread(
             logger_func=logger_func,
             output_as_segm=output_as_segm,
             formula=formula,
-            steps=steps,
         )
-        iterable = zip(images_paths, save_filepaths)
+        iterable = zip(images_paths, save_filepaths, inputs_info_copies)        
         result = executor.map(func, iterable)
         for res in result:
             if signals:
@@ -2314,8 +2354,9 @@ def combine_channels_multithread_return_imgs(
         output_as_segm: bool = False,
         formula: str = None,
     ):
-
-
+    # NOTE: `steps` is the same as `inputs_info` in 
+    # `combine_channels_multithread`. It's called steps only because it would 
+    # be harder to rename. `inputs_info` would be a better name
     total = len(keys)
     
     output_imgs = [None] * total
@@ -2365,9 +2406,10 @@ def combine_channels_multithread_return_imgs(
     return output_imgs, keys_out
 
 def combine_channels_executor_map(args, **kwargs):
-    images_path, save_filepath = args
+    images_path, save_filepath, inputs_info = args
     kwargs['save_filepath'] = save_filepath
     kwargs['images_path'] = images_path
+    kwargs['inputs_info'] = inputs_info
     return combine_channels_func(**kwargs)
 
 def combine_channels_executor_map_return_img(args, **kwargs):
@@ -2529,7 +2571,7 @@ def _update_target_shape_target_dims(target_dims, target_shape, img_data):
         
 
 def combine_channels_func(
-        steps: Dict[str, Dict[str, Any]],
+        inputs_info: Dict[str, Dict[str, Any]],
         keep_input_data_type: bool,
         save_filepath: str=None,
         return_img: bool=False,
@@ -2551,9 +2593,11 @@ def combine_channels_func(
     fluo_ch_data_list = dict()
     segm_ch_data_list = dict()
     
-    channel_names = [step['channel'] for step in steps.values()]
-    channel_keys = steps.keys()
-    segm_channels, fluo_channel_names, current_segm = myutils.separate_fluo_segment_channels(channel_names)
+    channel_names = [step['channel'] for step in inputs_info.values()]
+    channel_keys = inputs_info.keys()
+    segm_channels, fluo_channel_names, current_segm = (
+        myutils.separate_fluo_segment_channels(channel_names)
+    )
     original_dtype = None
     
     target_dims = 0
@@ -2573,9 +2617,10 @@ def combine_channels_func(
                  target_dims, target_shape, ch_image_data
             )
             fluo_ch_data_list[channel] = ch_image_data
-        for channel in segm_channels:
+            
+        for segm_channel in segm_channels:
             ch_filepath = load.get_filepath_from_endname(
-                images_path, channel
+                images_path, segm_channel
             )
             ch_image_data = load.load_image_file(ch_filepath)
             if original_dtype is None:
@@ -2585,7 +2630,7 @@ def combine_channels_func(
             target_dims, target_shape = _update_target_shape_target_dims(
                  target_dims, target_shape, ch_image_data
             )
-            segm_ch_data_list[channel] = ch_image_data
+            segm_ch_data_list[segm_channel] = ch_image_data
     else:
         posData = data[key[0]]
         n_dim = 4
@@ -2605,7 +2650,8 @@ def combine_channels_func(
             channel_full_name = pathlib.Path(channel_path).stem
             # remove the file extension
             
-            channel_img_data = _get_img_from_data_key(fluo_data_dict[channel_full_name], key, n_dim)
+            channel_img_data = _get_img_from_data_key(
+                fluo_data_dict[channel_full_name], key, n_dim)
             if original_dtype is None:
                 original_dtype = channel_img_data.dtype
             channel_img_data_float = myutils.img_to_float(channel_img_data)
@@ -2666,37 +2712,39 @@ def combine_channels_func(
     for i, ch in zip(channel_keys, channel_names):
         if ch in fluo_ch_data_list:
             ch_image_data = fluo_ch_data_list[ch]
-            _verify_shape_ndim(ch_image_data, target_dims, target_shape, is_segm=False)
+            _verify_shape_ndim(
+                ch_image_data, target_dims, target_shape, is_segm=False)
 
         elif ch in segm_ch_data_list:
             ch_image_data = segm_ch_data_list[ch]
             ch_image_data, text = _add_missing_dims(ch_image_data, target_shape)
             if text:
                 _log_printl_fallback(text, logger_func)
-            _verify_shape_ndim(ch_image_data, target_dims, target_shape, is_segm=False) # false since we already expanded
+            _verify_shape_ndim(
+                ch_image_data, target_dims, target_shape, is_segm=False) # false since we already expanded
             segm_ch_data_list[ch] = ch_image_data
         else:
             raise ValueError(f'Channel "{ch}" not found.')
-        if steps[i]['channel'] != ch:
+        if inputs_info[i]['channel'] != ch:
             raise ValueError(f'Channel "{ch}" not found.')        
-        steps[i]['channel_data'] = ch_image_data
+        inputs_info[i]['channel_data'] = ch_image_data
     
-    for i, step_info in steps.items():
+    for i, step_info in inputs_info.items():
         binarize = step_info['binarize']
-        steps[i]['channel_data'] = _combine_channels_multiplier_apply(
+        inputs_info[i]['channel_data'] = _combine_channels_multiplier_apply(
             binarize, step_info['channel_data']
         )
         norm_min, norm_max = step_info['min_val'], step_info['max_val']
         # use rescale_intensity to normalize
         if norm_min == 0 and norm_max == 1:
             continue # cases where either the fields where disabled/reset or default, where we already normalized
-        steps[i]['channel_data'] = skimage.exposure.rescale_intensity(
-            steps[i]['channel_data'], 
+        inputs_info[i]['channel_data'] = skimage.exposure.rescale_intensity(
+            inputs_info[i]['channel_data'], 
             out_range=(norm_min, norm_max)
         )
     
     if formula != '':
-        input_img_data = {step['name']: step['channel_data'] for step in steps.values()}
+        input_img_data = {step['name']: step['channel_data'] for step in inputs_info.values()}
         
         symbols = {name: sp.Symbol(name) for name in input_img_data}
         expr = sp.sympify(formula, locals=symbols)
@@ -2711,8 +2759,8 @@ def combine_channels_func(
         args = [input_img_data[v] for v in used_vars]
         output_img = func(*args)
     else:
-        key0 = list(steps.keys())[0]
-        output_img = steps[key0]['channel_data']
+        key0 = list(inputs_info.keys())[0]
+        output_img = inputs_info[key0]['channel_data']
 
     if not output_as_segm:
         output_img = skimage.exposure.rescale_intensity(
@@ -2767,10 +2815,11 @@ def combine_channels_func(
     if return_img:
         return output_img, key, txt
     
-    txt = f'Saving combined {"segmentation" if output_as_segm else "image"} to {save_filepath}'
-    _log_printl_fallback(txt, logger_func)
-    
-
+    txt = (
+        f'Saving combined {"segmentation" if output_as_segm else "image"} to '
+        f'{save_filepath}'
+    )
+    _log_printl_fallback(txt, logger_func)    
     io.save_image_data( # handles saving img and segm
         save_filepath, output_img
     )
@@ -3005,99 +3054,6 @@ def _compute_all_obj_to_obj_contour_dist_pairs(
 
     return dist_matrix_df
 
-def convexity_defects(img, eps_percent):
-    img = img.astype(np.uint8)
-    contours, _ = cv2.findContours(img,2,1)
-    cnt = contours[0]
-    cnt = cv2.approxPolyDP(cnt,eps_percent*cv2.arcLength(cnt,True),True) # see https://www.programcreek.com/python/example/89457/cv22.convexityDefects
-    hull = cv2.convexHull(cnt,returnPoints = False) # see https://opencv-python-tutroals.readthedocs.io/en/latest/py_tutorials/py_imgproc/py_contours/py_contours_more_functions/py_contours_more_functions.html
-    defects = cv2.convexityDefects(cnt,hull) # see https://opencv-python-tutroals.readthedocs.io/en/latest/py_tutorials/py_imgproc/py_contours/py_contours_more_functions/py_contours_more_functions.html
-    return cnt, defects
-
-def split_connected_components(lab, rp=None, max_ID=None):  
-    if rp is None:
-        lab = skimage.measure.regionprops(lab)
-    
-    if max_ID is None:
-        max_ID = max([obj.label for obj in rp], default=1)
-        
-    split_occured = False
-    for obj in rp:
-        lab_obj = skimage.measure.label(obj.image)
-        rp_lab_obj = skimage.measure.regionprops(lab_obj)
-        if len(rp_lab_obj)<=1:
-            continue
-        lab_obj += max_ID
-        _slice = obj.slice # self.getObjSlice(obj.slice)
-        _objMask = obj.image # self.getObjImage(obj.image)
-        lab[_slice][_objMask] = lab_obj[_objMask]
-        split_occured = True
-        max_ID += 1
-    return split_occured
-
-def split_along_convexity_defects(
-        ID, lab, max_ID, max_i=1, eps_percent=0.01
-    ):
-    lab_ID_bool = lab == ID
-    # First try separating by labelling
-    lab_ID = lab_ID_bool.astype(int)
-    rp_ID = skimage.measure.regionprops(lab_ID)
-    split_occured = split_connected_components(lab_ID, rp=rp_ID, max_ID=max_ID)
-    if split_occured:
-        success = True
-        lab[lab_ID_bool] = lab_ID[lab_ID_bool]
-        rp_ID = skimage.measure.regionprops(lab_ID)
-        separateIDs = [obj.label for obj in rp_ID]
-        return lab, success, separateIDs
-
-    cnt, defects = convexity_defects(lab_ID_bool, eps_percent)
-    success = False
-    if defects is None:
-        return lab, success, []
-
-    if len(defects) != 2:
-        return lab, success, []
-
-    defects_points = [0]*len(defects)
-    for i, defect in enumerate(defects):
-        s,e,f,d = defect[0]
-        x,y = tuple(cnt[f][0])
-        defects_points[i] = (y,x)
-    (r0, c0), (r1, c1) = defects_points
-    rr, cc, _ = skimage.draw.line_aa(r0, c0, r1, c1)
-    sep_bud_img = np.copy(lab_ID_bool)
-    sep_bud_img[rr, cc] = False
-    
-    sep_bud_label = skimage.measure.label(
-        sep_bud_img, connectivity=2
-    )
-    
-    rp_sep = skimage.measure.regionprops(sep_bud_label)
-    IDs_sep = [obj.label for obj in rp_sep]
-    areas = [obj.area for obj in rp_sep]
-    curr_ID_bud = IDs_sep[areas.index(min(areas))]
-    curr_ID_moth = IDs_sep[areas.index(max(areas))]
-    orig_sblab = np.copy(sep_bud_label)
-    # sep_bud_label = np.zeros_like(sep_bud_label)
-    ID1 = ID
-    ID2 = max_ID+max_i
-    sep_bud_label[orig_sblab==curr_ID_moth] = ID1
-    sep_bud_label[orig_sblab==curr_ID_bud] = ID2
-    splittedIDs = [ID1, ID2]
-    # sep_bud_label *= (max_ID+max_i)
-    temp_sep_bud_lab = sep_bud_label.copy()
-    for r, c in zip(rr, cc):
-        if lab_ID_bool[r, c]:
-            nearest_ID = nearest_nonzero_2D(sep_bud_label, r, c)
-            temp_sep_bud_lab[r,c] = nearest_ID
-    sep_bud_label = temp_sep_bud_lab
-    sep_bud_label_mask = sep_bud_label != 0
-    # plt.imshow_tk(sep_bud_label, dots_coords=np.asarray(defects_points))
-    lab[sep_bud_label_mask] = sep_bud_label[sep_bud_label_mask]
-    max_i += 1
-    success = True
-    return lab, success, splittedIDs
-
 def validate_multidimensional_recipe(
         recipe: List[Dict[str, Any]], 
         apply_to_all_zslices=False,
@@ -3193,54 +3149,77 @@ def insert_missing_objects(
         pbar.close()
         
     return segm_dst
-    
-def process_lab(task):
-    i, lab = task
-    # Assuming this function processes each lab independently
-    data_dict = {}
-    rp = skimage.measure.regionprops(lab)
-    IDs = [obj.label for obj in rp]
-    data_dict['IDs'] = IDs
-    data_dict['regionprops'] = rp
-    data_dict['IDs_idxs'] = {ID: idx for idx, ID in enumerate(IDs)}
-    
-    return i, data_dict, IDs  # Return index, data_dict, and IDs
 
-def parallel_count_objects(posData, logger_func):
-    benchmark = True
-    #futile attempt to use multiprocessing to speed things up
-    logger_func('Counting total number of segmented objects...')
+def check_file_time_proximity(file1, file2, max_seconds=300, logger_func=print):
+    if not os.path.isfile(file1):
+        return False
     
-    allIDs = set()
-    seg_data = posData.segm_data
+    if not os.path.isfile(file2):
+        return False
     
-    # Initialize empty data dictionary to avoid recalculating each time
-    tasks = [(i, lab) for i, lab in enumerate(seg_data)]
+    mtime1 = os.path.getmtime(file1)
+    mtime2 = os.path.getmtime(file2)
+    
+    if abs(mtime1 - mtime2) <= max_seconds:
+        return True
+    else:
+        logger_func(f'Warning: The files "{file1}" and "{file2}" were not saved within {max_seconds} seconds of each other.')
+        return False
 
-    if benchmark:
-        t0 = time.perf_counter()
-    # Process in batches to optimize memory usage and control parallelism
-    with ThreadPoolExecutor() as executor:
-        futures = [executor.submit(process_lab, task) for task in tasks]
+def verify_acdc_df_segm(posData: 'load.loadData', logger_func=print):
+    if posData.segmMetadata is None:
+        return None
+    segm_info = posData.segmMetadata[os.path.basename(posData.segm_npz_path)]
+    imgs_folder = posData.images_path
+    csv_name = segm_info['acdc_df_segm'] if 'acdc_df_segm' in segm_info else None
+    if csv_name is None:
+        return None
+    csv_filepath = os.path.join(imgs_folder, csv_name)
+    
+    # verify that that both files exist and are within the allowed time proximity
+    success = check_file_time_proximity(
+        posData.segm_npz_path, csv_filepath, max_seconds=120, logger_func=logger_func
+    )
+    if not success:
+        return None
+    
+    return csv_filepath
+
+def verify_add_data_segm_proximity(posData: 'load.loadData', logger_func=print):
+    segm_path = posData.segm_npz_path
+    segm_filename = os.path.basename(segm_path).replace('.npz', '')
+    add_data_folder = os.path.join(posData.images_path, segm_filename)
+    
+    centroids_path = os.path.join(add_data_folder, 'centroids.pkl')
+    # IDs_path = os.path.join(add_data_folder, 'IDs.pkl')
+    centroids_IDs_exact_path = os.path.join(add_data_folder, 'centroids_IDs_exact.pkl')
+    # ID_to_idx_path = os.path.join(add_data_folder, 'ID_to_idx.pkl')
+    
+    ok = [True] * 2
+    for idx, file in enumerate([centroids_path, centroids_IDs_exact_path]):
+        success = check_file_time_proximity(
+            segm_path, file, max_seconds=120, logger_func=logger_func
+        )
+        if not success:
+            ok[idx] = False
+            
+    return {
+        'centroids': centroids_path if ok[0] else None,
+        # 'IDs': IDs_path if ok[1] else None,
+        'centroids_IDs_exact': centroids_IDs_exact_path if ok[1] else None,
+        # 'ID_to_idx': ID_to_idx_path if ok[3] else None,
+    }
         
-        # Process results as they are completed
-        for future in tqdm(as_completed(futures), total=len(futures), ncols=100):
-            i, data_dict, IDs = future.result()
-            posData.allData_li[i] = myutils.get_empty_stored_data_dict() # or directly assign if it's mutable
-            posData.allData_li[i]['IDs'] = data_dict['IDs']
-            posData.allData_li[i]['regionprops'] = data_dict['regionprops']
-            posData.allData_li[i]['IDs_idxs'] = data_dict['IDs_idxs']
-            allIDs.update(IDs)
     
-    if benchmark:
-        t1 = time.perf_counter()
-        logger_func(f'Counting objects took {(t1 - t0)*1000:.2f} ms')
-
-    return allIDs, posData
-
-def count_objects(posData, logger_func):
-    benchmark = False
-
+# WARNING: this function has been attempted to be optimized by
+#    parallelization, loading data from last session
+# The main bottleneck seams to be the rp creation (not even for example getting the IDs or centorids)
+# Total time spend optimising here
+#     >5 hrs
+# please update this if you try to optimize again
+def count_objects_and_init_rps(posData: 'load.loadData', logger_func=print):
+    from . import regionprops
+    
     allIDs = set()
 
     segm_data = posData.segm_data
@@ -3250,23 +3229,14 @@ def count_objects(posData, logger_func):
     
     logger_func('Counting total number of segmented objects...')
     pbar = tqdm(total=len(segm_data), ncols=100)
-    if benchmark:
-        t0 = time.perf_counter()
     for i, lab in enumerate(segm_data):
         posData.allData_li[i] = myutils.get_empty_stored_data_dict()
-        rp = skimage.measure.regionprops(lab)
-        IDs = [obj.label for obj in rp]
-        posData.allData_li[i]['IDs'] = IDs
+        rp = regionprops.acdcRegionprops(lab)
+        IDs = rp.IDs_set      
         posData.allData_li[i]['regionprops'] = rp
-        posData.allData_li[i]['IDs_idxs'] = { # IDs_idxs[obj.label] = idx
-            ID: idx for idx, ID in enumerate(IDs)
-        }
         allIDs.update(IDs)
         pbar.update()
     pbar.close()
-    if benchmark:
-        t1 = time.perf_counter()
-        logger_func(f'Counting objects took {(t1 - t0)*1000:.2f} ms')
     return allIDs, posData
 
 def fix_sparse_directML(verbose=True):
@@ -3582,3 +3552,205 @@ def convex_hull_mask(mask: np.ndarray, slice_by_slice=True):
         mask[mask_obj.slice][z] = mask_obj_hull_z
     
     return mask
+
+def smooth_mask_plane(mask_plane):
+    """Smooth a 2D mask plane with a weighted 3x3 neighborhood.
+
+    The center pixel has weight 1.0, edge neighbors have weight 0.5,
+    and corner neighbors have weight 1 / (1 + sqrt(2)). Values outside
+    the plane are treated as zero.
+
+    Args:
+        mask_plane: A 2D array representing one mask plane.
+
+    Returns:
+        A float32 array containing the smoothed plane.
+    """
+    axial_weight = 0.5
+    diagonal_weight = 1.0 / (1.0 + np.sqrt(2.0))
+    center_weight = 1.0
+
+    padded = np.pad(
+        np.asarray(mask_plane, dtype=np.float32),
+        pad_width=1,
+        mode="constant",
+    )
+
+    smoothed = (
+        diagonal_weight * padded[:-2, :-2]
+        + axial_weight * padded[:-2, 1:-1]
+        + diagonal_weight * padded[:-2, 2:]
+        + axial_weight * padded[1:-1, :-2]
+        + center_weight * padded[1:-1, 1:-1]
+        + axial_weight * padded[1:-1, 2:]
+        + diagonal_weight * padded[2:, :-2]
+        + axial_weight * padded[2:, 1:-1]
+        + diagonal_weight * padded[2:, 2:]
+    )
+
+    weight_sum = center_weight + 4 * axial_weight + 4 * diagonal_weight
+    return smoothed / weight_sum
+
+def interpolate_unlabelled_z_slices(mask_volume, labelled_z_slices):
+    """Fill unlabeled z-slices between sparsely labeled mask planes.
+
+    Each missing plane is estimated from its nearest labeled planes below
+    and above. Those planes are spatially smoothed, weighted by the missing
+    plane's relative z-position, combined, and thresholded at 0.33.
+
+    The input volume is modified in place. Only gaps between the first and
+    last labeled slices are filled; slices outside that range are unchanged.
+
+    Parameters
+    ----------
+    mask_volume : (Z, Y, X) numpy.ndarray of booleans
+        A 3D boolean array with shape (z, y, x).
+    labelled_z_slices : (N,) numpy.ndarray of ints
+        A 1D array of labeled slice indices into ``mask_volume``.
+
+    Returns
+    -------
+    mask_volume : (Z, Y, X) numpy.ndarray of booleans
+        Modified mask volume.
+    filled_z_slices : (M,) numpy.ndarray of ints
+        1D array of z-indices that were filled.
+
+    Raises
+    ------
+    ValueError: 
+        If the volume is not 3D, or if the labeled slice indices 
+        are empty, duplicated, or out of bounds.
+    """
+    if mask_volume.ndim != 3:
+        raise ValueError("mask_volume must have shape (z, y, x)")
+
+    labelled_z_slices = np.asarray(labelled_z_slices, dtype=np.intp)
+
+    if labelled_z_slices.ndim != 1 or labelled_z_slices.size == 0:
+        raise ValueError("labelled_z_slices must be a non-empty 1D array")
+
+    if np.any(labelled_z_slices < 0) or np.any(
+        labelled_z_slices >= mask_volume.shape[0]
+    ):
+        raise ValueError("labelled z-slice indices are out of bounds")
+
+    labelled_z_slices = np.unique(labelled_z_slices)
+
+    first_labelled_z = labelled_z_slices[0]
+    last_labelled_z = labelled_z_slices[-1]
+    filled_z_slices = np.arange(
+        first_labelled_z + 1,
+        last_labelled_z,
+        dtype=np.intp,
+    )
+    filled_z_slices = filled_z_slices[
+        ~np.isin(filled_z_slices, labelled_z_slices)
+    ]
+
+    for z_index in filled_z_slices:
+        upper_position = np.searchsorted(labelled_z_slices, z_index)
+        lower_z = labelled_z_slices[upper_position - 1]
+        upper_z = labelled_z_slices[upper_position]
+
+        fraction = (z_index - lower_z) / (upper_z - lower_z)
+        lower_plane = smooth_mask_plane(mask_volume[lower_z])
+        upper_plane = smooth_mask_plane(mask_volume[upper_z])
+
+        interpolated_plane = (
+            lower_plane * (1.0 - fraction)
+            + upper_plane * fraction
+        )
+        mask_volume[z_index] = interpolated_plane > 0.33
+
+    return mask_volume, filled_z_slices
+
+def acdc_df_to_ctc(acdc_output, last_training_frame_i=None):
+    """Converts acdc_output dataframe into man_track.txt lineage 
+    information for the Cell Tracking Challenge (CTC) format.
+    Requires that lineage tree information was previously 
+    added to acdc_output.
+
+    Parameters:
+    ----------
+        acdc_output : pd.Dataframe
+            acdc_output dataframe with added lineage tree.
+        last_training_frame_i : int
+            the last frame_i that will be included 
+            into the man_track.txt output. 
+
+    Returns:
+        Dataframe in CTC format for converting to the man_track.txt file
+
+    """
+    acdc_output = acdc_output.reset_index()
+    
+    is_normal_lineage_tree = (
+        'generation_num_tree' in acdc_output.columns
+        and 'Cell_ID_tree' not in  acdc_output.columns
+    )
+    if is_normal_lineage_tree:
+        acdc_output['Cell_ID_tree'] = acdc_output['Cell_ID']
+
+    if 'Cell_ID_tree' not in acdc_output.columns:
+        raise KeyError(
+            '`Cell_ID_tree` column not found in acdc_output table.'
+        )
+        if 'parent_ID_tree' not in acdc_output.columns:
+            raise KeyError(
+                '`parent_ID_tree` column not found in acdc_output table.'
+            )
+        acdc_output['Cell_ID_tree'] = acdc_output['Cell_ID']
+
+    list_of_cell_ID_trees = acdc_output.loc[
+        acdc_output['Cell_ID_tree'] > 0, 'Cell_ID_tree'
+    ].unique()
+    output_df = pd.DataFrame(
+        index=range(len(list_of_cell_ID_trees)),
+        columns=["L","B","E","P"]
+    )
+        
+    # uses max segmented/tracked frame_i if no training window is selected
+    if last_training_frame_i is None:
+        last_training_frame_i = acdc_output["frame_i"].max()
+        
+    # goes through all cell_ID_trees to find  
+    # their parental cell_ID_tree and beginning + end frame_i
+    counter = 0
+    for i in list_of_cell_ID_trees:
+        subset = acdc_output.loc[acdc_output['Cell_ID_tree'] == i]
+        beginning = subset['frame_i'].min()
+        ending = subset['frame_i'].max()
+        parental = subset.iloc[0]['parent_ID_tree']
+        if parental == -1:
+            parental = 0
+            
+    # sorts out tracks beginning later than selected training window
+        if beginning > last_training_frame_i:
+            continue
+            
+    # changes track ending to the selected training window if neeeded
+        elif ending > last_training_frame_i:
+            ending = last_training_frame_i
+        
+        output_df.loc[counter, "L"] = i
+        output_df.loc[counter, "B"] = beginning
+        output_df.loc[counter, "E"] = ending
+        output_df.loc[counter, "P"] = parental
+        counter = counter + 1
+    output_clean = output_df.dropna()
+    
+    return output_clean.astype(np.int64)
+
+def replace_Cell_ID_with_Cell_ID_tree(
+        lab: np.ndarray, 
+        cca_df_frame_i: pd.DataFrame
+    ):
+    if 'Cell_ID_tree' not in cca_df_frame_i:
+        return lab
+    
+    old_values = cca_df_frame_i['Cell_ID'].values
+    new_values = cca_df_frame_i['Cell_ID_tree'].values
+
+    lab_new = np_replace_values(lab, old_values, new_values)
+
+    return lab_new

@@ -20,6 +20,27 @@ section :ref:`contributing-guide`.
 * :ref:`Install latest version <install-latest-version>`
 * :ref:`Install from source <install-from-source-developer-version>`
 
+Preinstall segmentation models in isolated environments
+-------------------------------------------------------
+
+Install Cell-ACDC first, then prepare any desired models::
+
+    pip install "cellacdc[gui]"
+    acdc-setup-models cellpose cellpose3 stardist yeaz deepsea
+
+The setup command uses the same per-model environment configuration as the
+GUI, streams installation output, and prompts for the PyTorch build when needed.
+Use ``--yes`` to accept detected defaults. Model folder names (for example,
+``cellpose_v3`` or ``StarDist``) are also accepted. From a source checkout,
+run ``python -m cellacdc.service.setup_models`` with the same arguments.
+
+The existing model pip extras still install packages into the main environment.
+To keep model dependencies isolated, omit those extras and use the setup command
+above instead. Pip cannot execute environment creation. Alternatively, the GUI
+prepares each environment when the model is first selected. Existing
+main-environment installations are not automatically removed. For details on
+how model environments work, see :ref:`model-environments`.
+
 .. _install-windows:
 
 Install Cell-ACDC on Windows using the installer
@@ -116,10 +137,14 @@ Install stable version
 
 2. Open a **terminal**
     Roughly speaking, a terminal is a **text-based way to run instructions**. 
-    On Windows, use the **Anaconda prompt**, you can find it by searching for it. 
+    On Windows, use the **Miniforge prompt**, you can find it by searching for it. 
     On macOS or Linux you can use the default Terminal app.
 
-3. **Update conda** by running the following command:
+3. **Test conda** installation
+
+    .. include:: _test_conda_installation.rst
+
+4. **Update conda** by running the following command:
     
     .. code-block:: 
     
@@ -127,17 +152,17 @@ Install stable version
     
     This will update all packages that are part of conda.
 
-4. **Create a virtual environment** with the following command:
+5. **Create a virtual environment** with the following command:
    
     .. code-block:: 
    
-        conda create -n acdc python=3.10
+        conda create -n acdc python=3.12
 
     This will create a virtual environment, which is an **isolated folder** 
     where the required libraries will be installed. 
     The virtual environment is called ``acdc`` in this case.
 
-5. **Activate the virtual environment** with the following command:
+6. **Activate the virtual environment** with the following command:
    
     .. code-block:: 
    
@@ -177,7 +202,7 @@ Install stable version
                     with the command ``conda activate acdc``.
 
 
-6. **Update pip** with the following command:
+7. **Update pip** with the following command:
    
     .. code-block:: 
    
@@ -187,7 +212,7 @@ Install stable version
     on conda yet, hence we will use ``pip``. 
     Pip the default package manager for Python. Here we are updating pip itself.
 
-7.  **Install Cell-ACDC** with the following command:
+8.  **Install Cell-ACDC** with the following command:
    
     .. code-block:: 
         
@@ -195,7 +220,7 @@ Install stable version
         
     This tells pip to install Cell-ACDC.
 
-8. **Install the GUI libraries**:
+9. **Install the GUI libraries**:
 
     After successful installation, you should be able to **run Cell-ACDC with 
     the command** ``acdc``. Remember to **always activate** the ``acdc`` 
@@ -225,16 +250,20 @@ following command::
 Install latest version
 ----------------------
 
-1. Install `Miniconda <https://www.anaconda.com/download/success>`_ or `Miniforge <https://github.com/conda-forge/miniforge?tab=readme-ov-file#install>`_ 
+1. Install `Miniforge <https://github.com/conda-forge/miniforge?tab=readme-ov-file#install>`_ 
     Conda is the standard **package manager** for Python in the scientific 
     community.
 
 2. Open a **terminal**
     Roughly speaking, a terminal is a **text-based way to run instructions**. 
-    On Windows, use the **Anaconda prompt**, you can find it by searching for it. 
+    On Windows, use the **Miniforge prompt**, you can find it by searching for it. 
     On macOS or Linux you can use the default Terminal app.
 
-3. **Update conda** by running the following command:
+3. **Test conda** installation
+
+    .. include:: _test_conda_installation.rst
+
+4. **Update conda** by running the following command:
     
     .. code-block:: 
     
@@ -242,17 +271,17 @@ Install latest version
     
     This will update all packages that are part of conda.
 
-4. **Create a virtual environment** with the following command:
+5. **Create a virtual environment** with the following command:
    
     .. code-block:: 
    
-        conda create -n acdc python=3.10
+        conda create -n acdc python=3.12
 
     This will create a virtual environment, which is an **isolated folder** 
     where the required libraries will be installed. 
     The virtual environment is called ``acdc`` in this case.
 
-5. **Activate the virtual environment** with the following command:
+6. **Activate the virtual environment** with the following command:
    
     .. code-block:: 
    
@@ -292,7 +321,7 @@ Install latest version
                     with the command ``conda activate acdc``.
 
 
-6. **Update pip** with the following command:
+7. **Update pip** with the following command:
    
     .. code-block:: 
    
@@ -302,7 +331,7 @@ Install latest version
     on conda yet, hence we will use ``pip``. 
     Pip the default package manager for Python. Here we are updating pip itself.
 
-7.  **Install Cell-ACDC** directly from the GitHub repo with the following command:
+8.  **Install Cell-ACDC** directly from the GitHub repo with the following command:
    
     .. code-block:: 
         
@@ -327,7 +356,7 @@ Install latest version
         you can restart from here, but **remember to activate the** ``acdc`` 
         **environment first** with the command ``conda activate acdc``.
 
-8. **Install the GUI libraries**:
+9. **Install the GUI libraries**:
 
     After successful installation, you should be able to **run Cell-ACDC with 
     the command** ``acdc``. Remember to **always activate** the ``acdc`` 
@@ -359,13 +388,13 @@ Install from source (developer version)
 
 If you want to try out experimental features (and, if you have time, maybe report a bug or two :D), you can install the developer version from source as follows:
 
-1. Install `Miniconda <https://www.anaconda.com/download/success>`_ or `Miniforge <https://github.com/conda-forge/miniforge?tab=readme-ov-file#install>`_ 
+1. Install `Miniforge <https://github.com/conda-forge/miniforge?tab=readme-ov-file#install>`_ 
     Conda is the standard **package manager** for Python in the scientific 
     community.
 
 2. Open a **terminal**
     Roughly speaking, a terminal is a **text-based way to run instructions**. 
-    On Windows, use the **Anaconda prompt**, you can find it by searching for it. 
+    On Windows, use the **Miniforge prompt**, you can find it by searching for it. 
     On macOS or Linux you can use the default Terminal.
 
 3. **Clone the source code** with the following command:
@@ -391,7 +420,11 @@ If you want to try out experimental features (and, if you have time, maybe repor
     The command ``cd`` stands for "change directory" and it allows you to move 
     between directories in the terminal. 
 
-5. **Update conda** with the following command:
+5. **Test conda** installation
+
+    .. include:: _test_conda_installation.rst
+
+6. **Update conda** with the following command:
    
     .. code-block:: 
 
@@ -399,17 +432,17 @@ If you want to try out experimental features (and, if you have time, maybe repor
     
     This will update all packages that are part of conda.
 
-6. Create a **virtual environment** with the following command:
+7. Create a **virtual environment** with the following command:
    
     .. code-block:: 
     
-        conda create -n acdc python=3.10
+        conda create -n acdc python=3.12
 
     This will create a virtual environment, which is an **isolated folder** 
     where the required libraries will be installed. 
     The virtual environment is called ``acdc`` in this case.
 
-7. **Activate the virtual environment** with the following command:
+8. **Activate the virtual environment** with the following command:
    
     .. code-block:: 
     
@@ -448,7 +481,7 @@ If you want to try out experimental features (and, if you have time, maybe repor
                     Terminal app after activating the ``acdc`` environment 
                     with the command ``conda activate acdc``.
 
-8. **Update pip** with the following command:
+9. **Update pip** with the following command:
    
     .. code-block:: 
    
@@ -458,7 +491,7 @@ If you want to try out experimental features (and, if you have time, maybe repor
     on conda yet, hence we will use ``pip``. 
     Pip the default package manager for Python. Here we are updating pip itself.
 
-9.  **Install Cell-ACDC** with the following command:
+10.  **Install Cell-ACDC** with the following command:
    
     .. code-block:: 
    
@@ -468,7 +501,7 @@ If you want to try out experimental features (and, if you have time, maybe repor
     the current folder in the terminal. This must be the ``Cell_ACDC`` folder 
     that you cloned before. 
 
-10. **Install the GUI libraries**:
+11. **Install the GUI libraries**:
 
     After successful installation, you should be able to **run Cell-ACDC with 
     the command** ``acdc``. Remember to **always activate** the ``acdc`` 
@@ -485,9 +518,25 @@ If you want to try out experimental features (and, if you have time, maybe repor
 
 
 Updating Cell-ACDC installed from source
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 To update Cell-ACDC installed from source, open a terminal window, navigate to the 
 Cell-ACDC folder with the command ``cd Cell_ACDC`` and run ``git pull``.
 
 Since you installed with the ``-e`` flag, pulling with ``git`` is enough.
+
+
+Compile Cython extensions
+-------------------------
+
+Some of the functions in Cell-ACDC are implemented in Cython, which allows them 
+to run much faster. However, Cython functions need to be compiled before they 
+can be used. We provide pre-compiled versions of the Cython extensions for
+Windows, macOS and Linux, but if you want to compile them yourself, 
+you can do so by activating your ``acdc`` environment, installing 
+Cython and setuptools with the command ``pip install Cython setuptools``,
+and running the following command in the terminal from the Cell_ACDC folder:
+
+.. code-block:: 
+
+    python precompile_functions.py build_ext --inplace --build-temp build/temp

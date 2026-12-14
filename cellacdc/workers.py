@@ -1,5 +1,6 @@
 import re
 import os
+import inspect
 import shutil
 import time
 import json
@@ -7,6 +8,7 @@ import concurrent.futures
 from functools import partial
 from collections import defaultdict, deque
 import itertools
+from copy import deepcopy
 
 from typing import Union, List, Dict, Callable, Any, Tuple, Iterable
 
@@ -35,6 +37,7 @@ from . import (
     segm_re_pattern, io
 )
 from . import transformation, measurements, cca_functions
+from . import background_values
 from .path import copy_or_move_tree
 from . import features, plot
 from . import core
@@ -43,7 +46,7 @@ from . import cca_df_colnames_with_tree
 from . import cli
 from .utils import resize
 from . import segm_utils
-
+from . import measurement_processing
 DEBUG = False
 
 def worker_exception_handler(func):
@@ -60,18 +63,23 @@ def worker_exception_handler(func):
             
             # Some workers have both self.critical and self.signals.critical 
             # errors but only one of them is connected --> emit both just 
-            # in case
-            try:
-                self.critical.emit((self, error))
-            except Exception as err:
-                self.signals.critical.emit((self, error))
-                
-            try:
-                self.signals.critical.emit((self, error))
-            except Exception as err:
-                self.critical.emit((self, error))
+            # in case, but each of them only once (emitting the same signal
+            # twice shows the error dialog twice)
+            for owner in (self, getattr(self, 'signals', None)):
+                critical = getattr(owner, 'critical', None)
+                if critical is None:
+                    continue
+                try:
+                    critical.emit((self, error))
+                except Exception as err:
+                    pass
             
+            # Release the mutex in case the worker raised while holding it.
+            # Unlocking a mutex that is not locked crashes on Qt5, so first
+            # lock it if it is free (`tryLock` does nothing and returns
+            # False if the mutex is already locked)
             try:
+                self.mutex.tryLock()
                 self.mutex.unlock()
             except Exception as err:
                 pass
@@ -138,6 +146,7 @@ class signals(QObject):
     sigAskCopyCca = Signal(str)
     sigSelectFilesWithText = Signal(str, object, str, object)
     sigAskRunNow = Signal(object)
+    sigSelectVideoFile = Signal(object, object, bool)
 
 class AutoPilotWorker(QObject):
     finished = Signal()
@@ -178,7 +187,7 @@ class FindNextNewIdWorker(QObject):
         for frame_i, data_dict in enumerate(self.posData.allData_li):
             lab = data_dict['labels']
             rp = data_dict['regionprops']
-            IDs = data_dict['IDs']
+            IDs = data_dict['regionprops'].IDs
             if lab is None:
                 lab = self.posData.segm_data[frame_i]
                 rp = skimage.measure.regionprops(lab)
@@ -198,15 +207,12 @@ class FindNextNewIdWorker(QObject):
 
 class SegForLostIDsWorker(QObject):
     sigAskInit = Signal()
-    sigAskInstallModel = Signal(str)
-    sigshowImageDebug = Signal(object)
+    sigShowImageDebug = Signal(object)
     sigStoreData = Signal(bool)
     sigUpdateRP = Signal(bool, bool)
-    # sigGetData = Signal()
-    # sigGet2Dlab = Signal()
-    # sigGetTrackedLostIDs = Signal()
-    # sigGetBrushID = Signal()
+    sigGetSegForLostIDsInputImg = Signal(str)
     sigSegForLostIDsWorkerAskInstallGPU = Signal(str, bool)
+    sigInitModel = Signal(int, str, object)
     sigTrackManuallyAddedObject = Signal(object, object, bool, bool)
 
     def __init__(self, guiWin, mutex, waitCond, debug=False):
@@ -217,76 +223,101 @@ class SegForLostIDsWorker(QObject):
         self.mutex = mutex
         self.waitCond = waitCond
         self._debug = debug
+        self.inputImgForSegForLostIDs = None
+        self.initModelResult = None
+        self.initModelError = None
+        self.assignments = {}
+        self._acks = defaultdict(int)
+
+    def _emit_and_wait(self, ack_key, signal, *args):
+        """Emit a signal and wait until the GUI slot acknowledges it.
+
+        This prevents missed wake-ups when wakeAll() happens before wait().
+        """
+        self.mutex.lock()
+        prev_ack = self._acks[ack_key]
+        try:
+            signal.emit(*args)
+            while self._acks[ack_key] == prev_ack:
+                self.waitCond.wait(self.mutex)
+        finally:
+            self.mutex.unlock()
+
+    def ack(self, ack_key):
+        self._acks[ack_key] += 1
 
     def emitSigAskInit(self):
-        self.mutex.lock()
-        self.sigAskInit.emit()
-        self.waitCond.wait(self.mutex)
-        self.mutex.unlock()
-    
-    def emitSigShowImageDebug(self, img):
-        # self.mutex.lock()
-        self.sigshowImageDebug.emit(img)
-        # self.waitCond.wait(self.mutex)
-        # self.mutex.unlock()
+        self._emit_and_wait('ask_init', self.sigAskInit)
     
     def emitSigStoreData(self, autosave):
-        self.mutex.lock()
-        self.sigStoreData.emit(autosave)
-        self.waitCond.wait(self.mutex)
-        self.mutex.unlock()
+        self._emit_and_wait('store_data', self.sigStoreData, autosave)
     
-    def emitSigUpdateRP(self, wl_track_og_curr, wl_update):
-        self.mutex.lock()
-        self.sigUpdateRP.emit(wl_track_og_curr, wl_update)
-        self.waitCond.wait(self.mutex)
-        self.mutex.unlock()
+    def emitSigUpdateRP(self, wl_update, wl_track_og_curr):
+        self._emit_and_wait(
+            'update_rp', self.sigUpdateRP, wl_update, wl_track_og_curr
+        )
+        
+    def emitSigInitModel(self, model_idx, base_model_name, init_kwargs):
+        """Ask the GUI thread for an initialized model.
 
-    # def emitSigGetData(self):
-    #     self.mutex.lock()
-    #     self.sigGetData.emit()
-    #     self.waitCond.wait(self.mutex)
-    #     self.mutex.unlock()
+        Models may run in an isolated environment, whose startup can show
+        dialogs and run a Qt event loop, so it must happen on the GUI thread.
+        Returns ``(model, error)``.
+        """
+        self.initModelResult = None
+        self.initModelError = None
+        self._emit_and_wait(
+            'init_model',
+            self.sigInitModel,
+            model_idx,
+            base_model_name,
+            init_kwargs,
+        )
+        model, error = self.initModelResult, self.initModelError
+        self.initModelResult = None
+        self.initModelError = None
+        return model, error
 
-    def emitSigAskInstallModel(self, model_name):
+    def emitGetSegForLostIDsInputImg(self, image_channel_name):
+        self._emit_and_wait( # emit and waiting is handled here
+            'get_input_img', self.sigGetSegForLostIDsInputImg, image_channel_name
+        )
+        img = self.inputImgForSegForLostIDs
+        self.inputImgForSegForLostIDs = None
+        return img
+        
+    def emitSigAskInstallGPU(self, base_model_name, use_gpu):
+        self._emit_and_wait(
+            'ask_install_gpu',
+            self.sigSegForLostIDsWorkerAskInstallGPU,
+            base_model_name,
+            use_gpu,
+        )
+    
+    def emitTrackManuallyAddedObject(self, IDs, isLost, wl_update, wl_track_og_curr):
+        self.assignments = {}
+        self._emit_and_wait(
+            'track_manually_added',
+            self.sigTrackManuallyAddedObject,
+            IDs,
+            isLost,
+            wl_update,
+            wl_track_og_curr,
+        )
+        return self.assignments
+              
+    def pause(self):
         self.mutex.lock()
-        self.sigAskInstallModel.emit(model_name)
         self.waitCond.wait(self.mutex)
         self.mutex.unlock()
         
-    def emitSigAskInstallGPU(self, base_model_name, use_gpu):
-        self.mutex.lock()
-        self.sigSegForLostIDsWorkerAskInstallGPU.emit(base_model_name,
-                                                     use_gpu)
-        self.waitCond.wait(self.mutex)
-        self.mutex.unlock()
+    def emitSigImageDebug(self, display_info):
+        self._emit_and_wait('image_debug', self.sigShowImageDebug, display_info)
     
-    # def emitGet2Dlab(self):
-    #     self.mutex.lock()
-    #     self.sigGet2Dlab.emit()
-    #     self.waitCond.wait(self.mutex)
-    #     self.mutex.unlock()
-    
-    # def emitGetTrackedLostIDs(self):
-    #     self.mutex.lock()
-    #     self.sigGetTrackedLostIDs.emit()
-    #     self.waitCond.wait(self.mutex)
-    #     self.mutex.unlock()
-    
-    # def emitGetBrushID(self):
-    #     self.mutex.lock()
-    #     self.sigGetBrushID.emit()
-    #     self.waitCond.wait(self.mutex)
-    #     self.mutex.unlock()
-    
-    def emitTrackManuallyAddedObject(self, IDs, isLost, wl_update, wl_track_og_curr):
-        self.mutex.lock()
-        self.sigTrackManuallyAddedObject.emit(IDs, isLost, wl_update, wl_track_og_curr)
-        self.waitCond.wait(self.mutex)
-        self.mutex.unlock()
-
     @worker_exception_handler
     def run(self):
+        from . import regionprops
+        
         posData = self.guiWin.data[self.guiWin.pos_i]
         frame_i = posData.frame_i
 
@@ -298,175 +329,255 @@ class SegForLostIDsWorker(QObject):
             return
 
         self.logger.info('Segmentation for lost IDs started.')
-        model_name = 'local_seg'
-        base_model_name = self.guiWin.SegForLostIDsSettings['base_model_name']
-        idx = self.guiWin.modelNames.index(model_name)
-        acdcSegment = self.guiWin.acdcSegment_li[idx]
-        
-        init_kwargs = self.guiWin.SegForLostIDsSettings['win'].init_kwargs
-        
-        use_gpu = init_kwargs.get('device_type', 'cpu') != 'cpu'
-        use_gpu = use_gpu or init_kwargs.get('use_gpu', False)
-        
-        self.emitSigAskInstallGPU(base_model_name, use_gpu)
-        
-        if not self.gpu_go:
-            self.signals.finished.emit(self)
-            return
-        
-        if not self.dont_force_cpu:
-            if 'device' in init_kwargs:
-                init_kwargs['device'] = 'cpu'
-            if 'use_gpu' in init_kwargs:
-                init_kwargs['use_gpu'] = False
 
-        if acdcSegment is None or base_model_name != self.guiWin.local_seg_base_model_name:
-            try:
-                self.logger.info(f'Importing {base_model_name}...')
-                self.emitSigAskInstallModel(base_model_name)
-                acdcSegment = myutils.import_segment_module(base_model_name)
-                self.guiWin.acdcSegment_li[idx] = acdcSegment
-                self.guiWin.local_seg_base_model_name = base_model_name
-            except (IndexError, ImportError, KeyError) as e:
+        model_settings = self.guiWin.SegForLostIDsSettings['models_settings']
+
+        n_models = len(model_settings)
+        total_steps = 2 * n_models
+        self.signals.initProgressBar.emit(total_steps)
+        
+        assigned_IDs = []
+        original_lab = posData.lab.copy()
+        IDs_bboxs_list = []
+        bboxs_list = []
+        new_labs = []
+        newly_assigned_IDs_list = []
+        
+        prev_lab = self.guiWin.get_2Dlab(posData.allData_li[frame_i-1]['labels'])
+        prev_IDs = posData.allData_li[frame_i-1]['regionprops'].IDs_set
+        
+        # iteratively go through models, keeping found labs and only feeding remaining lost IDs to the next model
+        for model_idx, model_settings_i in enumerate(model_settings):
+            base_model_name = model_settings_i['base_model_name']
+            # self.logger.info(
+            #     f'[SegForLostIDs] Model {model_idx+1}/{n_models}: {base_model_name}'
+            # )
+            init_kwargs_new = dict(model_settings_i['init_kwargs_new'])
+            effective_init_kwargs = dict(init_kwargs_new)
+            image_channel_name = init_kwargs_new.pop(
+                'image_channel_name', 'Displayed image'
+            )
+            args_new = model_settings_i['args_new']
+            init_kwargs = model_settings_i.get('init_kwargs', {})
+            effective_init_kwargs.update(init_kwargs)
+            model_kwargs = model_settings_i.get('model_kwargs', {})
+            preproc_recipe = model_settings_i.get('preproc_recipe', None)
+            applyPostProcessing = model_settings_i.get('applyPostProcessing', False)
+            standardPostProcessKwargs = model_settings_i.get('standardPostProcessKwargs', {})
+            customPostProcessFeatures = model_settings_i.get('customPostProcessFeatures', None)
+            customPostProcessGroupedFeatures = model_settings_i.get('customPostProcessGroupedFeatures', None)
+
+            # Fall back to reading from the live win object when available
+            win = model_settings_i.get('win')
+            if win is not None:
+                init_kwargs = win.init_kwargs
+                effective_init_kwargs.update(init_kwargs)
+                model_kwargs = win.model_kwargs
+                preproc_recipe = win.preproc_recipe
+                applyPostProcessing = win.applyPostProcessing
+                standardPostProcessKwargs = win.standardPostProcessKwargs
+                customPostProcessFeatures = win.customPostProcessFeatures
+                customPostProcessGroupedFeatures = win.customPostProcessGroupedFeatures
+
+            use_gpu = myutils.check_gpu_requested_segm_model(effective_init_kwargs)
+            use_gpu = use_gpu or effective_init_kwargs.get('device_type', 'cpu').lower() != 'cpu'
+
+            # self.logger.info('[SegForLostIDs] Checking GPU availability...')
+            self.emitSigAskInstallGPU(base_model_name, use_gpu)
+
+            if not self.gpu_go:
+                self.signals.finished.emit(self)
+                return
+
+            if not self.dont_force_cpu:
+                changed_smth = False
+                if 'device' in effective_init_kwargs:
+                    effective_init_kwargs = dict(effective_init_kwargs, device=None)
+                    changed_smth = True
+                if 'use_gpu' in effective_init_kwargs:
+                    effective_init_kwargs = dict(effective_init_kwargs, use_gpu=False)
+                    changed_smth = True
+                if 'gpu' in effective_init_kwargs:
+                    effective_init_kwargs = dict(effective_init_kwargs, gpu=False)
+                    changed_smth = True
+                if 'device_type' in effective_init_kwargs:
+                    effective_init_kwargs = dict(effective_init_kwargs, device_type='cpu')
+                    changed_smth = True
+                if not changed_smth:
+                    self.logger.warning(
+                        f'Could not force {base_model_name} model to use CPU. '
+                        'Please check the model settings.'
+                    )
+
+            effective_init_kwargs.pop('image_channel_name', None)
+            model, init_error = self.emitSigInitModel(
+                model_idx, base_model_name, effective_init_kwargs
+            )
+            if init_error is not None:
                 self.logger.warning(
-                    f'Cannot import {base_model_name} model. '
-                    'Please install it first.'
+                    f'Could not initialize {base_model_name} model.'
                 )
+                self.signals.critical.emit((self, init_error))
+                self.signals.finished.emit(self)
+                return
+            if model is None:
+                self.logger.info('Segmentation model was not initialized correctly!')
                 self.signals.critical.emit(
-                    (self, f'Cannot import {base_model_name} model. '
-                    'Please install it first.')
+                    (self, 'Segmentation model was not initialized correctly!')
+                )
+                self.signals.finished.emit(self)
+                return
+            if self._debug:
+                try:
+                    model.setupLogger(self.guiWin.logger)
+                except Exception:
+                    pass
+
+            # self.logger.info('[SegForLostIDs] Fetching input image...')
+            curr_img = self.emitGetSegForLostIDsInputImg(image_channel_name)
+            # self.logger.info('[SegForLostIDs] Input image ready.')
+            if curr_img is None:
+                self.signals.critical.emit(
+                    (self, 'Could not get input image for SegForLostIDsWorker')
                 )
                 self.signals.finished.emit(self)
                 return
 
-        win = self.guiWin.SegForLostIDsSettings['win']
-        init_kwargs_new = self.guiWin.SegForLostIDsSettings['init_kwargs_new']
-        args_new = self.guiWin.SegForLostIDsSettings['args_new']
-
-        model = myutils.init_segm_model(acdcSegment, posData, init_kwargs_new)
-        if model is None:
-            self.logger.info('Segmentation model was not initialized correctly!')
-            self.signals.critical.emit(
-                (self, 'Segmentation model was not initialized correctly!')
-            )
-            self.signals.finished.emit(self)
-            return
-        if self._debug:
-            try:
-                model.setupLogger(self.guiwin.logger)
-            except Exception as e:
-                pass
-
-        assigned_IDs = []
-        missing_IDs_global = set()
-        original_lab = posData.lab.copy()
-        IDs_bboxs_list = []
-        bboxs_list = []
-
-        curr_img = self.guiWin.getDisplayedImg1()
-        prev_lab = self.guiWin.get_2Dlab(posData.allData_li[frame_i-1]['labels'])
-        prev_IDs = set(posData.allData_li[frame_i-1]['IDs'])
-
-        # should probably not paly so much with posData.lab, instead handle stuff myself
-        self.signals.initProgressBar.emit(2 * args_new['max_iterations'])
-        new_labs = np.zeros([args_new['max_iterations'], *posData.lab.shape], dtype=np.uint32)
-        for i in range(args_new['max_iterations']):            
-            curr_lab = self.guiWin.get_2Dlab(posData.lab)
             tracked_lost_IDs = self.guiWin.getTrackedLostIDs()
             new_unique_ID = self.guiWin.setBrushID(useCurrentLab=True, return_val=True)
 
-            missing_IDs = prev_IDs - set(posData.IDs) - set(tracked_lost_IDs)
-            missing_IDs_global.update(missing_IDs)
+            missing_IDs = prev_IDs - posData.rp.IDs_set - set(tracked_lost_IDs)
 
             assigned_IDs_prev = assigned_IDs.copy()
+            
+            # self.sigShowImageDebug.emit({
+            # 'title': f'posData.lab  ({model_idx}) right before running single_cell_seg',
+            # 'images': [posData.lab.copy()],
+            # 'img_titles': [f'posData.lab ({model_idx}) right before running single_cell_seg']
+            #     })
+            
+            # self.logger.info('[SegForLostIDs] Running single-cell segmentation...')
+            
             out = segm_utils.single_cell_seg(
-                model, prev_lab, curr_lab, curr_img, 
+                model, prev_lab, posData.lab, curr_img,
                 missing_IDs, new_unique_ID,
-                win, posData,
+                posData,
                 distance_filler_growth=args_new['distance_filler_growth'],
                 overlap_threshold=args_new['overlap_threshold'],
                 padding=args_new['padding'],
+                fill_other_cells_with_background=args_new['fill_other_cells_with_background'],
+                model_kwargs=model_kwargs,
+                preproc_recipe=preproc_recipe,
+                applyPostProcessing=applyPostProcessing,
+                standardPostProcessKwargs=standardPostProcessKwargs,
+                customPostProcessFeatures=customPostProcessFeatures,
+                customPostProcessGroupedFeatures=customPostProcessGroupedFeatures,
+                debug=self._debug,
+                sigShowImageFunc = self.emitSigImageDebug
             )
-            new_lab, assigned_IDs, IDs_bboxs, bboxs = out
-                    
-            IDs_bboxs_list.append(IDs_bboxs)
+            if self._debug:
+                new_lab, assigned_IDs, IDs_bboxs, bboxs, imgs_to_show = out
+            else:
+                new_lab, assigned_IDs, IDs_bboxs, bboxs = out
+            # self.logger.info('[SegForLostIDs] single-cell segmentation done.')
+
             bboxs_list.append(bboxs)
             posData.lab = new_lab
             self.emitSigUpdateRP(wl_update=True, wl_track_og_curr=False)
             newly_assigned_IDs = set(assigned_IDs) - set(assigned_IDs_prev)
-            self.emitTrackManuallyAddedObject(newly_assigned_IDs, True, False, False)
-            new_labs[i] = posData.lab.copy()
+            assignments = self.emitTrackManuallyAddedObject(
+                newly_assigned_IDs, True, True, False
+            )
+            if assignments is None:
+                assignments = {} 
+
+            # update assigned_IDs based on assignments made during tracking
+            for i, ID in enumerate(assigned_IDs):
+                if ID in assignments:
+                    assigned_IDs[i] = assignments[ID]
+
+
+            IDs_bboxs_list.append(IDs_bboxs)
+            newly_assigned_IDs = set(assigned_IDs) - set(assigned_IDs_prev)
+            newly_assigned_IDs_list.append(newly_assigned_IDs)
+
+            new_labs.append(posData.lab.copy())
             self.signals.progressBar.emit(1)
-            
-        if self._debug:
-            originals = []
-            models = []
-
-        posData.lab = original_lab.copy()
-
-        global_area_mean = np.mean([obj.area for obj in posData.rp])
-        for IDs_bboxs, bboxs in zip(IDs_bboxs_list, bboxs_list):
-            model_lab = new_labs[i]
             if self._debug:
-                originals.append(original_lab.copy())
-                models.append(posData.lab.copy())
-
-            for IDs, bbox in zip(IDs_bboxs, bboxs):
-
-                box_x_min, box_x_max, box_y_min, box_y_max = bbox          
-                original_bbox_lab = original_lab[box_x_min:box_x_max, box_y_min:box_y_max]
-                original_bbox_lab_cleared_borders = skimage.segmentation.clear_border(original_bbox_lab)
-                box_model_lab = model_lab[box_x_min:box_x_max, box_y_min:box_y_max]
-
-                # original_bbox_lab[np.isin(original_bbox_lab, IDs)] = 0 should be a given. If not seg for lost IDs this recommended
-
-                box_model_lab = skimage.segmentation.clear_border(box_model_lab, buffer_size=1)
-
-                rp_model_lab = skimage.measure.regionprops(box_model_lab)
-                rp_original_lab = skimage.measure.regionprops(original_bbox_lab)
-                rp_original_lab_cleared = skimage.measure.regionprops(original_bbox_lab_cleared_borders)
-
-                original_IDs = [obj.label for obj in rp_original_lab]
-                areas = [obj.area for obj in rp_original_lab_cleared]
-                if len(areas) > 0:
-                    area_mean = np.mean(areas)
-                else:
-                    area_mean = global_area_mean
-                if args_new['allow_only_tracked_cells']:
-                    filtered_IDs = [obj.label for obj in rp_model_lab 
-                            if obj.area > (1 - args_new['size_perc_diff']) * area_mean
-                            and obj.area < (1 + args_new['size_perc_diff']) * area_mean
-                            and obj.label not in original_IDs
-                            and obj.label in missing_IDs_global]
-                else:
-                    filtered_IDs = [obj.label for obj in rp_model_lab 
-                            if obj.area > (1 - args_new['size_perc_diff']) * area_mean
-                            and obj.area < (1 + args_new['size_perc_diff']) * area_mean
-                            and obj.label not in original_IDs]
-        
-                if self._debug or DEBUG:
-                    filtered_sizes = [(obj.label, obj.area) for obj in rp_model_lab if obj.label in filtered_IDs]
-                    self.logger.info(f"Filtered sizes: {filtered_sizes}")
-                for label in filtered_IDs:
-                    original_bbox_lab[box_model_lab == label] = label # here the stuff should be tracked, so we keep the ID!
-                
-                # original_lab[box_x_min:box_x_max, box_y_min:box_y_max] = original_bbox_lab
+                print(f'Model {model_idx+1}: Assigned IDs: {assigned_IDs}, assignments: {assignments}, newly assigned IDs: {newly_assigned_IDs}')
             
-            self.signals.progressBar.emit(1)
+        global_areas = [obj.area for obj in posData.allData_li[frame_i-1]['regionprops']]
+        global_area_mean = np.mean(global_areas)
+        
+        for i, (IDs_bboxs, bboxs) in enumerate(zip(IDs_bboxs_list, bboxs_list)):
+            args_new = model_settings[i]['args_new']
+            model_lab = new_labs[i]
+            current_model_new_IDs = newly_assigned_IDs_list[i]
+
+            if not current_model_new_IDs:
+                self.signals.progressBar.emit(1)
+                continue
+            
+            for j, (IDs_prev_bbox, bbox) in enumerate(zip(IDs_bboxs, bboxs)):
+                box_x_min, box_x_max, box_y_min, box_y_max = bbox
     
+                
+                model_bbox_lab = model_lab[box_x_min:box_x_max, box_y_min:box_y_max]
+                model_bbox_lab_cleared = skimage.segmentation.clear_border(model_bbox_lab, buffer_size=1)
+                model_lab_rp = regionprops.acdcRegionprops(model_bbox_lab_cleared, precache_centroids=False)
+
+                original_bbox_lab = original_lab[box_x_min:box_x_max, box_y_min:box_y_max]
+                area_mean = global_area_mean
+                
+                skip_size_filter = area_mean is None
+                if not skip_size_filter:
+                    min_area = (1 - args_new['size_perc_diff']) * area_mean
+                    max_area = (1 + args_new['size_perc_diff']) * area_mean
+
+                filtered_IDs = []
+                if self._debug:
+                    filtered_not_found_curr_model = []
+                    filtered_size = []
+                    filtered_not_tracked = []
+
+                for obj in model_lab_rp:
+                    if obj.label not in current_model_new_IDs: # make sure its an ID actually found by model and not prev model
+                        if self._debug:
+                            filtered_not_found_curr_model.append(obj.label)
+                        continue
+                    if not skip_size_filter and not (obj.area > min_area and obj.area < max_area):
+                        if self._debug:
+                            filtered_size.append(obj.label)
+                        continue
+                    if args_new['allow_only_tracked_cells'] and obj.label not in prev_IDs:
+                        if self._debug:
+                            filtered_not_tracked.append(obj.label)
+                        continue
+
+                    filtered_IDs.append(obj.label)
+
+                if self._debug:
+                    print(f'Filtered IDs for model {i+1}, bbox {j+1}: {filtered_IDs}')
+                    print(f'current_model_new_IDs: {current_model_new_IDs}')
+                    print(f'Filtered not found in current model: {filtered_not_found_curr_model}')
+                    print(f'Filtered by size: {filtered_size}')
+                    print(f'Filtered not tracked: {filtered_not_tracked}')
+                    
+                if filtered_IDs:
+                    mask = np.isin(model_bbox_lab, filtered_IDs)
+                    # make sure to not overwrite any existing IDs in the original lab
+                    mask = np.logical_and(mask, original_bbox_lab == 0)
+                    original_bbox_lab[mask] = model_bbox_lab[mask]
+
+            self.signals.progressBar.emit(1)
+
         posData.lab = original_lab
-
-        # if self._debug:
-        #     originals = np.concatenate(originals, axis=0)
-        #     models = np.concatenate(models, axis=0)
-        #     self.emitSigShowImageDebug(originals)
-        #     self.emitSigShowImageDebug(models)
-
-        self.emitSigUpdateRP(wl_track_og_curr=True, wl_update=True)
+        
+        self.emitSigUpdateRP(wl_update=True, wl_track_og_curr=False)
         self.emitSigStoreData(autosave=True)
 
         self.logger.info('Segmentation for lost IDs done.')
-                
+
         self.signals.finished.emit(self)
 
 class AlignDataWorker(QObject):
@@ -842,7 +953,7 @@ class AutoSaveWorker(QObject):
         self.stopSaving = False
         self.isSaving = False
         self.isPaused = False
-        self.dataQ = deque(maxlen=5)
+        self.dataQ = deque(maxlen=2)
         self.isAutoSaveON = False
         self.isAutoSaveAnnotON = True
         self.debug = False
@@ -973,7 +1084,8 @@ class AutoSaveWorker(QObject):
                 else:
                     saved_segm_data = lab
 
-            if self.isAutoSaveAnnotON:
+            isAutoSaveAnnotON = self.isAutoSaveAnnotON # make sure that it doesn't change during execution
+            if isAutoSaveAnnotON:
                 acdc_df = data_dict['acdc_df']
                 
                 if acdc_df is None:
@@ -982,7 +1094,7 @@ class AutoSaveWorker(QObject):
             if not np.any(lab):
                 continue
             
-            if self.isAutoSaveAnnotON:
+            if isAutoSaveAnnotON:
                 acdc_df = load.pd_bool_and_float_to_int_to_str(
                     acdc_df, inplace=False, colsToCastInt=[]
                 )
@@ -1044,10 +1156,19 @@ class AutoSaveWorker(QObject):
         ]
         try:
             # Try to insert into the recovery_acdc_df any column that was saved
-            # but is not in the recovered df (e.g., metrics)
+            # but is not in the recovered df (e.g., metrics). Not annotation
+            # columns: they are missing because the annotations were removed
+            # (e.g. after a segmentation edit from the first frame)
             df_left = recovery_acdc_df
             existing_cols = df_left.columns.intersection(saved_acdc_df.columns)
-            df_right = saved_acdc_df.drop(columns=existing_cols)
+            annot_cols = [
+                col for col in saved_acdc_df.columns
+                if col in cca_df_colnames or col in lineage_tree_cols
+                or str(col).startswith('sister_ID_tree')
+            ]
+            df_right = saved_acdc_df.drop(
+                columns=existing_cols.union(annot_cols)
+            )
             recovery_acdc_df = df_left.join(df_right, how='left')
         except Exception as error:
             self.logger.log(f'[WARNING]: {error}')
@@ -1130,12 +1251,14 @@ class segmWorker(QObject):
             start_z_slice = posData.segmInfo_df.at[idx, 'z_slice_used_gui']
         
         _lab = core.segm_model_segment(
-            self.mainWin.model, img, self.mainWin.model_kwargs, 
+            self.mainWin.model, img, 
+            self.mainWin.model_kwargs, 
             frame_i=posData.frame_i, 
             posData=posData, 
             start_z_slice=start_z_slice
         )
         posData.saveSamEmbeddings(logger_func=self.logger.info)
+
         if self.mainWin.applyPostProcessing:
             _lab = core.post_process_segm(
                 _lab, **self.mainWin.standardPostProcessKwargs
@@ -1165,7 +1288,7 @@ class segmWorker(QObject):
         self.finished.emit(lab, exec_time)
 
 class segmVideoWorker(QObject):
-    finished = Signal(float)
+    finished = Signal(float, int, int)
     debug = Signal(object)
     critical = Signal(object)
     progressBar = Signal(int)
@@ -1260,7 +1383,7 @@ class segmVideoWorker(QObject):
             self.progressBar.emit(1)
         t1 = time.perf_counter()
         exec_time = t1-t0
-        self.finished.emit(exec_time)
+        self.finished.emit(exec_time, self.startFrameNum, self.stopFrameNum)
 
 class ComputeMetricsWorker(QObject):
     progressBar = Signal(int, int, float)
@@ -1274,6 +1397,8 @@ class ComputeMetricsWorker(QObject):
         self.mutex = QMutex()
         self.waitCond = QWaitCondition()
         self.mainWin = mainWin
+        self.runNowAlreadyAsked = False
+        self.doInitKernel = True
 
     def emitSelectSegmFiles(self, exp_path, pos_foldernames):
         self.mutex.lock()
@@ -1348,8 +1473,15 @@ class ComputeMetricsWorker(QObject):
                 self.allPosDataInputs.append({
                     'file_path': file_path,
                     'chName': chName,
+                    'chNames': list(posData.chNames),
                     'combineMetricsConfig': posData.combineMetricsConfig,
-                    'combineMetricsPath': posData.custom_combine_metrics_path
+                    'combineMetricsPath': posData.custom_combine_metrics_path,
+                    # Table the kernel will update (the one linked to the
+                    # selected segmentation file)
+                    'acdcDfColumns': load.get_linked_acdc_df_columns(
+                        posData.images_path, posData.basename,
+                        self.mainWin.endFilenameSegm
+                    ),
                 })
 
             if any([posData.SizeT > 1 for posData in posDatas]):
@@ -1367,12 +1499,13 @@ class ComputeMetricsWorker(QObject):
             else:
                 for p, posData in enumerate(posDatas):
                     self.allPosDataInputs[p]['stopFrameNum'] = 1
-            
-            self.kernel = cli.ComputeMeasurementsKernel(
-                self.logger, 
-                self.mainWin.log_path, 
-                False,
-            )
+
+            if self.doInitKernel:
+                self.kernel = cli.ComputeMeasurementsKernel(
+                    self.logger, 
+                    self.mainWin.log_path, 
+                    False,
+                )
             
             # Iterate pos and calculate metrics
             numPos = len(self.allPosDataInputs)
@@ -1453,11 +1586,13 @@ class ComputeMetricsWorker(QObject):
         self.mutex.unlock()
     
     def emitSigAskRunNow(self):
+        if self.runNowAlreadyAsked:
+            return
+
         self.mutex.lock()
         self.signals.sigAskRunNow.emit(self)
         self.waitCond.wait(self.mutex)
         self.mutex.unlock()
-        
     
 class loadDataWorker(QObject):
     def __init__(self, mainWin, user_ch_file_paths, user_ch_name, firstPosData):
@@ -1797,12 +1932,25 @@ class trackingWorker(QObject):
                 # repeating tracking on a never visited frame
                 # --> modify only raw data and ask later what to do
                 self.posData.segm_data[frame_i] = lab
+                if frame_i == current_frame_i:
+                    self.posData.lab = lab
+
+                self.mainWin.update_rp(
+                    frame_i=frame_i,
+                    wl_update=False,
+                    is_worker_thread=True
+                )
+                if frame_i == current_frame_i:
+                    self.posData.allData_li[frame_i]['regionprops'] = (
+                        self.posData.rp
+                    )
                 self.trackingOnNeverVisitedFrames = True
             else:
                 # Get the rest of the stored metadata based on the new lab
                 self.posData.allData_li[frame_i]['labels'] = lab
                 self.posData.frame_i = frame_i
                 self.mainWin.get_data()
+                self.mainWin.update_rp(is_worker_thread=True)
                 self.mainWin.store_data(autosave=False)
             
             pbar.update()
@@ -2130,6 +2278,15 @@ class BaseWorkerUtil(QObject):
         self.mutex.unlock()
         return self.abort
     
+    def emitSelectVideoFile(self, exp_path, pos_foldernames, multiSelection):
+        self.mutex.lock()
+        self.signals.sigSelectVideoFile.emit(
+            exp_path, pos_foldernames, multiSelection
+        )
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
     def emitSelectFilesWithText(
             self, exp_path, pos_foldernames, with_text, ext=None
         ):
@@ -2502,9 +2659,15 @@ class PostProcessSegmWorker(QObject):
                     # Get the rest of the stored metadata based on the new lab
                     posData.frame_i = frame_i
                     mainWin.get_data()
+                    mainWin.update_rp(is_worker_thread=True)
                     mainWin.store_data(autosave=False)
                 else:
-                    posData.segm_data[frame_i] = lab
+                    posData.segm_data[frame_i] = processed_lab
+                    mainWin.update_rp(
+                        frame_i=frame_i, 
+                        is_worker_thread=True,
+                        wl_update=False
+                    )
 
                 self.signals.progressBar.emit(1)
             
@@ -2728,260 +2891,6 @@ class ApplyTrackInfoWorker(BaseWorkerUtil):
 
         self.signals.finished.emit(self)
 
-class RestructMultiPosWorker(BaseWorkerUtil):
-    sigSaveTiff = Signal(str, object, object)
-
-    def __init__(self, rootFolderPath, dstFolderPath, action='copy'):
-        super().__init__(None)
-        self.rootFolderPath = rootFolderPath
-        self.dstFolderPath = dstFolderPath
-        self.mutex = QMutex()
-        self.waitCond = QWaitCondition()
-        self.action = action
-
-    @worker_exception_handler
-    def run(self):
-        load._restructure_multi_files_multi_pos(
-            self.rootFolderPath, self.dstFolderPath, signals=self.signals, 
-            logger=self.logger.log, action=self.action
-        )
-        self.signals.finished.emit(self)
-
-
-class RestructMultiTimepointsWorker(BaseWorkerUtil):
-    sigSaveTiff = Signal(str, object, object)
-
-    def __init__(
-            self, allChannels, frame_name_pattern, basename, validFilenames,
-            rootFolderPath, dstFolderPath, segmFolderPath=''
-        ):
-        super().__init__(None)
-        self.allChannels = allChannels
-        self.frame_name_pattern = frame_name_pattern
-        self.basename = basename
-        self.validFilenames = validFilenames
-        self.rootFolderPath = rootFolderPath
-        self.dstFolderPath = dstFolderPath
-        self.segmFolderPath = segmFolderPath
-        self.mutex = QMutex()
-        self.waitCond = QWaitCondition()
-
-    @worker_exception_handler
-    def run(self):
-        allChannels = self.allChannels
-        frame_name_pattern = self.frame_name_pattern
-        rootFolderPath = self.rootFolderPath
-        dstFolderPath = self.dstFolderPath
-        segmFolderPath = self.segmFolderPath
-        filesInfo = {}
-        self.signals.initProgressBar.emit(len(self.validFilenames)+1)
-        for file in self.validFilenames:
-            try:
-                # Determine which channel is this file
-                for ch in allChannels:
-                    m = re.findall(rf'(.*)_{ch}{frame_name_pattern}', file)
-                    if m:
-                        break
-                else:
-                    raise FileNotFoundError(
-                        f'The file name "{file}" does not contain any channel name'
-                    )
-                posName, _, frameName = m[0]
-                frameNumber = int(frameName)
-                if posName not in filesInfo:
-                    filesInfo[posName] = {ch: [(file, frameNumber)]}
-                elif ch not in filesInfo[posName]:
-                    filesInfo[posName][ch] = [(file, frameNumber)]
-                else:
-                    filesInfo[posName][ch].append((file, frameNumber))
-            except Exception as e:
-                self.logger.log(traceback.format_exc())
-                self.logger.log(
-                    f'WARNING: File "{file}" does not contain valid pattern. '
-                    'Skipping it.'
-                )
-                continue
-        
-        self.signals.progressBar.emit(1)
-
-        df_metadata = None
-        partial_basename = self.basename
-        allPosDataInfo = []
-        for p, (posName, channelInfo) in enumerate(filesInfo.items()):
-            self.logger.log(f'='*40)
-            self.logger.log(f'Processing position "{posName}"...')
-
-            for _, filesList in channelInfo.items():
-                # Get info from first file
-                filePath = os.path.join(rootFolderPath, filesList[0][0])
-                try:
-                    img = load.imread(filePath)
-                    break
-                except Exception as e:
-                    self.logger.log(traceback.format_exc())
-                    continue
-            else:
-                self.logger.log(
-                    f'WARNING: No valid image files found for position {posName}'
-                )
-                continue
-
-            # Get basename
-            if partial_basename:
-                basename = f'{partial_basename}_{posName}_'
-            else:
-                basename = f'{posName}_'
-
-            # Get SizeT from first file
-            SizeT = len(filesList)
-            
-            # Save metadata.csv      
-            df_metadata = pd.DataFrame({
-                'SizeT': SizeT,
-                'basename': basename
-            }, index=['values'])
-
-            # Iterate channels
-            for c, (channelName, filesList) in enumerate(channelInfo.items()):
-                self.logger.log(
-                    f'  Processing channel "{channelName}"...'
-                )
-                # Sort by frame number
-                sortedFilesList = sorted(filesList, key=lambda t:t[1])
-
-                df_metadata[f'channel_{c}_name'] = [channelName]
-
-                imagesPath = os.path.join(dstFolderPath, f'Position_{p+1}', 'Images')
-                if not os.path.exists(imagesPath):
-                    os.makedirs(imagesPath, exist_ok=True)
-
-                # Iterate frames
-                videoData = None
-                srcSegmPaths = ['']*SizeT
-                frameNumbers = []
-                for frame_i, fileInfo in enumerate(sortedFilesList):
-                    file, _ = fileInfo
-                    ext = os.path.splitext(file)[1]
-                    srcImgFilePath = os.path.join(rootFolderPath, file)
-                    try:
-                        img = load.imread(srcImgFilePath)
-                        if videoData is None:
-                            shape = (SizeT, *img.shape)
-                            videoData = np.zeros(shape, dtype=img.dtype)
-                        videoData[frame_i] = img
-                        pattern = self.frame_name_pattern
-                        frameNumberMatch = re.findall(pattern, file)[0][1]
-                        frameNumber = int(frameNumberMatch)
-                        frameNumbers.append(frameNumber)
-                    except Exception as e:
-                        self.logger.log(traceback.format_exc())
-                        continue
-
-                    if segmFolderPath and c==0:
-                        srcSegmFilePath = os.path.join(segmFolderPath, file)
-                        srcSegmPaths[frame_i] = srcSegmFilePath
-
-                    SizeZ = 1
-                    if img.ndim == 3:
-                        SizeZ = len(img)
-                    
-                    df_metadata['SizeZ'] = [SizeZ]                 
-
-                    self.signals.progressBar.emit(1)
-                
-                if videoData is None:
-                    self.logger.log(
-                        f'WARNING: No valid image files found for position '
-                        f'"{posName}", channel "{channelName}"'
-                    )
-                    continue
-                else:
-                    imgFileName = f'{basename}{channelName}.tif'
-                    dstImgFilePath = os.path.join(imagesPath, imgFileName)
-                    dstSegmFileName = f'{basename}segm_{channelName}.npz'
-                    dstSegmPath = os.path.join(imagesPath, dstSegmFileName)
-                    imgDataInfo = {
-                        'path': dstImgFilePath, 'SizeT': SizeT, 'SizeZ': SizeZ,
-                        'data': videoData, 'frameNumbers': frameNumbers,
-                        'dst_segm_path': dstSegmPath, 
-                        'src_segm_paths': srcSegmPaths
-                    }
-                    allPosDataInfo.append(imgDataInfo)
-
-            if df_metadata is not None:
-                metadata_csv_path = os.path.join(
-                    imagesPath, f'{basename}metadata.csv'
-                )
-                df_metadata = df_metadata.T
-                df_metadata.index.name = 'Description'
-                df_metadata.to_csv(metadata_csv_path)
-
-            self.logger.log(f'*'*40)
-        
-        if not allPosDataInfo:
-            self.signals.finished.emit(self)
-            return
-        
-        self.signals.initProgressBar.emit(len(allPosDataInfo))
-        self.logger.log('Saving image files...')
-        maxSizeT = max([d['SizeT'] for d in allPosDataInfo])
-        minFrameNumber = min([d['frameNumbers'][0] for d in allPosDataInfo])
-        # Pad missing frames in video files according to frame number
-        for p, imgDataInfo in enumerate(allPosDataInfo):
-            SizeT = imgDataInfo['SizeT']
-            SizeZ = imgDataInfo['SizeZ']
-            dstImgFilePath = imgDataInfo['path']
-            videoData = imgDataInfo['data']
-            frameNumbers = imgDataInfo['frameNumbers']
-            paddedShape = (maxSizeT, *videoData.shape[1:])
-            imgDataInfo['paddedShape'] = paddedShape
-            dtype = videoData.dtype
-            paddedVideoData = np.zeros(paddedShape, dtype=dtype)
-            for n, img in zip(frameNumbers, videoData):
-                frame_i = n - minFrameNumber
-                paddedVideoData[frame_i] = img
-
-            del videoData
-            imgDataInfo['data'] = None
-
-            self.mutex.lock()        
-            self.sigSaveTiff.emit(dstImgFilePath, paddedVideoData, self.waitCond)
-            self.waitCond.wait(self.mutex)
-            self.mutex.unlock()        
-
-            self.signals.progressBar.emit(1)      
-
-        if not segmFolderPath:
-            self.signals.finished.emit(self)
-            return
-
-        self.signals.initProgressBar.emit(len(allPosDataInfo))
-        self.logger.log('Saving segmentation files...')
-        for p, imgDataInfo in enumerate(allPosDataInfo):
-            SizeT = imgDataInfo['SizeT']
-            frameNumbers = imgDataInfo['frameNumbers']
-            SizeT = imgDataInfo['SizeT']
-            SizeZ = imgDataInfo['SizeZ']
-            frameNumbers = imgDataInfo['frameNumbers']
-            paddedShape = imgDataInfo['paddedShape']
-            segmData = np.zeros(paddedShape, dtype=np.uint32)
-            for n, segmFilePath in zip(frameNumbers, imgDataInfo['src_segm_paths']):
-                frame_i = n - minFrameNumber
-                try:
-                    lab = load.imread(segmFilePath).astype(np.uint32)
-                    segmData[frame_i] = lab
-                except Exception as e:
-                    self.logger.log(traceback.format_exc())
-                    self.logger.log(
-                        'WARNING: The following segmentation file does not '
-                        f'exist, saving empty masks: "{srcSegmFilePath}"'
-                    ) 
-
-            io.savez_compressed(imgDataInfo['dst_segm_path'], segmData)
-            del segmData 
-
-        self.signals.finished.emit(self)
-
 class ComputeMetricsMultiChannelWorker(BaseWorkerUtil):
     sigAskAppendName = Signal(str, list, list)
     sigCriticalNotEnoughSegmFiles = Signal(str)
@@ -3013,11 +2922,11 @@ class ComputeMetricsMultiChannelWorker(BaseWorkerUtil):
     def run_iter_exp(self, exp_path, pos_foldernames, i, tot_exp):
         tot_pos = len(pos_foldernames)
         
-        abort = self.emitSelectAcdcOutputFiles(
+        cancel = self.emitSelectAcdcOutputFiles(
             exp_path, pos_foldernames, infoText=' to combine',
             allowSingleSelection=False
         )
-        if abort:
+        if cancel:
             self.sigAborted.emit()
             return
         
@@ -3396,14 +3305,15 @@ class FromImajeJroiToSegmNpzWorker(BaseWorkerUtil):
             self.errors = {}
             tot_pos = len(pos_foldernames)
 
-            abort = self.emitSelectFilesWithText(
-                exp_path, pos_foldernames, 'imagej_rois', ext='.zip'
+            cancel = self.emitSelectFilesWithText(
+                exp_path, pos_foldernames, 'imagej_rois', ext=('.zip', '.roi')
             )
-            if abort:
+            if cancel:
                 self.signals.finished.emit(self)
                 return
             
             self.askRoiPreferences = True
+            self.repeatRoisZslicesRange = None
             for p, pos in enumerate(pos_foldernames):
                 if self.abort:
                     self.signals.finished.emit(self)
@@ -3419,7 +3329,10 @@ class FromImajeJroiToSegmNpzWorker(BaseWorkerUtil):
                 ls = myutils.listdir(images_path)
                 rois_filepaths = [
                     os.path.join(images_path, f) for f in ls 
-                    if f.endswith(f'{endFilenameRoi}.zip')
+                    if (
+                        f.endswith(f'{endFilenameRoi}.zip')
+                        or f.endswith(f'{endFilenameRoi}.roi')
+                    )
                 ]
                 
                 if not rois_filepaths:
@@ -3436,36 +3349,41 @@ class FromImajeJroiToSegmNpzWorker(BaseWorkerUtil):
                     is_multi_pos = len(pos_foldernames) > 1
                     self.logger.log('Loading image data to get image shape...')
                     TZYX_shape = load.get_tzyx_shape(images_path)
-                    abort = self.emitSelectRoisProps(
+                    cancel = self.emitSelectRoisProps(
                         rois_filepath, TZYX_shape, is_multi_pos
                     )
-                    if abort:
+                    if cancel:
                         self.signals.finished.emit(self)
                         return
                     
                     self.askRoiPreferences = not self.useSamePropsForNextPos
                 elif self.areAllRoisSelected:
                     rois = roifile.roiread(rois_filepath)
-                    self.IDsToRoisMapper = {i+i: roi for roi in enumerate(rois)}
+                    if not isinstance(rois, list):
+                        rois = [rois]
+                    self.IDsToRoisMapper = {
+                        i+1: roi for i, roi in enumerate(rois)
+                    }
                 else:
                     # Use same ID of previous position
                     rois = roifile.roiread(rois_filepath)
-                    IDsToRoisMapper = {i+i: roi for i, roi in enumerate(rois)}
+                    if not isinstance(rois, list):
+                        rois = [rois]
                     self.IDsToRoisMapper = {
-                        ID: IDsToRoisMapper[ID] 
-                        for ID in self.IDsToRoisMapper.keys()
+                        ID: rois[i]
+                        for i, ID in enumerate(self.IDsToRoisMapper.keys())
                     }
-                
+
                 self.logger.log('Generating segm mask from ROIs...')
                 segm_data = myutils.from_imagej_rois_to_segm_data(
                     TZYX_shape, self.IDsToRoisMapper, self.rescaleRoisSizes, 
                     self.repeatRoisZslicesRange
-                )
-                
+                ) 
                 
                 segm_filepath = (rois_filepath
                     .replace('imagej_rois', 'segm')
                     .replace('.zip', '.npz')
+                    .replace('.roi', '.npz')
                 )
                 self.logger.log(f'Saving segm mask to "{segm_filepath}"...')
                 io.savez_compressed(segm_filepath, segm_data)
@@ -3830,7 +3748,7 @@ class AlignWorker(BaseWorkerUtil):
                         raise FileNotFoundError(
                             'To align 4D data you need to select which z-slice '
                             'you want to use for alignment. Please run the module '
-                            '`1. Launch data prep module...` before aligning the '
+                            '`Launch data prep module...` before aligning the '
                             'frames. (z-slice info MISSING from position '
                             f'"{posData.relPath}")'
                         )
@@ -4009,7 +3927,114 @@ class ToObjCoordsWorker(BaseWorkerUtil):
                 
                 self.signals.initProgressBar.emit(0)
                 df.to_csv(df_filepath)
-                        
+
+        self.signals.finished.emit(self)
+
+class EditMetadataWorker(BaseWorkerUtil):
+    sigAskEditMetadata = Signal(object, object)
+
+    def __init__(self, mainWin):
+        super().__init__(mainWin)
+        # Set by the main thread in the slot connected to sigAskEditMetadata
+        self.newMetadata = None
+        self.numEditedFiles = 0
+
+    def _scanMetadata(self, expPaths):
+        scannedMetadata = {}
+        missingMetadataPaths = []
+        tot_pos = sum(len(pos_foldernames) for pos_foldernames in expPaths.values())
+        self.signals.initProgressBar.emit(tot_pos)
+        self.signals.sigUpdatePbarDesc.emit('Scanning metadata files...')
+        for exp_path, pos_foldernames in expPaths.items():
+            for pos in pos_foldernames:
+                if self.abort:
+                    return None, None
+
+                images_path = os.path.join(exp_path, pos, 'Images')
+                metadata_csv_path = load.get_metadata_csv_filepath(images_path)
+                if metadata_csv_path is None:
+                    self.logger.log(
+                        f'[WARNING]: metadata.csv file not found in '
+                        f'"{images_path}"'
+                    )
+                    missingMetadataPaths.append(images_path)
+                    self.signals.progressBar.emit(1)
+                    continue
+
+                self.logger.log(f'Reading "{metadata_csv_path}"...')
+                df_metadata = load.read_metadata_csv(metadata_csv_path)
+                scannedMetadata[metadata_csv_path] = (
+                    load.get_editable_metadata_values(df_metadata)
+                )
+                self.signals.progressBar.emit(1)
+
+        return scannedMetadata, missingMetadataPaths
+
+    def _saveMetadataCsv(self, df_metadata, metadata_csv_path):
+        while True:
+            try:
+                df_metadata.to_csv(metadata_csv_path)
+                return
+            except PermissionError:
+                traceback_str = traceback.format_exc()
+                self.mutex.lock()
+                self.signals.sigPermissionError.emit(
+                    traceback_str, metadata_csv_path
+                )
+                self.waitCond.wait(self.mutex)
+                self.mutex.unlock()
+
+    def _updateMetadataCsv(self, metadata_csv_path, newMetadata):
+        df_metadata = load.read_metadata_csv(metadata_csv_path)
+        for key in load.EDITABLE_METADATA_KEYS:
+            df_metadata.at[key, 'values'] = newMetadata[key]
+
+        additionalValues = newMetadata['additionalValues']
+        for key, value in additionalValues.items():
+            df_metadata.at[key, 'values'] = value
+
+        # Remove custom fields that the user removed from the dialog
+        idx_to_drop = [
+            key for key in df_metadata.index
+            if key.startswith('__') and key not in additionalValues
+        ]
+        df_metadata = df_metadata.drop(idx_to_drop)
+
+        self._saveMetadataCsv(df_metadata, metadata_csv_path)
+
+    @worker_exception_handler
+    def run(self):
+        expPaths = self.mainWin.expPaths
+
+        # 1. Scan metadata files of all selected Positions
+        scannedMetadata, missingMetadataPaths = self._scanMetadata(expPaths)
+        if self.abort:
+            self.signals.finished.emit(self)
+            return
+
+        # 2. Ask (in main thread) the new metadata to apply
+        self.mutex.lock()
+        self.sigAskEditMetadata.emit(scannedMetadata, missingMetadataPaths)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        if self.abort or self.newMetadata is None:
+            self.abort = True
+            self.signals.finished.emit(self)
+            return
+
+        # 3. Write new metadata to every metadata.csv file
+        self.signals.initProgressBar.emit(len(scannedMetadata))
+        self.signals.sigUpdatePbarDesc.emit('Saving metadata files...')
+        for metadata_csv_path in scannedMetadata.keys():
+            if self.abort:
+                self.signals.finished.emit(self)
+                return
+
+            self.logger.log(f'Updating "{metadata_csv_path}"...')
+            self._updateMetadataCsv(metadata_csv_path, self.newMetadata)
+            self.numEditedFiles += 1
+            self.signals.progressBar.emit(1)
+
         self.signals.finished.emit(self)
 
 class Stack2DsegmTo3Dsegm(BaseWorkerUtil):
@@ -4548,7 +4573,7 @@ class ConcatSpotmaxDfsWorker(BaseWorkerUtil):
             
             self.signals.initProgressBar.emit(0)
             
-            self.logger.log('Saving concantenated files...')
+            self.logger.log('Saving concatenated files...')
             
             allpos_folderpath = os.path.join(exp_path, 'spotMAX_multipos_output')
             os.makedirs(allpos_folderpath, exist_ok=True)
@@ -4784,11 +4809,11 @@ class FilterObjsFromCoordsTable(BaseWorkerUtil):
             
             self.logger.log('Asking to select the CSV table file...')
             
-            abort = self.emitSelectFile(
+            cancel = self.emitSelectFile(
                 exp_path, 'Select CSV table file with coordinates to filter',
                 'CSV (*.csv)'
             )
-            if abort:
+            if cancel:
                 self.sigAborted.emit()
                 return
             
@@ -4935,8 +4960,12 @@ class CcaIntegrityCheckerWorker(QObject):
         if self.debug:
             self.logger.log('Cell cycle annotations checker is idle.')
         self.mutex.lock()
-        self.isPaused = True
-        self.waitCond.wait(self.mutex)
+        # Re-check under the mutex. Without this, a wake-up sent by `_stop`
+        # or `_enqueue` between the check in `run` and the `wait` below
+        # would be lost and the worker would sleep forever
+        if not self.exit and len(self.dataQ) == 0:
+            self.isPaused = True
+            self.waitCond.wait(self.mutex)
         self.mutex.unlock()
         self.isPaused = False
     
@@ -4947,26 +4976,36 @@ class CcaIntegrityCheckerWorker(QObject):
         self._enqueue(posData)
     
     def _enqueue(self, posData):
+        if self.exit:
+            # Worker is stopping --> do not enqueue, otherwise
+            # `abortChecking` would be reset and the current check would
+            # run until the end
+            return
+
         if self.debug:
             self.logger.log('Enqueing posData...')
+        self.mutex.lock()
         self.dataQ.append(posData)
         if len(self.dataQ) == 1:
             # Wake worker upon inserting first element
             self.abortChecking = False
             self.waitCond.wakeAll()
+        self.mutex.unlock()
     
     def clearQueue(self):
         self.dataQ.clear()
     
     def _stop(self):
+        self.mutex.lock()
         self.exit = True
         self.waitCond.wakeAll()
+        self.mutex.unlock()
     
     def abort(self):
         self.abortChecking = True
-        while not len(self.dataQ) == 0:
-            data = self.dataQ.pop()
-            del data
+        self.mutex.lock()
+        self.dataQ.clear()
+        self.mutex.unlock()
         self._stop()
     
     def _check_equality_num_mothers_buds_in_S(self, checker, frame_i):
@@ -5183,7 +5222,7 @@ class CcaIntegrityCheckerWorker(QObject):
                 # There are no annotations at frame_i --> stop
                 break
             
-            IDs = data_dict['IDs']
+            IDs = data_dict['regionprops'].IDs
             checker = core.CcaIntegrityChecker(cca_df, lab, IDs)
             
             for checkpoint in checkpoints:
@@ -5212,10 +5251,33 @@ class CcaIntegrityCheckerWorker(QObject):
         
         self.abortChecking = False
         self.isChecking = False
-        time.sleep(1)
     
-    @worker_exception_handler
+        # Throttle checks, but return early when stopped so that the thread
+        # can be quickly joined (see `guiWin.stopCcaIntegrityCheckerWorker`)
+        for _ in range(10):
+            if self.exit:
+                break
+            time.sleep(0.1)
+
     def run(self):
+        try:
+            self._run()
+        except Exception as error:
+            # Do not use `worker_exception_handler` because it unlocks
+            # `self.mutex`, which this worker never holds when raising.
+            # Unlocking a mutex that is not locked crashes on Qt5 and it
+            # could release the lock held by the GUI thread
+            printl(traceback.format_exc())
+            self.dataQ.clear()
+            self.critical.emit((self, error))
+
+        # Always emit `finished`, also after an exception, otherwise the
+        # thread's event loop is never quit and the QThread would be
+        # destroyed while still running --> hard crash (GitHub issue #1299)
+        self.isFinished = True
+        self.finished.emit(self)
+
+    def _run(self):
         while True:
             if self.exit:
                 self.logger.log('Closing cell cycle integrity checker worker...')
@@ -5226,14 +5288,16 @@ class CcaIntegrityCheckerWorker(QObject):
                         'Checking integrity of cell cycle annotations '
                         f'({len(self.dataQ)})...'
                     )
-                data = self.dataQ.pop()
+                try:
+                    data = self.dataQ.pop()
+                except IndexError:
+                    # Queue cleared by the GUI thread in the meantime
+                    continue
                 self.check(data)
                 if len(self.dataQ) == 0:
                     self.sigDone.emit()
             else:
                 self.pause()
-        self.isFinished = True
-        self.finished.emit(self)
     
 class ApplyImageFilterWorker(QObject):
     finished = Signal(object)
@@ -5351,7 +5415,9 @@ class FucciPreprocessWorker(BaseWorkerUtil):
             )
             result = executor.map(func, iterable)
             for frame_i, processed_img in result:
-                processed_img = skimage.exposure.rescale_intensity(processed_img, out_range=(0, 255))
+                processed_img = skimage.exposure.rescale_intensity(
+                    processed_img, out_range=(0, 255)
+                )
                 processed_img = processed_img.astype(np.uint8)
                 processed_data[frame_i] = processed_img
                 pbar.update()
@@ -5456,12 +5522,83 @@ class SimpleWorker(QObject):
         self.func_kwargs = func_kwargs
         self.posData = posData
     
+    def set_func_kwargs(self, func_kwargs: dict[str, Any]):
+        self.func_kwargs = func_kwargs
+    
     @worker_exception_handler
     def run(self):
-        self.result = self.func(
-            self.posData, *self.func_args, **self.func_kwargs
-        )
+        if self.posData is None:
+            self.output = self.func(*self.func_args, **self.func_kwargs)
+        else:
+            self.output = self.func(
+                self.posData, *self.func_args, **self.func_kwargs
+            )
         self.signals.finished.emit(self.output)
+
+class CopyAllLostObjectsWorker(QObject):
+    navigateToFrame = Signal(int)
+    returnToFrame = Signal(int)
+    copyLostObjectMask = Signal(int)
+    refreshRp = Signal()
+    progressBar = Signal(int)
+    finished = Signal(object)
+    critical = Signal(object)
+
+    def __init__(self, gui, posData, for_future_frame_n, max_overlap_perc):
+        super().__init__()
+        self.gui = gui
+        self.posData = posData
+        self.for_future_frame_n = for_future_frame_n
+        self.max_overlap_perc = max_overlap_perc
+
+    @worker_exception_handler
+    def run(self):
+        current_frame_i = self.posData.frame_i
+        last_visited_frame_i = self.gui.get_last_tracked_i()
+        last_copied_frame_i = current_frame_i + self.for_future_frame_n + 1
+        frames_range = (current_frame_i, last_copied_frame_i)
+        overlap_warning = False
+        output = {}
+
+        for frame_i in range(*frames_range):
+            if frame_i == self.posData.SizeT:
+                break
+
+            if frame_i > self.posData.frame_i:
+                # Main thread navigates, runs tracking, updates rp/IDs, etc
+                self.navigateToFrame.emit(frame_i)
+
+            for lostObj in skimage.measure.regionprops(self.gui.lostObjImage):
+                overlap = np.count_nonzero(
+                    self.gui.currentLab2D[lostObj.slice][lostObj.image]
+                )
+                overlap_perc = overlap / lostObj.area * 100
+                if overlap_perc > self.max_overlap_perc:
+                    overlap_warning = True
+                    continue
+
+                self.copyLostObjectMask.emit(lostObj.label)
+
+            # Refresh rp so the next frame's updateLostNewCurrentIDs sees the
+            # copied IDs as belonging to this frame and marks them lost there.
+            self.refreshRp.emit()
+
+            self.progressBar.emit(1)
+
+        if self.for_future_frame_n == 0:
+            output['overlap_warning'] = overlap_warning
+            self.finished.emit(output)
+            return
+
+        # Back to current frame
+        self.returnToFrame.emit(current_frame_i)
+
+        if last_visited_frame_i < last_copied_frame_i:
+            output['doReinitLastSegmFrame'] = True
+            output['last_visited_frame_i'] = last_visited_frame_i
+
+        output['overlap_warning'] = overlap_warning
+        self.finished.emit(output)
 
 class SaveProcessedDataWorker(QObject):
     def __init__(
@@ -5655,6 +5792,54 @@ class CustomPreprocessWorkerGUI(QObject):
                 self.wait = True
 
         self.signals.finished.emit(self)
+
+class MeasurementProcessingWorkerGUI(CustomPreprocessWorkerGUI):
+    """One-shot measurement job using the preprocessing worker's job API.
+
+    ``max_frame_i`` (plain int or None, given to ``setupJob``) is passed to
+    ``measurement_processing.apply_recipe``: only rows up to that frame are
+    processed (the worker never reads GUI state).
+    """
+    sigDone = Signal(object)
+    def applyRecipe(self, df, cols, recipe, new_colnames, max_frame_i=None):
+        return measurement_processing.apply_recipe(
+            df, cols, recipe, new_colnames, max_frame_i=max_frame_i
+        )
+            
+    def setupJob(self, df, cols, recipe, new_colnames, max_frame_i=None):
+        self._df = df
+        self._cols = cols
+        self._recipe = recipe
+        self._new_colnames = new_colnames
+        self._max_frame_i = max_frame_i
+        
+    def runJob(self):
+        try:
+            df = self.applyRecipe(
+                self._df,
+                self._cols,
+                self._recipe,
+                self._new_colnames,
+                max_frame_i=self._max_frame_i
+            )
+            self.sigDone.emit(df)
+            return
+        except Exception as error:
+            self.logger.exception(traceback.format_exc())
+            self.signals.critical.emit((self, error))
+        finally:
+            self.signals.finished.emit(self)
+        
+    def run(self):
+        # One-shot job (no preview queue): the result is emitted by runJob 
+        # through `sigDone`, errors through `signals.critical`.
+        self.runJob()
+    
+    def enqueue(self, *args, **kwargs):
+        raise NotImplementedError(
+            'MeasurementProcessingWorkerGUI runs a single job, use setupJob'
+        )
+
 
 class CombineChannelsWorkerGUI(CustomPreprocessWorkerGUI):
     sigDone = Signal(object, list)
@@ -5980,6 +6165,7 @@ class CombineChannelsWorkerUtil(BaseWorkerUtil):
         else:
             out_ext = '.tif'
             basename_ext = ''
+        
         for images_path in image_paths:
             basename, channels = myutils.getBasenameAndChNames(images_path)
             
@@ -5991,7 +6177,7 @@ class CombineChannelsWorkerUtil(BaseWorkerUtil):
             save_filepaths.append(os.path.join(images_path, savename))
         
         core.combine_channels_multithread(
-            steps=steps,
+            inputs_info=steps,
             images_paths=images_path_to_process,
             keep_input_data_type=keep_input_data_type,
             save_filepaths=save_filepaths,
@@ -6074,6 +6260,7 @@ class saveDataWorker(QObject):
         self.addMetricsErrors = {}
         self.regionPropsErrors = {}
         self.abort = False
+        self.saveSMBPCcaInfo = False
     
     def checkAbort(self):
         if self.saveWin.aborted:
@@ -6123,6 +6310,35 @@ class saveDataWorker(QObject):
         self.progressBar.emit(1, -1, exec_time)
         self.time_last_pbar_update = t
     
+    def addSingleMotherBudPairCcaInfo(
+            self, 
+            acdc_df_frame_i: pd.DataFrame, 
+            posData: load.loadData,
+            frame_i: int
+        ):
+        acdc_df_frame_i['is_single_mother_bud_annotation'] = 0
+
+        if not self.saveSMBPCcaInfo:
+            return acdc_df_frame_i
+        
+        moth_bud_pairs_cca = (
+            posData.allData_li[frame_i].get('moth_bud_pairs_cca', None)
+        )
+        if moth_bud_pairs_cca is None:
+            return acdc_df_frame_i
+
+        try:
+            idx = moth_bud_pairs_cca.index
+            acdc_df_frame_i.loc[idx, cca_df_colnames] = (
+                moth_bud_pairs_cca.loc[idx, cca_df_colnames]
+            )
+            if acdc_df_frame_i['cell_cycle_stage'].isna().any():
+                acdc_df_frame_i.loc[idx, 'is_single_mother_bud_annotation'] = 1
+        except Exception as err:
+            printl(traceback.format_exc())
+
+        return acdc_df_frame_i
+
     def saveAcdcDf(self, posData: load.loadData, end_i):
         acdc_dfs_li = []
         keys = []
@@ -6141,6 +6357,10 @@ class saveDataWorker(QObject):
             if acdc_df is None:
                 continue
             
+            acdc_df = self.addSingleMotherBudPairCcaInfo(
+                acdc_df, posData, frame_i
+            )
+
             acdc_dfs_li.append(acdc_df)
             keys.append((frame_i, posData.TimeIncrement*frame_i))
         
@@ -6153,8 +6373,25 @@ class saveDataWorker(QObject):
             last_cca_frame_i=self.mainWin.save_cca_until_frame_i
         )
     
-    def saveSegmData(self, posData, end_i, saved_segm_data):
+    def saveSegmData(self, posData: load.loadData, end_i, saved_segm_data):
         self.progress.emit(f'Saving segmentation data for {posData.relPath}...')
+        
+        
+        # extend saved_segm_data if needed
+        if posData.SizeT > 1:
+            missing_frames_number = end_i + 1 - len(saved_segm_data)
+            if missing_frames_number > 0:
+                saved_segm_data = np.concatenate(
+                    (
+                        saved_segm_data,
+                        np.zeros(
+                            (missing_frames_number, *saved_segm_data.shape[1:]),
+                            dtype=saved_segm_data.dtype
+                        )
+                    ),
+                )
+
+        
         for frame_i, data_dict in enumerate(posData.allData_li[:end_i+1]):
             if self.saveWin.aborted:
                 self.finished.emit()
@@ -6179,6 +6416,13 @@ class saveDataWorker(QObject):
         io.savez_compressed(
             posData.segm_npz_path, np.squeeze(saved_segm_data)
         )
+        
+        # save information about the segmention
+        posData.updateSegmMetadata(all=True)
+        posData.saveSegmMetadataIni()
+        
+        # save rp info about segm
+        self.progress.emit(f'Saving additional data for {posData.relPath}...')
         posData.segm_data = saved_segm_data
         # Allow single 2D/3D image
         if posData.SizeT == 1:
@@ -6218,7 +6462,11 @@ class saveDataWorker(QObject):
             posData.saveCustomAnnotationParams()
             current_frame_i = posData.frame_i
 
+            posData.trackedLostCentroidsPath()
             posData.saveTrackedLostCentroids()
+            
+            
+            posData.saveROIInfo()
 
             if not self.mainWin.isSnapshot:
                 last_tracked_i = self.mainWin.last_tracked_i
@@ -6336,7 +6584,7 @@ class saveDataWorker(QObject):
             elif mode == 'Cell cycle analysis':
                 self.progress.emit(
                     'Saved cell cycle annotations until frame '
-                    f'number {self.mainWin.last_cca_frame_i+1}'
+                    f'number {self.mainWin.save_cca_until_frame_i+1}'
                 )
             # self.progressBar.emit(1)
         if self.mainWin.isSnapshot:
@@ -6416,7 +6664,9 @@ class relabelSequentialWorker(QObject):
                     mainWin.update_cca_df_relabelling(
                         posData, oldIDs, newIDs
                     )
-                mainWin.update_rp(draw=False)
+                mainWin.update_rp(
+                    is_worker_thread=True
+                )
                 mainWin.store_data(mainThread=False)
 
         # Go back to current frame
@@ -6431,10 +6681,11 @@ class relabelSequentialWorker(QObject):
 class MagicPromptsWorker(QObject):
     def __init__(
             self, posData, image, df_points, model, model_segment_kwargs,
-            image_origin=(0, 0, 0), global_image=None
+            image_origin=(0, 0, 0), global_image=None, id_offset=0,
+            z_slice=None, df_boxes=None
         ):
         QObject.__init__(self)
-        
+
         self.signals = signals()
         self.posData = posData
         self.image = image
@@ -6442,45 +6693,227 @@ class MagicPromptsWorker(QObject):
             self.global_image = global_image
         else:
             self.global_image = image
+        # `df_points` is None for prompts that are not points
+        # (e.g., brush strokes already used to train the model)
         self.df_points = df_points
+        # Box prompts (columns 'id', 'z', 'ymin', 'xmin', 'ymax', 'xmax'),
+        # None if there are no boxes
+        self.df_boxes = df_boxes
         self.image_origin = image_origin
         self.model = model
         self.model_segment_kwargs = model_segment_kwargs
-    
+        # Added to the IDs of model output (e.g., to avoid collisions of
+        # new objects with existing IDs)
+        self.id_offset = id_offset
+        # If not None, only this z-slice of the z-stack `global_image` is
+        # segmented (passed to the model as `z_slice`) and combined with the
+        # same z-slice of the 3D labels
+        self.z_slice = z_slice
+
+    @staticmethod
+    def _accepts_kwarg(func, name):
+        try:
+            params = inspect.signature(func).parameters
+        except (TypeError, ValueError):
+            return True
+        if name in params:
+            return True
+        return any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+
+    def _canOmitPromptImage(self):
+        """True if `add_prompt` can receive `image=None` instead of the
+        image (the prompts then refer to the image passed to `segment`).
+
+        Only for the built-in promptable models running in their isolated
+        environment (`ModelClient`), where it avoids sending the image to
+        the model worker with every prompt. In-process models (e.g., custom
+        models) receive the image as before (no copy is involved).
+        """
+        from cellacdc import promptable_models_path
+        from cellacdc.service.client import ModelClient
+
+        if not isinstance(self.model, ModelClient):
+            return False
+        model_name = getattr(self.model, 'model_name', None)
+        if not model_name:
+            return False
+        # Exact (case-sensitive) folder name, like the import of the model
+        # by the worker (e.g., a custom model "SAM2" is not "sam2")
+        try:
+            builtin_names = os.listdir(promptable_models_path)
+        except OSError:
+            return False
+        if model_name not in builtin_names:
+            return False
+        module_path = os.path.join(
+            promptable_models_path, model_name, 'acdcPromptSegment.py'
+        )
+        if not os.path.isfile(module_path):
+            return False
+        return self._isPromptImageSegmentedImage()
+
+    def _isPromptImageSegmentedImage(self):
+        """True if the prompts refer to the image passed to `segment` (i.e.,
+        not to a crop of it, see "Compute on zoomed area")."""
+        if tuple(self.image_origin) != (0, 0, 0):
+            return False
+        if self.image is self.global_image:
+            return True
+        image = np.asarray(self.image)
+        global_image = np.asarray(self.global_image)
+        return (
+            image.shape == global_image.shape
+            and np.may_share_memory(image, global_image)
+        )
+
     @worker_exception_handler
     def run(self):
         from cellacdc.promptable_models import utils
-        
-        for row in self.df_points.itertuples():
-            prompt_id = row.id
-            point = (row.z, row.y, row.x)
-            print(f'Adding point prompt {point} with id = {prompt_id}...')
-            parent_obj_id = row.Cell_ID if row.Cell_ID == prompt_id else 0
-            self.model.add_prompt(
-                prompt=point, 
-                prompt_id=prompt_id, 
-                parent_obj_id=parent_obj_id,
-                image=self.image, 
-                image_origin=self.image_origin, 
-                prompt_type='point'
-            )
-        
+
+        # With `image=None` the prompts refer to the image passed to
+        # `segment`. This avoids sending the image with every prompt to the
+        # model worker process (see `_canOmitPromptImage`)
+        prompt_image = self.image
+        if self._canOmitPromptImage():
+            prompt_image = None
+
+        edited_IDs = []
+        if self.df_points is not None:
+            for row in self.df_points.itertuples():
+                prompt_id = row.id
+                point = (row.z, row.y, row.x)
+                print(f'Adding point prompt {point} with id = {prompt_id}...')
+                parent_obj_id = row.Cell_ID if row.Cell_ID == prompt_id else 0
+                self.model.add_prompt(
+                    prompt=point,
+                    prompt_id=prompt_id,
+                    parent_obj_id=parent_obj_id,
+                    image=prompt_image,
+                    image_origin=self.image_origin,
+                    prompt_type='point'
+                )
+            edited_IDs = list(self.df_points['Cell_ID'].unique())
+
+        if self.df_boxes is not None:
+            for row in self.df_boxes.itertuples():
+                z = None if pd.isna(row.z) else int(row.z)
+                box = (
+                    z, float(row.ymin), float(row.xmin), float(row.ymax),
+                    float(row.xmax)
+                )
+                prompt_id = int(row.id)
+                print(f'Adding box prompt {box} with id = {prompt_id}...')
+                self.model.add_prompt(
+                    prompt=box,
+                    prompt_id=prompt_id,
+                    image=prompt_image,
+                    image_origin=self.image_origin,
+                    prompt_type='box'
+                )
+            edited_IDs.extend(self.df_boxes['id'].unique())
+
+        lab = self.posData.lab
+        image = self.global_image
+        segment_kwargs = dict(self.model_segment_kwargs)
+        if self.z_slice is not None:
+            lab = lab[self.z_slice]
+            if self._accepts_kwarg(self.model.segment, 'z_slice'):
+                segment_kwargs['z_slice'] = self.z_slice
+            else:
+                # The model cannot segment one z-slice of a z-stack (e.g.,
+                # a custom model) --> give it only the z-slice
+                image = image[self.z_slice]
+
         lab_out = self.model.segment(
-            self.global_image, 
-            lab=self.posData.lab,
-            **self.model_segment_kwargs
+            image,
+            lab=lab,
+            **segment_kwargs
         )
-        edited_IDs = self.df_points['Cell_ID'].unique()
+
+        lab_out = np.asarray(lab_out)
+        is_whole_zstack = (
+            self.z_slice is not None
+            and lab_out.ndim == lab.ndim + 1
+            and lab_out.shape[1:] == lab.shape
+        )
+        if is_whole_zstack:
+            # The model ignored `z_slice` (e.g., dropped by the model server
+            # because the model does not accept it) and segmented the
+            # entire z-stack
+            lab_out = lab_out[self.z_slice]
+        if lab_out.shape != lab.shape:
+            raise ValueError(
+                f'The model output has shape {lab_out.shape} which is '
+                f'different from the segmentation masks shape {lab.shape}.'
+            )
+
+        if self.id_offset:
+            max_output_id = int(lab_out.max()) if lab_out.size else 0
+            if int(self.id_offset) + max_output_id > np.iinfo(np.uint32).max:
+                raise ValueError(
+                    'Cannot add new objects: their IDs would exceed the uint32 '
+                    'range. Relabel the existing objects before segmenting.'
+                )
+            lab_out = lab_out.astype(np.uint32)
+            lab_out[lab_out > 0] += np.uint32(self.id_offset)
 
         lab_new, lab_union, lab_interesection = (
             utils.insert_model_output_into_labels(
-                self.posData.lab, 
-                lab_out, 
+                lab,
+                lab_out,
                 edited_IDs=edited_IDs
             )
         )
-        
+
         self.signals.finished.emit((lab_new, lab_union, lab_interesection))
+
+class MagicPromptsSegmStackWorker(segmVideoWorker):
+    """Segment a range of frames with a trained promptable model (e.g.,
+    ConvPaint trained on brush strokes). Reuses the signals of
+    `segmVideoWorker` so that `guiWin.segmVideoWorkerFinished` can be used.
+    """
+    def __init__(
+            self, posData, model, model_segment_kwargs, startFrameNum,
+            stopFrameNum, annot_ndim
+        ):
+        QObject.__init__(self)
+        self.posData = posData
+        self.model = model
+        self.model_kwargs = model_segment_kwargs
+        self.startFrameNum = startFrameNum
+        self.stopFrameNum = stopFrameNum
+        self.annot_ndim = annot_ndim
+        self.logger = workerLogger(self.progress)
+
+    @worker_exception_handler
+    def run(self):
+        from cellacdc.promptable_models import utils
+
+        t0 = time.perf_counter()
+        self.posData.segm_data = self._check_extend_segm_data(
+            self.posData.segm_data, self.stopFrameNum
+        )
+        lab_shape = self.posData.segm_data.shape[1:]
+        for frame_i in range(self.startFrameNum-1, self.stopFrameNum):
+            img = utils.get_brush_strokes_image(
+                self.posData, frame_i, self.annot_ndim
+            )
+            segment_kwargs = {**self.model_kwargs, 'frame_i': frame_i}
+            lab = self.model.segment(img, **segment_kwargs)
+            lab = np.asarray(lab)
+            if lab.shape != lab_shape:
+                raise ValueError(
+                    f'The model output of frame n. {frame_i+1} has shape '
+                    f'{lab.shape} which is different from the segmentation '
+                    f'masks shape {lab_shape}.'
+                )
+            self.posData.segm_data[frame_i] = lab
+            self.progressBar.emit(1)
+        t1 = time.perf_counter()
+        exec_time = t1-t0
+        self.finished.emit(exec_time, self.startFrameNum, self.stopFrameNum)
 
 class FillHolesInSegWorker(BaseWorkerUtil):
     sigAskAppendName = Signal(str)
@@ -6647,9 +7080,11 @@ class CountObjectsInSegm(BaseWorkerUtil):
                 
                 self.logger.log('Counting objects...')
                 
-                countMapper = posData.countObjectsInSegm()
+                countMapper, numObjsPerFrame = posData.countObjectsInSegm()
                 countMapper.pop('In current frame', None)
-                df_count_endname = posData.saveObjCounts(countMapper)
+                df_count_endname = posData.saveObjCounts(
+                    countMapper, numObjsPerFrame
+                )
                 
                 self.logger.log(
                     'Saved object counts table to file ending with: '
@@ -6657,5 +7092,908 @@ class CountObjectsInSegm(BaseWorkerUtil):
                 )
                 
                 self.signals.progressBar.emit(1)
+
+        self.signals.finished.emit(self)
+
+class ComputeBackgroundValuesWorker(BaseWorkerUtil):
+    """Worker of `utils.computeBackgroundValues.ComputeBackgroundValuesUtil`.
+
+    See `cellacdc.background_values` for the method. The GUI answers
+    `sigAskParams` by setting `self.params` (dict with the keys `channels`,
+    `statistic`, `exclude_zero_pixels`, `output_name`, `use_acdc_output`,
+    `low_percentile`, `high_percentile`) or `self.abort`. With
+    `use_acdc_output`, the mean intensities of the cells are read from a
+    selected acdc_output table (not modified) for the normalization
+    constants.
+    """
+    sigAskParams = Signal(object)
+    sigAborted = Signal()
+    sigSummary = Signal(object, object)
+
+    def __init__(self, mainWin):
+        super().__init__(mainWin)
+        self.params = None
+
+    def emitAskParams(self, expPaths):
+        self.mutex.lock()
+        self.sigAskParams.emit(expPaths)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    def _saveCsv(self, df, csv_path, index=False):
+        while True:
+            try:
+                df.to_csv(csv_path, index=index)
+                return
+            except PermissionError:
+                traceback_str = traceback.format_exc()
+                self.mutex.lock()
+                self.signals.sigPermissionError.emit(traceback_str, csv_path)
+                self.waitCond.wait(self.mutex)
+                self.mutex.unlock()
+
+    def _selectFiles(self, expPaths, use_acdc_output):
+        """Ask the segmentation file (and acdc_output table) per experiment.
+
+        Returns None when the user cancelled, otherwise
+        {exp_path: (segm_endname, acdc_output_endname or None)}. Experiments
+        without segmentation files are skipped.
+        """
+        selections = {}
+        for exp_path, pos_foldernames in expPaths.items():
+            has_segm = has_acdc_output = False
+            for pos in pos_foldernames:
+                images_path = os.path.join(exp_path, pos, 'Images')
+                has_segm = has_segm or bool(load.get_segm_files(images_path))
+                has_acdc_output = has_acdc_output or bool(
+                    load.get_acdc_output_files(images_path)
+                )
+            if not has_segm:
+                self.logger.log(
+                    f'[WARNING]: No segmentation file found in "{exp_path}". '
+                    'Experiment skipped.'
+                )
+                continue
+
+            self.mainWin.infoText = (
+                'Select the segmentation file that defines the '
+                '<b>background</b> (pixels outside of the segmented objects).'
+                '<br>Ideally, <b>all cells are segmented</b> in this file.'
+            )
+            abort = self.emitSelectSegmFiles(exp_path, pos_foldernames)
+            if abort:
+                return
+            segm_endname = self.mainWin.endFilenameSegm
+
+            acdc_output_endname = None
+            if use_acdc_output and not has_acdc_output:
+                self.logger.log(
+                    f'[WARNING]: No acdc_output table found in "{exp_path}". '
+                    'Only the background values will be computed.'
+                )
+            elif use_acdc_output:
+                abort = self.emitSelectAcdcOutputFiles(
+                    exp_path, pos_foldernames,
+                    infoText=(
+                        ' with the mean intensities for the normalization '
+                        'constants'
+                    ),
+                    allowSingleSelection=True, multiSelection=False
+                )
+                if abort or not self.mainWin.selectedAcdcOutputEndnames:
+                    return
+                acdc_output_endname = (
+                    self.mainWin.selectedAcdcOutputEndnames[0]
+                )
+            selections[exp_path] = (segm_endname, acdc_output_endname)
+        return selections
+
+    def _loadPositionData(self, images_path, segm_endname, channels):
+        """Load the segmentation and channel images of one Position.
+
+        Returns (images, segm, basename) with data shaped (T, [Z,] Y, X).
+        Raises FileNotFoundError with a message for the log when the Position
+        cannot be processed.
+        """
+        basename, _ = myutils.getBasenameAndChNames(images_path)
+        segm_filenames = {
+            f'{basename}{segm_endname}.npz', f'{basename}{segm_endname}.npy'
+        }
+        segm_files = [
+            file for file in load.get_segm_files(images_path)
+            if file in segm_filenames
+        ]
+        if not segm_files:
+            raise FileNotFoundError(
+                f'Segmentation file "{basename}{segm_endname}.npz" not found.'
+            )
+        segm_filepath = os.path.join(images_path, segm_files[0])
+
+        channel_filepaths = {}
+        for channel in channels:
+            # Match '<basename><channel>' so that e.g. 'GFP' is not
+            # loaded from 'mGFP'
+            filepath = load.get_filename_from_channel(
+                images_path, channel, basename=basename
+            )
+            if filepath:
+                channel_filepaths[channel] = filepath
+        if not channel_filepaths:
+            raise FileNotFoundError(
+                f'None of the channels {list(channels)} found.'
+            )
+
+        first_channel, first_filepath = next(iter(channel_filepaths.items()))
+        posData = load.loadData(first_filepath, first_channel)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        posData.loadOtherFiles(load_segm_data=False, load_metadata=True)
+        size_t = int(posData.SizeT)
+
+        if segm_filepath.endswith('.npy'):
+            segm = np.load(segm_filepath)
+        else:
+            with np.load(segm_filepath) as archive:
+                segm = archive[archive.files[0]]
+        segm = background_values.as_frames(segm, size_t)
+
+        images = {}
+        for channel, filepath in channel_filepaths.items():
+            img = load.load_image_file(filepath)
+            images[channel] = background_values.as_frames(img, size_t)
+        return images, segm, basename
+
+    def _processPosition(
+            self, images_path, segm_endname, acdc_endname, params,
+            raw_means, backgrounds
+        ):
+        """Compute, save and pool the background of one Position.
+
+        Returns True if the Position was processed.
+        """
+        statistic = params['statistic']
+        try:
+            images, segm, basename = self._loadPositionData(
+                images_path, segm_endname, params['channels']
+            )
+        except FileNotFoundError as err:
+            self.logger.log(
+                f'[WARNING]: {err} Position "{images_path}" skipped.'
+            )
+            return False
+
+        missing = [ch for ch in params['channels'] if ch not in images]
+        if missing:
+            self.logger.log(
+                f'[WARNING]: Channels {missing} not found in "{images_path}".'
+            )
+        num_frames = min([len(segm), *[len(img) for img in images.values()]])
+        self.signals.sigInitInnerPbar.emit(num_frames)
+        try:
+            bkgr_df = background_values.compute_background_values(
+                images, segm,
+                exclude_zero_pixels=params['exclude_zero_pixels'],
+                progress_callback=(
+                    lambda: self.signals.sigUpdateInnerPbar.emit(1)
+                )
+            )
+        except ValueError as err:
+            self.logger.log(
+                f'[WARNING]: {err} Position "{images_path}" skipped.'
+            )
+            return False
+
+        num_empty = int((bkgr_df['num_objects'] == 0).sum())
+        if num_empty:
+            self.logger.log(
+                f'[WARNING]: {num_empty} frame(s) without segmented objects: '
+                'their background is left empty (NaN).'
+            )
+        bkgr_csv_path = os.path.join(
+            images_path, f'{basename}{params["output_name"]}.csv'
+        )
+        self._saveCsv(bkgr_df, bkgr_csv_path)
+        self.logger.log(f'Background values saved to "{bkgr_csv_path}"')
+        for channel in images:
+            col = background_values.background_colname(channel, statistic)
+            backgrounds[channel].append(bkgr_df[col].to_numpy())
+
+        if acdc_endname is not None:
+            acdc_csv_path = os.path.join(
+                images_path, f'{basename}{acdc_endname}.csv'
+            )
+            self._collectCellMeans(
+                acdc_csv_path, list(images), segm.ndim == 4, raw_means
+            )
+        return True
+
+    @worker_exception_handler
+    def run(self):
+        expPaths = self.mainWin.expPaths
+        self.signals.initProgressBar.emit(0)
+
+        abort = self.emitAskParams(expPaths)
+        if abort or self.params is None:
+            self.sigAborted.emit()
+            return
+        params = self.params
+
+        selections = self._selectFiles(
+            expPaths, params['use_acdc_output']
+        )
+        if selections is None:
+            self.sigAborted.emit()
+            return
+
+        raw_means = defaultdict(list)
+        backgrounds = defaultdict(list)
+        num_positions = 0
+        tot_pos = sum(len(expPaths[exp_path]) for exp_path in selections)
+        self.signals.initProgressBar.emit(tot_pos)
+        for i, (exp_path, (segm_endname, acdc_endname)) in enumerate(
+                selections.items()
+            ):
+            pos_foldernames = expPaths[exp_path]
+            for p, pos in enumerate(pos_foldernames):
+                if self.abort:
+                    self.sigAborted.emit()
+                    return
+
+                self.logger.log(
+                    f'Processing experiment n. {i+1}/{len(selections)}, '
+                    f'{pos} ({p+1}/{len(pos_foldernames)})'
+                )
+                images_path = os.path.join(exp_path, pos, 'Images')
+                self.signals.sigUpdatePbarDesc.emit(
+                    f'Processing {os.path.join(exp_path, pos)}'
+                )
+                processed = self._processPosition(
+                    images_path, segm_endname, acdc_endname, params,
+                    raw_means, backgrounds
+                )
+                num_positions += int(processed)
+                self.signals.progressBar.emit(1)
+
+        if self.abort:
+            # Cancelled during the last Position: no summary
+            self.sigAborted.emit()
+            return
+
+        if num_positions == 0:
+            self.sigSummary.emit(pd.DataFrame(), {'num_positions': 0})
+            self.signals.finished.emit(self)
+            return
+
+        summary_df = background_values.normalization_constants(
+            raw_means, backgrounds,
+            low_percentile=params['low_percentile'],
+            high_percentile=params['high_percentile']
+        )
+        summary_df.insert(1, 'background_statistic', params['statistic'])
+        summary_df['exclude_zero_pixels'] = params['exclude_zero_pixels']
+        summary_df['num_positions'] = num_positions
+        summary_df['experiment_folders'] = ';'.join(selections)
+        for exp_path in selections:
+            summary_csv_path = os.path.join(
+                exp_path, f'{params["output_name"]}_summary.csv'
+            )
+            self._saveCsv(summary_df, summary_csv_path)
+            self.logger.log(f'Summary saved to "{summary_csv_path}"')
+        self.sigSummary.emit(summary_df, {'num_positions': num_positions})
+        self.signals.finished.emit(self)
+
+    def _collectCellMeans(
+            self, acdc_csv_path, channels, is_segm_3D, raw_means
+        ):
+        """Pool the mean intensities of the included cells of `channels`
+        from an acdc_output table (read only) into `raw_means`."""
+        if not os.path.exists(acdc_csv_path):
+            self.logger.log(
+                f'[WARNING]: Table "{acdc_csv_path}" not found. '
+                'Its cells are not used for the normalization constants.'
+            )
+            return
+        acdc_df = load.read_acdc_df_csv(acdc_csv_path)
+        missing = []
+        for channel in channels:
+            source_col, values = background_values.cell_mean_values(
+                acdc_df, channel, is_segm_3D=is_segm_3D
+            )
+            if source_col is None:
+                missing.append(channel)
+                continue
+            raw_means[channel].append(values)
+        if missing:
+            expected = [
+                ' or '.join(
+                    background_values.mean_source_columns(ch, is_segm_3D)
+                )
+                for ch in missing
+            ]
+            self.logger.log(
+                f'[WARNING]: Columns {expected} not found in '
+                f'"{acdc_csv_path}". Compute the mean intensity of these '
+                'channels first (e.g., with the "Compute measurements" '
+                'utility).'
+            )
+
+    # Disabled for now (not used): added per-frame background-corrected
+    # columns to the acdc_output table. See `background_values`.
+    # def _correctAcdcOutput(
+    #         self, acdc_csv_path, bkgr_df, channels, statistic, is_segm_3D,
+    #         raw_means, corrected_means
+    #     ):
+    #     if not os.path.exists(acdc_csv_path):
+    #         self.logger.log(
+    #             f'[WARNING]: Table "{acdc_csv_path}" not found. '
+    #             'Background correction skipped.'
+    #         )
+    #         return
+    #     acdc_df = load.read_acdc_df_csv(acdc_csv_path)
+    #     acdc_df, corrected, skipped = (
+    #         background_values.add_background_corrected_columns(
+    #             acdc_df, bkgr_df, channels, statistic, is_segm_3D=is_segm_3D
+    #         )
+    #     )
+    #     if skipped:
+    #         expected = [
+    #             ' or '.join(
+    #                 background_values.mean_source_columns(ch, is_segm_3D)
+    #             )
+    #             for ch in skipped
+    #         ]
+    #         self.logger.log(
+    #             f'[WARNING]: Columns {expected} not found in '
+    #             f'"{acdc_csv_path}". Compute the mean intensity of these '
+    #             'channels first (e.g., with the "Compute measurements" '
+    #             'utility).'
+    #         )
+    #     if not corrected:
+    #         return
+    #     self._saveCsv(acdc_df, acdc_csv_path)
+    #     included = background_values.included_cells_mask(acdc_df)
+    #     for channel, source_col in corrected.items():
+    #         corrected_col = background_values.corrected_colname(source_col)
+    #         raw = pd.to_numeric(acdc_df[source_col], errors='coerce')
+    #         num_nan = int((raw.notna() & acdc_df[corrected_col].isna()).sum())
+    #         self.logger.log(
+    #             f'Added column "{corrected_col}" to "{acdc_csv_path}"'
+    #         )
+    #         if num_nan:
+    #             self.logger.log(
+    #                 f'[WARNING]: "{corrected_col}" is empty for {num_nan} '
+    #                 'row(s) of frames without a background value. Cell-ACDC '
+    #                 'reads these as 0 when the table has cell cycle '
+    #                 'annotations.'
+    #             )
+    #         raw_means[channel].append(raw[included].to_numpy())
+    #         corrected_means[channel].append(
+    #             acdc_df.loc[included, corrected_col].to_numpy()
+    #         )
+
+
+class CreateSymLinkToPosWinWorker(QObject):
+    def __init__(
+            self, 
+            exp_pos_mapper, 
+            dst_folderpath, 
+            exp_segm_files_to_copy_mapper
+        ):
+        QObject.__init__(self)
+        self.signals = signals()
+        self.logger = workerLogger(self.signals.progress)
+        
+        self._exp_pos_mapper = exp_pos_mapper
+        self._dst_folderpath = dst_folderpath
+        self._exp_segm_files_to_copy_mapper = exp_segm_files_to_copy_mapper
+    
+    def log_current_pos(self, src_pos_path, dst_pos_path):
+        sep = '-'*100
+        text = (
+            f'{sep}\nLinking following positions:\n\n'
+            f'{src_pos_path}\n'
+            f'--> {dst_pos_path}\n'
+        )
+        self.logger.log(text)
+    
+    @worker_exception_handler
+    def run(self):
+        for exp_path, pos_foldernames in self._exp_pos_mapper.items():
+            exp_foldername = os.path.basename(exp_path)
+            dst_exp_path = os.path.join(self._dst_folderpath, exp_foldername)
+            if os.path.exists(dst_exp_path):
+                raise FileExistsError(
+                    'The destination folder path already exists. '
+                    'Please, select a destination folder where '
+                    'the experiment folders do not exist. '
+                    f'Existing folder: "{dst_exp_path}"'
+                )
+            
+            segm_endanmes_to_copy = self._exp_segm_files_to_copy_mapper.get(
+                exp_path, []
+            )
+            for pos in pos_foldernames:
+                src_pos_path = os.path.join(exp_path, pos)
+                dst_pos_path = os.path.join(dst_exp_path, pos)
+                self.log_current_pos(src_pos_path, dst_pos_path)
+                load.create_symlinked_pos_folder(
+                    src_pos_path, 
+                    dst_pos_path, 
+                    segm_endanmes_to_copy
+                )
+                self.signals.progressBar.emit(1)
+                
+        self.signals.finished.emit(self)
+
+class SplitVideoIntoFrameTiffs(BaseWorkerUtil):
+    sigAskSetup = Signal(object)
+    sigCancelled = Signal()
+    sigAskDstFolderExist = Signal(str)
+
+    def __init__(self, mainWin):
+        super().__init__(mainWin)
+
+    def emitAskSetup(self, exp_path, pos_foldernames, video_endname):
+        self.mutex.lock()
+        self.sigAskSetup.emit((exp_path, pos_foldernames, video_endname))
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    def emitAskDstFolderExist(self, videoDstFolderPath):
+        self.mutex.lock()
+        self.sigAskDstFolderExist.emit(videoDstFolderPath)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    @worker_exception_handler
+    def run(self):
+        debugging = False
+        expPaths = self.mainWin.expPaths
+        tot_exp = len(expPaths)
+        self.signals.initProgressBar.emit(0)
+        tot_num_pos = 0
+        for exp_path, pos_foldernames in expPaths.items():
+            tot_num_pos += len(pos_foldernames)
+        tot_digits = max(2, len(str(tot_num_pos)))
+        k = 0
+        for i, (exp_path, pos_foldernames) in enumerate(expPaths.items()):
+            self.errors = {}
+            tot_pos = len(pos_foldernames)
+
+            if i == 0:
+                self.mainWin.infoText = 'Select <b>video file to split</b>'
+                cancel = self.emitSelectVideoFile(
+                    exp_path, pos_foldernames, False
+                )
+                if cancel:
+                    self.sigCancelled.emit()
+                    return
+                
+                selectedVideoEndname = self.selectedVideoEndname
+
+                # Emit ask setup parameters
+                self.mainWin.infoText = 'Setup video splitting process'
+                self.emitAskSetup(
+                    exp_path, pos_foldernames, selectedVideoEndname
+                )
+                if self.abort:
+                    self.sigCancelled.emit()
+                    return
+            
+            dtype = self.dtypeOut
+            prefix = self.prefixText
+            onlyUntilTracked = self.onlyUntilTracked
+            onlyUntilAnnotated = self.onlyUntilAnnotated
+            acdcOutputEndname = self.acdcOutputEndname
+            dstFolderPath = self.dstFolderPath
+
+            self.signals.initProgressBar.emit(len(pos_foldernames))
+            for p, pos in enumerate(pos_foldernames):
+                if self.abort:
+                    self.sigCancelled.emit()
+                    return
+
+                self.logger.log(
+                    f'Processing experiment n. {i+1}/{tot_exp}, '
+                    f'{pos} ({p+1}/{tot_pos})'
+                )
+
+                pos_num_str = f'{k+1}'.zfill(tot_digits)
+                videoDstFolderPath = os.path.join(
+                    dstFolderPath, pos_num_str
+                )
+
+                if os.path.exists(videoDstFolderPath):
+                    self.emitAskDstFolderExist(videoDstFolderPath)
+                    if self.abort:
+                        self.sigCancelled.emit()
+                        return
+                    
+                    io.delete_folder_content(videoDstFolderPath)
+
+                images_path = os.path.join(exp_path, pos, 'Images')
+                basename, chNames = myutils.getBasenameAndChNames(images_path)
+                ls = myutils.listdir(images_path)
+                imageFilepath = [
+                    os.path.join(images_path, f) for f in ls 
+                    if f == f'{basename}{selectedVideoEndname}'
+                ][0]
+                image_data = load.load_image_file(imageFilepath)
+
+                numFrames = len(image_data)
+                if onlyUntilTracked or onlyUntilAnnotated:
+                    acdc_df = load.load_acdc_df_file(
+                        images_path, 
+                        end_name_acdc_df_file=acdcOutputEndname
+                    )
+
+                if self.numFramesToSplit is not None:
+                    numFrames = self.numFramesToSplit
+                elif onlyUntilTracked:
+                    numFrames = acdc_df['frame_i'].max() + 1
+                elif onlyUntilAnnotated:
+                    try:
+                        ccs = acdc_df[['cell_cycle_stage']]
+                    except KeyError:
+                        ccs = acdc_df[['generation_num_tree']]
+                    last_index_cca_df = ccs.last_valid_index()
+                    numFrames = (
+                        acdc_df.loc[:last_index_cca_df, 'frame_i'].max() + 1
+                    )
+
+                self.logger.log(
+                    f'Splitting video into single-frame TIFF files '
+                    f'until frame n. {numFrames}...'
+                )
+                
+                self.signals.sigInitInnerPbar.emit(numFrames)
+                for frame_i in range(numFrames):
+                    img = myutils.convert_to_dtype(image_data[frame_i], dtype)
+                    t_str = str(frame_i).zfill(3)
+                    frame_filename = f'{prefix}{t_str}.tif'
+                    frame_filepath = os.path.join(
+                        videoDstFolderPath, frame_filename
+                    )
+                    skimage.io.imsave(frame_filepath, img)
+                    self.signals.sigUpdateInnerPbar.emit(1)
+                
+                self.signals.progressBar.emit(1)
+
+                k += 1
+
+        self.signals.finished.emit(self)
+
+class CreateCtcTableFromAcdcOutput(BaseWorkerUtil):
+    sigCancelled = Signal()
+
+    def __init__(self, mainWin):
+        super().__init__(mainWin)
+
+    @worker_exception_handler
+    def run(self):
+        debugging = False
+        expPaths = self.mainWin.expPaths
+        tot_exp = len(expPaths)
+        self.signals.initProgressBar.emit(0)
+        for i, (exp_path, pos_foldernames) in enumerate(expPaths.items()):
+            self.errors = {}
+            tot_pos = len(pos_foldernames)
+
+            self.mainWin.infoText = (
+                'Select <code>acdc_output</code> file(s) '
+                '<b>to convert to CTC table(s)</b>'
+            )
+            cancel = self.emitSelectAcdcOutputFiles(
+                exp_path, pos_foldernames, 
+                infoText=' to convert to CTC table',
+                allowSingleSelection=True
+            )
+            if cancel:
+                self.sigCancelled.emit()
+                return
+            
+            selectedAcdcOutputEndnames = self.mainWin.selectedAcdcOutputEndnames
+
+            self.signals.initProgressBar.emit(len(pos_foldernames))
+            for p, pos in enumerate(pos_foldernames):
+                if self.abort:
+                    self.sigCancelled.emit()
+                    return
+
+                self.logger.log(
+                    f'Processing experiment n. {i+1}/{tot_exp}, '
+                    f'{pos} ({p+1}/{tot_pos})'
+                )
+
+                images_path = os.path.join(exp_path, pos, 'Images')
+                basename, chNames = myutils.getBasenameAndChNames(images_path)
+                for acdcOutEndname in selectedAcdcOutputEndnames:
+                    df_ctc, df_ctc_filepath = (
+                        load.create_ctc_table_from_images_path(
+                            images_path,
+                            acdc_output_endname=acdcOutEndname
+                        )
+                    )
+                    self.logger.log(f'CTC table saved at "{df_ctc_filepath}"')
+                
+                self.signals.progressBar.emit(1)
+
+        self.signals.finished.emit(self)
+
+class CreateTrackastraInputDataWorker(BaseWorkerUtil):
+    sigAskSetup = Signal(object)
+    sigWarnPartialDstPosFolderFound = Signal(str, str)
+    sigAskDstFolderExist = Signal(str)
+    sigCancelled = Signal()
+
+    def __init__(self, mainWin):
+        super().__init__(mainWin)
+
+    def emitAskSetup(self, exp_path, pos_foldernames, video_endname):
+        self.mutex.lock()
+        self.sigAskSetup.emit((exp_path, pos_foldernames, video_endname))
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    def emitWarnPartialDstPosFolderFound(self, dstFolderPath, pos_num_str):
+        self.mutex.lock()
+        self.sigWarnPartialDstPosFolderFound.emit(dstFolderPath, pos_num_str)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+    
+    def emitAskDstFolderExist(self, videoDstFolderPath):
+        self.mutex.lock()
+        self.sigAskDstFolderExist.emit(videoDstFolderPath)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        return self.abort
+
+    @worker_exception_handler
+    def run(self):
+        debugging = False
+        expPaths = self.mainWin.expPaths
+        tot_exp = len(expPaths)
+        self.signals.initProgressBar.emit(0)
+        tot_num_pos = 0
+        for exp_path, pos_foldernames in expPaths.items():
+            tot_num_pos += len(pos_foldernames)
+        tot_digits = max(2, len(str(tot_num_pos)))
+        src_paths_info = {
+            'generated_folder': [],
+            'source_position_folder': []    
+        }
+        self._warnings = defaultdict(dict)
+        k = 0
+        for i, (exp_path, pos_foldernames) in enumerate(expPaths.items()):
+            self.errors = {}
+            tot_pos = len(pos_foldernames)
+
+            if i == 0:
+                self.mainWin.infoText = 'Select <b>input video file</b>'
+                cancel = self.emitSelectVideoFile(
+                    exp_path, pos_foldernames, False
+                )
+                if cancel:
+                    self.sigCancelled.emit()
+                    return
+                
+                selectedVideoEndname = self.selectedVideoEndname
+
+                # Emit ask setup parameters
+                self.mainWin.infoText = 'Setup Trackastra data creation process'
+                self.emitAskSetup(
+                    exp_path, pos_foldernames, selectedVideoEndname
+                )
+                if self.abort:
+                    self.sigCancelled.emit()
+                    return
+                
+                dtype = self.dtypeOut
+                prefix = self.prefixText
+                onlyUntilTracked = self.onlyUntilTracked
+                onlyUntilAnnotated = self.onlyUntilAnnotated
+                acdcOutputEndname = self.acdcOutputEndname
+                dstFolderPath = self.dstFolderPath
+
+            self.signals.initProgressBar.emit(len(pos_foldernames))
+            for p, pos in enumerate(pos_foldernames):
+                if self.abort:
+                    self.sigCancelled.emit()
+                    return
+
+                pos_path = os.path.join(exp_path, pos)
+                pos_num_str = f'{k+1}'.zfill(tot_digits)
+                videoDstFolderPath = os.path.join(
+                    dstFolderPath, pos_num_str
+                )
+                gtDstFolderPath = os.path.join(
+                    dstFolderPath, f'{pos_num_str}_GT', 'TRA'
+                )
+
+                partial_dst_pos_found = (
+                    os.path.exists(videoDstFolderPath)
+                    ^ os.path.exists(gtDstFolderPath)
+                ) 
+                if partial_dst_pos_found:
+                    self.emitWarnPartialDstPosFolderFound(
+                        dstFolderPath, pos_num_str
+                    )
+                    self.sigCancelled.emit()
+                    return
+
+                if os.path.exists(videoDstFolderPath):
+                    self.emitAskDstFolderExist(videoDstFolderPath)
+                    if self.abort:
+                        self.sigCancelled.emit()
+                        return
+                    
+                    io.delete_folder_content(videoDstFolderPath)
+                    io.delete_folder_content(gtDstFolderPath)
+
+                src_paths_info['generated_folder'].append(videoDstFolderPath)
+                src_paths_info['source_position_folder'].append(pos_path)
+            
+                self.logger.log(
+                    f'Processing experiment n. {i+1}/{tot_exp}, '
+                    f'{pos} ({p+1}/{tot_pos})'
+                )
+
+                images_path = os.path.join(pos_path, 'Images')
+                basename, chNames = myutils.getBasenameAndChNames(images_path)
+                ls = myutils.listdir(images_path)
+                imageFilepath = [
+                    os.path.join(images_path, f) for f in ls 
+                    if f == f'{basename}{selectedVideoEndname}'
+                ][0]
+                image_data = load.load_image_file(imageFilepath)
+                segmEndname = (
+                    acdcOutputEndname
+                        .replace(
+                            'acdc_output', 'segm'
+                        )
+                        .replace(
+                            '.csv', '.npz'
+                        )
+                )
+                segm_data = load.load_segm_file(
+                    images_path,
+                    end_name_segm_file=segmEndname
+                )
+                if segm_data is None:
+                    warning_class = (
+                        f'Segmentation file ending with "{segmEndname}" not found'
+                    )
+                    self.logger.log(
+                        f'---------------------------------\n'
+                        f'[WARNING]: {warning_class} in "{images_path}".'
+                        f'\n================================='
+                    )
+                    
+                    self._warnings[images_path] = warning_class
+                    continue
+
+                numFrames = len(image_data)
+                acdc_df = load.load_acdc_df_file(
+                    images_path, 
+                    end_name_acdc_df_file=acdcOutputEndname
+                )
+
+                if acdc_df is None:
+                    warning_class = (
+                        '`acdc_output` CSV file ending with '
+                        f'"{acdcOutputEndname}" not found'
+                    )
+                    self.logger.log(
+                        f'---------------------------------\n'
+                        f'[WARNING]: {warning_class} in "{images_path}".\n\n'
+                        'Skipping this position.'
+                        f'\n================================='
+                    )
+                    self._warnings[images_path] = warning_class
+                    continue
+
+                if 'generation_num_tree' not in acdc_df.columns:
+                    warning_class = (
+                        '`acdc_output` CSV file ending with '
+                        f'"{acdcOutputEndname}" does not have lineage '
+                        'tree annotations'
+                    )
+                    self.logger.log(
+                        f'---------------------------------\n'
+                        f'[WARNING]: {warning_class} in \n\n'
+                        f'"{images_path}".\n\n'
+                        'Skipping this position.'
+                        f'\n================================='
+                    )
+                    self._warnings[images_path] = warning_class
+                    continue
+                
+                os.makedirs(videoDstFolderPath, exist_ok=True)
+                os.makedirs(gtDstFolderPath, exist_ok=True)
+
+                if self.numFramesToSplit is not None:
+                    numFrames = self.numFramesToSplit
+                else:
+                    try:
+                        ccs = acdc_df[['cell_cycle_stage']]
+                    except KeyError:
+                        ccs = acdc_df[['generation_num_tree']]
+                    last_index_cca_df = ccs.last_valid_index()
+                    numFrames = (
+                        acdc_df.loc[:last_index_cca_df, 'frame_i'].max() + 1
+                    )
+
+                self.logger.log(
+                    f'Splitting video into single-frame TIFF files '
+                    f'until frame n. {numFrames}...'
+                )
+
+                t_digits = max(3, len(str(numFrames)))
+                self.signals.sigInitInnerPbar.emit(numFrames*2)
+                for frame_i in range(numFrames):
+                    img = myutils.convert_to_dtype(image_data[frame_i], dtype)
+                    t_str = str(frame_i).zfill(t_digits)
+                    frame_filename = f'{prefix}{t_str}.tif'
+                    frame_filepath = os.path.join(
+                        videoDstFolderPath, frame_filename
+                    )
+                    skimage.io.imsave(frame_filepath, img, check_contrast=False)
+                    self.signals.sigUpdateInnerPbar.emit(1)
+
+                self.logger.log(
+                    f'Splitting segmentation into single-frame GT TIFF files '
+                    f'until frame n. {numFrames}...'
+                )
+                acdc_df = acdc_df.set_index('frame_i')
+                for frame_i in range(numFrames):
+                    cca_df_frame_i = acdc_df.loc[[frame_i]]
+                    lab = segm_data[frame_i]
+                    lab = core.replace_Cell_ID_with_Cell_ID_tree(
+                        lab, cca_df_frame_i
+                    )
+                    if np.any(lab > np.iinfo(np.uint16).max):
+                        raise ValueError(
+                            'Segmentation IDs exceed the uint16 range; '
+                            'remap mask and CTC IDs consistently before export.'
+                        )
+                    
+                    lab = lab.astype(np.uint16)
+                    t_str = str(frame_i).zfill(t_digits)
+                    lab_filename = f'man_track{t_str}.tif'
+                    lab_filepath = os.path.join(
+                        gtDstFolderPath, lab_filename
+                    )
+                    skimage.io.imsave(lab_filepath, lab, check_contrast=False)
+                    self.signals.sigUpdateInnerPbar.emit(1)
+
+                df_ctc_filepath = os.path.join(gtDstFolderPath, 'man_track.txt')
+                self.logger.log(
+                    f'Saving CTC table to {df_ctc_filepath}...'
+                )
+                df_ctc = core.acdc_df_to_ctc(
+                    acdc_df,
+                    last_training_frame_i=numFrames-1
+                )
+                df_ctc.to_csv(
+                    df_ctc_filepath,
+                    sep=" ",
+                    header=False,
+                    index=False,
+                )
+                
+                self.signals.progressBar.emit(1)
+
+                k += 1
+
+        df_src_path = pd.DataFrame(src_paths_info)
+        df_src_path.to_csv(
+            os.path.join(dstFolderPath, '_source_paths.txt'),
+            index=False
+        )
 
         self.signals.finished.emit(self)

@@ -15,6 +15,7 @@ import matplotlib.colors
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 import seaborn as sns
 
+from . import debugutils
 from tqdm import tqdm
 
 from . import GUI_INSTALLED
@@ -22,11 +23,104 @@ from . import GUI_INSTALLED
 if GUI_INSTALLED:
     from qtpy import QtGui
     from . import widgets
-
+    import pyqtgraph as pg
+    
+    
 from . import printl
 from . import _core, error_below, error_close
 from . import _run, core, myutils
 
+VisPyMarkerSymbols = Literal[
+    'disc', 
+    'arrow', 
+    'ring', 
+    'clobber', 
+    'square', 
+    'diamond', 
+    'vbar', 
+    'hbar', 
+    'cross', 
+    'tailed_arrow', 
+    'x', 
+    'triangle_up', 
+    'triangle_down', 
+    'star'
+]
+PyQtGraphScatterPlotSymbolToVispyMapper = {
+    'o': 'disc',
+    's': 'square', 
+    'd': 'diamond',
+    't': 'triangle_up', 
+    't1': 'triangle_down',
+    't2': 'triangle_down',
+    't3': 'triangle_down',
+    'p': 'diamond',
+    'h': 'diamond',
+    'arrow_up': 'arrow',
+    '+': 'cross',
+    'x': 'x',
+    'star': 'star',
+    '|': 'vbar',
+    '_': 'hbar',
+    'arrow_right': 'arrow',
+    'arrow_down': 'arrow',
+    'arrow_left': 'arrow',
+    'crosshair': 'cross',
+}
+
+
+PyQtGraphScatterPlotSymbolPathMatter = {}
+if GUI_INSTALLED:
+    PyQtGraphScatterPlotSymbolPathMatter = (
+        pg.graphicsItems.ScatterPlotItem.Symbols.copy()
+    )
+    # VisPy -> PyQtGraph
+    PyQtGraphScatterPlotSymbolPathMatter['disc'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['o']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['ring'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['o']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['square'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['s']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['diamond'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['d']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['triangle_up'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['t']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['triangle_down'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['t1']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['arrow'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['arrow_up']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['cross'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['+']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['x'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['x']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['star'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['star']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['vbar'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['|']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['hbar'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['_']
+    )
+
+    # Closest available approximations
+    PyQtGraphScatterPlotSymbolPathMatter['clobber'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['x']
+    )
+    PyQtGraphScatterPlotSymbolPathMatter['tailed_arrow'] = (
+        PyQtGraphScatterPlotSymbolPathMatter['arrow_up']
+    )
+    
+    
 def matplotlib_cmap_to_lut(
         cmap: Union[Iterable, matplotlib.colors.Colormap, str], 
         n_colors: int=256
@@ -44,6 +138,8 @@ def imshow(
         labels_overlays_luts: np.ndarray | List[np.ndarray]=None,
         points_coords: np.ndarray=None, 
         points_coords_df: pd.DataFrame | List[pd.DataFrame]=None,
+        points_coords_df_time_colname='',
+        points_coords_df_zslice_colname='z',
         points_groups: List[str]=None,
         points_data: Union[np.ndarray, pd.DataFrame, pd.Series]=None,
         hide_axes: bool=True, 
@@ -63,7 +159,10 @@ def imshow(
         show_duplicated_cursor=True, 
         selectable_images=False,
         infer_rgb=True,
-        print_call_stack: bool=False
+        print_call_stack: bool=False,
+        show_contours: bool=False,
+        show_IDs: bool=False,
+        win_stay_on_top: bool=True,
     ):
     if print_call_stack:
         myutils.print_call_stack()
@@ -110,6 +209,7 @@ def imshow(
         infer_rgb=infer_rgb,
         figure_title=figure_title,
         selectable_images=selectable_images,
+        win_stay_on_top=win_stay_on_top,
     )
     win.setWindowTitle(window_title)
     if app is not None:
@@ -130,10 +230,17 @@ def imshow(
         labels_overlays_luts=labels_overlays_luts,
         luts=luts, 
         autoLevels=autoLevels, 
-        autoLevelsOnScroll=autoLevelsOnScroll
+        autoLevelsOnScroll=autoLevelsOnScroll,
+        show_contours=show_contours,
+        show_IDs=show_IDs,
     )
     if points_coords_df is not None:
-        win.drawPointsFromDf(points_coords_df, points_groups=points_groups) 
+        win.drawPointsFromDf(
+            points_coords_df, 
+            points_groups=points_groups,
+            points_coords_df_time_colname=points_coords_df_time_colname,
+            points_coords_df_zslice_colname=points_coords_df_zslice_colname
+        ) 
     if points_coords is not None:
         points_coords = np.round(points_coords).astype(int)
         win.drawPoints(points_coords)
@@ -141,10 +248,11 @@ def imshow(
         win.setPointsData(points_data)
     if show_duplicated_cursor:
         win.setupDuplicatedCursors()
-    win.annotateObjectIDs(
-        annotate_labels_idxs=annotate_labels_idxs, 
-        init=True,
-    )
+    if annotate_labels_idxs is not None:
+        win.annotateObjectIDs(
+            annotate_labels_idxs=annotate_labels_idxs,
+            init=True,
+        )
     win.run(block=block, showMaximised=showMaximised, screenToWindowRatio=0.8)
     return win
 
@@ -767,20 +875,25 @@ def plt_contours(
         ax, lab=None, rp=None, plot_kwargs=None, only_IDs=None, 
         clear_borders=True, obj_contours_kwargs=None
     ):
+    from cellacdc import regionprops as acdc_regionprops
+    
     if rp is None:
-        rp = skimage.measure.regionprops(lab)
+        rp = acdc_regionprops.acdcRegionprops(lab, precache_centroids=False)
 
     if plot_kwargs is None:
         plot_kwargs = {}
     
     if obj_contours_kwargs is None:
         obj_contours_kwargs = {}
+    elif 'include_internal' in obj_contours_kwargs:
+        obj_contours_kwargs = obj_contours_kwargs.copy()
+        obj_contours_kwargs['all'] = obj_contours_kwargs.pop('include_internal')
     
     for obj in rp:
         if only_IDs is not None and obj.label not in only_IDs:
             continue
         
-        contours = core.get_obj_contours(obj, **obj_contours_kwargs)
+        contours = core.get_obj_contours(obj=obj, **obj_contours_kwargs)
         if not isinstance(contours, list):
             contours = [contours]        
         
