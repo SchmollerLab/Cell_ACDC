@@ -1828,12 +1828,18 @@ class QDialogModelParams(QDialog):
 
         txt = html_utils.paragraph("""
             <b>Please, set the diameter of the objects.</b><br><br>
-            The diameter is the most important parameter of Cellpose: the
+
+            The diameter is the most important parameter of Cellpose,<br>
+            because the
             image is rescaled so that the objects are about 30 pixels
-            wide.<br>
-            Cellpose 4 cannot estimate it, so set it to the typical
-            diameter of your objects in pixels. You can measure a few
-            objects, e.g., with the ruler of the GUI. 
+            wide.<br><br>
+
+            Cellpose 4 cannot estimate it automatically, so set it to the typical
+            diameter of your objects in pixels.<br><br>
+            
+            To estimate this parameter, you can measure a few
+            objects with the ruler of the GUI.<br><br>
+
             Thank you for your patience!
         """)
         msg = widgets_message_box.myMessageBox(wrapText=False)
