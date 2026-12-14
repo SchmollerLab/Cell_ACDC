@@ -386,7 +386,7 @@ class segmWin(QMainWindow):
             x1 = int(df_ROI.loc[xr_slice, 'value'].iloc[0])
             y0 = int(df_ROI.loc[yt_slice, 'value'].iloc[0])
             y1 = int(df_ROI.loc[yb_slice, 'value'].iloc[0])
-            if x0 == 0 and y0 == 0 and y1==SizeY and y1 == SizeX:
+            if x0 == 0 and y0 == 0 and x1 == SizeX and y1 == SizeY:
                 # ROI is present but with same shape as image --> ignore
                 return False, False, False
             
