@@ -168,6 +168,7 @@ REAL_METHODS = [
     '_blankLinTreeLoadedAcdcDf', '_removeLinTreeFrames',
     'propagateLinTreeAction', 'closePostProcessSegmWin',
     'postProcessSegmWinClosed', 'setFrameNavigationDisabled',
+    'getDistanceListMissingIDs',
 ]
 # Decorators that show errors in a dialog: unwrapped to raise them
 UNWRAPPED_METHODS = ['get_data', 'initLinTree']
@@ -240,6 +241,7 @@ class Host:
         self.original_df_lin_tree_i = None
         self.right_click_ID = None
         self.right_click_i = 0
+        self.getDistanceListMissingIDsCachedFrame = None
         self.ccaTableWin = None
         self.postProcessSegmWin = None
         self.ccaCheckerRunning = False
@@ -466,6 +468,18 @@ def test_leaving_lineage_mode_without_edits_clears_the_backup(app):
     assert host.lineage_tree is None
     assert host.original_df_lin_tree is None
     assert host.original_df_lin_tree_i is None
+
+
+def test_leaving_lineage_mode_forgets_the_mother_candidates(app):
+    host = annotated_host()
+    # Frame 2: cell 1 of frame 1 divided into 3 and 4
+    assert host.getDistanceListMissingIDs((10, 10), 3) == [1]
+
+    switch_mode(host, SEGM)
+    # A segmentation edit brings ID 1 back
+    host.posData.IDs = [1, 2, 3, 4]
+
+    assert host.getDistanceListMissingIDs((10, 10), 3) == []
 
 
 def test_backup_does_not_survive_reset_of_lineage_annotations(app):

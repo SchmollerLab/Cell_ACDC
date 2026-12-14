@@ -1127,6 +1127,27 @@ class SegmentationGuiElements:
         
         return win
 
+    def cancelSegmIfModeLeft(self, model_name):
+        """Cancel the segmentation if the mode was switched to one without
+        segmentation edits (e.g. cell cycle analysis) while the
+        non-blocking model parameter window was open.
+
+        Returns
+        -------
+        bool
+            Whether the segmentation was cancelled.
+        """
+        mode = self.modeComboBox.currentText()
+        if mode == 'Segmentation and Tracking' or self.isSnapshot:
+            return False
+        self.getModelExecution(model_name).cancel_preparation()
+        text = (
+            f'Segmentation process cancelled (the mode is now "{mode}").'
+        )
+        self.logger.info(text)
+        self.titleLabel.setText(text)
+        return True
+
     @exception_handler
     def repeatSegm(
             self, model_name='', askSegmParams=False, is_label_roi=False,
@@ -1142,7 +1163,11 @@ class SegmentationGuiElements:
         # Ask segm parameters if not already set
         # and not called by segmSingleFrameMenu (askSegmParams=False)
         if not askSegmParams:
-            askSegmParams = self.model_kwargs is None
+            # Also when a cancelled run (e.g. `cancelSegmIfModeLeft`) set
+            # the parameters but never initialised the model
+            askSegmParams = (
+                self.model_kwargs is None or self.models[idx] is None
+            )
 
         self.downloadWin = dialogs_model_selection.downloadModel(model_name, parent=self)
         self.downloadWin.download()
@@ -1189,7 +1214,7 @@ class SegmentationGuiElements:
                 is_label_roi=is_label_roi, 
                 initLastParams=initLastParams
             )
-            if win is None:
+            if win is None or self.cancelSegmIfModeLeft(model_name):
                 return
             
             self.standardPostProcessKwargs = win.standardPostProcessKwargs
@@ -1385,7 +1410,7 @@ class SegmentationGuiElements:
         win = self.initSegmModelParams(
             model_name, url, init_params, segment_params
         )
-        if win is None:
+        if win is None or self.cancelSegmIfModeLeft(model_name):
             return
 
         self.standardPostProcessKwargs = win.standardPostProcessKwargs
@@ -1631,7 +1656,7 @@ class SegmentationGuiElements:
     def computeSegm(self, force=False):
         posData = self.data[self.pos_i]
         mode = str(self.modeComboBox.currentText())
-        if mode == 'Viewer' or mode == 'Cell cycle analysis':
+        if mode != 'Segmentation and Tracking' and not self.isSnapshot:
             return
 
         if np.any(posData.lab) and not force:

@@ -230,8 +230,11 @@ class Whitelist:
                     self.originalLabs[i], precache_centroids=False
                 )
 
+            # Exact centroids: `nearest_ID_to_centroid` compares them with
+            # `obj.centroid` (the default is the bbox center)
             self.new_centroids.append({
-                tuple(map(int, rp.get_centroid(label))) for label in new_IDs
+                tuple(map(int, rp.get_centroid(label, exact=True)))
+                for label in new_IDs
             })
                 
 
@@ -310,8 +313,8 @@ class Whitelist:
             Combination of frame_i and current frame, 
             passed to self.propagateIDs(), by default None
         curr_rp : list, optional
-            Region properties for the current frame, passed to 
-            self.propagateIDs(). by default None
+            Region properties for the current frame, used to find the new IDs
+            and passed to self.propagateIDs(). by default None
         curr_lab : np.ndarray, optional
             Labels for the current frame, passed to self.propagateIDs(). 
             by default None
@@ -328,7 +331,14 @@ class Whitelist:
         if not new_centroids:
             return
         
-        new_IDs = {nearest_ID_to_centroid(curr_lab, *new_centroid) for new_centroid in new_centroids}
+        rp = curr_rp
+        if rp is None:
+            rp = skimage.measure.regionprops(curr_lab)
+        new_IDs = {
+            nearest_ID_to_centroid(rp, *new_centroid)
+            for new_centroid in new_centroids
+        }
+        new_IDs.discard(None)
 
         self.propagateIDs(IDs_to_add=new_IDs, 
                           curr_frame_only=False,
@@ -903,34 +913,18 @@ class Whitelist:
         return update_frames
 
 
-def nearest_ID_to_centroid(a, y, x, max_iterations=10, distance_threshold=5):
-    """
-    Return cell ID by checking `max_iterations` nearest non-zero pixels
-    and seeing if their object centroid is within a certain distance
-    from the given coordinates (y, x).
-    """
-    if not isinstance(a, np.ndarray):
-        a = np.array(a)  # Ensure a is a numpy array
-        
-    r, c = np.nonzero(a)
-    if r.size == 0:
+def nearest_ID_to_centroid(rp, *point, distance_threshold=5):
+    """Return the ID of the object of `rp` (regionprops of the labels) whose
+    centroid is the nearest to `point`, (y, x) or (z, y, x), if it is within
+    `distance_threshold` pixels, else None."""
+    if not rp:
         return None
-    
-    distances = np.linalg.norm(np.array([r, c]).T - np.array([y, x]), axis=1)
-    sorted_indices = np.argsort(distances)
-    sorted_IDs = a[r, c][sorted_indices]
-    # Remove duplicates, preserving order
-    _, unique_indices = np.unique(sorted_IDs, return_index=True)
-    sorted_unique_IDs = sorted_IDs[np.sort(unique_indices)]
-
-    for target_ID in sorted_unique_IDs[:max_iterations]:
-        coords = np.where(a == target_ID)
-        centroid = np.mean(coords, axis=1)
-        centroid_dist = np.linalg.norm(centroid - np.array([y, x]))
-        if centroid_dist <= distance_threshold:
-            return target_ID
-
-    return None  # If no ID found within the distance threshold after max_iterations
+    centroids = np.array([obj.centroid for obj in rp])
+    distances = np.linalg.norm(centroids - np.array(point), axis=1)
+    nearest_idx = distances.argmin()
+    if distances[nearest_idx] > distance_threshold:
+        return None
+    return rp[nearest_idx].label
 
 
 # Names that moved out of this module stay reachable here with a

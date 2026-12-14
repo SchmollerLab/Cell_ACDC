@@ -269,7 +269,7 @@ class ToolbarsGuiElements:
         self.wandToolButton.setShortcut('Ctrl+D')
         self.wandToolButton.action = editToolBar.addWidget(self.wandToolButton)
         self.leftClickButtons.append(self.wandToolButton)
-        self.checkableButtons.append(self.eraserButton)
+        self.checkableButtons.append(self.wandToolButton)
         self.widgetsWithShortcut['Magic wand'] = self.wandToolButton
         
         self.magicPromptsToolButton = QToolButton(self)

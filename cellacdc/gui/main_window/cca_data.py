@@ -18,6 +18,7 @@ from cellacdc import exception_handler, disableWindow
 from cellacdc import base_cca_dict
 from cellacdc import cca_df_colnames
 from cellacdc import load, html_utils
+from cellacdc.core import labels as core_labels
 from ..dialogs import editing as gui_dialogs_editing
 from ..workers import annotation_checks as gui_workers_annotation_checks
 from cellacdc.myutils import table_utils
@@ -722,43 +723,6 @@ class CcaDataGuiElements:
         posData.frame_i = current_frame_i
         self.get_data()
 
-    def _getCcaCostMatrix(self, numCellsG1, numNewCells, IDsCellsG1):
-        """Minimum distances between the cells in G1 (rows, `IDsCellsG1`)
-        and the new cells (columns, `posData.new_IDs`, in that order)"""
-        posData = self.data[self.pos_i]
-        dataDict = posData.allData_li[posData.frame_i]
-        dist_matrix_df = dataDict.get('obj_to_obj_dist_cost_matrix_df')
-        if dist_matrix_df is None:
-            # In the order of `new_IDs`, not of `posData.rp` (its objects
-            # are not in the order of its IDs): else buds were swapped
-            newIDs_contours = [
-                self.getObjContours(posData.rp.get_obj_from_ID(ID))
-                for ID in posData.new_IDs
-            ]
-            cost = np.full((numCellsG1, numNewCells), np.inf)
-            for obj in posData.rp:
-                ID = obj.label
-                try:
-                    i = IDsCellsG1.index(ID)
-                except ValueError:
-                    continue
-
-                cont = self.getObjContours(obj) # here 3D always is correct!
-                i = IDsCellsG1.index(ID)
-                
-                # Get distance from cell in G1 and all other new cells
-                for j, newID_cont in enumerate(newIDs_contours):
-                    min_dist, nearest_xy = self.nearest_point_2Dyx(
-                        cont, newID_cont
-                    )
-                    cost[i, j] = min_dist
-            
-            return cost
-
-        cost = dist_matrix_df.loc[IDsCellsG1, posData.new_IDs].values
-        
-        return cost
-
     def autoCca_df(self, enforceAll=False):
         """
         Assign each bud to a mother with scipy linear sum assignment
@@ -924,20 +888,26 @@ class CcaDataGuiElements:
             )
             return notEnoughG1Cells, proceed
 
-        # Compute cost matrix
-        cost = self._getCcaCostMatrix(numCellsG1, numNewCells, IDsCellsG1)
+        # Minimum distances between the contours of the cells in G1 (rows)
+        # and of the new cells (columns), labelled by their IDs
+        dist = core_labels.object_distances(
+            [posData.rp.get_obj_from_ID(ID) for ID in IDsCellsG1],
+            [posData.rp.get_obj_from_ID(ID) for ID in posData.new_IDs],
+            metric='contour'
+        )
 
         # Run hungarian (munkres) assignment algorithm
-        row_idx, col_idx = scipy.optimize.linear_sum_assignment(cost)
+        row_idx, col_idx = scipy.optimize.linear_sum_assignment(
+            dist.to_numpy()
+        )
+        mothIDs = dist.index[row_idx].tolist()
+        budIDs = dist.columns[col_idx].tolist()
         
         # New mother cells
-        newMothIDs = {IDsCellsG1[i] for i in row_idx}
+        newMothIDs = set(mothIDs)
         
         # Assign buds to mothers
-        for i, j in zip(row_idx, col_idx):
-            mothID = IDsCellsG1[i]
-            budID = posData.new_IDs[j]
-            
+        for mothID, budID in zip(mothIDs, budIDs):
             relID = None
             # If we are repeating assignment for the bud then we also have to
             # correct the possibily wrong mother --> it goes back to 

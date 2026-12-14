@@ -90,6 +90,9 @@ class ModesGuiElements:
         for action in self.segmActionsVideo:
             action.setEnabled(enabled)
 
+        # They segment right after adding the model
+        self.addCustomModelFrameAction.setEnabled(enabled)
+        self.addCustomModelVideoAction.setEnabled(enabled)
         self.relabelSequentialAction.setEnabled(enabled)
         self.repeatTrackingMenuAction.setEnabled(enabled)
         self.repeatTrackingVideoAction.setEnabled(enabled)
@@ -109,6 +112,14 @@ class ModesGuiElements:
                 button.setEnabled(enabled)
         if not enabled:
             self.setUncheckedAllButtons()
+            # Not in `checkableButtons` (unchecked above): their clicks,
+            # keys and toolbars would edit the masks in the other modes
+            # (cell cycle, lineage tree)
+            self.curvToolButton.setChecked(False)
+            self.interpZButton.setChecked(False)
+            self.magicPromptsToolButton.setChecked(False)
+            # Clicks would add prompts (re-checked by Magic prompts)
+            self.deactivatePromptPointsLayerClickButtons()
 
     def setEnabledFileToolbar(self, enabled):
         for action in self.fileToolBar.actions():
@@ -219,6 +230,8 @@ class ModesGuiElements:
             finally:
                 self.lineage_tree = None
                 self.clearLineageTreeBackup()
+                # Segmentation edits in the other modes change the lost IDs
+                self.getDistanceListMissingIDsCachedFrame = None
             self.editLin_TreeBar.setVisible(False)
             self.uncheckAllButtonsFromButtonGroup(self.editLin_TreeGroup)
 
@@ -338,6 +351,8 @@ class ModesGuiElements:
         self.viewCcaTableAction.setDisabled(False)
         for action in self.segmActions:
             action.setDisabled(False)
+        # Disabled by the other modes (`setEnabledEditToolbarButton`)
+        self.addCustomModelFrameAction.setDisabled(False)
 
         self.segmVideoMenu.setDisabled(True)
         self.trackingMenu.setDisabled(True)

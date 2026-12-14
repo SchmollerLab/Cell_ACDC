@@ -823,6 +823,8 @@ def _start_segment_video(host, monkeypatch):
         gui_workers_segmentation_tracking, 'segmVideoWorker', MagicMock()
     )
     host.prepareModelExecution = Mock(return_value=(None, None, None))
+    # Still in "Segmentation and Tracking" after the parameter window
+    host.cancelSegmIfModeLeft = Mock(return_value=False)
     host.repeatSegmVideo('cellpose_v3', 1, 2)
     return gui_segmentation.QThread.return_value.start
 

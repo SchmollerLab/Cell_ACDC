@@ -223,6 +223,25 @@ class KeyboardGuiElements:
             return True
         return False
 
+    def isMouseBindingUsable(self, widget):
+        """Whether a mouse button bound to `widget` (an action or a button
+        with a shortcut, `mouseBindings`; the button of a toolbar action,
+        `widgetsForActions`) may trigger it in `guiWin.mousePressEvent`:
+        only where its key shortcut would, i.e. not while it is disabled
+        or hidden (e.g. the segmentation tools in the cell cycle and
+        lineage tree modes). Qt5 triggers disabled actions, and hidden
+        QActions are disabled."""
+        if not widget.isEnabled():
+            return False
+        if not hasattr(widget, 'click'):
+            return True
+        toolbar = widget.parentWidget()
+        isHiddenByOverflow = (
+            hasattr(toolbar, 'isWidgetHiddenByOverflow')
+            and toolbar.isWidgetHiddenByOverflow(widget)
+        )
+        return widget.isVisible() or isHiddenByOverflow
+
     def get3DActionKeyboardModifier(self, modifiers):
         if not self.isSegm3D:
             return

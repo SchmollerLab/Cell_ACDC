@@ -451,6 +451,10 @@ class guiWin(
                 if not button == event.button():
                     continue
                 action = self.widgetsWithShortcut[name]
+                # A toolbar action is usable where its button is
+                button = self.widgetsForActions.get(name, action)
+                if not self.isMouseBindingUsable(button):
+                    return
                 if hasattr(action, 'click'):
                     action.click()
                 elif hasattr(action, 'trigger'):
