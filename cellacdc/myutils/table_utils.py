@@ -1,5 +1,7 @@
 """Helpers for acdc_output tables (acdc_df) and other DataFrames: base and
-empty tables (also the base cell cycle table getBaseCca_df), checked
+empty tables (also the base cell cycle table getBaseCca_df), the rows of
+the single mother-bud pair tool that no longer describe their cells
+(outdated_moth_bud_pairs_IDs), checked
 index resets, the per-frame stored-data dict, the default segmInfo
 table, natural sorting of acdc_df columns, converting Cell Tracking
 Challenge tracking output to an acdc_df, counting the objects of a
@@ -31,6 +33,119 @@ if TYPE_CHECKING:
 
 def getBaseCca_df(IDs, with_tree_cols=False):
     return myutils_models.getBaseCca_df(IDs, with_tree_cols=with_tree_cols)
+
+
+def outdated_moth_bud_pairs_IDs(moth_bud_pairs_cca, cca_df):
+    """IDs whose rows recorded by the main GUI's "Annotate one mother-bud
+    pair at the time" tool for a frame (`moth_bud_pairs_cca`) no longer
+    describe the cell in `cca_df`, the cell cycle table of the same frame
+    built from the previous frame by the normal annotation.
+
+    The tool never changes the relative of the pair's cells: it records
+    their stage and generation number (division). A cell is outdated if
+    in `cca_df` it has another relative (a new bud after the division
+    recorded by the tool, a bud assigned to another mother, unknown
+    history, ...) or a higher generation number (a division annotated
+    without the tool). Cells that are not in `cca_df` are not outdated.
+
+    Parameters
+    ----------
+    moth_bud_pairs_cca : pd.DataFrame
+        Recorded rows (index Cell_ID, cell cycle columns).
+    cca_df : pd.DataFrame
+        Cell cycle table of the frame (index Cell_ID).
+
+    Returns
+    -------
+    list of int
+        The outdated IDs, in the order of `moth_bud_pairs_cca`.
+    """
+    IDs = moth_bud_pairs_cca.index.intersection(cca_df.index, sort=False)
+    if IDs.empty:
+        return []
+
+    recorded = moth_bud_pairs_cca.loc[IDs]
+    current = cca_df.loc[IDs]
+
+    def _numbers(df, col):
+        return pd.to_numeric(df[col], errors='coerce').to_numpy(dtype=float)
+
+    other_relative = (
+        _numbers(recorded, 'relative_ID') != _numbers(current, 'relative_ID')
+    )
+    generation_behind = (
+        _numbers(recorded, 'generation_num')
+        < _numbers(current, 'generation_num')
+    )
+    outdated = other_relative | generation_behind
+    return [int(ID) for ID in IDs[outdated]]
+
+
+def _copy_with_own_index(df):
+    # Copy that shares no index cache with `df` (see
+    # `measurements_viewer.viewer_utils.copy_for_thread`), flat index only
+    copied = df.copy()
+    copied.index = pd.Index(
+        df.index.to_numpy(copy=True), dtype=df.index.dtype, name=df.index.name
+    )
+    return copied
+
+
+def add_moth_bud_pairs_cca(acdc_df, moth_bud_pairs_cca, keep_pairs=True):
+    """Copy of the table of one frame to save, with the rows recorded by the
+    main GUI's "Annotate one mother-bud pair at the time" tool for the frame
+    (`moth_bud_pairs_cca`, None if there are none).
+
+    The tables of frames annotated in the "Cell cycle analysis" mode (no
+    NaN in `cell_cycle_stage`) are saved as they are: they hold the
+    annotation of the pair's cells. In the other frames (annotated only for
+    the pair, by the tool), with `keep_pairs` the recorded rows are written
+    and flagged in `is_single_mother_bud_annotation` (loading turns them
+    back into recorded rows, `guiWin.initSingleMotherBudPairPartialCcaInfo`),
+    else their cell cycle values are removed, so that the frame is not
+    saved as annotated ("Save only fully annotated frames").
+
+    Safe to call from a saving thread while the GUI keeps using both
+    tables: the copies get their own index (`DataFrame.copy` shares the
+    index's lazily built hash engine, which is not thread safe).
+
+    Parameters
+    ----------
+    acdc_df : pd.DataFrame
+        Table of the frame (index Cell_ID). Not modified.
+    moth_bud_pairs_cca : pd.DataFrame or None
+        Rows recorded by the tool for the frame. Not modified.
+    keep_pairs : bool, optional
+        Save the recorded rows (True) or not (False). Default is True.
+
+    Returns
+    -------
+    pd.DataFrame
+        The table to save, with the column `is_single_mother_bud_annotation`.
+    """
+    acdc_df = _copy_with_own_index(acdc_df)
+    acdc_df['is_single_mother_bud_annotation'] = 0
+    if moth_bud_pairs_cca is None or moth_bud_pairs_cca.empty:
+        return acdc_df
+
+    moth_bud_pairs_cca = _copy_with_own_index(moth_bud_pairs_cca)
+    has_cca = 'cell_cycle_stage' in acdc_df.columns
+    if has_cca and acdc_df['cell_cycle_stage'].notna().all():
+        return acdc_df
+
+    # Without the rows of IDs that are not in the frame
+    idx = moth_bud_pairs_cca.index.intersection(acdc_df.index, sort=False)
+    if keep_pairs:
+        acdc_df.loc[idx, cca_df_colnames] = (
+            moth_bud_pairs_cca.loc[idx, cca_df_colnames]
+        )
+        if acdc_df['cell_cycle_stage'].isna().any():
+            acdc_df.loc[idx, 'is_single_mother_bud_annotation'] = 1
+    elif has_cca:
+        cols = [col for col in cca_df_colnames if col in acdc_df.columns]
+        acdc_df.loc[idx, cols] = np.nan
+
+    return acdc_df
 
 
 def check_file_time_proximity(file1, file2, max_seconds=300, logger_func=print):

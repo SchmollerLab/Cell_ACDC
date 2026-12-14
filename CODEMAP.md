@@ -142,7 +142,7 @@ cellacdc/                                    the package root; library modules (
   timepoint_predictors.py             3.7k   SPEC (docstring): time point identifiers and predictors (CellEquation, filters, ...)
   transformation.py                    400   label/image transformations: resize, crop, retracking, TrackMate XML
   urls.py                               37   URLs (docs pages, GitHub, forum)
-  whitelist.py                         940   Whitelist data class (used by load) and nearest_ID_to_centroid
+  whitelist.py                         930   Whitelist data class (used by load) and nearest_ID_to_centroid
   _deprecated/                               deprecated code, not imported
   _html/                                     HTML pages of the welcome guide
   _profile/                                  profiling scripts, not imported
@@ -179,15 +179,15 @@ cellacdc/                                    the package root; library modules (
   core/                                      image analysis library by theme, imports without Qt (was core.py)
     combine_channels.py                550   channel combination (combine_channels_func, the Combine channels utility)
     images.py                          390   image alignment, apply_func_to_imgs, optics helpers, model input normalization
-    labels.py                          730   label array operations: relabel, contours, nearest objects, 3D labels, hole filling, mask smoothing
+    labels.py                          790   label array operations: relabel, contours, nearest objects, 3D labels, hole filling, mask smoothing
     lineage.py                         860   LineageTree, CcaIntegrityChecker, acdc_df -> CTC tables, lineage helpers
     preprocessing.py                   280   runs preprocessing recipes (steps in preprocess.py)
     segmentation.py                    610   model segmentation and tracking calls, segmentation post-processing, overlap helpers
-    split_ids.py                      1.5k   splitting merged objects (2D cuts, 3D convexity-defect planes)
+    split_ids.py                      1.3k   splitting merged objects (2D cuts, 3D convexity-defect planes)
     tracking.py                        520   tracking helpers: sub-cellular objects, tracking from tables, tracked-ID mappers, velocities
   data_prep/                                 PART data prep module: z-slices, frames, crops, alignment, background ROIs
     dialogs.py                         310   data-prep-only dialogs (sub-crops paths, frame-range crop tool)
-    main_window.py                    3.6k   dataPrepWin, the data prep window
+    main_window.py                    3.8k   dataPrepWin, the data prep window
     workers.py                         270   data prep workers: align, save background data, crop
   data_structure/                            PART data structure module: raw files or loose TIFFs -> Position folders
     _process.py                         42   script: runs comma-separated commands in a separate process (data_struct.py)
@@ -211,7 +211,7 @@ cellacdc/                                    the package root; library modules (
       segmentation.py                 1.0k   segmentation/tracking dialogs of the main GUI (selectTrackerGUI, ...)
       warning_boxes.py                 540   warning message boxes of the main GUI (warnTooManyItems, ...)
     main_window/                             guiWin (window.py) and its window-only <Topic>GuiElements mixins
-      cca_annotation.py               2.3k   manual cell cycle annotation: clicks in Cell cycle analysis mode
+      cca_annotation.py               2.4k   manual cell cycle annotation: clicks in Cell cycle analysis mode
       cca_data.py                     2.4k   cca tables: auto annotation, integrity checker, annotations after segm edits
       constants.py                      55   module constants of the main GUI (colors, sizes, _font: read/write as constants._font)
       drawing_tools.py                1.6k   brush, eraser, magic wand, curvature, expand/move label, manual background
@@ -221,13 +221,13 @@ cellacdc/                                    the package root; library modules (
       hover_cursors.py                1.1k   tool cursors and image hover handlers
       image_display.py                1.2k   image and labels display, title label with IDs, status bar label
       image_processing.py             1.1k   preprocessing recipes and combine channels in the GUI (CombineGuiElements)
-      keyboard.py                      640   key handling helpers, shortcut registry (reservedShortcuts, getHardcodedShortcuts)
+      keyboard.py                      660   key handling helpers, shortcut registry (reservedShortcuts, getHardcodedShortcuts)
       layout.py                       1.5k   window layout: bottom widgets, sliders, plots, image items, right image
       lineage_tree.py                 1.1k   lineage tree mode (backup, askLineageTreeChanges, resetLin_tree_future)
       loading.py                      2.0k   loading data: open file/folder, load worker, init after loading, recovery
       magic_prompts.py                1.4k   magic prompts (promptable models) workflow
       menus_actions.py                1.1k   menu bar, actions and connections, terminal widget, tooltips
-      modes.py                         810   mode switching (changeMode) and tool button states
+      modes.py                         830   mode switching (changeMode) and tool button states
       mouse_events.py                 1.1k   mouse events except the left image: click helpers, right image
       mouse_left_image.py             1.8k   mouse press/drag/release on the left image (editing tools)
       object_editing.py               1.6k   edit ID, merge, delete, separate, propagate, Keep IDs
@@ -259,7 +259,7 @@ cellacdc/                                    the package root; library modules (
     workers/                                 workers of guiWin only (old gui.workers.X names forwarded for external code)
       annotation_checks.py             430   CcaIntegrityCheckerWorker
       image_processing.py              270   preprocessing and combine-channels workers of the GUI
-      loading_saving.py                670   loadDataWorker, LazyLoader, autosave/state workers, are_acdc_dfs_equal
+      loading_saving.py                680   loadDataWorker, LazyLoader, autosave/state workers, are_acdc_dfs_equal
       segmentation_tracking.py        1.4k   segmWorker, segmVideoWorker, trackingWorker, magic prompts workers
   help/                                      help windows
     about.py                           260   About dialog and the version commands it shows
@@ -318,10 +318,10 @@ cellacdc/                                    the package root; library modules (
     installs.py                       1.2k   pip/conda installs: check_install_package, _install_pip_package, is_server_mode
     misc.py                            310   standard-library-only helpers: text formatting, iteration, try_kwargs, time and length units
     model_installs.py                  670   check_install_<model> functions, Cellpose versions, GPU checks
-    model_modules.py                   290   Qt-free model module introspection (its own ArgSpec), import acdcSegment
+    model_modules.py                   300   Qt-free model module introspection (its own ArgSpec), import acdcSegment
     segm_models.py                     790   model/tracker registry and discovery, ArgSpec, import/init models and trackers
     segm_progress.py                   410   step and frame times of a segmentation run and their texts (SegmRunClock; no Qt, also acdc -p)
-    table_utils.py                    1.0k   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df, data families that segmentation edits make wrong (acdc_df_data_families, blank_data_families_from_frames)
+    table_utils.py                    1.1k   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df, data families that segmentation edits make wrong (acdc_df_data_families, blank_data_families_from_frames), rows of the single mother-bud pair tool (outdated_moth_bud_pairs_IDs, add_moth_bud_pairs_cca)
     terminal_line.py                   150   live line at the bottom of the terminal under all other output (segmentation step clock)
     torch_utils.py                     570   PyTorch install, wheel discovery, version checks, get_torch_device
   napari_utils/                              napari plugins integration
@@ -358,7 +358,7 @@ cellacdc/                                    the package root; library modules (
       file_selection.py               1.3k   file/folder/Position selection (filenameDialog, SelectFoldersToAnalyse)
       generic.py                      1.4k   combobox, line edit, tree and progress dialogs (QDialogWorkerProgress, TreeSelectorDialog)
       image_tools.py                  1.3k   imageViewer (slideshow), crop tools, points/overlay appearance
-      metadata.py                      640   QDialogMetadata
+      metadata.py                      710   QDialogMetadata
       model_params.py                 2.5k   QDialogModelParams, post-processing and feature-range widgets, model prompts (init_segm_model_params)
       model_selection.py              1.4k   QDialogSelectModel, downloadModel, InstallPyTorchDialog
       preprocessing.py                1.9k   FunctionParamsDialog, ArgWidget, preprocessing recipe dialogs
