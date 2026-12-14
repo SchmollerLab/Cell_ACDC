@@ -112,9 +112,9 @@ class ModesGuiElements:
                 button.setEnabled(enabled)
         if not enabled:
             self.setUncheckedAllButtons()
-            # Not in `checkableButtons`, which Escape unchecks too: their
-            # clicks, keys and toolbars would edit the masks in the other
-            # modes (cell cycle, lineage tree)
+            # Not in `checkableButtons` (unchecked above): their clicks,
+            # keys and toolbars would edit the masks in the other modes
+            # (cell cycle, lineage tree)
             self.curvToolButton.setChecked(False)
             self.interpZButton.setChecked(False)
             self.magicPromptsToolButton.setChecked(False)

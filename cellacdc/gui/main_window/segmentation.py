@@ -1163,7 +1163,11 @@ class SegmentationGuiElements:
         # Ask segm parameters if not already set
         # and not called by segmSingleFrameMenu (askSegmParams=False)
         if not askSegmParams:
-            askSegmParams = self.model_kwargs is None
+            # Also when a cancelled run (e.g. `cancelSegmIfModeLeft`) set
+            # the parameters but never initialised the model
+            askSegmParams = (
+                self.model_kwargs is None or self.models[idx] is None
+            )
 
         self.downloadWin = dialogs_model_selection.downloadModel(model_name, parent=self)
         self.downloadWin.download()

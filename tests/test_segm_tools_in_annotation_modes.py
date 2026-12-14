@@ -24,7 +24,10 @@ from cellacdc.gui.main_window import (
     mouse_left_image as gui_main_mouse_left_image,
     window as gui_window,
 )
-from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
+from cellacdc.shared.dialogs import (
+    model_params as dialogs_model_params,
+    model_selection as dialogs_model_selection,
+)
 from cellacdc.shared.widgets import toolbars as widgets_toolbars
 from tests.test_edit_prompt_scopes import (
     LEFT, RIGHT, SHAPE, _Host, _img1_press_host, _lab, _Mode, _MouseEvent
@@ -49,6 +52,7 @@ def test_leaving_segmentation_mode_unchecks_every_tool(app):
     interpolation, Magic prompts) and the wand, which was registered as a
     second eraser."""
     win = G(app)
+    tools = []
     try:
         win.run()
         tools = [
@@ -60,6 +64,18 @@ def test_leaving_segmentation_mode_unchecks_every_tool(app):
             if isinstance(tool, QToolButton) and tool.isCheckable()
         ]
         tools += [win.interpZButton, win.magicPromptsToolButton]
+        # Click-to-add button of a points layer of Magic prompts (the first
+        # action of the toolbar is not a layer)
+        promptsToolbar = win.promptSegmentPointsLayerToolbar
+        assert promptsToolbar.actions()
+        promptAction = QAction(promptsToolbar)
+        promptAction.layerTypeIdx = 4
+        promptAction.scatterItem = Mock()
+        promptAction.button = QToolButton(promptsToolbar)
+        promptAction.button.setCheckable(True)
+        promptAction.button.action = promptAction
+        promptsToolbar.addAction(promptAction)
+        tools.append(promptAction.button)
         assert win.wandToolButton in tools
         assert win.curvToolButton in tools
         for tool in tools:
@@ -70,12 +86,21 @@ def test_leaving_segmentation_mode_unchecks_every_tool(app):
         win.setEnabledEditToolbarButton(enabled=False)
 
         assert [tool for tool in tools if tool.isChecked()] == []
+        promptAction.scatterItem.setVisible.assert_called_with(False)
         # They segment right after adding the model
         assert not win.addCustomModelFrameAction.isEnabled()
         assert not win.addCustomModelVideoAction.isEnabled()
         win.setEnabledEditToolbarButton(enabled=True)
         assert win.addCustomModelFrameAction.isEnabled()
         assert win.addCustomModelVideoAction.isEnabled()
+
+        # Snapshots never call `setEnabledEditToolbarButton(enabled=True)`
+        win.setEnabledEditToolbarButton(enabled=False)
+        win.data = [SimpleNamespace(SizeT=1)]
+        win.pos_i = 0
+        win.isSegm3D = False
+        win.setEnabledSnapshotMode()
+        assert win.addCustomModelFrameAction.isEnabled()
     finally:
         for tool in tools:
             tool.blockSignals(False)
@@ -170,6 +195,44 @@ def test_segmentation_stops_if_the_mode_changed_while_asking_parameters(
     host.initSegmModel.assert_not_called()
 
 
+def test_segmentation_asks_parameters_again_after_a_cancelled_run(
+        app, monkeypatch
+    ):
+    """The run cancelled by a mode switch stored the parameters but never
+    initialised the model: the next "Segment with last used model" (R) or
+    automatic segmentation went on with no model."""
+    monkeypatch.setattr(dialogs_model_selection, 'downloadModel', Mock())
+    host = _Host(
+        _lab({1: (2, 8, 2, 8)}), 'repeatSegm', 'initSegmModelParams',
+        'cancelSegmIfModeLeft'
+    )
+    host.modelNames = ['cellpose_v3']
+    host.models = [None]
+    host.model_kwargs = None
+    host.prepareModelExecution = Mock(return_value=({}, {}, ''))
+    host.getModelExecution = Mock(return_value=Mock())
+    windows = []
+
+    def paramsWindow(*args, **kwargs):
+        windows.append(host.modeComboBox.currentText())
+        if len(windows) == 1:
+            # The user switches mode, then clicks OK
+            host.modeComboBox = _Mode(CCA)
+            return {'win': SimpleNamespace(cancel=False, model_kwargs={})}
+        return {'win': SimpleNamespace(cancel=True)}
+
+    monkeypatch.setattr(
+        dialogs_model_params, 'init_segm_model_params', paramsWindow
+    )
+    host.repeatSegm(model_name='cellpose_v3', askSegmParams=True)
+    assert host.model_kwargs == {}
+
+    host.modeComboBox = _Mode(SEGM)
+    host.repeatSegm(model_name=host.segmModelName)
+
+    assert windows == [SEGM, SEGM]
+
+
 @pytest.mark.parametrize('mode, isSnapshot', [(SEGM, False), ('Snapshot', True)])
 def test_segmentation_goes_on_in_the_segmentation_modes(app, mode, isSnapshot):
     host = _Host(_lab({}), 'cancelSegmIfModeLeft')
@@ -221,11 +284,12 @@ class _BindingEvent:
         return Qt.MouseButton.XButton2
 
 
-def _binding_host(widget):
+def _binding_host(widget, button=None):
     host = SimpleNamespace(
         isDataLoaded=True,
         mouseBindings={'Tool': Qt.MouseButton.XButton2},
         widgetsWithShortcut={'Tool': widget},
+        widgetsForActions={} if button is None else {'Tool': button},
     )
     for name in ('mousePressEvent', 'isMouseBindingUsable'):
         setattr(host, name, getattr(G, name).__get__(host))
@@ -266,5 +330,29 @@ def test_mouse_binding_does_not_click_buttons_of_hidden_toolbars(app):
         toolbar.setVisible(True)
         host.mousePressEvent(_BindingEvent())
         assert button.isChecked()
+    finally:
+        win.close()
+
+
+def test_mouse_binding_does_not_trigger_actions_of_hidden_toolbars(app):
+    """Actions of a hidden toolbar stay enabled (e.g. "View the
+    non-whitelisted segmentation mask" of the whitelist toolbar), but their
+    key shortcut does not fire."""
+    win = QMainWindow()
+    toolbar = widgets_toolbars.ToolBar('Whitelist', win)
+    win.addToolBar(toolbar)
+    action, button = toolbar.addButton('', 'Tool', ret_widget=True)
+    triggered = Mock()
+    action.triggered.connect(triggered)
+    host = _binding_host(action, button=button)
+    try:
+        win.show()
+        toolbar.setVisible(False)
+        host.mousePressEvent(_BindingEvent())
+        triggered.assert_not_called()
+
+        toolbar.setVisible(True)
+        host.mousePressEvent(_BindingEvent())
+        triggered.assert_called_once()
     finally:
         win.close()
