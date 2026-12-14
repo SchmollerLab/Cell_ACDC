@@ -10,7 +10,7 @@ from importlib import import_module
 from cellacdc._run import _setup_app
 from cellacdc import data, load
 from cellacdc.core import segmentation as core_segmentation
-from cellacdc.myutils import filesystem, segm_models
+from cellacdc.myutils import filesystem, model_modules, segm_models
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.widgets import (
     item_views as widgets_item_views,
@@ -185,7 +185,10 @@ from cellacdc.plot import imshow
 imshow(img)
 
 cellacdc_path = os.path.dirname(os.path.abspath(__file__))
-models = segm_models.get_list_of_models()
+models = [
+    model_modules.model_display_name(model_name)
+    for model_name in segm_models.get_list_of_models()
+]
 win = widgets_item_views.QDialogListbox(
     'Select model',
     'Select model to use for segmentation: ',
@@ -198,9 +201,7 @@ win.exec_()
 if win.cancel:
     sys.exit('Execution aborted')
 
-model_name = win.selectedItemsText[0]
-if model_name == 'Automatic thresholding':
-    model_name = 'thresholding'
+model_name = model_modules.model_folder_name(win.selectedItemsText[0])
 # Check if model needs to be downloaded
 downloadWin = dialogs_model_selection.downloadModel(model_name, parent=None)
 downloadWin.download()

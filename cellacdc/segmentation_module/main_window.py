@@ -560,7 +560,7 @@ class segmWin(QMainWindow):
         
         model_name = win.selectedModel
 
-        if model_name in ('thresholding', 'Automatic thresholding'):
+        if model_name == 'thresholding':
             win = dialogs_model_params.QDialogAutomaticThresholding(
                 parent=self, isSegm3D=self.isSegm3D
             )
@@ -569,9 +569,6 @@ class segmWin(QMainWindow):
                 self.processStopped()
                 return
             self.model_kwargs = win.segment_kwargs
-
-        if model_name == 'Automatic thresholding':
-            model_name = 'thresholding'
 
         self.log(f'Downloading {model_name} (if needed)...')
         self.downloadWin = dialogs_model_selection.downloadModel(model_name, parent=self)
