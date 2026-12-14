@@ -1,7 +1,6 @@
 """Workflow GUI dialog of the set measurements card.
 """
 import logging
-import traceback
 import re
 
 from qtpy.QtCore import Signal
@@ -14,6 +13,10 @@ from .. import data_types as workflow_data_types
 
 # Default for dialogs created without the window's logger (card previews)
 _logger = logging.getLogger(__name__)
+
+
+def _isZstack(input_type):
+    return input_type.SizeZ is not None and input_type.SizeZ > 1
 
 
 class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDialog):
@@ -40,7 +43,7 @@ class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDial
         self.okButton.clicked.disconnect()
         self.cancelButton.clicked.connect(self.cancel_clicked)
         self.okButton.clicked.connect(self.ok_clicked)
-        
+
     def setInputs_cb(self, number_inputs):
         inputs = {0: workflow_data_types.WfSegmDC()}  # first input is segmentation
         inputs.update({n: workflow_data_types.WfImageDC() for n in range(1, number_inputs + 1)})
@@ -60,98 +63,57 @@ class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDial
         super().closeEvent(event)
 
     def selectedMetrics(self):
-        """Return selected metrics as a flat list with section context."""
-        metrics_mapper = self.currentSelectionMapper()
-        selected_metrics = []
-        for section, metrics in metrics_mapper.items():
-            if section == 'DEFAULT' or not isinstance(metrics, dict):
-                continue
-            for metric_name in metrics:
-                selected_metrics.append(f'{section}/{metric_name}')
-
-        return selected_metrics
+        """Selected metrics as '<section>/<metric>'."""
+        return [
+            f'{section}/{metric_name}'
+            for section, metrics in self.currentSelectionMapper().items()
+            for metric_name in metrics
+        ]
 
     def getContent(self):
-        # Keep enough in-memory state to fully restore dialog UI on cancel.
-        custom_channels = [
-            gbox.chName
-            for gbox in self.chNameGroupboxes
-            if getattr(gbox, 'isCustomChannel', False)
-        ]
-        return {
-            'selection_mapper': self.currentSelectionMapper(),
-            'custom_channels': custom_channels,
-        }
+        return {'selection_mapper': self.currentSelectionMapper()}
 
     def setContent(self, content):
-        if not content:
-            return
-
-        selection_mapper = content.get('selection_mapper') or {}
-        custom_channels = content.get('custom_channels') or []
-        # self._restoreCustomChannels(custom_channels)
-        selection_mapper = dict(selection_mapper)
-        self.setCurrentSelectionFromMapper(selection_mapper)
+        self.setCurrentSelectionFromMapper(content['selection_mapper'])
 
     def saveContent(self, path):
-        ext = '.ini'
-        if not path.endswith(ext):
-            path += ext
+        if not path.endswith('.ini'):
+            path += '.ini'
 
-        # Persist using original SetMeasurementsDialog-compatible mapper format.
-        content = self.currentSelectionMapper()
+        # Same format as the selections saved by SetMeasurementsDialog
         cp = config.ConfigParser()
-        for section, values in content.items():
-            cp[section] = {}
-            for option, value in values.items():
-                cp[section][option] = str(value)
-
+        cp.read_dict(self.currentSelectionMapper())
         with open(path, 'w') as f:
             cp.write(f)
 
     def loadContent(self, path):
-        ext = '.ini'
-        if not path.endswith(ext):
-            path += ext
+        if not path.endswith('.ini'):
+            path += '.ini'
 
+        cp = config.ConfigParser()
+        cp.read(path)
         self.show()
         try:
-            cp = config.ConfigParser()
-            cp.read(path)
-            content = dict(cp)
-            # File payload is the selection mapper format.
-            self.setCurrentSelectionFromMapper(content)
-        except Exception as e:
-            self.logger.info(f'Failed to load content from {path}: {e}')
-            traceback.print_exc()
+            self.setCurrentSelectionFromMapper(dict(cp))
+            # Not the base `ok_cb`: it overwrites the main GUI's last
+            # selection and closes, which emits sigCancelClicked
+            self.ok_clicked()
+        finally:
+            # Also on errors, which the window logs (e.g. a malformed file)
             self.hide()
-            return
-
-        # Not the base `ok_cb`: it overwrites the main GUI's last selection
-        # and closes, which emits sigCancelClicked
-        self.ok_clicked()
 
     def updatedInputTypes(self):
-        """Handle when input types change and update the dialog UI accordingly."""
-        """Need to verify this works!"""
-        curr_input_types = self.curr_input_types
-        isSegm3D = True
-        if self.curr_input_types[0] is not None:
-            isSegm3D = (self.curr_input_types[0].SizeZ>1 
-                        if self.curr_input_types[0].SizeZ is not None 
-                        else False)
-            
-        for channelGBox in self.chNameGroupboxes:            # extract channel number input...
-            regex_term = re.compile(r'Input (\d+)')
-            match = regex_term.search(channelGBox.chName)
+        """Set the z-stack mode of the "Input <n>" channels from the
+        connected inputs."""
+        segm = self.curr_input_types[0]
+        isSegm3D = True if segm is None else _isZstack(segm)
+        for channelGBox in self.chNameGroupboxes:
+            match = re.search(r'Input (\d+)', channelGBox.chName)
             if match is None:
                 continue
-            channel_num = int(match.group(1))
-            input_type = curr_input_types.get(channel_num, None)
+            input_type = self.curr_input_types.get(int(match.group(1)))
             if input_type is None:
                 continue
-            isZstack = input_type.SizeZ>1 if input_type.SizeZ is not None else False
             channelGBox.updateZmode(
-                isZstack=isZstack,
-                isSegm3D=isSegm3D
+                isZstack=_isZstack(input_type), isSegm3D=isSegm3D
             )
