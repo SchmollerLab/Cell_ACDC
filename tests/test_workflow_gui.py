@@ -16,7 +16,9 @@ from qtpy.QtCore import QPointF
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
-from cellacdc.myutils import app_info
+from cellacdc.myutils import app_info, segm_models
+from cellacdc.service import model_execution
+from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from cellacdc.workflow_gui import cards as workflow_cards
@@ -26,6 +28,9 @@ from cellacdc.workflow_gui import widgets as workflow_widgets
 from tests.conftest import flushDeferredDeletes
 
 pytestmark = pytest.mark.gui
+
+# Unpatched (the `answeredPreInit` fixture replaces it)
+SEGMENT_PRE_INIT = workflow_cards.SegmentFunctions.preInitWorkflowDialog
 
 BASENAME = 'exp_s01_'
 # Problems the workflow GUI only logs (cards.py catches preview errors,
@@ -475,3 +480,69 @@ def test_deleting_blinking_cards_stops_their_timers(loadedWin):
     for timer in timers:
         with pytest.raises(RuntimeError, match='deleted'):
             timer.isActive()
+
+
+def test_segment_card_reads_the_model_parameters_in_its_environment(
+        loadedWin, monkeypatch
+    ):
+    """The Segment card gets a model's parameters from `ModelExecution` (the
+    model's environment, as in the segmentation module) and never imports
+    the model in the main environment; cancelling the preparation cancels
+    the card (restored cards raise, loadWorkflow then skips them)."""
+    win = loadedWin
+    thresholding = segm_models.import_segment_module('thresholding')
+    spec = (*segm_models.getModelArgSpec(thresholding), None)
+    answers = [spec, None, None]
+    calls = []
+
+    class FakeExecution:
+        def __init__(self, model_name):
+            self.model_name = model_name
+
+        def prepare(self):
+            calls.append(('prepare', self.model_name))
+            return answers.pop(0)
+
+        def cancel_preparation(self):
+            calls.append(('stop worker', self.model_name))
+
+    class FakeSelectModel:
+        def __init__(self, *args, **kwargs):
+            self.selectedModel = 'cellpose_v3'
+
+        def exec_(self):
+            pass
+
+        def deleteLater(self):
+            pass
+
+    def importForbidden(*args, **kwargs):
+        raise AssertionError('model imported in the main environment')
+
+    monkeypatch.setattr(
+        model_execution.ModelExecution, 'for_qt',
+        classmethod(lambda cls, model_name, parent, log_func=None:
+                    FakeExecution(model_name))
+    )
+    monkeypatch.setattr(
+        dialogs_model_selection, 'QDialogSelectModel', FakeSelectModel
+    )
+    monkeypatch.setattr(segm_models, 'import_segment_module', importForbidden)
+    monkeypatch.setattr(
+        workflow_cards.SegmentFunctions, 'preInitWorkflowDialog',
+        SEGMENT_PRE_INIT
+    )
+
+    card = _addCard(win, 'segment')
+    assert card.dialog.model_name == 'cellpose_v3'
+    assert calls == [('prepare', 'cellpose_v3'), ('stop worker', 'cellpose_v3')]
+
+    calls.clear()
+    win.addDroppedCard(_functionsByKey('segment').title, 0, 300)
+    assert calls == [('prepare', 'cellpose_v3'), ('stop worker', 'cellpose_v3')]
+    assert len(win.dropZone.cards) == 1
+
+    with pytest.raises(RuntimeError, match='cancelled'):
+        workflow_cards.SegmentFunctions().setupDialog(
+            workflowGui=win, preInitWorkflow_res='cellpose_v3'
+        )

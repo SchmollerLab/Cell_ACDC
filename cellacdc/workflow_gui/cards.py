@@ -10,6 +10,7 @@ from qtpy.QtGui import QPixmap
 from qtpy.QtCore import Qt
 
 from cellacdc.myutils import segm_models
+from cellacdc.service import model_execution
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.widgets import item_views as widgets_item_views
 from . import data_types as workflow_data_types
@@ -674,7 +675,28 @@ class SegmentFunctions(WorkflowBaseFunctions):
         window.exec_()
         selectedModel = window.selectedModel if hasattr(window, 'selectedModel') else None
         window.deleteLater()  # Clean up the dialog instance after use
+        if selectedModel in (None, 'Automatic thresholding', 'thresholding'):
+            return selectedModel
+        # Prepared here so that cancelling (e.g. the environment choice)
+        # cancels the card; setupDialog reuses the parameters
+        self._modelSpec = self._prepareModel(selectedModel, workflowGui)
+        if self._modelSpec is None:
+            return None
         return selectedModel
+
+    def _prepareModel(self, model_name, workflowGui, logger=_logger):
+        """Return `(init_params, segment_params, url)` of `model_name`, read
+        in the model's environment like the segmentation module does
+        (service/model_execution.py), or None if the user cancelled."""
+        log_func = getattr(getattr(workflowGui, 'logger', None), 'info', logger.info)
+        execution = model_execution.ModelExecution.for_qt(
+            model_name, workflowGui, log_func=log_func
+        )
+        try:
+            return execution.prepare()
+        finally:
+            # The card only needs the parameters: stop the worker that read them
+            execution.cancel_preparation()
         
         
     def dryrunDialog(self, parent=None, workflowGui=None, posData=None):
@@ -718,12 +740,15 @@ class SegmentFunctions(WorkflowBaseFunctions):
             dialog.logger = logger
             return dialog
 
-        acdc_segment = segm_models.import_segment_module(selected_model)
-        init_params, segment_params = segm_models.getModelArgSpec(acdc_segment)
-        try:
-            help_url = acdc_segment.url_help()
-        except Exception:
-            help_url = None
+        spec = getattr(self, '_modelSpec', None)
+        if spec is None:
+            # Restored from a saved workflow: no model choice before
+            spec = self._prepareModel(selected_model, workflowGui, logger)
+        if spec is None:
+            raise RuntimeError(
+                f'Preparing the model "{selected_model}" was cancelled.'
+            )
+        init_params, segment_params, help_url = spec
 
         dialog = workflow_dialogs_segmentation.SegmModelParamsDialogWorkflow(
             init_params,
