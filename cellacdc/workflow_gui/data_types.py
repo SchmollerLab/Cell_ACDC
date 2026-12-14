@@ -1,5 +1,10 @@
+"""Data types that flow between workflow GUI cards (image, segmentation,
+measurements) with their sizes; their `str` is the type name shown on the
+card ports ('img', 'segm', 'metrics')."""
 from dataclasses import dataclass
-from . import printl
+
+from cellacdc import printl
+
 @dataclass(frozen=True)
 class WfImageDC:
     SizeZ: int = None

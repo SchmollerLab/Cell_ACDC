@@ -1,3 +1,5 @@
+"""Execution of workflow GUI workflows without the GUI (placeholder, not
+implemented yet)."""
 # nobody was executed in the making of this file
 START_CARD_IDs = []
 class WorkflowExecution:

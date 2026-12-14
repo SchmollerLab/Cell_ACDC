@@ -43,7 +43,6 @@ from . import base as dialogs_base
 from . import file_selection as dialogs_file_selection
 from . import generic as dialogs_generic
 from . import combine_measurements as dialogs_combine_measurements
-from cellacdc.workflow_typing import WfSegmDC
 
 
 class ArgWidget:
@@ -1032,7 +1031,8 @@ class CombineChannelsWidget(PreProcessParamsWidget):
             if self.channel_names is None:
                 idx = step_n - 1
                 if hasattr(self.parent, 'curr_input_types') and idx in self.parent.curr_input_types:
-                    segm = isinstance(self.parent.curr_input_types[idx], WfSegmDC)
+                    # Workflow GUI input types print as 'img' or 'segm'
+                    segm = str(self.parent.curr_input_types[idx]) == 'segm'
                     is_none = self.parent.curr_input_types[idx] is None
             else:
                 channel = stepWidgets['selector'].currentText()
@@ -1881,7 +1881,8 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
                 if is_none:
                     continue
 
-                segm = isinstance(self.curr_input_types[idx], WfSegmDC)
+                # Workflow GUI input types print as 'img' or 'segm'
+                segm = str(self.curr_input_types[idx]) == 'segm'
                 if not segm:
                     any_not_seg = True
                     break

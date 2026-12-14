@@ -107,7 +107,7 @@ MAX_IMPORTERS = 5
 # widgets and workers (importers inside a part are followed transitively)
 PART_PACKAGES = (
     'gui', 'measurements_viewer', 'launcher', 'data_prep', 'data_structure',
-    'segmentation_module', 'utils',
+    'segmentation_module', 'workflow_gui', 'utils',
 )
 # Generated Qt resource modules (~340k lines): no imports to scan
 SKIPPED_MODULES = re.compile(r'qrc_resources\w*\.py$')

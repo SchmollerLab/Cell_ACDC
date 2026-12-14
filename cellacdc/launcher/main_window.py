@@ -90,7 +90,6 @@ from cellacdc.config import parser_args
 import shutil
 import subprocess
 from cellacdc.myutils import installs
-from cellacdc import workflow_gui
 
 try:
     import spotmax
@@ -2150,8 +2149,10 @@ class mainWin(QMainWindow):
         guiWin.run()
         
     def launchWorkflowGui(self, checked=False):
-        self.logger.info('Opening Workflow GUI...')
-        workflowWin = workflow_gui.WorkflowGui(
+        self.logger.info('Opening workflow GUI...')
+        # Imported lazily: the workflow GUI is large and only needed here
+        from cellacdc.workflow_gui import main_window as workflow_window
+        workflowWin = workflow_window.WorkflowGui(
             self.app, mainWin=self, version=self._version, 
             launcherSlot=self.launchWorkflowGui,
         )
