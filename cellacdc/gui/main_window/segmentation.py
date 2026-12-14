@@ -21,7 +21,9 @@ from cellacdc.shared.dialogs import (
 )
 from ..dialogs import segmentation as gui_dialogs_segmentation
 from ..workers import segmentation_tracking as gui_workers_segmentation_tracking
-from cellacdc.myutils import model_installs, segm_models, table_utils
+from cellacdc.myutils import (
+    model_installs, model_modules, segm_models, table_utils
+)
 from cellacdc.shared.widgets import (
     item_views as widgets_item_views,
     message_box as widgets_message_box,
@@ -147,14 +149,8 @@ class SegForLostIDsGuiElements:
                 self.SegForLostIDsSettings = {'models_settings': model_settings}
                 self.releaseSegForLostIDsModels()
                 # Restore model names in settings
-                restored_models = [
-                    'Automatic thresholding'
-                    if m['base_model_name'] == 'thresholding'
-                    else m['base_model_name']
-                    for m in model_settings
-                ]
                 self.df_settings.at['SegForLostIDsModel', 'value'] = (
-                    ', '.join(restored_models)
+                    ', '.join(m['base_model_name'] for m in model_settings)
                 )
                 self.df_settings.to_csv(self.settings_csv_path)
                 self.logger.info('Segmentation recipe loaded successfully.')
@@ -241,10 +237,7 @@ class SegForLostIDsGuiElements:
 
         model_settings = []
         remembered_extra_args = {}
-        for model_idx, selected_model_name in enumerate(selected_models):
-            model_name = selected_model_name
-            if model_name == 'Automatic thresholding':
-                model_name = 'thresholding'
+        for model_idx, model_name in enumerate(selected_models):
             # Read the parameters (from the model's isolated env if used)
             model_spec = self.prepareModelExecution(model_name)
             if model_spec is None:
@@ -287,8 +280,7 @@ class SegForLostIDsGuiElements:
                 win_thresh.exec_()
                 if win_thresh.cancel:
                     for selected in selected_models:
-                        name = 'thresholding' if selected == 'Automatic thresholding' else selected
-                        self.getModelExecution(name).cancel_preparation()
+                        self.getModelExecution(selected).cancel_preparation()
                     self.logger.info('Segmentation for lost IDs cancelled.')
                     return
                 self.model_kwargs = win_thresh.segment_kwargs
@@ -316,8 +308,7 @@ class SegForLostIDsGuiElements:
 
             if win is None:
                 for selected in selected_models:
-                    name = 'thresholding' if selected == 'Automatic thresholding' else selected
-                    self.getModelExecution(name).cancel_preparation()
+                    self.getModelExecution(selected).cancel_preparation()
                 self.logger.info('Segmentation for lost IDs cancelled.')
                 return
 
@@ -734,7 +725,10 @@ class SegmentationGuiElements:
         if checked:
             self.askSegmParam = True
             # Ask which model
-            models = segm_models.get_list_of_models()
+            models = [
+                model_modules.model_display_name(model_name)
+                for model_name in segm_models.get_list_of_models()
+            ]
             win = widgets_item_views.QDialogListbox(
                 'Select model',
                 'Select model to use for segmentation: ',
@@ -746,7 +740,9 @@ class SegmentationGuiElements:
             win.exec_()
             if win.cancel:
                 return
-            model_name = win.selectedItemsText[0]
+            model_name = model_modules.model_folder_name(
+                win.selectedItemsText[0]
+            )
             self.segmModelName = model_name
             # Store undo state before modifying stuff
             self.storeUndoRedoStates(False)
@@ -1142,11 +1138,6 @@ class SegmentationGuiElements:
         frame visited for the first time, whose new objects do not ask
         about the annotations (`segmWorkerFinished`).
         """
-        if model_name == 'thresholding':
-            # thresholding model is stored as 'Automatic thresholding'
-            # at line of code `models.append('Automatic thresholding')`
-            model_name = 'Automatic thresholding'
-        
         idx = self.modelNames.index(model_name)
         # Ask segm parameters if not already set
         # and not called by segmSingleFrameMenu (askSegmParams=False)
@@ -1158,12 +1149,6 @@ class SegmentationGuiElements:
 
         # Store undo state before modifying stuff
         self.storeUndoRedoStates(False)
-
-        if model_name == 'Automatic thresholding':
-            # Automatic thresholding is the name of the models as stored 
-            # in self.modelNames, but the actual model is called thresholding
-            # (see cellacdc/models/thresholding)
-            model_name = 'thresholding'
 
         posData = self.data[self.pos_i]
 
@@ -1376,21 +1361,10 @@ class SegmentationGuiElements:
 
     @exception_handler
     def repeatSegmVideo(self, model_name, startFrameNum, stopFrameNum):
-        if model_name == 'thresholding':
-            # thresholding model is stored as 'Automatic thresholding'
-            # at line of code `models.append('Automatic thresholding')`
-            model_name = 'Automatic thresholding'
-
         idx = self.modelNames.index(model_name)
 
         self.downloadWin = dialogs_model_selection.downloadModel(model_name, parent=self)
         self.downloadWin.download()
-
-        if model_name == 'Automatic thresholding':
-            # Automatic thresholding is the name of the models as stored 
-            # in self.modelNames, but the actual model is called thresholding
-            # (see cellacdc/models/thresholding)
-            model_name = 'thresholding'
 
         posData = self.data[self.pos_i]
         # Read all models parameters (from its isolated env if used)
@@ -1680,7 +1654,7 @@ class SegmentationGuiElements:
         
         segm_models.store_custom_model_path(modelFilePath)
         modelName = os.path.basename(os.path.dirname(modelFilePath))
-        customModelAction = QAction(modelName)
+        customModelAction = QAction(model_modules.model_display_name(modelName))
         self.segmSingleFrameMenu.addAction(customModelAction)
         self.segmActions.append(customModelAction)
         self.segmActionsVideo.append(customModelAction)

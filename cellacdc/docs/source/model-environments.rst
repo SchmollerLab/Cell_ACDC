@@ -409,8 +409,12 @@ packages, ``YeastMate`` for ``setup_steps``, ``cellsam`` for
 1. Create the model folder
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Create ``cellacdc/models/MyModel/``. The folder name is the model name shown in
-the GUI and is used for the environment name (``_acdc_MyModel``).
+Create ``cellacdc/models/MyModel/``. The folder name is the model's ID: it is
+used for the environment name (``_acdc_MyModel``), the saved parameters, the
+workflow files and the ``acdc --MyModel`` option, so do not rename the folder
+of a released model. The model lists and menus show the folder name, unless
+``MODEL_DISPLAY_NAMES`` in ``cellacdc/myutils/model_modules.py`` gives another
+name (for example "Cellpose-SAM (v4)" for ``cellpose_v4``).
 
 2. Configure the environment in ``_env_config.py``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

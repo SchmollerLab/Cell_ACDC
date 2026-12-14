@@ -66,6 +66,9 @@ from cellacdc import fiji_macros
 from cellacdc import acdc_regex
 from cellacdc import io
 from . import workers as data_structure_workers
+from cellacdc.acdc_datastruct import (
+    backends, convert, errors, metadata, planning, sources, workflow
+)
 
 if os.name == 'nt':
     try:
@@ -84,8 +87,23 @@ def worker_exception_handler(func):
         except Exception as error:
             result = None
             self.critical.emit(error)
+            # The error dialog replaces the "task ended/cancelled" messages
+            # and `finished` lets the thread quit
+            self.isCriticalError = True
+            self.cancelled = True
+            self.finished.emit()
         return result
     return run
+
+def make_convert_backend():
+    """Backend that runs the reading and writing tasks of the GUI
+    conversions in worker child processes."""
+    return backends.default_backend(for_gui=True)
+
+def _legacy_sample_dict(arrays):
+    """Sample image data (one array per channel) as the metadata dialog
+    expects it: the same arrays under every 'zct' dimension order."""
+    return {''.join(dimsOrd): arrays for dimsOrd in permutations('zct', 3)}
 
 class bioFormatsWorker(QObject):
     finished = Signal()
@@ -101,6 +119,7 @@ class bioFormatsWorker(QObject):
     )
     critical = Signal(object)
     sigFinishedReadingSampleImageData = Signal(object)
+    sigAskRunNowOrSaveWorkflow = Signal(object)
 
     def __init__(
             self, raw_src_path, rawFilenames, exp_dst_path,
@@ -108,8 +127,11 @@ class bioFormatsWorker(QObject):
             bioformats_backend: Literal['bioio', 'python-bioformats'],
             lazy_load=True, move_raw_microscopy_files=True,
             overwrite=False, add_files=False, create_new=False,
-            start_pos_n=1
+            start_pos_n=1, *, backend=None
         ):
+        """`backend` runs the reading and writing tasks of the BioIO
+        conversion (default: `make_convert_backend()`, worker child
+        processes)."""
         QObject.__init__(self)
         self.raw_src_path = raw_src_path
         self.exp_dst_path = exp_dst_path
@@ -128,6 +150,15 @@ class bioFormatsWorker(QObject):
         self.bioformats_backend = bioformats_backend
         self.lazy_load = lazy_load
         self.move_raw_microscopy_files = move_raw_microscopy_files
+        if backend is None:
+            backend = make_convert_backend()
+        self.backend = backend
+        # Set by createDataStructWin.main: after the first metadata dialog
+        # ask (sigAskRunNowOrSaveWorkflow) whether to convert now or save
+        # a workflow file
+        self.offerSaveWorkflow = False
+        self._workflowOffered = False
+        self.runNow = True
     
     def _readSampleDataPythonBioformats(
             self, bioformats, rawFilePath, sampleImgData, SizeC, SizeT, SizeZ,
@@ -1056,6 +1087,163 @@ class bioFormatsWorker(QObject):
     
     @worker_exception_handler
     def run(self):
+        if self.bioformats_backend != 'bioio':
+            return self._run_legacy_python_bioformats()
+
+        self.cancelled = False
+        self.isCriticalError = False
+        if getattr(self, 'moveOtherFiles', False):
+            other_files = 'move'
+        elif getattr(self, 'copyOtherFiles', False):
+            other_files = 'copy'
+        else:
+            other_files = 'leave'
+        request = convert.ConvertRequest(
+            src_dir=self.raw_src_path,
+            dst_dir=self.exp_dst_path,
+            layout=sources.RawLayout(self.rawDataStruct),
+            files=tuple(self.rawFilenames),
+            on_existing=planning.OnExisting.from_gui_flags(
+                overwrite=self.overwritePos, add_files=self.addFiles,
+                create_new=self.createNew
+            ),
+            start_pos_n=self.start_pos_n,
+            move_raw=self.move_raw_microscopy_files,
+            use_symlinks=getattr(self, 'useSymLink', False),
+            lazy_load=self.lazy_load,
+            other_files=other_files,
+            one_per_channel=getattr(self, 'one_per_channel', None),
+            schedule='interactive',
+        )
+        self.request = request
+        callbacks = convert.ConvertCallbacks(
+            log=self._emit_log,
+            progress_init=self.initPbar.emit,
+            progress_step=self.progressPbar.emit,
+            confirm=self._confirm_settings,
+            warn=self._emit_metadata_warning,
+        )
+        try:
+            result = convert.convert(
+                request, callbacks=callbacks, backend=self.backend
+            )
+            self.cancelled = result.cancelled
+        except errors.ConversionCancelled:
+            self.cancelled = True
+        except errors.MetadataReadError as err:
+            self.isCriticalError = True
+            self.cancelled = True
+            self.criticalError.emit(
+                'reading image data or metadata', err.details, err.filename
+            )
+        except errors.MoveRawFilesError as err:
+            if not err.permission:
+                raise
+            self.cancelled = True
+            # createDataStructWin.moveRawMicroscopyFilesFailed emits finished
+            self.sigMoveRawMicrFilesFailed.emit(err.details)
+            return
+        self.finished.emit()
+
+    def _emit_log(self, text, level='INFO'):
+        self.progress.emit(text)
+
+    def _emit_metadata_warning(self, warning):
+        for line in warning.gui_lines():
+            self.progress.emit(line)
+
+    def _confirm_settings(self, ctx):
+        """Confirm hook of `convert` (runs in the worker thread): show the
+        metadata dialog of one file through `confirmMetadata` (answered by
+        `createDataStructWin.askConfirmMetadata`) and wait for it.
+
+        After SizeT, SizeZ or SizeC were edited, the preview (eye) button
+        closes the dialog: the sample image data is read again with the
+        edited values and the dialog is shown again. Returns None when the
+        user cancels.
+        """
+        resolved = ctx.resolved
+        values = dict(
+            LensNA=resolved.lens_na, SizeT=resolved.size_t,
+            SizeZ=resolved.size_z, SizeC=resolved.size_c,
+            SizeS=resolved.size_s, TimeIncrement=resolved.time_increment,
+            PhysicalSizeX=resolved.physical_size_x,
+            PhysicalSizeY=resolved.physical_size_y,
+            PhysicalSizeZ=resolved.physical_size_z,
+            chNames=list(resolved.channel_names),
+            emWavelens=list(resolved.em_wavelens)
+        )
+        while True:
+            sampleImgData = None
+            if self.rawDataStruct != 2:
+                # Read before locking the mutex (a failing read must not
+                # leave it locked)
+                self.progress.emit('Reading sample image data...')
+                arrays = ctx.read_sample(
+                    values['SizeC'], values['SizeT'], values['SizeZ']
+                )
+                sampleImgData = _legacy_sample_dict(arrays)
+                self.sigFinishedReadingSampleImageData.emit(sampleImgData)
+            args = metadata.confirm_signal_args(
+                resolved, filename=ctx.filename, raw_path=ctx.raw_path,
+                sample=sampleImgData, values=values
+            )
+            # The mutex is held from the emit until `wait` releases it, so
+            # the GUI thread can wake this thread only once it waits
+            self.mutex.lock()
+            try:
+                self.confirmMetadata.emit(*args)
+                self.waitCond.wait(self.mutex)
+            finally:
+                self.mutex.unlock()
+
+            metadataWin = self.metadataWin
+            if metadataWin.cancel:
+                return None
+
+            if not metadataWin.requestedReadingSampleImageDataAgain:
+                break
+
+            # Values as edited (units are converted only by "Ok")
+            values = {key: getattr(metadataWin, key) for key in values}
+
+        settings, apply_to_next = metadata.settings_from_dialog_values(
+            metadataWin, file_size_t=ctx.raw.size_t
+        )
+        if self.offerSaveWorkflow and not self._workflowOffered:
+            self._workflowOffered = True
+            if not self._askRunNow(ctx, settings, apply_to_next):
+                return None
+        return convert.ConfirmResult(settings, apply_to_next)
+
+    def _askRunNow(self, ctx, settings, apply_to_next):
+        """After the first metadata dialog (before any file is moved or
+        written): ask the GUI (`sigAskRunNowOrSaveWorkflow`, answered by
+        `createDataStructWin.askRunNowOrSaveWorkflow`) whether to convert
+        now or to save a workflow file and stop, and wait for the answer.
+
+        The signal carries the `workflow.ConvertWorkflow` of the conversion,
+        or the exception that building it raised (the GUI then offers only
+        "Run now"). Returns False when the conversion must stop (workflow
+        saved or cancelled)."""
+        try:
+            convertWorkflow = workflow.gui_convert_workflow(
+                self.request, ctx, settings, apply_to_next
+            )
+        except Exception as err:
+            convertWorkflow = err
+        self.runNow = False
+        self.mutex.lock()
+        try:
+            self.sigAskRunNowOrSaveWorkflow.emit(convertWorkflow)
+            self.waitCond.wait(self.mutex)
+        finally:
+            self.mutex.unlock()
+        return self.runNow
+
+    def _run_legacy_python_bioformats(self):
+        """Conversion with the python-bioformats (Java) backend, unchanged
+        (the BioIO backend converts with `convert` in `run`)."""
         exp_dst_path = self.exp_dst_path
         raw_src_path = self.raw_src_path
         
@@ -1572,9 +1760,13 @@ class createDataStructWin(QMainWindow):
             add_files=add_files,
             create_new=create_new,
             start_pos_n=start_pos_n,
+            backend=make_convert_backend(),
         )
         self.worker.useSymLink = useSymLink
+        self.worker.offerSaveWorkflow = self.bioformats_backend == 'bioio'
+        self.savedWorkflowFilepath = None
         if self.rawDataStruct == 2:
+            self.worker.one_per_channel = self.one_per_channel
             self.worker.basename = self.basename
             self.worker.SizeS = self.SizeS
             self.worker.posNums = self.posNums
@@ -1597,6 +1789,9 @@ class createDataStructWin(QMainWindow):
             self.moveRawMicroscopyFilesFailed
         )
         self.worker.confirmMetadata.connect(self.askConfirmMetadata)
+        self.worker.sigAskRunNowOrSaveWorkflow.connect(
+            self.askRunNowOrSaveWorkflow
+        )
         self.thread.started.connect(self.worker.run)
 
         self.thread.start()
@@ -1654,34 +1849,21 @@ class createDataStructWin(QMainWindow):
             return
         
         from cellacdc import acdc_bioio_bioformats as bioformats
+
+        # The worker processes cannot install packages: install the reader
+        # of every file extension now (with the usual dialogs)
+        for filename in sources.one_file_per_extension(raw_filenames):
+            bioformats.install.install_reader_dependencies(
+                os.path.join(raw_src_path, filename),
+                exception=Exception(
+                    'Failed installing reader dependencies from the GUI, '
+                    'trying from terminal...'
+                ),
+                qparent=self
+            )
+
         raw_filepath = os.path.join(raw_src_path, raw_filenames[0])
-        
-        bioformats.install.install_reader_dependencies(
-            raw_filepath, 
-            exception=Exception(
-                'Failed installing reader dependencies from the GUI, '
-                'trying from terminal...'
-            ),
-            qparent=self
-        )
-        
-        import subprocess
-        from . import _process
-        
-        init_reader_py_filepath = os.path.join(
-            os.path.dirname(bioformats.__file__), '_init_reader.py'
-        )
-        uuid4 = uuid.uuid4()
-        command = (
-            f'{sys.executable}, {init_reader_py_filepath}, '
-            f'-f, {raw_filepath}, '
-            f'-uuid, {uuid4}'
-        )
-        
-        args = [sys.executable, _process.__file__, '-c', command]
-        subprocess.run(args)
-        
-        bioformats._utils.check_raise_exception(uuid4)
+        make_convert_backend().init_reader(raw_filepath)
     
     def addPbar(self):
         self.QPbar = widgets_basic_widgets.ProgressBar(self)
@@ -1695,6 +1877,12 @@ class createDataStructWin(QMainWindow):
         self.QPbar.setMaximum(max)
 
     def taskEnded(self):
+        savedWorkflowFilepath = getattr(self, 'savedWorkflowFilepath', None)
+        if savedWorkflowFilepath is not None:
+            self.showWorkflowSaved(savedWorkflowFilepath)
+            self.close()
+            return
+
         if self.worker.cancelled and not self.worker.isCriticalError:
             msg = widgets_message_box.myMessageBox(wrapText=False)
             txt = html_utils.paragraph(
@@ -1722,40 +1910,20 @@ class createDataStructWin(QMainWindow):
         self.logger.info(text)
 
     def attemptSeparateMultiChannel(self, rawFilenames):
-        self.chNames = set()
-        self.posNums = set()
-        stripped_filenames = []
-        for file in rawFilenames:
-            filename, ext = os.path.splitext(file)
-            m_iter = data_structure_helpers.findalliter(fr'(\d+)_(.+)', filename)
-            if len(m_iter) <= 1:
-                self.criticalNoFilenamePattern()
-                return False
-            else:
-                m = m_iter[-2]
-
-            try:
-                posNum, chName = int(m[0][0]), m[0][1]
-                self.chNames.add(chName)
-                self.posNums.add(posNum)
-                ch_idx = filename.find(f'{posNum}_{chName}')
-                stripped_filenames.append(filename[:ch_idx])
-            except Exception as e:
-                traceback_str = traceback.format_exc()
-                self.logger.exception(traceback_str)
-                self.criticalNoFilenamePattern(error=traceback.format_exc())
-                return False
-
-        basename = filesystem.getBasename(stripped_filenames)
-        if not basename:
-            self.criticalNoFilenamePattern()
+        try:
+            one_per_channel = sources.parse_one_per_channel_filenames(
+                rawFilenames
+            )
+        except errors.FilenamePatternError as err:
+            self.logger.info(err.message)
+            self.criticalNoFilenamePattern(error=err.details)
             return False
 
-        self.basename = basename
-
-        self.posNums = sorted(list(self.posNums))
-        self.chNames = list(self.chNames)
-        self.SizeS = len(self.posNums)
+        self.one_per_channel = one_per_channel
+        self.basename = one_per_channel.basename
+        self.posNums = list(one_per_channel.position_ids)
+        self.chNames = list(one_per_channel.channel_tokens)
+        self.SizeS = len(one_per_channel.position_ids)
         return True
 
 
@@ -1831,8 +1999,234 @@ class createDataStructWin(QMainWindow):
         )
         self.metadataWin.exec_()
         self.metadataDialogIsOpen = False
+        # The worker holds the mutex until it waits: locking here makes sure
+        # it is waiting before it is woken up
+        self.mutex.lock()
         self.worker.metadataWin = self.metadataWin
         self.waitCond.wakeAll()
+        self.mutex.unlock()
+
+    @exception_handler
+    def askRunNowOrSaveWorkflow(self, convertWorkflow):
+        """Answer `bioFormatsWorker.sigAskRunNowOrSaveWorkflow`, asked once
+        after the first metadata dialog, before any file is moved or
+        written. "Run now" converts as before; "Save and run later" writes
+        a workflow file (`acdc_datastruct.workflow`) to run later with
+        `acdc -p <file>` and converts nothing; "Cancel" stops.
+
+        `convertWorkflow` is the `workflow.ConvertWorkflow` of the
+        conversion, or the exception raised while building it."""
+        runNow = False
+        try:
+            runNow = self._askRunNowOrSaveWorkflow(convertWorkflow)
+        finally:
+            # As in askConfirmMetadata: the worker holds the mutex until it
+            # waits, so it cannot miss the wake-up
+            self.mutex.lock()
+            self.worker.runNow = runNow
+            self.waitCond.wakeAll()
+            self.mutex.unlock()
+
+    def _askRunNowOrSaveWorkflow(self, convertWorkflow):
+        while True:
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            saveButton = widgets_push_buttons.savePushButton(
+                'Save and run later'
+            )
+            runNowButton = widgets_push_buttons.playPushButton('Run now')
+            _, saveButton, runNowButton = msg.question(
+                self, 'Run conversion now?',
+                self._runNowOrSaveWorkflowText(convertWorkflow),
+                buttonsTexts=('Cancel', saveButton, runNowButton)
+            )
+            if msg.cancel:
+                self.log('Conversion process cancelled.')
+                return False
+
+            if msg.clickedButton == runNowButton:
+                return True
+
+            if self.warnWorkflowCannotBeSaved(convertWorkflow):
+                continue
+
+            if self.saveWorkflowToConfigFile(convertWorkflow):
+                return False
+
+    def _runNowOrSaveWorkflowText(self, convertWorkflow):
+        note = ''
+        numFiles = getattr(convertWorkflow, 'num_files', 1)
+        if numFiles > 1:
+            others = f'the other {numFiles-1} file(s)'
+            mode = convertWorkflow.apply_to_next
+            if mode == 'reuse':
+                note = (
+                    f'The workflow converts {others} with the metadata '
+                    'above,<br>as "Use the above metadata for all the next '
+                    'positions".'
+                )
+            else:
+                note = (
+                    'The workflow does not show the metadata dialog for '
+                    f'{others}:<br>each file uses its own metadata with the '
+                    'changes made above.'
+                )
+            note = f'<br><br><i>NOTE: {note}</i>'
+            notes = getattr(convertWorkflow, 'notes', ())
+            if notes:
+                import textwrap
+                items = [
+                    '<br>'.join(textwrap.wrap(text, 80)) for text in notes
+                ]
+                note = (
+                    f'{note}<br><br>Differences from "Run now":'
+                    f'{html_utils.to_list(items)}'
+                )
+        return html_utils.paragraph(f"""
+            Do you want to <b>run</b> the conversion <b>now</b><br>
+            or save it to a <b>workflow file</b> and run it <b>later</b>?
+            <br><br>
+            Nothing has been moved or written yet.<br><br>
+            You can run the workflow file in a terminal with the command<br>
+            <code>acdc -p "path/to/workflow_file.ini"</code>,<br>
+            also on a computer without a display (headless), e.g., a
+            computing cluster.{note}
+        """)
+
+    def warnWorkflowCannotBeSaved(self, convertWorkflow):
+        """Warn and return True when `convertWorkflow` cannot be saved: an
+        exception, or settings that the command line cannot reproduce
+        (`ConvertWorkflow.unsupported`)."""
+        detailsText = None
+        if isinstance(convertWorkflow, Exception):
+            reasons = [
+                f'{type(convertWorkflow).__name__}: {convertWorkflow}'
+            ]
+            detailsText = ''.join(traceback.format_exception(
+                type(convertWorkflow), convertWorkflow,
+                convertWorkflow.__traceback__
+            ))
+        else:
+            reasons = list(convertWorkflow.unsupported)
+        if not reasons:
+            return False
+
+        import textwrap
+        reasons = ['<br>'.join(textwrap.wrap(text, 80)) for text in reasons]
+
+        txt = html_utils.paragraph(f"""
+            This conversion <b>cannot be saved to a workflow file</b>:<br>
+            {html_utils.to_list(reasons)}
+            You can run it now, or cancel and set it up again.
+        """)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        msg.warning(
+            self, 'Workflow file not available', txt,
+            detailsText=detailsText
+        )
+        return True
+
+    def saveWorkflowToConfigFile(self, convertWorkflow):
+        """Ask the file name and folder (as the segmentation module does),
+        write the workflow file and check that `acdc -p` can run it.
+        Returns True when it was saved; an existing file is kept unless
+        the new one was written and accepted."""
+        from cellacdc import data_cli
+
+        win = dialogs_file_selection.filenameDialog(
+            parent=self,
+            ext='.ini',
+            title='Insert filename for the workflow file',
+            hintText='Insert filename for the workflow file',
+            allowEmpty=False,
+            defaultEntry=workflow.default_filename()
+        )
+        win.exec_()
+        if win.cancel:
+            return False
+
+        dstFolderPath = convertWorkflow.option('output', '')
+        if os.path.isdir(dstFolderPath):
+            basedir = dstFolderPath
+        else:
+            basedir = filesystem.getMostRecentPath()
+        folder_path = dialogs_file_selection.get_existing_directory(
+            allow_images_path=False,
+            parent=self,
+            caption='Select folder where to save the workflow file',
+            basedir=basedir,
+        )
+        if not folder_path:
+            return False
+
+        filepath = os.path.join(folder_path, win.filename)
+        if os.path.exists(filepath):
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                'The following file <b>already exists</b>:<br><br>'
+                f'<code>{filepath}</code><br><br>'
+                'Do you want to <b>overwrite</b> it?'
+            )
+            _, overwriteButton = msg.warning(
+                self, 'File exists', txt,
+                buttonsTexts=('Cancel', 'Overwrite')
+            )
+            if msg.clickedButton != overwriteButton:
+                return False
+
+        def checkedArgv(path):
+            # What `acdc -p` will run; raises UsageError if it would refuse
+            argv = data_cli.workflow_argv(path)
+            data_cli.check_argv(argv)
+            return argv
+
+        try:
+            argv = workflow.write_workflow_file(
+                filepath, convertWorkflow, check=checkedArgv
+            )
+        except errors.UsageError as err:
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                'The workflow file <b>was not saved</b> because the '
+                'command line would refuse it (see details).'
+            )
+            details = err.message if err.hint is None else \
+                f'{err.message}\n{err.hint}'
+            msg.critical(
+                self, 'Workflow file not saved', txt, detailsText=details
+            )
+            return False
+        except OSError as err:
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                'The workflow file <b>could not be written</b> to the '
+                f'folder<br><br><code>{folder_path}</code><br><br>'
+                'Please, choose another folder.<br><br>'
+                'Thank you for your patience!'
+            )
+            msg.warning(
+                self, 'Workflow file not saved', txt, detailsText=str(err)
+            )
+            return False
+
+        self.savedWorkflowFilepath = filepath
+        self.log(f'Data structure workflow saved to "{filepath}"')
+        self.log(f'Run it with: acdc -p "{filepath}"')
+        self.log(f'Equivalent command: {data_cli.command_line(argv)}')
+        return True
+
+    def showWorkflowSaved(self, filepath):
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(
+            'The workflow file was <b>saved</b> (nothing was converted).'
+            '<br><br>'
+            'To run the conversion, run the following command '
+            'in a terminal:'
+        )
+        msg.information(
+            self, 'Workflow saved', txt,
+            commands=(f'acdc -p "{filepath}"',),
+            path_to_browse=os.path.dirname(filepath)
+        )
 
     def closeEvent(self, event):
         self.logger.info('Closing data structure logger...')

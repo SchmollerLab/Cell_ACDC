@@ -12,7 +12,7 @@ from qtpy.QtWidgets import (
     QAction, QLabel, QMenu, QToolButton, QActionGroup, QDockWidget
 )
 from cellacdc import html_utils
-from cellacdc.myutils import filesystem, segm_models
+from cellacdc.myutils import filesystem, model_modules, segm_models
 from cellacdc.shared.widgets import (
     basic_widgets as widgets_basic_widgets,
     line_edits as widgets_line_edits,
@@ -438,7 +438,9 @@ class MenusActionsGuiElements:
         self.acdcSegment_li = []
         self.models = []
         for model_name in models:
-            action = QAction(f"{model_name}...")
+            action = QAction(
+                f"{model_modules.model_display_name(model_name)}..."
+            )
             self.segmActions.append(action)
             self.modelNames.append(model_name)
             self.models.append(None)
@@ -457,7 +459,9 @@ class MenusActionsGuiElements:
 
         self.segmActionsVideo = []
         for model_name in models:
-            action = QAction(f"{model_name}...")
+            action = QAction(
+                f"{model_modules.model_display_name(model_name)}..."
+            )
             self.segmActionsVideo.append(action)
             action.setDisabled(True)
 
