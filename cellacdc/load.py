@@ -3479,7 +3479,8 @@ class loadData:
             save=False,
             askSegm3D=True,
             forceEnableAskSegm3D=False,
-            warnMultiPos=False
+            warnMultiPos=False,
+            askSegm3DIfNotClicked=False
         ):
         from cellacdc.shared.dialogs import metadata as dialogs_metadata
         SizeZ_metadata = None
@@ -3504,8 +3505,8 @@ class loadData:
             posData=self, singlePos=singlePos, askSegm3D=askSegm3D,
             additionalValues=self._additionalMetadataValues,
             forceEnableAskSegm3D=forceEnableAskSegm3D, 
-            SizeT_metadata=SizeT_metadata, SizeZ_metadata=SizeZ_metadata, 
-            basename=basename
+            SizeT_metadata=SizeT_metadata, SizeZ_metadata=SizeZ_metadata,
+            basename=basename, askSegm3DIfNotClicked=askSegm3DIfNotClicked
         )
         metadataWin.exec_()
         if metadataWin.cancel:
