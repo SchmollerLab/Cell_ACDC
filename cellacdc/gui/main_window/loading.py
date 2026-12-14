@@ -230,8 +230,9 @@ class LoadDataGuiElements:
             ask_TimeIncrement=True,
             ask_PhysicalSizes=True,
             singlePos=False,
-            save=True, 
-            warnMultiPos=True
+            save=True,
+            warnMultiPos=True,
+            askSegm3DIfNotClicked=self.isNewFile
         )
         if not proceed:
             self.loadingDataAborted()
