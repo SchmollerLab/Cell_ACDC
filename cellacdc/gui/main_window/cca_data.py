@@ -845,10 +845,11 @@ class CcaDataGuiElements:
             posData.cca_df = cca_df[unique_idx]
 
         # Assign a mother only to new cells not annotated yet or annotated as
-        # buds (`updateLostNewCurrentIDs` undid the filter of
-        # `isLastVisitedAgainCca`): a cell annotated with unknown history
-        # (e.g., entered the field of view) is also a G1 candidate below and
-        # was assigned to itself
+        # buds (S, known history), as `isLastVisitedAgainCca` does on the
+        # current table: again here for the rows it did not see (e.g., pasted
+        # by `addCcaInfoFromSingleMotherBudPairs` into a frame without cell
+        # cycle columns), else a cell with unknown history (e.g., entered the
+        # field of view) would be made a bud
         posData.new_IDs = [
             ID for ID in posData.new_IDs
             if ID not in posData.cca_df.index
