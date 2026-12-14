@@ -515,6 +515,9 @@ USER_SETTINGS_PATHS = {
     # Colormaps saved by users from the LUT menus (read when the widgets
     # create their gradients, written when a colormap is saved or removed)
     'custom_cmaps_filepath': 'custom_colormaps.ini',
+    # Workflow GUI: recently opened workflows and the default save folder
+    'recentWorkflowPaths_path': 'recentWorkflowsPaths.csv',
+    'workflow_default_save_folderpath': 'acdc_workflows',
 }
 # Module-level name of the settings folder itself, redirected to the
 # isolated folder (e.g. load.loadLastEntriesMetadata joins file names to it)
