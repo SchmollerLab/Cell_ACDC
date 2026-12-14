@@ -39,6 +39,11 @@ class DeleteRoisGuiElements:
     """
 
     def isMouseOnDelRoi(self, roi, x, y):
+        if roi.scene() is None:
+            # Not shown (e.g. removed by the cell cycle and lineage tree
+            # modes): its "Remove ROI" would restore the deleted objects
+            return False
+
         for handle in roi.handles:
             h = handle['item']
             if h.currentPen is h.hoverPen:

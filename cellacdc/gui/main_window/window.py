@@ -451,6 +451,8 @@ class guiWin(
                 if not button == event.button():
                     continue
                 action = self.widgetsWithShortcut[name]
+                if not self.isMouseBindingUsable(action):
+                    return
                 if hasattr(action, 'click'):
                     action.click()
                 elif hasattr(action, 'trigger'):

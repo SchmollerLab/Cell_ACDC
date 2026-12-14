@@ -421,7 +421,16 @@ class LeftImageMouseGuiElements:
 
             if self.labelRoiModel is None:
                 cancel = self.initLabelRoiModel()
-                if cancel:
+                mode = self.modeComboBox.currentText()
+                isModeLeft = (
+                    mode != 'Segmentation and Tracking' and not self.isSnapshot
+                )
+                if isModeLeft:
+                    # Mode switched while its non-blocking dialogs were
+                    # open: the switch unchecked the tool, whose cleanup
+                    # waits for the dialog to close
+                    self.labelRoi_cb(False)
+                if cancel or isModeLeft:
                     self.labelRoiCancelled()
                     return
             
@@ -891,7 +900,10 @@ class LeftImageMouseGuiElements:
             ):            
                 self.isDoubleRightClick = True
                 self.countRightClicks = 0
-                self.editIDbutton.setChecked(True)
+                # Not in the annotation modes (e.g. lineage tree): the
+                # hidden Edit ID would act on right-clicks on the right image
+                if mode == 'Segmentation and Tracking' or self.isSnapshot:
+                    self.editIDbutton.setChecked(True)
 
         # Left click actions
         canCurv = (
