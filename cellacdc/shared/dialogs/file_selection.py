@@ -955,10 +955,15 @@ class SelectFoldersToAnalyse(dialogs_base.QBaseDialog):
             askSelectPosFolders=False,
             title='Select experiments to analyse',
             callingModule: MODULES_TYPES='Segm&Track',
+            allowEmptySelection=False,
         ):
+        """`allowEmptySelection=True`: Ok with no folder answers with
+        `cancel` False and an empty `selectedExpFolderToPosFoldernamesMapper`
+        (e.g., the workflow GUI proceeds without images)."""
         super().__init__(parent)
         
         self.cancel = True
+        self.allowEmptySelection = allowEmptySelection
         self.onlyExpPaths = onlyExpPaths
         self.setWindowTitle(title)
         self.scanTree = scanFolderTree
@@ -1096,7 +1101,8 @@ class SelectFoldersToAnalyse(dialogs_base.QBaseDialog):
         self.selectedExpFolderToPosFoldernamesMapper = (
             self.expFolderToPosFoldernamesMapper()
         )
-        if not self.selectedExpFolderToPosFoldernamesMapper:
+        isEmpty = not self.selectedExpFolderToPosFoldernamesMapper
+        if isEmpty and not self.allowEmptySelection:
             self.warnEmptySelection()
             return
         self.cancel = False

@@ -1,6 +1,8 @@
 """Workflow GUI dialogs of the image processing cards (combine channels,
 pre-processing, z-stack manipulation, cropping).
 """
+import ast
+import logging
 import os
 import traceback
 import json
@@ -12,13 +14,42 @@ from qtpy.QtWidgets import (
 from qtpy.QtCore import Signal
 from qtpy.compat import getopenfilename
 
-from cellacdc import qutils, printl, config
-from cellacdc.myutils import filesystem
+from cellacdc import qutils, config, _types
+from cellacdc.myutils import filesystem, segm_models
 from cellacdc.shared.dialogs import (
     base as dialogs_base, preprocessing as dialogs_preprocessing,
 )
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
+
+# Default for dialogs created without the window's logger (card previews)
+_logger = logging.getLogger(__name__)
+
+
+def _castStepKwargs(method, kwargs):
+    """Parameters of the pre-processing step `method` read from an INI
+    recipe (written as `str(value)`), cast to the function's types."""
+    function = config.PREPROCESS_MAPPER[method]['function']
+    argspecs = {
+        argspec.name: argspec
+        for argspec in segm_models.get_function_argspec(function)
+    }
+    typed_kwargs = {}
+    for name, text in kwargs.items():
+        _type = getattr(argspecs.get(name), 'type', str)
+        if _type is bool:
+            # bool('False') is True
+            value = config.ConfigParser.BOOLEAN_STATES[text.lower()]
+        elif _type in (int, float):
+            value = _type(text)
+        elif _type is _types.Vector:
+            # A number or a tuple
+            value = ast.literal_eval(text)
+        else:
+            # Text and choices (e.g. 'True' of BaSiCpy `timelapse`)
+            value = text
+        typed_kwargs[name] = value
+    return typed_kwargs
 
 
 class CombineChannelsSetupDialogWorkflow(dialogs_preprocessing.CombineChannelsSetupDialog):
@@ -38,7 +69,7 @@ class CombineChannelsSetupDialogWorkflow(dialogs_preprocessing.CombineChannelsSe
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
     
-    def __init__(self, parent=None, logger=printl):
+    def __init__(self, parent=None, logger=_logger):
         super().__init__(channel_names=None, parent=parent, hideOnClosing=True)
         self.logger = logger
         
@@ -49,7 +80,6 @@ class CombineChannelsSetupDialogWorkflow(dialogs_preprocessing.CombineChannelsSe
         buttonsLayout = widgets_push_buttons.CancelOkButtonsLayout()
         self.buttonsLayout = buttonsLayout
         buttonsLayout.okButton.clicked.connect(self.ok_cb)
-        buttonsLayout.okButton.clicked.connect(self.sigOkClicked.emit)
         buttonsLayout.cancelButton.clicked.connect(self.sigCancelClicked.emit)
         buttonsLayout.cancelButton.clicked.connect(self.cancelButtonClicked)
         
@@ -103,7 +133,7 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, logger=printl):
+    def __init__(self, parent=None, logger=_logger):
         super().__init__(parent=parent, hideOnClosing=True)
         self.logger = logger
 
@@ -126,7 +156,7 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
     def ok_cb(self):
         recipe = self.recipe()
         if recipe is None:
-            self.logger.info("No valid pre-processing steps configured. Please add at least one step before confirming.")
+            self.logger.info("No valid pre-processing steps configured. Please, add at least one step before confirming.")
             return
         self.sigOkClicked.emit()
         super().ok_cb()
@@ -169,15 +199,28 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
                 for section in cp.sections()
                 if section.startswith('acdc.preprocess.step')
             }
-            if preproc_config_pars:
-                self.preProcessParamsWidget.loadRecipe(preproc_config_pars)
+            sorted_config_pars = (
+                self.preProcessParamsWidget.sortStepsConfigPars(
+                    preproc_config_pars
+                )
+            )
+            recipe = []
+            for section_items in sorted_config_pars.values():
+                kwargs = dict(section_items)
+                method = kwargs.pop('method')
+                recipe.append({
+                    'method': method,
+                    'kwargs': _castStepKwargs(method, kwargs),
+                })
 
             keep_input_dtype = cp.getboolean(
                 'acdc.preprocess.metadata',
                 'keep_input_data_type',
                 fallback=True,
             )
-            self.keepInputDataTypeToggle.setChecked(keep_input_dtype)
+            self.setContent({
+                'recipe': recipe, 'keep_input_data_type': keep_input_dtype
+            })
         except Exception as e:
             self.logger.info(f"Failed to load content from {path}: {e}")
             traceback.print_exc()
@@ -197,12 +240,34 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
 
         ini_items = config.preprocess_recipe_to_ini_items(clean_recipe)
         self.preProcessParamsWidget.loadRecipe(ini_items)
+        # loadRecipe only pre-fills the steps' parameter dialogs: without
+        # step_kwargs, OK and saving asked to set every step again
+        stepsWidgets = self.preProcessParamsWidget.stepsWidgets
+        for step_n, step in enumerate(clean_recipe, start=1):
+            # An unknown method leaves the selector on another step
+            if stepsWidgets[step_n]['selector'].currentText() != step['method']:
+                continue
+            stepsWidgets[step_n]['step_kwargs'] = dict(step['kwargs'])
         self.keepInputDataTypeToggle.setChecked(keep_input_data_type)
-        
+
     def getContent(self):
-        """Return current dialog content as in-memory recipe payload."""
+        """Return current dialog content as in-memory recipe payload.
+
+        Read from the steps, not with `recipe()`, which runs the steps' init
+        functions (BaSiCpy pip-installs its dependencies): the content is
+        read at every undo snapshot of the workflow.
+        """
+        recipe = [
+            {
+                'method': stepWidgets['selector'].currentText(),
+                'kwargs': stepWidgets.get('step_kwargs'),
+            }
+            for stepWidgets in self.preProcessParamsWidget.stepsWidgets.values()
+        ]
+        if any(step['kwargs'] is None for step in recipe):
+            recipe = []
         return {
-            'recipe': self.recipe(warn=False) or [],
+            'recipe': recipe,
             'keep_input_data_type': self.keepInputDataTypeToggle.isChecked(),
         }
 
@@ -216,7 +281,7 @@ class ZStackManipulationDialogWorkflow(dialogs_base.QBaseDialog):
     sigSelectionInvalid = Signal(str)
     sigSelectionValid = Signal()
 
-    def __init__(self, parent=None, logger=printl, posData=None):
+    def __init__(self, parent=None, logger=_logger, posData=None):
         super().__init__(parent=parent)
         self.setWindowTitle('Z-stack manipulation')
         self.logger = logger
@@ -546,7 +611,7 @@ class ZStackManipulationDialogWorkflow(dialogs_base.QBaseDialog):
                     return (
                         f'Z-slice index {z_max_found} (0-indexed) in the source file '
                         f'exceeds the input SizeZ ({max_z}). '
-                        'Please select a compatible source file or fix the input.'
+                        'Please, select a compatible source file or fix the input.'
                     )
                 break
         except Exception:
@@ -571,7 +636,7 @@ class ZStackManipulationDialogWorkflow(dialogs_base.QBaseDialog):
             if not (self._browse_source_file and os.path.isfile(self._browse_source_file)):
                 self.sigSelectionInvalid.emit(
                     'Browse mode is selected but no valid source file has been set. '
-                    'Please click "Browse source..." to select a data prep CSV file.'
+                    'Please, click "Browse source..." to select a data prep CSV file.'
                 )
                 return
             oob_msg = self._zSliceOutOfBoundsMessage()
@@ -584,7 +649,7 @@ class ZStackManipulationDialogWorkflow(dialogs_base.QBaseDialog):
             if val > max_z:
                 self.sigSelectionInvalid.emit(
                     f'Selected z-slice {val} exceeds input SizeZ ({max_z}). '
-                    'Please select a z-slice within the input range.'
+                    'Please, select a z-slice within the input range.'
                 )
                 return
         self.sigSelectionValid.emit()
@@ -712,7 +777,7 @@ class CropImagesDialogWorkflow(dialogs_base.QBaseDialog):
     sigSelectionInvalid = Signal(str)
     sigSelectionValid = Signal()
 
-    def __init__(self, parent=None, logger=printl, posData=None):
+    def __init__(self, parent=None, logger=_logger, posData=None):
         super().__init__(parent=parent)
         self.setWindowTitle('Crop images')
         self.logger = logger
@@ -1041,7 +1106,7 @@ class CropImagesDialogWorkflow(dialogs_base.QBaseDialog):
                 f'y: {coords["y_top"]}-{coords["y_bottom"]}) are not fully '
                 f'within the current input bounds (x: 0-{input_x}, y: 0-{input_y}). '
                 f'ROI size is ({crop_y} x {crop_x}). '
-                'Please select a different ROI or disable crop.'
+                'Please, select a different ROI or disable crop.'
             )
         )
         return True

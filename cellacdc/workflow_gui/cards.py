@@ -3,19 +3,23 @@ type, which sets up, previews and reads the card's dialog.
 """
 import inspect
 import copy
+import logging
 
 from qtpy.QtWidgets import QApplication
 from qtpy.QtGui import QPixmap
 from qtpy.QtCore import Qt
 
-from cellacdc import apps, printl
 from cellacdc.myutils import segm_models
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
+from cellacdc.shared.widgets import item_views as widgets_item_views
 from . import data_types as workflow_data_types
 from .dialogs import input_data as workflow_dialogs_input_data
 from .dialogs import segmentation as workflow_dialogs_segmentation
 from .dialogs import preprocessing as workflow_dialogs_preprocessing
 from .dialogs import measurements as workflow_dialogs_measurements
+
+# Default for dialogs created without the window's logger (card previews)
+_logger = logging.getLogger(__name__)
 
 
 class WorkflowBaseFunctions():
@@ -48,7 +52,7 @@ class WorkflowBaseFunctions():
     def __init__(self):
         """Initialize the base workflow functions class."""
     
-    def setupDialog(self, parent=None, workflowGui=None, posData=None, logger=printl):
+    def setupDialog(self, parent=None, workflowGui=None, posData=None, logger=_logger):
         """Configure to return the dialog widget for the workflow card.
         
         Args:
@@ -117,10 +121,10 @@ class WorkflowBaseFunctions():
             return pix
         except Exception as e:
             # If screenshot fails, just leave preview as is
-            print(f"Failed to update preview after dialog close: {e}")
+            _logger.warning(f"Failed to update preview after dialog close: {e}")
         return None
     
-    def setupDialog_cb(self, parent=None, workflowGui=None, posData=None, logger=printl, preInitWorkflow_res=None):
+    def setupDialog_cb(self, parent=None, workflowGui=None, posData=None, logger=_logger, preInitWorkflow_res=None):
         """Setup the dialog with only the required parameters for setupDialog.
         
         This method inspects the setupDialog signature and passes only the
@@ -139,7 +143,7 @@ class WorkflowBaseFunctions():
         dialog = self.setupDialog(**kwargs_to_pass)
         return dialog
 
-    def initializeDialog_cb(self, dialog, parent=None, workflowGui=None, posData=None, preInitWorkflow_res=None, logger=printl):
+    def initializeDialog_cb(self, dialog, parent=None, workflowGui=None, posData=None, preInitWorkflow_res=None, logger=_logger):
         """Call initializeDialog with only the supported arguments."""
         kwargs = {
             'dialog': dialog,
@@ -195,7 +199,7 @@ class WorkflowBaseFunctions():
             return pix.scaled(*scale, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         except Exception as e:
             # Fallback: create a simple placeholder image
-            printl(f"Failed to render dialog preview: {e}")
+            _logger.warning(f"Failed to render dialog preview: {e}")
             pix = QPixmap(*scale)
             pix.fill(Qt.lightGray)
             return pix
@@ -344,7 +348,7 @@ class WorkflowCombineChannelsFunctions(WorkflowBaseFunctions):
         """
         return self.combineChannelDialog(parent=workflowGui)
         
-    def setupDialog(self, workflowGui=None, logger=printl, posData=None):
+    def setupDialog(self, workflowGui=None, logger=_logger, posData=None):
         """Create the dialog for the workflow card.
         
         Sets up input/output types and connects signals for dynamic updates
@@ -424,7 +428,7 @@ class WorkflowInputSegmFunctions(WorkflowBaseFunctions):
         segm_options = workflowGui.segm_channels
         return self.inputDataDialog(segm_options, 'segmentation', parent=workflowGui)
     
-    def setupDialog(self, workflowGui=None, logger=printl, posData=None):
+    def setupDialog(self, workflowGui=None, logger=_logger, posData=None):
         """Create the dialog for the workflow card.
         
         Args:
@@ -480,7 +484,7 @@ class WorkflowInputImgFunctions(WorkflowBaseFunctions):
         img_options = workflowGui.img_channels
         return self.inputDataDialog(img_options, 'image', parent=workflowGui)
     
-    def setupDialog(self, workflowGui=None, logger=printl, posData=None):
+    def setupDialog(self, workflowGui=None, logger=_logger, posData=None):
         """Create the dialog for the workflow card.
         
         Args:
@@ -516,7 +520,7 @@ class WorkflowPreProcessFunctions(WorkflowBaseFunctions):
     def dryrunDialog(self, parent=None, workflowGui=None):
         return self.preprocessDialog(parent=workflowGui)
 
-    def setupDialog(self, workflowGui=None, logger=printl):
+    def setupDialog(self, workflowGui=None, logger=_logger):
         dialog = self.preprocessDialog(parent=workflowGui, logger=logger)
         return dialog
 
@@ -537,7 +541,7 @@ class WorkflowZStackManipulationFunctions(WorkflowBaseFunctions):
     def dryrunDialog(self, workflowGui=None):
         return self.zStackDialog(parent=workflowGui)
 
-    def setupDialog(self, workflowGui=None, logger=printl, posData=None):
+    def setupDialog(self, workflowGui=None, logger=_logger, posData=None):
         dialog = self.zStackDialog(parent=workflowGui, logger=logger, posData=posData)
         return dialog
 
@@ -561,7 +565,7 @@ class WorkflowCropImagesFunctions(WorkflowBaseFunctions):
     def dryrunDialog(self, workflowGui=None):
         return self.cropDialog(parent=workflowGui)
 
-    def setupDialog(self, workflowGui=None, logger=printl, posData=None):
+    def setupDialog(self, workflowGui=None, logger=_logger, posData=None):
         dialog = self.cropDialog(parent=workflowGui, logger=logger, posData=posData)
         return dialog
 
@@ -588,7 +592,7 @@ class WorkflowPostProcessSegmFunctions(WorkflowBaseFunctions):
     def dryrunDialog(self, workflowGui=None, posData=None):
         return self.postProcessDialog(posData=posData, parent=workflowGui)
 
-    def setupDialog(self, workflowGui=None, posData=None, logger=printl):
+    def setupDialog(self, workflowGui=None, posData=None, logger=_logger):
         dialog = self.postProcessDialog(
             posData=posData,
             parent=workflowGui,
@@ -614,7 +618,7 @@ class WorkflowSetMeasurementsFunctions(WorkflowBaseFunctions):
     def dryrunDialog(self, workflowGui=None, posData=None):
         return self.measurementsDialog(posData=posData, parent=workflowGui)
 
-    def setupDialog(self, workflowGui=None, posData=None, logger=printl):
+    def setupDialog(self, workflowGui=None, posData=None, logger=_logger):
         dialog = self.measurementsDialog(
             posData=posData,
             parent=workflowGui,
@@ -686,7 +690,7 @@ class SegmentFunctions(WorkflowBaseFunctions):
         """
         return dialogs_model_selection.QDialogSelectModel(parent=workflowGui, addSkipSegmButton=False)
     
-    def setupDialog(self, workflowGui=None, posData=None, logger=printl, preInitWorkflow_res=None):
+    def setupDialog(self, workflowGui=None, posData=None, logger=_logger, preInitWorkflow_res=None):
         """Create the dialog for the workflow card.
         
         Creates a ModelParamsDialogWorkflow that will be configured
@@ -781,37 +785,39 @@ class TrackingFunctions(WorkflowBaseFunctions):
         if not trackers:
             return None
 
-        dialog = apps.QtSelectItems(
+        dialog = widgets_item_views.QDialogListbox(
             'Select tracker',
+            'Select one of the following trackers:',
             trackers,
-            'Select one of the following trackers',
+            multiSelection=False,
             parent=workflowGui,
-            showMultipleSelection=False
+            allowEmptySelection=False,
         )
-        
+
         dialog.exec_()
         if dialog.cancel or not dialog.selectedItemsText:
             return None
         return dialog.selectedItemsText[0]
 
     def dryrunDialog(self, parent=None, workflowGui=None, posData=None):
-        return apps.QtSelectItems(
+        return widgets_item_views.QDialogListbox(
             'Select tracker',
+            'Select one of the following trackers:',
             self._getSelectableTrackers(),
-            'Select one of the following trackers',
+            multiSelection=False,
             parent=workflowGui,
+            allowEmptySelection=False,
         )
 
     def setupDialog(
-            self, workflowGui=None, posData=None, logger=printl,
+            self, workflowGui=None, posData=None, logger=_logger,
             preInitWorkflow_res=None
         ):
         selected_tracker = preInitWorkflow_res
         if selected_tracker is None:
-            trackers = segm_models.get_list_of_trackers()
-            if not trackers:
-                raise ValueError('No workflow-compatible trackers available.')
-            selected_tracker = trackers[0]
+            # Card restoration without pre-init payload: a bundled tracker,
+            # the first of the list (BABY) installs its package on import
+            selected_tracker = 'CellACDC'
 
         if selected_tracker == 'BayesianTracker':
             dialog = workflow_dialogs_segmentation.BayesianTrackerDialogWorkflow(

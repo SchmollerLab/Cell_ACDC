@@ -1,15 +1,19 @@
 """Workflow GUI dialog of the set measurements card.
 """
+import logging
 import traceback
 import re
 
 from qtpy.QtCore import Signal
 
-from cellacdc import printl, config
+from cellacdc import config
 from cellacdc.shared.dialogs import (
     set_measurements as dialogs_set_measurements,
 )
 from .. import data_types as workflow_data_types
+
+# Default for dialogs created without the window's logger (card previews)
+_logger = logging.getLogger(__name__)
 
 
 class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDialog):
@@ -17,7 +21,7 @@ class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDial
     sigCancelClicked = Signal()
     sigInputsChanged = Signal(dict)
 
-    def __init__(self, posData, parent=None, logger=printl):
+    def __init__(self, posData, parent=None, logger=_logger):
         super().__init__(
             loadedChNames=[None],
             notLoadedChNames=[],
@@ -123,9 +127,10 @@ class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDial
             self.hide()
             return
 
-        self.ok_cb()
-        self.hide()
-        
+        # Not the base `ok_cb`: it overwrites the main GUI's last selection
+        # and closes, which emits sigCancelClicked
+        self.ok_clicked()
+
     def updatedInputTypes(self):
         """Handle when input types change and update the dialog UI accordingly."""
         """Need to verify this works!"""

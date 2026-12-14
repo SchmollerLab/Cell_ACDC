@@ -14,8 +14,14 @@ from qtpy.QtCore import Signal, Qt, QMimeData, QPointF, QTimer, QObject
 import copy
 import logging
 
+from cellacdc import qutils
+
 from . import cards as workflow_cards
 from . import data_types as workflow_data_types
+
+# Default for cards and canvas created without the window's logger (the card
+# dialogs call `logger.info`)
+_logger = logging.getLogger(__name__)
 
 
 class _WorkflowGuiLogEmitter(QObject):
@@ -226,12 +232,18 @@ class _ConnectionLine(QGraphicsLineItem):
         if input_card_title:
             input_label += f" ({input_card_title})"
 
-        return (
+        return qutils.wrap_tooltip(
             f"{output_label} output {output_port + 1} -> {input_label} input {input_port + 1}\n"
             f"Output type: {self._formatTypeInfo(output_type)}\n"
             f"Input accepts: {self._formatTypeInfo(input_accepted)}\n"
             f"Input current: {self._formatTypeInfo(input_current)}"
         )
+
+    def boundingRect(self):
+        # The arrowhead is wider than the pen: without this, removing or
+        # moving the line leaves the arrowhead drawn on the canvas
+        extra = max(8.0, self.pen().widthF() * 4.0)
+        return super().boundingRect().adjusted(-extra, -extra, extra, extra)
 
     def hoverEnterEvent(self, event):
         self.setToolTip(self._buildTooltipText())
@@ -492,7 +504,7 @@ class _InputOutputCircle(QLabel):
             lines.append(' - Click a source output first, then click this input.')
         lines.append(' - Right-click while connecting to cancel.')
 
-        return '\n'.join(lines)
+        return qutils.wrap_tooltip('\n'.join(lines))
 
     def hoverEnterEvent(self, event):
         self.setToolTip(self._buildPortTooltipText())
@@ -708,7 +720,7 @@ class WorkflowCardZoneWidget(QWidget):
         graphics_proxy: Graphics proxy for positioning in the scene.
     """
     def __init__(self, functions: workflow_cards.WorkflowBaseFunctions, posData, 
-                 zone=None, workflowGui=None, logger=print,
+                 zone=None, workflowGui=None, logger=_logger,
                  show_initial_dialog=True, preInitWorkflow_res=None):
         QWidget.__init__(self, parent=None)
 
@@ -1432,7 +1444,7 @@ class WorkflowZone(QGraphicsView):
     """
     sigItemDropped = Signal(str, int, int)
 
-    def __init__(self, parent=None, logger=print):
+    def __init__(self, parent=None, logger=_logger):
         """Initialize the workflow zone.
         
         Args:
@@ -1460,7 +1472,7 @@ class WorkflowZone(QGraphicsView):
         self.placeholder = QLabel(
             'Click <img src=":file-new.svg" width="16" height="16"> '
             'in the top toolbar to create new workflow, or click '
-            '<img src=":folder-open.svg" width="16" height="16"> to load.'
+            '<img src=":folder-open.svg" width="16" height="16"> to load. '
             'Click <img src=":info.svg" width="16" height="16"> for help.'
         )
         self.placeholder.setTextFormat(Qt.RichText)
@@ -1567,8 +1579,8 @@ class WorkflowZone(QGraphicsView):
         for line_key in removed_line_keys:
             (start_card_id, start_port), (end_card_id, end_port) = line_key
             self._logInfo(
-                f"Removed connection: card {start_card_id} output {start_port} -> "
-                f"card {end_card_id} input {end_port}."
+                f"Removed connection: card {start_card_id} output {start_port + 1} -> "
+                f"card {end_card_id} input {end_port + 1}."
             )
 
         for card_id in affected_input_card_ids:
@@ -1658,21 +1670,7 @@ class WorkflowZone(QGraphicsView):
             
             # Validate connection (can't connect input to input or output to output)
             if start_is_output != is_output and start_card != card:
-                # Check if input already has a connection (inputs can only have 1)
-                if not is_output:
-                    # Target is an input, check if it already has a connection
-                    card_id = getattr(card, 'card_id', None)
-                    if card_id is not None:
-                        existing = [line for line in self.lines if line[1][0] == card_id and line[1][1] == index]
-                        if existing:
-                            self._logInfo(
-                                f"Input {index} on this card already has a connection. "
-                                "Inputs can only have one connection."
-                            )
-                            self.cancelConnection()
-                            return
-
-                # Valid connection
+                # Valid connection (createConnection refuses occupied inputs)
                 self.createConnection(start_card, start_is_output, start_index, card, is_output, index)
             
             # Clear connection state regardless
@@ -1768,13 +1766,24 @@ class WorkflowZone(QGraphicsView):
         else:  # card1 is input, card2 is output - swap them
             line_key = ((card2_id, idx2), (card1_id, idx1))
 
+        # Inputs take one connection. Checked here for both click orders and
+        # for loaded workflows: a second key for the same input kept the
+        # input occupied and its arrow drawn after "Removed connection".
+        if any(key[1] == line_key[1] for key in self.lines):
+            self._logInfo(
+                f"Input {input_idx + 1} of card {input_card.card_id} "
+                "already has a connection. Inputs can only have one "
+                "connection."
+            )
+            return
+
         self.lines.append(line_key)
         self.syncCardInputTypes(input_card.card_id)
         self.drawConnection(card1, is_out1, idx1, card2, is_out2, idx2, line_key=line_key)
         self._markWorkflowChanged(previous_state)
         self._logInfo(
-            f"Created connection: card {line_key[0][0]} output {line_key[0][1]} -> "
-            f"card {line_key[1][0]} input {line_key[1][1]}."
+            f"Created connection: card {line_key[0][0]} output {line_key[0][1] + 1} -> "
+            f"card {line_key[1][0]} input {line_key[1][1] + 1}."
         )
 
     def drawConnection(self, card1, is_out1, idx1, card2, is_out2, idx2, line_key=None):
@@ -1872,9 +1881,11 @@ class WorkflowZone(QGraphicsView):
                 # Update line
                 line.setLine(start_scene.x(), start_scene.y(), end_scene.x(), end_scene.y())
         
-        # Remove invalid lines
-        for line in lines_to_remove:
-            self.removeConnectionLine(line)
+        # The circles were recreated (setAcceptedInputs/setOutputs, which
+        # remove the connections of ports that are gone): redraw, never
+        # remove the connections themselves
+        if lines_to_remove:
+            self.rebuildConnectionLines()
 
     def rebuildConnectionLines(self):
         """Rebuild all visual connection lines from the lines data structure.

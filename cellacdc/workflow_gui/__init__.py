@@ -23,13 +23,17 @@ Modules (paths relative to this package):
   subclasses of the shared dialogs that save and load their content
   (`saveContent` / `loadContent`) and stay open as tool windows.
 - `data_types.py`: the data types that flow between cards (`WfImageDC`,
-  `WfSegmDC`, `WfMetricsDC`) with their sizes. Connections are allowed only
-  between compatible types; a card's outputs follow its inputs.
+  `WfSegmDC`, `WfMetricsDC`) with their sizes. An input takes one
+  connection; connections between incompatible types are reported (and
+  blink) by the workflow validation (toolbar button); a card's outputs
+  follow its inputs.
 - `execution.py`: running a workflow without the GUI (not implemented yet).
 
 A workflow is saved to a folder: `main.json` lists the cards (`kind` = card
 title, `card_key`, position, `save_path` of the card's settings file) and
 the connections (`from`/`to` card id and port), plus the selected experiment
-folders; each card writes its dialog content next to it. Saving first copies
-the previous files to `backups/` (last 5 kept).
+folders; each card writes its dialog content next to it. Saving copies the
+previous workflow's files (its `main.json` and the card files it lists) to
+`backups/workflow_<timestamp>` (the last 5 are kept) and replaces them; other
+files and folders of the save folder are never touched.
 """

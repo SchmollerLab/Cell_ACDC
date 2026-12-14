@@ -1,6 +1,7 @@
 """Workflow GUI dialogs of the input cards (image and segmentation
 selection, card metadata).
 """
+import logging
 import os
 import traceback
 import json
@@ -13,12 +14,14 @@ from qtpy.QtGui import QColor
 from qtpy.QtCore import Signal
 from qtpy.compat import getopenfilename
 
-from cellacdc import printl
 from cellacdc import load
 from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import base as dialogs_base
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
+
+# Default for dialogs created without the window's logger (card previews)
+_logger = logging.getLogger(__name__)
 
 
 class WorkflowCardMetadataDialog(dialogs_base.QBaseDialog):
@@ -95,18 +98,16 @@ class WorkflowCardMetadataDialog(dialogs_base.QBaseDialog):
     #     if new_value == old_value:
     #         return True
 
-    #     message = (
-    #         f'You changed {label} from {old_value} to {new_value}.\n\n'
-    #         'Proceed with this metadata override?'
+    #     msg = widgets_message_box.myMessageBox(wrapText=False)
+    #     txt = html_utils.paragraph(
+    #         f'You changed <b>{label}</b> from {old_value} to {new_value}.'
+    #         '<br><br>Do you want to proceed with this metadata override?'
     #     )
-    #     response = QMessageBox.question(
-    #         self,
-    #         'Confirm metadata edit',
-    #         message,
-    #         QMessageBox.Yes | QMessageBox.No,
-    #         QMessageBox.No,
+    #     _, yesButton = msg.question(
+    #         self, 'Confirm metadata edit', txt,
+    #         buttonsTexts=('Cancel', 'Yes, override metadata')
     #     )
-    #     return response == QMessageBox.Yes
+    #     return msg.clickedButton == yesButton
 
     def ok_cb(self, checked=False):
         size_t = self.SizeT_SpinBox.value()
@@ -168,7 +169,7 @@ class WorkflowInputDataDialog(dialogs_base.QBaseDialog):
     sigSelectionValid = Signal()
     sigSetOutputs = Signal(dict)  # Emit new output definitions when selection changes and affects output type
     
-    def __init__(self, selection_options, type, parent=None, logger=printl,
+    def __init__(self, selection_options, type, parent=None, logger=_logger,
                  posData=None):
         """Initialize the WorkflowInputDataDialog.
         
@@ -180,7 +181,8 @@ class WorkflowInputDataDialog(dialogs_base.QBaseDialog):
             selection_options (list): Available data options to display in dropdown.
             type (str): Type of data ('image' or 'segmentation').
             parent (QWidget, optional): Parent widget. Defaults to None.
-            logger (callable, optional): Logging function. Defaults to printl.
+            logger (logging.Logger, optional): Logger (`info` method).
+                Defaults to the module logger.
             posData (object, optional): Position data object containing image/segmentation info.
                 Used as fallback source for metadata. Defaults to None.
         

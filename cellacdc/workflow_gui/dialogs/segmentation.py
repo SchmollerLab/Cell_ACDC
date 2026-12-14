@@ -1,6 +1,7 @@
 """Workflow GUI dialogs of the segmentation, tracking and post-processing
 cards (subclasses of the shared model and tracker parameter dialogs).
 """
+import logging
 import os
 import traceback
 import json
@@ -9,7 +10,7 @@ import io
 from qtpy.QtWidgets import QVBoxLayout
 from qtpy.QtCore import Signal
 
-from cellacdc import printl, config
+from cellacdc import config
 from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import (
     base as dialogs_base, model_params as dialogs_model_params,
@@ -18,13 +19,16 @@ from cellacdc.shared.dialogs import (
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
 
+# Default for dialogs created without the window's logger (card previews)
+_logger = logging.getLogger(__name__)
+
 
 class SegmModelParamsDialogWorkflow(dialogs_model_params.QDialogModelParams):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
     sigInputsChanged = Signal(dict)
 
-    def __init__(self, *args, logger=printl, **kwargs):
+    def __init__(self, *args, logger=_logger, **kwargs):
         kwargs.setdefault('hideOnClosing', True)
         super().__init__(*args, **kwargs)
         self.logger = logger
@@ -245,7 +249,7 @@ class BayesianTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, posData=None, logger=printl):
+    def __init__(self, parent=None, posData=None, logger=_logger):
         self.logger = logger
         self.requiresInputImage = True
         self.optional_inputs_n = {1: True}
@@ -287,7 +291,6 @@ class BayesianTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_
                 if input_size_x is not None:
                     size_x = int(input_size_x)
 
-        print((size_z, size_y, size_x))
         return (size_z, size_y, size_x)
 
     def _syncVolumeFromInputs(self):
@@ -345,7 +348,7 @@ class CellACDCTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, logger=printl):
+    def __init__(self, parent=None, logger=_logger):
         self.logger = logger
         self.requiresInputImage = False
         super().__init__(parent=parent)
@@ -370,7 +373,7 @@ class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_par
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, posData=None, logger=printl):
+    def __init__(self, parent=None, posData=None, logger=_logger):
         self.logger = logger
         self.requiresInputImage = True
         super().__init__(posData=posData, parent=parent)
@@ -442,7 +445,7 @@ class ThresholdSegmDialogWorkflow(dialogs_model_params.QDialogAutomaticThreshold
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, logger=printl):
+    def __init__(self, parent=None, logger=_logger):
         super().__init__(parent=parent, hide_on_close=True)
         self.logger = logger
         self.cancelButton.clicked.disconnect()
@@ -532,7 +535,7 @@ class PostProcessSegmDialogWorkflow(dialogs_base.QBaseDialog):
     sigValueChanged = Signal(object, object)
     sigInputsChanged = Signal(dict)  # Emit updated input types when they change
 
-    def __init__(self, posData, parent=None, logger=printl):
+    def __init__(self, posData, parent=None, logger=_logger):
         super().__init__(parent=parent)
         self.cancel = True
         self.logger = logger

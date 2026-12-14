@@ -4,12 +4,14 @@ canvas, toolbar and menus; saving, loading and validating workflows.
 from qtpy.QtGui import QIcon, QGuiApplication
 from qtpy.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QListWidgetItem, QLabel, QVBoxLayout,
-    QSizePolicy, QPlainTextEdit, QAbstractItemView, QAction, QMessageBox,
+    QSizePolicy, QPlainTextEdit, QAbstractItemView, QAction,
     QPushButton, QApplication, QDialog, QDockWidget,
 )
 from qtpy.QtCore import Signal, Qt, QTimer
 
 import os
+import re
+import html
 import shutil
 import copy
 import logging
@@ -18,14 +20,12 @@ import pandas as pd
 from contextlib import contextmanager
 from datetime import datetime
 
-from cellacdc import load, qutils
+from cellacdc import load, qutils, html_utils, acdc_regex
 from cellacdc import workflow_default_save_folderpath, recentWorkflowPaths_path
-from cellacdc.acdc_regex import to_alphanumeric
 from cellacdc.myutils import app_info, filesystem
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
 from cellacdc.shared.widgets import (
     message_box as widgets_message_box,
-    push_buttons as widgets_push_buttons,
     toolbars as widgets_toolbars,
 )
 from . import cards as workflow_cards
@@ -57,7 +57,6 @@ FUNCTIONS_TO_ADD = [
 def _resolveSidebarGroupName(functions: workflow_cards.WorkflowBaseFunctions):
     """Return the accordion subgroup name for a workflow sidebar card."""
     card_key = str(getattr(functions, 'card_key', '') or '').strip().lower()
-    title = str(getattr(functions, 'title', '') or '').strip().lower()
 
     if card_key in ('input_image', 'input_segmentation'):
         return 'Inputs'
@@ -184,7 +183,7 @@ class WorkflowGui(QMainWindow):
         for path, positions in self.selectedExpPaths.items():
             for pos in positions:
                 path_loc = os.path.join(path, pos, 'Images')
-                print("Loading data from", path_loc)
+                self._logInfo(f'Loading data from {path_loc}')
 
                 posData = load.loadData(path_loc)
                 posData.total_path = path_loc
@@ -298,7 +297,7 @@ class WorkflowGui(QMainWindow):
             'Quick guide',
             '',
             '- Start by creating a new workflow file or loading an existing one. (Ctrl+N/Ctrl+O)',
-            '- Change loaded experiment data with the "Load Images..." action.',
+            '- Change loaded experiment data with the "Open New Image Folder..." action.',
             '- Drag cards from the sidebar into the workflow area.',
             '- Make connections by clicking an output circle, then an input circle.',
             '- Open or edit a card by right-clicking it in the workflow area.',
@@ -331,20 +330,19 @@ class WorkflowGui(QMainWindow):
 
     def _onWorkflowInfoTriggered(self):
         """Show short usage instructions for the workflow GUI."""
-        QMessageBox.information(
-            self,
-            'Workflow help',
-            self._buildWorkflowHelpText(),
-        )
+        txt = html.escape(self._buildWorkflowHelpText()).replace('\n', '<br>')
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        msg.information(self, 'Workflow help', html_utils.paragraph(txt))
 
     def _onOpenLogFileLocationTriggered(self):
         """Open the folder containing workflow GUI log files."""
         logs_path = getattr(self, 'logs_path', None)
         if not logs_path or not os.path.isdir(logs_path):
-            QMessageBox.information(
+            msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+            msg.information(
                 self,
                 'Log file location unavailable',
-                'Log file location is not available yet.',
+                html_utils.paragraph('Log file location is not available yet.'),
             )
             return
 
@@ -465,7 +463,11 @@ class WorkflowGui(QMainWindow):
         if widget is None:
             return
 
-        blinker = qutils.QControlBlink(widget, duration_ms=duration_ms, qparent=self)
+        # Parented to the widget: a card deleted while blinking takes the
+        # timers along (a slot styling a deleted widget aborts the app)
+        blinker = qutils.QControlBlink(
+            widget, duration_ms=duration_ms, qparent=widget
+        )
         blinker.start()
         setattr(widget, '_workflow_issue_blinker', blinker)
 
@@ -993,11 +995,12 @@ class WorkflowGui(QMainWindow):
 
         parent = open_dialog if open_dialog is not None else self
         msg = widgets_message_box.myMessageBox(wrapText=False, parent=parent)
-        msg.warning(
-            parent,
-            'Save blocked',
-            'Close the currently open dialog before saving the workflow.'
+        txt = html_utils.paragraph(
+            'Please, <b>close the currently open dialog</b> '
+            f'("{html.escape(dialog_title)}") before saving the workflow.<br><br>'
+            'Thank you for your patience!'
         )
+        msg.warning(parent, 'Save blocked', txt)
         return False
 
     def _onCardSelectionInvalid(self, card_widget, value):
@@ -1016,8 +1019,10 @@ class WorkflowGui(QMainWindow):
         card_widget._has_invalid_selection = True
         card_widget._invalid_selection_value = value
 
-        # Blink the card widget to alert the user
-        blinker = qutils.QControlBlink(card_widget, qparent=self)
+        # Blink the card widget to alert the user. Blinker and timer are
+        # children of the card: deleting it (Delete, Undo, New) before they
+        # fire must not leave a slot styling a deleted widget (aborts the app)
+        blinker = qutils.QControlBlink(card_widget, qparent=card_widget)
         blinker.start()
         # Keep blinker alive on the card so it is not garbage-collected mid-blink
         card_widget._selection_invalid_blinker = blinker
@@ -1027,7 +1032,10 @@ class WorkflowGui(QMainWindow):
         def _apply_invalid_style_if_needed():
             if getattr(card_widget, '_has_invalid_selection', False):
                 card_widget.setStyleSheet("background-color: rgba(255, 0, 0, 50);")
-        QTimer.singleShot(duration_ms + 50, _apply_invalid_style_if_needed)
+        timer = QTimer(card_widget)
+        timer.setSingleShot(True)
+        timer.timeout.connect(_apply_invalid_style_if_needed)
+        timer.start(duration_ms + 50)
 
     def _onCardSelectionValid(self, card_widget):
         """Clear invalid-selection visual state after a valid selection is confirmed."""
@@ -1097,25 +1105,27 @@ class WorkflowGui(QMainWindow):
         Returns:
             bool: True if data was successfully loaded, False otherwise.
         """
-        custom_txt = (
-            "After you click \"Ok\" on this dialog you will be asked "
-            "to <b>select the experiment folders</b>, one by one.<br><br>"
+        selectFoldersWin = dialogs_file_selection.SelectFoldersToAnalyse(
+            parent=self,
+            instructionsText=(
+                'Select the <b>experiment folders</b> with the images '
+                'for the workflow cards.<br>'
+                'To proceed <b>without images</b>, click <code>Ok</code> '
+                'with an empty list (you can load folders later).'
+            ),
+            askSelectPosFolders=True,
+            title='Workflow GUI - Select experiment folders',
+            callingModule='Utility',
+            allowEmptySelection=True,
         )
-        
-        if self.mainWin is None or not hasattr(self.mainWin, 'getSelectedExpPaths'):
-            self._logInfo('Error: Cannot access experiment folder selection dialog.')
-            return False
-        
-        selectedExpPaths = self.mainWin.getSelectedExpPaths(
-            'Workflow GUI',
-            custom_txt=custom_txt,
-            allowProceedWithout=True,
-        )
-        
-        if selectedExpPaths is None:
-            self._logInfo('No experiment folders selected.')
+        selectFoldersWin.exec_()
+        if selectFoldersWin.cancel:
+            self._logInfo('Selection of experiment folders cancelled.')
             return False
 
+        selectedExpPaths = (
+            selectFoldersWin.selectedExpFolderToPosFoldernamesMapper
+        )
         if not selectedExpPaths:
             self.selectedExpPaths = {}
             self.initData()
@@ -1162,19 +1172,16 @@ class WorkflowGui(QMainWindow):
 
         self._isAskingSaveBeforeClosing = True
         msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
-        txt = (
+        txt = html_utils.paragraph(
             'There are unsaved workflow changes.<br><br>'
-            'Do you want to <b>save before closing? </b>'
+            'Do you want to <b>save them</b> first?'
         )
         try:
-            discardButton = widgets_push_buttons.noPushButton(' No')
-            saveButton = widgets_push_buttons.savePushButton(' Yes')
-
             _, discardButton, saveButton = msg.warning(
                 self,
                 'Unsaved workflow changes',
                 txt,
-                buttonsTexts=('Cancel', discardButton, saveButton)
+                buttonsTexts=('Cancel', 'Do not save', 'Save')
             )
 
             if msg.cancel:
@@ -1235,24 +1242,56 @@ class WorkflowGui(QMainWindow):
             title = f'Cell-ACDC v{self._acdc_version} - workflow GUI'
         super().setWindowTitle(title)
 
-    def _backupExistingWorkflow(self, save_dir, max_backups=5):
-        """Backup current workflow files before overwriting them.
+    def _previousWorkflowFiles(self, save_dir):
+        """Return the existing files of the workflow saved in `save_dir`.
+
+        These are its ``main.json`` and the card settings files that it
+        lists, only those directly in `save_dir` (where `saveWorkflow`
+        writes them). Other files of the folder are never included.
+        """
+        main_json_path = os.path.join(save_dir, 'main.json')
+        if not os.path.isfile(main_json_path):
+            return []
+
+        files = [main_json_path]
+        main_data = load.read_json(
+            main_json_path, logger_func=self._logInfo, desc='workflow data'
+        )
+        cards_data = None
+        if isinstance(main_data, dict):
+            cards_data = main_data.get('cards')
+        if not isinstance(cards_data, dict):
+            return files
+
+        save_dir_key = os.path.normcase(os.path.abspath(save_dir))
+        extensions = tuple(SUPPORTED_EXTENSIONS_CARD_SETTINGS)
+        for card_info in cards_data.values():
+            if not isinstance(card_info, dict):
+                continue
+            save_path = card_info.get('save_path')
+            if not isinstance(save_path, str) or not save_path.strip():
+                continue
+            candidates = self._getCardSavePathCandidates(save_dir, save_path)
+            for candidate in candidates:
+                candidate_dir = os.path.dirname(os.path.abspath(candidate))
+                is_card_file = (
+                    candidate.lower().endswith(extensions)
+                    and os.path.normcase(candidate_dir) == save_dir_key
+                    and os.path.isfile(candidate)
+                )
+                if is_card_file:
+                    files.append(candidate)
+
+        return list(dict.fromkeys(files))
+
+    def _backupExistingWorkflow(self, save_dir, files, max_backups=5):
+        """Copy the previous workflow `files` before they are replaced.
 
         Backups are stored in ``<save_dir>/backups`` as timestamped folders.
-        Only the latest ``max_backups`` backup folders are kept.
+        Only the latest ``max_backups`` of these folders are kept (other
+        folders in ``backups`` are never removed).
         """
-        if not os.path.isdir(save_dir):
-            return
-
-        entries_to_backup = []
-        for entry in os.listdir(save_dir):
-            if entry == 'backups':
-                continue
-            entry_path = os.path.join(save_dir, entry)
-            if os.path.isfile(entry_path) or os.path.isdir(entry_path):
-                entries_to_backup.append((entry, entry_path))
-
-        if not entries_to_backup:
+        if not files:
             return
 
         backups_dir = os.path.join(save_dir, 'backups')
@@ -1268,19 +1307,17 @@ class WorkflowGui(QMainWindow):
             suffix += 1
 
         os.makedirs(backup_path, exist_ok=False)
-        for entry, entry_path in entries_to_backup:
-            dst_path = os.path.join(backup_path, entry)
-            if os.path.isdir(entry_path):
-                shutil.copytree(entry_path, dst_path)
-            else:
-                shutil.copy2(entry_path, dst_path)
+        for file_path in files:
+            dst_path = os.path.join(backup_path, os.path.basename(file_path))
+            shutil.copy2(file_path, dst_path)
 
         self._logInfo(f'Created workflow backup: {backup_path}')
 
         backup_dirs = [
             os.path.join(backups_dir, name)
             for name in os.listdir(backups_dir)
-            if os.path.isdir(os.path.join(backups_dir, name))
+            if re.fullmatch(r'workflow_\d{8}_\d{6}(_\d+)?', name)
+            and os.path.isdir(os.path.join(backups_dir, name))
         ]
         backup_dirs.sort(key=os.path.getmtime, reverse=True)
         for old_backup in backup_dirs[max_backups:]:
@@ -1361,14 +1398,15 @@ class WorkflowGui(QMainWindow):
             if not os.path.isdir(workflow_path):
                 continue
 
-            action = QAction(workflow_path, self)
+            # Parented to the menu: menu.clear() deletes them at the next show
+            action = QAction(workflow_path, menu)
             action.triggered.connect(
                 lambda _checked=False, path=workflow_path: self._openRecentWorkflow(path)
             )
             actions.append(action)
 
         if not actions:
-            empty_action = QAction('No recent workflows', self)
+            empty_action = QAction('No recent workflows', menu)
             empty_action.setEnabled(False)
             actions.append(empty_action)
 
@@ -1403,10 +1441,12 @@ class WorkflowGui(QMainWindow):
             if not os.path.isdir(workflow_path):
                 self._logInfo(f'Recent workflow path not found: {workflow_path}')
                 msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+                txt = html_utils.paragraph(
+                    'The workflow folder below <b>does not exist anymore</b>.'
+                )
                 msg.warning(
-                    self,
-                    'Workflow folder not found',
-                    f'The workflow folder does not exist anymore:\n\n{workflow_path}'
+                    self, 'Workflow folder not found', txt,
+                    commands=(workflow_path,)
                 )
                 return
 
@@ -1429,12 +1469,12 @@ class WorkflowGui(QMainWindow):
             return None
 
         os.makedirs(save_dir, exist_ok=True)
-        self._backupExistingWorkflow(save_dir, max_backups=5)
-        # clear old files in the save directory to prevent orphaned files from previous saves
-        for filename in os.listdir(save_dir):
-            file_path = os.path.join(save_dir, filename)
-            if os.path.isfile(file_path):
-                os.remove(file_path)
+        # Remove the files of the previous save (else the cards removed
+        # since stay as orphans), never other files of the folder
+        previous_files = self._previousWorkflowFiles(save_dir)
+        self._backupExistingWorkflow(save_dir, previous_files, max_backups=5)
+        for file_path in previous_files:
+            os.remove(file_path)
         self.logger.info(f"Saving workflow to: {save_dir}")
         cards_data = {}
         for card_id, proxy in self.dropZone.cards.items():
@@ -1444,7 +1484,7 @@ class WorkflowGui(QMainWindow):
 
             title = getattr(card_widget, 'title', '') or ''
             # Reuse shared helper for filesystem-safe text.
-            safe_title = to_alphanumeric(title).strip('_').lower()
+            safe_title = acdc_regex.to_alphanumeric(title).strip('_').lower()
             if not safe_title:
                 safe_title = 'card'
             save_filename = f'{card_id}_{safe_title}'
@@ -1764,7 +1804,7 @@ class WorkflowGui(QMainWindow):
                     self.dropZone.addCard(card_widget, x, y)
                 except Exception as e:
                     self._logInfo(f"Failed to create card '{kind}' ({saved_card_id}): {e}")
-                    traceback.print_exc()
+                    self._logInfo(traceback.format_exc())
                     continue
 
                 new_card_id = getattr(card_widget, 'card_id', None)
@@ -1781,7 +1821,7 @@ class WorkflowGui(QMainWindow):
                         dialog.loadContent(card_save_path)
                     except Exception as e:
                         self._logInfo(f"Failed to load card content from {card_save_path}: {e}")
-                        traceback.print_exc()
+                        self._logInfo(traceback.format_exc())
 
             for line_info in lines_data:
                 from_info = (line_info or {}).get('from', {}) or {}
@@ -2074,11 +2114,13 @@ class WorkflowGui(QMainWindow):
 
         max_errors_to_show = 12
         visible_errors = errors[:max_errors_to_show]
-        bullet_list = '\n'.join(f'- {error}' for error in visible_errors)
+        bullet_list = '<br>'.join(
+            f'- {html.escape(error)}' for error in visible_errors
+        )
         hidden_count = max(0, len(errors) - len(visible_errors))
-        suffix = '' if hidden_count == 0 else f'\n... and {hidden_count} more issue(s).'
-        txt = (
-            'Workflow validation issues:\n\n'
+        suffix = '' if hidden_count == 0 else f'<br>... and {hidden_count} more issue(s).'
+        txt = html_utils.paragraph(
+            'Workflow validation issues:<br><br>'
             f'{bullet_list}{suffix}'
         )
         previous_msg = getattr(self, '_validationErrorsMsgBox', None)
@@ -2086,22 +2128,13 @@ class WorkflowGui(QMainWindow):
             try:
                 previous_msg.close()
             except Exception:
+                # Already closed and deleted (WA_DeleteOnClose)
                 pass
 
-        msg = QMessageBox(self)
-        msg.setIcon(QMessageBox.Warning)
-        msg.setWindowTitle('Invalid workflow')
-        msg.setText(txt)
-        msg.setStandardButtons(QMessageBox.Ok)
-        msg.setModal(False)
-        msg.setWindowModality(Qt.NonModal)
-        msg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        # Non-blocking, as before: the cards with issues blink behind it
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         msg.setAttribute(Qt.WA_DeleteOnClose, True)
-
-        def _clear_validation_msgbox(*_):
-            self._validationErrorsMsgBox = None
-
-        msg.finished.connect(_clear_validation_msgbox)
+        msg.warning(self, 'Invalid workflow', txt, showDialog=False)
         self._validationErrorsMsgBox = msg
         msg.show()
         msg.raise_()
@@ -2134,7 +2167,11 @@ class WorkflowGui(QMainWindow):
             self._loadWorkflowFromPath(save_dir)
 
     def _onSaveWorkflowAsTriggered(self):
-        """Prompt for a destination and save the workflow there."""        
+        """Prompt for a destination and save the workflow there."""
+        # Qt5 triggers disabled actions too (disabled until data is loaded)
+        if not self.data_loaded:
+            return
+
         with self._lockIoActions():
             if not self._canSaveWorkflow():
                 return
@@ -2150,6 +2187,10 @@ class WorkflowGui(QMainWindow):
 
     def _onSaveWorkflowTriggered(self):
         """Save to current workflow path or prompt if not yet set."""
+        # Qt5 triggers disabled actions too (disabled until data is loaded)
+        if not self.data_loaded:
+            return
+
         with self._lockIoActions():
             if not self._canSaveWorkflow():
                 return

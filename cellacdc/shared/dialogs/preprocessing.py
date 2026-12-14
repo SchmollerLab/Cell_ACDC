@@ -1624,9 +1624,10 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
         self.sigNumStepsChanged.emit(numSteps)
 
     def _validateFormula(self, formula):
+        # Without channel names (workflow GUI) the selectors are labels
         channels = {
-            step['selector'].currentText()
-            for step in self.combineChannelsWidget.stepsWidgets.values()
+            step['channel']
+            for step in self.combineChannelsWidget.steps().values()
         }
         if self.forbiddenChannels.intersection(channels):
             return False, (
