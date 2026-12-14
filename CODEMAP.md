@@ -9,7 +9,9 @@ class, function or method defined in that file.
 Keep it complete: after adding, moving or deleting a module or package, run
 `python tools/codemap.py` (rewrites the package tree of section 3, keeps the
 descriptions already there, refreshes the line counts) and describe the new
-entries. `tests/test_codemap.py` fails when a package or module is not
+entries. Stage a new package folder (`git add`) before running it: the tool
+skips what `git check-ignore` reports, and that reports an untracked folder
+as ignored. `tests/test_codemap.py` fails when a package or module is not
 listed, or when a path or `path::Name` named here does not exist.
 
 ## 1. How the code is organized
