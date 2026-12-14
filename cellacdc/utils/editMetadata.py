@@ -2,9 +2,18 @@ import pprint
 
 import pandas as pd
 
-from .. import apps, myutils, workers, widgets, html_utils
+from .. import html_utils
+from cellacdc.myutils import filesystem
+from cellacdc.shared.dialogs import metadata as dialogs_metadata
+from cellacdc.shared.widgets import message_box as widgets_message_box
 
 from .base import NewThreadMultipleExpBaseUtil
+import os
+import traceback
+from qtpy.QtCore import Signal
+from cellacdc import load
+from . import base as utils_base
+from cellacdc.shared.workers import base as workers_base
 
 MISSING_VALUE_TEXT = '<missing>'
 EMPTY_VALUE_TEXT = '<empty>'
@@ -102,7 +111,7 @@ class EditMetadataUtil(NewThreadMultipleExpBaseUtil):
             self, expPaths, app, title: str, infoText: str,
             progressDialogueTitle: str, parent=None
         ):
-        module = myutils.get_module_name(__file__)
+        module = filesystem.get_module_name(__file__)
         super().__init__(
             expPaths, app, title, module, infoText, progressDialogueTitle,
             parent=parent
@@ -110,7 +119,7 @@ class EditMetadataUtil(NewThreadMultipleExpBaseUtil):
         self.expPaths = expPaths
 
     def runWorker(self):
-        self.worker = workers.EditMetadataWorker(self)
+        self.worker = EditMetadataWorker(self)
         self.worker.sigAskEditMetadata.connect(self.askEditMetadata)
         super().runWorker(self.worker)
 
@@ -127,7 +136,7 @@ class EditMetadataUtil(NewThreadMultipleExpBaseUtil):
             '<code>metadata.csv</code> file.<br><br>'
             'There is nothing to edit.'
         )
-        msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
         msg.setDetailedText('\n'.join(missingMetadataPaths))
         msg.warning(self, 'Metadata not found', txt)
 
@@ -175,7 +184,7 @@ class EditMetadataUtil(NewThreadMultipleExpBaseUtil):
             'See the details below for the values in each file.<br><br>'
             'Do you want to continue?'
         )
-        msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
         msg.setDetailedText('\n'.join(detailsLines))
         msg.warning(
             self, 'Metadata is not the same in all Positions',
@@ -222,7 +231,7 @@ class EditMetadataUtil(NewThreadMultipleExpBaseUtil):
             if key.startswith('__')
         }
 
-        win = apps.QDialogMetadata(
+        win = dialogs_metadata.QDialogMetadata(
             _to_int(refValues.get('SizeT')),
             _to_int(refValues.get('SizeZ')),
             _to_float(refValues.get('TimeIncrement')),
@@ -289,9 +298,117 @@ class EditMetadataUtil(NewThreadMultipleExpBaseUtil):
                 f'Number of updated metadata files: <b>{numEditedFiles}</b>'
             )
         super().workerFinished(worker)
-        msg = widgets.myMessageBox(wrapText=False, showCentered=False)
+        msg = widgets_message_box.myMessageBox(wrapText=False, showCentered=False)
         if aborted:
             msg.warning(self, 'Process cancelled', html_utils.paragraph(txt))
         else:
             msg.information(self, 'Process completed', html_utils.paragraph(txt))
         self.close()
+
+
+class EditMetadataWorker(utils_base.BaseWorkerUtil):
+    sigAskEditMetadata = Signal(object, object)
+
+    def __init__(self, mainWin):
+        super().__init__(mainWin)
+        # Set by the main thread in the slot connected to sigAskEditMetadata
+        self.newMetadata = None
+        self.numEditedFiles = 0
+
+    def _scanMetadata(self, expPaths):
+        scannedMetadata = {}
+        missingMetadataPaths = []
+        tot_pos = sum(len(pos_foldernames) for pos_foldernames in expPaths.values())
+        self.signals.initProgressBar.emit(tot_pos)
+        self.signals.sigUpdatePbarDesc.emit('Scanning metadata files...')
+        for exp_path, pos_foldernames in expPaths.items():
+            for pos in pos_foldernames:
+                if self.abort:
+                    return None, None
+
+                images_path = os.path.join(exp_path, pos, 'Images')
+                metadata_csv_path = load.get_metadata_csv_filepath(images_path)
+                if metadata_csv_path is None:
+                    self.logger.log(
+                        f'[WARNING]: metadata.csv file not found in '
+                        f'"{images_path}"'
+                    )
+                    missingMetadataPaths.append(images_path)
+                    self.signals.progressBar.emit(1)
+                    continue
+
+                self.logger.log(f'Reading "{metadata_csv_path}"...')
+                df_metadata = load.read_metadata_csv(metadata_csv_path)
+                scannedMetadata[metadata_csv_path] = (
+                    load.get_editable_metadata_values(df_metadata)
+                )
+                self.signals.progressBar.emit(1)
+
+        return scannedMetadata, missingMetadataPaths
+
+    def _saveMetadataCsv(self, df_metadata, metadata_csv_path):
+        while True:
+            try:
+                df_metadata.to_csv(metadata_csv_path)
+                return
+            except PermissionError:
+                traceback_str = traceback.format_exc()
+                self.mutex.lock()
+                self.signals.sigPermissionError.emit(
+                    traceback_str, metadata_csv_path
+                )
+                self.waitCond.wait(self.mutex)
+                self.mutex.unlock()
+
+    def _updateMetadataCsv(self, metadata_csv_path, newMetadata):
+        df_metadata = load.read_metadata_csv(metadata_csv_path)
+        for key in load.EDITABLE_METADATA_KEYS:
+            df_metadata.at[key, 'values'] = newMetadata[key]
+
+        additionalValues = newMetadata['additionalValues']
+        for key, value in additionalValues.items():
+            df_metadata.at[key, 'values'] = value
+
+        # Remove custom fields that the user removed from the dialog
+        idx_to_drop = [
+            key for key in df_metadata.index
+            if key.startswith('__') and key not in additionalValues
+        ]
+        df_metadata = df_metadata.drop(idx_to_drop)
+
+        self._saveMetadataCsv(df_metadata, metadata_csv_path)
+
+    @workers_base.worker_exception_handler
+    def run(self):
+        expPaths = self.mainWin.expPaths
+
+        # 1. Scan metadata files of all selected Positions
+        scannedMetadata, missingMetadataPaths = self._scanMetadata(expPaths)
+        if self.abort:
+            self.signals.finished.emit(self)
+            return
+
+        # 2. Ask (in main thread) the new metadata to apply
+        self.mutex.lock()
+        self.sigAskEditMetadata.emit(scannedMetadata, missingMetadataPaths)
+        self.waitCond.wait(self.mutex)
+        self.mutex.unlock()
+        if self.abort or self.newMetadata is None:
+            self.abort = True
+            self.signals.finished.emit(self)
+            return
+
+        # 3. Write new metadata to every metadata.csv file
+        self.signals.initProgressBar.emit(len(scannedMetadata))
+        self.signals.sigUpdatePbarDesc.emit('Saving metadata files...')
+        for metadata_csv_path in scannedMetadata.keys():
+            if self.abort:
+                self.signals.finished.emit(self)
+                return
+
+            self.logger.log(f'Updating "{metadata_csv_path}"...')
+            self._updateMetadataCsv(metadata_csv_path, self.newMetadata)
+            self.numEditedFiles += 1
+            self.signals.progressBar.emit(1)
+
+        self.signals.finished.emit(self)

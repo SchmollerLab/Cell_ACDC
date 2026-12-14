@@ -15,7 +15,12 @@ import numpy as np
 import pytest
 import requests
 
-from cellacdc import cli, core, myutils
+from cellacdc import cli
+from cellacdc.core import (
+    preprocessing as core_preprocessing,
+    segmentation as core_segmentation,
+)
+from cellacdc.myutils import segm_models
 from cellacdc.service import client as service_client
 
 pytestmark = pytest.mark.models
@@ -44,7 +49,7 @@ def test_no_preprocessing_sends_the_time_lapse_unchanged(recipe):
     video = np.arange(4*5*6*3, dtype=np.uint16).reshape(4, 5, 6, 3)
     model = _RecordingModel()
 
-    core.segm_model_segment(
+    core_segmentation.segm_model_segment(
         model, video, {}, is_timelapse_model_and_data=True,
         preproc_recipe=recipe
     )
@@ -57,7 +62,7 @@ def test_no_preprocessing_sends_the_frame_unchanged(recipe):
     frame = np.arange(5*6, dtype=np.uint16).reshape(5, 6)
     model = _RecordingModel()
 
-    core.segm_model_segment(
+    core_segmentation.segm_model_segment(
         model, frame, {}, frame_i=0, preproc_recipe=recipe
     )
 
@@ -69,13 +74,13 @@ def test_preprocessed_time_lapse_is_not_float64():
     video = rng.integers(0, 4000, size=(3, 8, 9)).astype(np.uint16)
     model = _RecordingModel()
 
-    core.segm_model_segment(
+    core_segmentation.segm_model_segment(
         model, video, {}, is_timelapse_model_and_data=True,
         preproc_recipe=GAUSSIAN_RECIPE
     )
 
     expected = np.array([
-        core.preprocess_image_from_recipe(frame, GAUSSIAN_RECIPE)
+        core_preprocessing.preprocess_image_from_recipe(frame, GAUSSIAN_RECIPE)
         for frame in video
     ])
     sent = model.images[0]
@@ -90,8 +95,8 @@ def test_preprocess_frames_keeps_non_float64_dtypes():
     identity = {'Dummy': {'function': lambda image: image}}
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(core, 'PREPROCESS_MAPPER', identity)
-        filtered = core.preprocess_frames_from_recipe(video, dummy_recipe)
+        mp.setattr(core_preprocessing, 'PREPROCESS_MAPPER', identity)
+        filtered = core_preprocessing.preprocess_frames_from_recipe(video, dummy_recipe)
 
     assert filtered.dtype == np.uint8
     np.testing.assert_array_equal(filtered, video)
@@ -127,11 +132,11 @@ def test_cli_in_process_model_honours_reduce_memory_usage(
     # the `is_segment3DT_available` set by `init_args` with the model's
     # value, ignoring 'Reduce memory usage' of the workflow file
     monkeypatch.setattr(
-        myutils, 'import_segment_module', lambda name: SimpleNamespace()
+        segm_models, 'import_segment_module', lambda name: SimpleNamespace()
     )
-    monkeypatch.setattr(myutils, 'getModelArgSpec', lambda module: ([], []))
+    monkeypatch.setattr(segm_models, 'getModelArgSpec', lambda module: ([], []))
     monkeypatch.setattr(
-        myutils, 'init_segm_model',
+        segm_models, 'init_segm_model',
         lambda module, posData, kwargs: _Segment3DTModel()
     )
     kernel = _init_kernel(reduce_memory_usage)
@@ -147,7 +152,7 @@ def test_cli_worker_model_honours_reduce_memory_usage(
         monkeypatch, reduce_memory_usage
     ):
     monkeypatch.setattr(
-        myutils, 'getModelArgSpecFromEnv', lambda name, python: ([], [], None)
+        segm_models, 'getModelArgSpecFromEnv', lambda name, python: ([], [], None)
     )
     kernel = _init_kernel(reduce_memory_usage, backend_type='local')
     monkeypatch.setattr(kernel, 'verify_worker_environment', lambda: None)

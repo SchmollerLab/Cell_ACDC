@@ -1,0 +1,23 @@
+docs: update docstrings and comments for the new layout
+
+Docstrings, comments and user-visible texts of cellacdc/ that
+still name old modules (rewrite.py reports them as mentions and
+never rewrites them) name the new modules: classes and functions
+through the canonical alias of their module, the two windows by
+their classes, program parts in words ("the data prep module"),
+and modules without a docstring get the one of the mapping. This
+includes the mentions of names that left core.py, annotate.py and
+the other top-level modules and of the dev scripts now in
+tools/dev/ (core_lineage.LineageTree, table_utils.getBaseCca_df,
+tools/dev/try_segm_model.py, ...) and, outside cellacdc/, a test
+docstring and the comments of pyproject.toml and MANIFEST.in on
+docs/source/tooltips.rst (html_utils.get_tooltips_from_docs, was
+rst_utils). The docstring of myutils/torch_utils.py names the
+helpers it received from core.py and _warnings.py and loses the
+two import lines that the docstring text of _torch_utils.py
+carried (never executed).
+
+No code changes (fingerprints equal apart from docstrings). Listed
+in .git-blame-ignore-revs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

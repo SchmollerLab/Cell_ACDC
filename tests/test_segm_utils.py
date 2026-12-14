@@ -5,12 +5,11 @@ import pytest
 from skimage.measure import regionprops
 from types import SimpleNamespace
 
-from cellacdc import myutils
 from cellacdc.regionprops import acdcRegionprops
-from cellacdc.workers import SegForLostIDsWorker
+from cellacdc.gui.workers.segmentation_tracking import SegForLostIDsWorker
 
 from cellacdc.models.thresholding.acdcSegment import Model as ThresholdingModel
-from cellacdc.segm_utils import get_best_overlapping_label
+from cellacdc.core.segmentation import get_best_overlapping_label
 
 pytestmark = pytest.mark.models
 
@@ -292,7 +291,7 @@ def test_seg_for_lost_ids_worker_does_not_replay_inherited_labels_from_later_mod
         else:
             return out_lab, [11], [[5]], [(1, 11, 1, 11)]
 
-    monkeypatch.setattr('cellacdc.segm_utils.single_cell_seg', fake_single_cell_seg)
+    monkeypatch.setattr('cellacdc.core.segmentation.single_cell_seg', fake_single_cell_seg)
 
     worker.run()
 

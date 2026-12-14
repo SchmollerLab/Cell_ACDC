@@ -9,7 +9,14 @@ from qtpy.QtWidgets import (
 from qtpy.QtCore import Signal, Qt, QMimeData, QPointF, QTimer, QObject
 import qtpy
 
-from . import myutils, load, printl, workflow_dialogs, widgets, apps, workflow_default_save_folderpath, qutils
+from . import load, printl, workflow_dialogs, workflow_default_save_folderpath, qutils
+from cellacdc.myutils import app_info, filesystem
+from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.shared.widgets import (
+    message_box as widgets_message_box,
+    push_buttons as widgets_push_buttons,
+    toolbars as widgets_toolbars,
+)
 from . import recentWorkflowPaths_path
 from .workflow_dialogs import (
     WorkflowBaseFunctions,
@@ -2151,7 +2158,7 @@ class WorkflowGui(QMainWindow):
         self.mainWin = mainWin
         self.app = app
         self.closeGUI = False
-        self._acdc_version = myutils.read_version()
+        self._acdc_version = app_info.read_version()
         self._version = version
         self.selectedExpPaths = None 
         self.loadedWorkflowPath = None
@@ -2214,12 +2221,12 @@ class WorkflowGui(QMainWindow):
                 i += 1
 
         for i, posData in enumerate(self.data.values()):
-            basename, chNames_loc = myutils.getBasenameAndChNames(
+            basename, chNames_loc = filesystem.getBasenameAndChNames(
                 posData.total_path
             )
             segm_files = load.get_segm_files(posData.total_path)
             segm_endnames = load.get_endnames(posData.total_path, segm_files)
-            basename, chNames_loc = myutils.getBasenameAndChNames(
+            basename, chNames_loc = filesystem.getBasenameAndChNames(
                 posData.total_path
             )
             segm_files = load.get_segm_files(posData.total_path)
@@ -2353,7 +2360,7 @@ class WorkflowGui(QMainWindow):
             )
             return
 
-        myutils.showInExplorer(logs_path)
+        filesystem.showInExplorer(logs_path)
 
     def _onAboutCellAcdcTriggered(self):
         """Show the standard Cell-ACDC About dialog."""
@@ -2506,7 +2513,7 @@ class WorkflowGui(QMainWindow):
         - Connects signals for drag-and-drop
         """
         # Create and add toolbar first, before setting up central widget layout
-        folder_toolbar = widgets.ToolBar("File", parent=self)
+        folder_toolbar = widgets_toolbars.ToolBar("File", parent=self)
         
         self.newAction = QAction(self)
         self.newAction.setText("&New workflow file...")
@@ -2679,7 +2686,7 @@ class WorkflowGui(QMainWindow):
         self.setWindowIcon()
         self.setWindowTitle()
         
-        logger, logs_path, log_path, log_filename = myutils.setupLogger(
+        logger, logs_path, log_path, log_filename = app_info.setupLogger(
             module=module, logs_path=logs_path, caller=self._appName
         )
 
@@ -2997,7 +3004,7 @@ class WorkflowGui(QMainWindow):
             pass
 
         parent = open_dialog if open_dialog is not None else self
-        msg = widgets.myMessageBox(wrapText=False, parent=parent)
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=parent)
         msg.warning(
             parent,
             'Save blocked',
@@ -3166,14 +3173,14 @@ class WorkflowGui(QMainWindow):
             return False
 
         self._isAskingSaveBeforeClosing = True
-        msg = widgets.myMessageBox(wrapText=False, parent=self)
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         txt = (
             'There are unsaved workflow changes.<br><br>'
             'Do you want to <b>save before closing? </b>'
         )
         try:
-            discardButton = widgets.noPushButton(' No')
-            saveButton = widgets.savePushButton(' Yes')
+            discardButton = widgets_push_buttons.noPushButton(' No')
+            saveButton = widgets_push_buttons.savePushButton(' Yes')
 
             _, discardButton, saveButton = msg.warning(
                 self,
@@ -3407,7 +3414,7 @@ class WorkflowGui(QMainWindow):
 
             if not os.path.isdir(workflow_path):
                 self._logInfo(f'Recent workflow path not found: {workflow_path}')
-                msg = widgets.myMessageBox(wrapText=False, parent=self)
+                msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
                 msg.warning(
                     self,
                     'Workflow folder not found',
@@ -4194,7 +4201,7 @@ class WorkflowGui(QMainWindow):
         subfolder name using the existing filename dialog.
         """
         os.makedirs(workflow_default_save_folderpath, exist_ok=True)
-        base_dir = apps.get_existing_directory(
+        base_dir = dialogs_file_selection.get_existing_directory(
             parent=self,
             caption=(
                 'Select parent folder where to save the workflow'
@@ -4216,7 +4223,7 @@ class WorkflowGui(QMainWindow):
             if os.path.isdir(os.path.join(base_dir, name))
         ]
 
-        name_win = apps.filenameDialog(
+        name_win = dialogs_file_selection.filenameDialog(
             basename='',
             ext='',
             title='Save workflow',

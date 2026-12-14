@@ -26,14 +26,25 @@ from qtpy import QtGui
 
 script_path = os.path.dirname(os.path.realpath(__file__))
 cellacdc_path = os.path.join(os.path.dirname(script_path))
-sys.path.append(cellacdc_path)
 
 # Custom modules
 from .. import exception_handler, printl
-from .. import prompts, load, myutils, apps, load, widgets, html_utils
-from .. import workers
+from .. import prompts, load, load, html_utils
+from cellacdc.myutils import app_info, image_utils
+from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.shared.widgets import (
+    basic_widgets as widgets_basic_widgets,
+    item_views as widgets_item_views,
+    message_box as widgets_message_box,
+    push_buttons as widgets_push_buttons,
+)
 from .. import cellacdc_path, settings_folderpath
 from .. import io
+import skimage.io
+import skimage.measure
+import skimage.exposure
+from cellacdc.shared.workers import base as workers_base
+from cellacdc.myutils import filesystem
 
 if os.name == 'nt':
     try:
@@ -94,11 +105,11 @@ class convertFileFormatWin(QMainWindow):
         mainContainer.setLayout(mainLayout)
 
     def main(self):
-        most_recent_path = myutils.getMostRecentPath()
+        most_recent_path = filesystem.getMostRecentPath()
         exp_path = QFileDialog.getExistingDirectory(
             self, 'Select experiment folder containing Position_n folders '
                   'or specific Position_n folder', most_recent_path)
-        myutils.addToRecentPaths(exp_path)
+        filesystem.addToRecentPaths(exp_path)
 
         if exp_path == '':
             abort = self.doAbort()
@@ -110,7 +121,7 @@ class convertFileFormatWin(QMainWindow):
             f'Cell-ACDC - Convert .{self.from_} to .{self.to} - "{exp_path}"'
         )
 
-        folder_type = myutils.determine_folder_type(exp_path)
+        folder_type = filesystem.determine_folder_type(exp_path)
         is_pos_folder, is_images_folder, exp_path = folder_type
 
         print('Loading data...')
@@ -125,7 +136,7 @@ class convertFileFormatWin(QMainWindow):
                     'is not a valid folder. '
                     'Select a folder that contains the Position_n folders'
                 )
-                msg = widgets.myMessageBox()
+                msg = widgets_message_box.myMessageBox()
                 msg.critical(
                     self, 'Incompatible folder', txt
                 )
@@ -183,7 +194,7 @@ class convertFileFormatWin(QMainWindow):
                 return
 
             for pos_i, images_path in enumerate(tqdm(images_paths, ncols=100)):
-                ls = myutils.listdir(images_path)
+                ls = filesystem.listdir(images_path)
                 _basename = self.getBasename(
                     images_path, selectedFilenames
                 )
@@ -208,7 +219,7 @@ class convertFileFormatWin(QMainWindow):
             exit('Done.')
 
     def getBasename(self, images_path, selectedFilenames):
-        commonStartFilenames = myutils.filterCommonStart(images_path)
+        commonStartFilenames = filterCommonStart(images_path)
         selector = prompts.select_channel_name()
         _, noBasename = selector.get_available_channels(
             commonStartFilenames, images_path, useExt=None
@@ -257,7 +268,7 @@ class convertFileFormatWin(QMainWindow):
         if self.to == 'npy':
             np.save(newPath, data)
         elif self.to == 'tif':
-            myutils.to_tiff(newPath, data)
+            image_utils.to_tiff(newPath, data)
         elif self.to == 'npz':
             io.savez_compressed(newPath, data)
         print('')
@@ -269,10 +280,10 @@ class convertFileFormatWin(QMainWindow):
         return True
     
     def warnFileExisting(self, newFilePath):
-        msg = widgets.myMessageBox(showCentered=False, wrapText=False)
+        msg = widgets_message_box.myMessageBox(showCentered=False, wrapText=False)
         txt = html_utils.paragraph(f"""
             The following file is already existing:<br><br>
-            <code>{myutils.trim_path(newFilePath, depth=4)}</code><br><br>
+            <code>{trim_path(newFilePath, depth=4)}</code><br><br>
             What do you want to do? 
         """)
         msg.addShowInFileManagerButton(newFilePath)
@@ -289,7 +300,7 @@ class convertFileFormatWin(QMainWindow):
         if msg.clickedButton == renameButton:
             folderName = os.path.dirname(newFilePath)
             filename, ext = os.path.splitext(os.path.basename(newFilePath))
-            win = apps.filenameDialog(
+            win = dialogs_file_selection.filenameDialog(
                 basename=filename, ext=ext, allowEmpty=False,
                 hintText='Insert a <b>filename</b> for the new file:<br>'
             )
@@ -301,7 +312,7 @@ class convertFileFormatWin(QMainWindow):
             
 
     def conversionDone(self, src, dst):
-        msg = widgets.myMessageBox()
+        msg = widgets_message_box.myMessageBox()
         msg.setWidth(700)
         parent_path = os.path.dirname(dst)
         txt = (
@@ -322,7 +333,7 @@ class convertFileFormatWin(QMainWindow):
         )
         if basename.endswith('_'):
             basename = basename[:-1]
-        win = apps.filenameDialog(
+        win = dialogs_file_selection.filenameDialog(
             ext=self.to, title='New filename',
             hintText=hintText, parent=self, basename=basename
         )
@@ -332,7 +343,7 @@ class convertFileFormatWin(QMainWindow):
         return win.cancel, win.entryText
 
     def criticalNoCommonBasename(self, filenames, parent_path):
-        msg = widgets.myMessageBox()
+        msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(
             f'The file name <code>{filenames[0]}</code><br>'
             'does not follow <b>Cell-ACDC naming convention</b>.<br><br>'
@@ -350,7 +361,7 @@ class convertFileFormatWin(QMainWindow):
         )
 
     def selectFiles(self, images_path, filterExt=None):
-        files = myutils.listdir(images_path)
+        files = filesystem.listdir(images_path)
         if filterExt is not None:
             items = []
             for file in files:
@@ -361,7 +372,7 @@ class convertFileFormatWin(QMainWindow):
         else:
             items = files
 
-        selectFilesWidget = widgets.QDialogListbox(
+        selectFilesWidget = widgets_item_views.QDialogListbox(
             'Select files',
             f'Select the .{self.from_} files you want to convert to '
             f'.{self.to}\n\n'
@@ -389,7 +400,7 @@ class convertFileFormatWin(QMainWindow):
 
     def closeEvent(self, event):
         if not self.success:
-            msg = widgets.myMessageBox(showCentered=False)
+            msg = widgets_message_box.myMessageBox(showCentered=False)
             txt = html_utils.paragraph("""
                 Conversion process aborted.
             """)
@@ -405,7 +416,7 @@ class ImagesToPositions(QDialog):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         
-        logger, logs_path, log_path, log_filename = myutils.setupLogger(
+        logger, logs_path, log_path, log_filename = app_info.setupLogger(
             module='converter'
         )
 
@@ -452,9 +463,9 @@ class ImagesToPositions(QDialog):
         textLayout.addStretch(1)
 
         buttonsLayout = QHBoxLayout()
-        stopButton = widgets.stopPushButton('Stop process')
-        startButton = widgets.playPushButton('    Start     ')
-        cancelButton = widgets.cancelPushButton('Close')
+        stopButton = widgets_push_buttons.stopPushButton('Stop process')
+        startButton = widgets_push_buttons.playPushButton('    Start     ')
+        cancelButton = widgets_push_buttons.cancelPushButton('Close')
 
         buttonsLayout.addStretch(1)
         buttonsLayout.addWidget(cancelButton)
@@ -466,11 +477,11 @@ class ImagesToPositions(QDialog):
         self.stopButton = stopButton
 
         progressBarLayout = QHBoxLayout()
-        self.progressBar = widgets.ProgressBarWithETA(parent=self)
+        self.progressBar = widgets_basic_widgets.ProgressBarWithETA(parent=self)
         progressBarLayout.addWidget(self.progressBar)
         progressBarLayout.addWidget(self.progressBar.ETA_label)
         # self.progressBar.hide()
-        self.logConsole = widgets.QLogConsole(parent=self)
+        self.logConsole = widgets_basic_widgets.QLogConsole(parent=self)
 
         layout.addLayout(textLayout)
         layout.addSpacing(20)
@@ -495,7 +506,7 @@ class ImagesToPositions(QDialog):
         self.startButton.hide()
         self.stopButton.show()
 
-        MostRecentPath = myutils.getMostRecentPath()
+        MostRecentPath = filesystem.getMostRecentPath()
         folderPath = QFileDialog.getExistingDirectory(
             self, 'Select folder containing images', MostRecentPath
         )
@@ -512,7 +523,7 @@ class ImagesToPositions(QDialog):
             self.stop()
             return
         
-        myutils.addToRecentPaths(tagertFolderPath, logger=self.logger)
+        filesystem.addToRecentPaths(tagertFolderPath, logger=self.logger)
 
         textToAppendInstructions = html_utils.paragraph(
             'Insert a <b>name to append</b> at the end of each new .tif file.'
@@ -521,7 +532,7 @@ class ImagesToPositions(QDialog):
             'that ends with the same common name.<br><br>'
             'Typically, you can use this for the channel name, e.g., "GFP".'
         )
-        win = apps.filenameDialog(
+        win = dialogs_file_selection.filenameDialog(
             ext='.tif', title='Insert text to append', 
             hintText=textToAppendInstructions,
             parent=self, allowEmpty=False
@@ -533,7 +544,7 @@ class ImagesToPositions(QDialog):
             return
 
         self.thread = QThread()
-        self.worker = workers.ImagesToPositionsWorker(
+        self.worker = ImagesToPositionsWorker(
             folderPath, tagertFolderPath, win.entryText
         )
         self.worker.moveToThread(self.thread)
@@ -586,15 +597,108 @@ class ImagesToPositions(QDialog):
         self.stopButton.hide()
 
         if self.worker.abort:
-            msg = widgets.myMessageBox()
+            msg = widgets_message_box.myMessageBox()
             msg.warning(
                 self, 'Conversion process stopped', 
                 html_utils.paragraph('Conversion process stopped!')
             )
         else:
-            msg = widgets.myMessageBox()
+            msg = widgets_message_box.myMessageBox()
             msg.information(
                 self, 'Conversion completed', 
                 html_utils.paragraph('Conversion process completed!')
             )
 
+
+
+class ImagesToPositionsWorker(QObject):
+    finished = Signal()
+    debug = Signal(object)
+    critical = Signal(object)
+    progress = Signal(str)
+    initPbar = Signal(int)
+    updatePbar = Signal()
+
+    def __init__(self, folderPath, targetFolderPath, appendText):
+        super().__init__()
+        self.abort = False
+        self.folderPath = folderPath
+        self.targetFolderPath = targetFolderPath
+        self.appendText = appendText
+    
+    @workers_base.worker_exception_handler
+    def run(self):
+        self.progress.emit(f'Selected folder: "{self.folderPath}"')
+        self.progress.emit(f'Target folder: "{self.targetFolderPath}"')
+        self.progress.emit(' ')
+        ls = filesystem.listdir(self.folderPath)
+        numFiles = len(ls)
+        self.initPbar.emit(numFiles)
+        numPosDigits = len(str(numFiles))
+        if numPosDigits == 1:
+            numPosDigits = 2
+        pos = 1
+        for file in ls:
+            if self.abort:
+                break
+            
+            filePath = os.path.join(self.folderPath, file)
+            if os.path.isdir(filePath):
+                # Skip directories
+                self.updatePbar.emit()
+                continue
+            
+            self.progress.emit(f'Loading file: {file}')
+            filename, ext = os.path.splitext(file)
+            s0p = str(pos).zfill(numPosDigits)
+            try:
+                data = load.imread(filePath)
+                if data.ndim == 3 and (data.shape[-1] == 3 or data.shape[-1] == 4):
+                    self.progress.emit('Converting RGB image to grayscale...')
+                    data = skimage.color.rgb2gray(data)
+                    data = skimage.img_as_ubyte(data)
+                
+                posName = f'Position_{pos}'
+                posPath = os.path.join(self.targetFolderPath, posName)
+                imagesPath = os.path.join(posPath, 'Images')
+                if not os.path.exists(imagesPath):
+                    os.makedirs(imagesPath, exist_ok=True)
+                newFilename = f's{s0p}_{filename}_{self.appendText}.tif'
+                relPath = os.path.join(posName, 'Images', newFilename)
+                tifFilePath = os.path.join(imagesPath, newFilename)
+                self.progress.emit(f'Saving to file: ...{os.sep}{relPath}')
+                image_utils.to_tiff(
+                    tifFilePath, data
+                )
+                pos += 1
+            except Exception as e:
+                self.progress.emit(
+                    f'WARNING: {file} is not a valid image file. Skipping it.'
+                )
+            
+            self.progress.emit(' ')
+            self.updatePbar.emit()
+
+            if self.abort:
+                break
+        self.finished.emit()
+
+
+def filterCommonStart(images_path):
+    startNameLen = 6
+    ls = filesystem.listdir(images_path)
+    if not ls:
+        return []
+    allFilesStartNames = [f[:startNameLen] for f in ls]
+    mostCommonStart = Counter(allFilesStartNames).most_common(1)[0][0]
+    commonStartFilenames = [f for f in ls if f.startswith(mostCommonStart)]
+    return commonStartFilenames
+
+
+def trim_path(path, depth=3, start_with_dots=True):
+    path_li = os.path.abspath(path).split(os.sep)
+    rel_path = f'{f"{os.sep}".join(path_li[-depth:])}'
+    if start_with_dots:
+        return f'...{os.sep}{rel_path}'
+    else:
+        return rel_path

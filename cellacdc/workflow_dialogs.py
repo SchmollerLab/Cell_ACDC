@@ -1,9 +1,18 @@
 import os
 import traceback
 
-from . import apps, qutils, widgets, printl, config, html_utils
-from . import myutils, prompts, load
-from .apps import QBaseDialog
+from . import apps, qutils, printl, config, html_utils
+from cellacdc.shared.dialogs import (
+    model_params as dialogs_model_params,
+    model_selection as dialogs_model_selection,
+    preprocessing as dialogs_preprocessing,
+    set_measurements as dialogs_set_measurements,
+    tracker_params as dialogs_tracker_params,
+)
+from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
+from . import prompts, load
+from cellacdc.myutils import filesystem, segm_models
+from cellacdc.shared.dialogs.base import QBaseDialog
 from qtpy.QtWidgets import (
     QVBoxLayout, QLabel, QComboBox, QApplication, QHBoxLayout, QPushButton,
     QSpinBox, QMessageBox, QInputDialog
@@ -663,7 +672,7 @@ class SegmentFunctions(WorkflowBaseFunctions):
             workflowGui: Reference to the main WorkflowGui instance.
             _onDialogCancelled: Callback function to handle dialog cancellation.
         """
-        window = apps.QDialogSelectModel(parent=workflowGui, addSkipSegmButton=False)
+        window = dialogs_model_selection.QDialogSelectModel(parent=workflowGui, addSkipSegmButton=False)
         window.exec_()
         selectedModel = window.selectedModel if hasattr(window, 'selectedModel') else None
         window.deleteLater()  # Clean up the dialog instance after use
@@ -681,7 +690,7 @@ class SegmentFunctions(WorkflowBaseFunctions):
         Returns:
             SelectSegmDialogWorkflow: Dialog instance for preview.
         """
-        return apps.QDialogSelectModel(parent=workflowGui, addSkipSegmButton=False)
+        return dialogs_model_selection.QDialogSelectModel(parent=workflowGui, addSkipSegmButton=False)
     
     def setupDialog(self, workflowGui=None, posData=None, logger=printl, preInitWorkflow_res=None):
         """Create the dialog for the workflow card.
@@ -711,8 +720,8 @@ class SegmentFunctions(WorkflowBaseFunctions):
             dialog.logger = logger
             return dialog
 
-        acdc_segment = myutils.import_segment_module(selected_model)
-        init_params, segment_params = myutils.getModelArgSpec(acdc_segment)
+        acdc_segment = segm_models.import_segment_module(selected_model)
+        init_params, segment_params = segm_models.getModelArgSpec(acdc_segment)
         try:
             help_url = acdc_segment.url_help()
         except Exception:
@@ -768,13 +777,13 @@ class TrackingFunctions(WorkflowBaseFunctions):
         self.title = 'Track segmentation'
 
     def _getSelectableTrackers(self):
-        trackers = myutils.get_list_of_trackers()
+        trackers = segm_models.get_list_of_trackers()
         if trackers:
             return trackers
         return ['No compatible trackers available']
 
     def preInitWorkflowDialog(self, workflowGui=None):
-        trackers = myutils.get_list_of_trackers()
+        trackers = segm_models.get_list_of_trackers()
         if not trackers:
             return None
 
@@ -805,7 +814,7 @@ class TrackingFunctions(WorkflowBaseFunctions):
         ):
         selected_tracker = preInitWorkflow_res
         if selected_tracker is None:
-            trackers = myutils.get_list_of_trackers()
+            trackers = segm_models.get_list_of_trackers()
             if not trackers:
                 raise ValueError('No workflow-compatible trackers available.')
             selected_tracker = trackers[0]
@@ -831,11 +840,11 @@ class TrackingFunctions(WorkflowBaseFunctions):
             dialog.logger = logger
             return dialog
 
-        tracker_module = myutils.import_tracker_module(selected_tracker)
-        init_params, track_params = myutils.getTrackerArgSpec(
+        tracker_module = segm_models.import_tracker_module(selected_tracker)
+        init_params, track_params = segm_models.getTrackerArgSpec(
             tracker_module, realTime=False
         )
-        requires_input_image = myutils.isIntensityImgRequiredForTracker(
+        requires_input_image = segm_models.isIntensityImgRequiredForTracker(
             tracker_module
         )
         try:
@@ -880,7 +889,7 @@ class TrackingFunctions(WorkflowBaseFunctions):
             return None
         return getattr(dialog, 'model_name', None)
 
-class SegmModelParamsDialogWorkflow(apps.QDialogModelParams):
+class SegmModelParamsDialogWorkflow(dialogs_model_params.QDialogModelParams):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
     sigInputsChanged = Signal(dict)
@@ -1102,7 +1111,7 @@ class _BaseTrackerDialogWorkflow:
         self.hide()
 
 
-class BayesianTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, apps.BayesianTrackerParamsWin):
+class BayesianTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_params.BayesianTrackerParamsWin):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
@@ -1202,7 +1211,7 @@ class BayesianTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, apps.BayesianTra
         )
 
 
-class CellACDCTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, apps.CellACDCTrackerParamsWin):
+class CellACDCTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_params.CellACDCTrackerParamsWin):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
@@ -1227,7 +1236,7 @@ class CellACDCTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, apps.CellACDCTra
         self.maxOverlapSpinbox.setValue(float(content.get('IoA_thresh', 0.4)))
 
 
-class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, apps.DeltaTrackerParamsWin):
+class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_params.DeltaTrackerParamsWin):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
@@ -1298,7 +1307,7 @@ class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, apps.DeltaTrackerPa
         self.pickleToggle.setChecked(bool(content.get('pickle', False)))
         self.movieToggle.setChecked(bool(content.get('movie', False)))
         
-class ThresholdSegmDialogWorkflow(apps.QDialogAutomaticThresholding):
+class ThresholdSegmDialogWorkflow(dialogs_model_params.QDialogAutomaticThresholding):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
@@ -1385,7 +1394,7 @@ class ThresholdSegmDialogWorkflow(apps.QDialogAutomaticThresholding):
         self.sigOkClicked.emit()
         self.hide()
         
-class CombineChannelsSetupDialogWorkflow(apps.CombineChannelsSetupDialog):
+class CombineChannelsSetupDialogWorkflow(dialogs_preprocessing.CombineChannelsSetupDialog):
     """Dialog for combining and manipulating image channels in the workflow.
     
     Extends CombineChannelsSetupDialog to work within the workflow system.
@@ -1410,7 +1419,7 @@ class CombineChannelsSetupDialogWorkflow(apps.CombineChannelsSetupDialog):
 
         qutils.hide_and_delete_layout(self.buttonsLayoutSaveGroup)
         qutils.hide_and_delete_layout(self.buttonsLayout)
-        buttonsLayout = widgets.CancelOkButtonsLayout()
+        buttonsLayout = widgets_push_buttons.CancelOkButtonsLayout()
         self.buttonsLayout = buttonsLayout
         buttonsLayout.okButton.clicked.connect(self.ok_cb)
         buttonsLayout.okButton.clicked.connect(self.sigOkClicked.emit)
@@ -1462,7 +1471,7 @@ class CombineChannelsSetupDialogWorkflow(apps.CombineChannelsSetupDialog):
         self.sigOkClicked.emit()
         super().ok_cb(saveLastRecipe=False)  # Don't save to last recipe since this is just a workflow card dialog
         
-class PreProcessSetupDialogWorkflow(apps.PreProcessRecipeDialog):
+class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
@@ -1477,7 +1486,7 @@ class PreProcessSetupDialogWorkflow(apps.PreProcessRecipeDialog):
         self.mainLayout.addSpacing(20)
 
         qutils.hide_and_delete_layout(self.buttonsLayout)
-        buttonsLayout = widgets.CancelOkButtonsLayout()
+        buttonsLayout = widgets_push_buttons.CancelOkButtonsLayout()
         self.buttonsLayout = buttonsLayout
         
         buttonsLayout.okButton.clicked.connect(self.ok_cb)
@@ -1584,7 +1593,7 @@ class PostProcessSegmDialogWorkflow(QBaseDialog):
 
         # In workflow "proceed without" mode posData can be None.
         # Build a minimal fallback so PostProcessSegmParams can initialize.
-        posData = myutils.utilClass()
+        posData = filesystem.utilClass()
         posData.SizeZ = 1
         posData.isSegm3D = True
         posData.user_ch_name = 'Input 0'
@@ -1592,7 +1601,7 @@ class PostProcessSegmDialogWorkflow(QBaseDialog):
 
         self.setWindowTitle('Post-process segmentation parameters')
 
-        self.postProcessGroupbox = apps.PostProcessSegmParams(
+        self.postProcessGroupbox = dialogs_model_params.PostProcessSegmParams(
             'Post-processing parameters', self._postprocess_posData,
             useSliders=True,
             parent=self,
@@ -1605,7 +1614,7 @@ class PostProcessSegmDialogWorkflow(QBaseDialog):
         layout.addWidget(self.postProcessGroupbox)
         layout.addSpacing(10)
 
-        buttonsLayout = widgets.CancelOkButtonsLayout()
+        buttonsLayout = widgets_push_buttons.CancelOkButtonsLayout()
         buttonsLayout.okButton.clicked.connect(self.ok_cb)
         buttonsLayout.cancelButton.clicked.connect(self.cancel_cb)
         layout.addLayout(buttonsLayout)
@@ -1769,7 +1778,7 @@ class PostProcessSegmDialogWorkflow(QBaseDialog):
         self.sigOkClicked.emit()
         self.hide()
 
-class SetMeasurementsDialogWorkflow(apps.SetMeasurementsDialog):
+class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDialog):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
     sigInputsChanged = Signal(dict)
@@ -1974,7 +1983,7 @@ class WorkflowCardMetadataDialog(QBaseDialog):
         size_y_layout.addWidget(self.SizeY_SpinBox)
         layout.addLayout(size_y_layout)
 
-        buttons_layout = widgets.CancelOkButtonsLayout()
+        buttons_layout = widgets_push_buttons.CancelOkButtonsLayout()
         buttons_layout.okButton.clicked.connect(self.ok_cb)
         buttons_layout.cancelButton.clicked.connect(self.cancel_cb)
         layout.addLayout(buttons_layout)
@@ -2113,7 +2122,7 @@ class WorkflowInputDataDialog(QBaseDialog):
         layout.addLayout(selection_layout)
         
         # Add buttons
-        buttons_layout = widgets.CancelOkButtonsLayout()
+        buttons_layout = widgets_push_buttons.CancelOkButtonsLayout()
         self.ok_button = buttons_layout.okButton
         self.cancel_button = buttons_layout.cancelButton
         self.ok_button.clicked.connect(self.ok_clicked)
@@ -2517,7 +2526,7 @@ class WorkflowInputDataDialog(QBaseDialog):
         elif self.posData is not None:
             start_dir = self.posData.images_path
         else:
-            start_dir = myutils.getMostRecentPath()
+            start_dir = filesystem.getMostRecentPath()
 
         filepath = getopenfilename(
             parent=self,
@@ -2924,7 +2933,7 @@ class ZStackManipulationDialogWorkflow(QBaseDialog):
         self.selectedZSliceInfoLabel.setWordWrap(True)
         layout.addWidget(self.selectedZSliceInfoLabel)
 
-        buttons_layout = widgets.CancelOkButtonsLayout()
+        buttons_layout = widgets_push_buttons.CancelOkButtonsLayout()
         self.ok_button = buttons_layout.okButton
         self.cancel_button = buttons_layout.cancelButton
         self.ok_button.clicked.connect(self.ok_clicked)
@@ -3064,7 +3073,7 @@ class ZStackManipulationDialogWorkflow(QBaseDialog):
     def _browseDataPrepSource(self):
         start_dir = getattr(self.pos_data, 'images_path', '') or ''
         if not start_dir:
-            start_dir = myutils.getMostRecentPath()
+            start_dir = filesystem.getMostRecentPath()
 
         # csv
         filepath = getopenfilename(
@@ -3393,7 +3402,7 @@ class CropImagesDialogWorkflow(QBaseDialog):
         self.roiInfoLabel.setVisible(False)
         layout.addWidget(self.roiInfoLabel)
 
-        buttons_layout = widgets.CancelOkButtonsLayout()
+        buttons_layout = widgets_push_buttons.CancelOkButtonsLayout()
         self.ok_button = buttons_layout.okButton
         self.cancel_button = buttons_layout.cancelButton
         self.ok_button.clicked.connect(self.ok_clicked)
@@ -3685,7 +3694,7 @@ class CropImagesDialogWorkflow(QBaseDialog):
     def _browseCropDataPrepSource(self):
         start_dir = getattr(self._currentPosData(), 'images_path', '') or ''
         if not start_dir:
-            start_dir = myutils.getMostRecentPath()
+            start_dir = filesystem.getMostRecentPath()
 
         filepath = getopenfilename(
             parent=self,

@@ -2,7 +2,8 @@
 This module contains the functions that can be used as pre-processing steps 
 before segmentation. 
 
-These functions are automatically added to `apps.QDialogModelParams` and they 
+These functions are automatically added to the model parameters dialog
+(`dialogs_model_params.QDialogModelParams`) and they 
 can be selected in the pre-processing recipe. 
 
 Every function must have a single argument for the image, while all 
@@ -578,7 +579,7 @@ def _init_dummy_filter(**kwargs):
     pass
 
 def _init_basicpy_background_correction(**kwargs):
-    from . import myutils
+    from cellacdc.myutils import installs
     custom_install_requires = [
         "hyperactive>=4.4.0",
         "jax>=0.3.10,<0.4.23",
@@ -590,7 +591,7 @@ def _init_basicpy_background_correction(**kwargs):
         "scipy", # this will theoretically have the wrong version of scipy in the end
         ]
     
-    myutils.check_install_custom_dependencies(
+    installs.check_install_custom_dependencies(
         custom_install_requires, 'basicpy', parent=kwargs.get('parent')
     )
 

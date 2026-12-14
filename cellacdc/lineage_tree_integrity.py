@@ -36,7 +36,7 @@ Expected annotations (normal division, one node per ``Cell_ID``):
 - Unknown history (``parent_ID_tree == -1``): ``generation_num_tree == 1``,
   ``root_ID_tree == Cell_ID``, no sisters. ``root_ID_tree == -1`` also means
   "the cell is its own root" (default of ``base_cca_tree_dict``, kept for
-  root cells by ``myutils.df_ctc_to_acdc_df``, e.g. Trackastra output).
+  root cells by ``table_utils.df_ctc_to_acdc_df``, e.g. Trackastra output).
 - Known parent: the parent is another cell that exists before the daughter
   appears (and normally disappears when it divides);
   ``generation_num_tree`` is the parent's + 1 and ``root_ID_tree`` the
@@ -51,7 +51,7 @@ Expected annotations (normal division, one node per ``Cell_ID``):
   when the parent is known, ``emerg_frame_i`` and ``division_frame_i`` equal
   the frame the cell appears (-1 is accepted for cells with unknown history).
   In budding tables these columns follow the cell cycle annotation and are
-  checked by ``core.CcaIntegrityChecker`` instead.
+  checked by ``core_lineage.CcaIntegrityChecker`` instead.
 
 Frames where no cell has lineage values are reported once (``info``) and
 otherwise ignored. Rows with ``parent_ID_tree == generation_num_tree == 0``
@@ -62,7 +62,7 @@ whose ``parent_ID_tree`` is empty or invalid are left out of the structural
 checks; empty or invalid generation/root/sister values only skip the checks
 of those values. Tables whose ``Cell_ID_tree`` differs from
 ``Cell_ID`` (lineage tree built from budding annotations by
-``core.LineageTree``, one node per cell cycle) only get the value checks.
+``core_lineage.LineageTree``, one node per cell cycle) only get the value checks.
 ``Cell_ID_tree`` values 0 / -1 (unset, e.g. GUI fill value or NaN filled
 with 0 on load) and fill value rows do not count as differing, so tables
 with ``Cell_ID_tree == Cell_ID`` (Trackastra output, imported tracking
@@ -93,7 +93,7 @@ OTHER_INT_COLS = (
 )
 BUDDING_CCA_COLS = ('cell_cycle_stage', 'relationship', 'relative_ID')
 
-# Output of the Concatenate utility (`workers.ConcatAcdcDfsWorker`), lower case
+# Output of the Concatenate utility (`utils_concat.ConcatAcdcDfsWorker`), lower case
 CONCATENATED_TABLES_FOLDER = 'allpos_acdc_output'
 CONCATENATED_TABLES_PREFIXES = ('allpos_', 'multiexp_')
 

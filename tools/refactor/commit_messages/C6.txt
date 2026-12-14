@@ -1,0 +1,46 @@
+refactor: split apps.py
+
+The dialogs of apps.py move, byte-exact, to shared/dialogs/
+(base, generic, file_selection, metadata, image_tools,
+set_measurements, combine_measurements, preprocessing,
+model_selection, model_params, tracker_params) when several parts
+use them, to gui/mixins/dialogs.py when only the GUI mixins shared
+with the viewer use them, and to the dialogs module of their
+single program part or utility otherwise (gui/dialogs/,
+launcher/dialogs.py, data_prep/dialogs.py,
+data_structure/dialogs/, segmentation_module/dialogs.py,
+utils/<utility>.py). apps.py is a split shim.
+
+prompts.py and plot.py stay and lose the code that only windows
+use. The model prompts of prompts.py (init_segm_model_params,
+init_prompt_model_params, askSamSaveEmbeddings,
+askSamLoadEmbeddings) move to shared/dialogs/model_params.py, next
+to the QDialogModelParams they open, and its export notices
+(exportToImageFinished, exportToVideoFinished) to
+gui/dialogs/data_io.py, so that importing load.py, which imports
+prompts.py, no longer loads the dialog modules. The scatter plot
+symbol tables and text symbol helpers of plot.py move to
+shared/widgets/plot_items.py (matplotlib_cmap_to_lut stays: imshow
+uses it too). Both modules forward the moved names with a
+MovedWarning, as whitelist.py does.
+
+Fixups: model_params.py imports apps without the GUI_INSTALLED guard
+copied from prompts.py (it is a Qt module), and the two model
+prompts import load inside the function, so model_params.py does not
+import load at module level; plot_items.py imports QtGui without the
+GUI_INSTALLED guard copied from plot.py (it imports Qt unconditionally
+anyway).
+
+Verified with tools/refactor/run.py check: plan_check, the static
+fingerprint compare (every item byte-equal or rewritten to the same
+new home, other edits listed in out/<commit>/changes.jsonl), the MRO
+snapshot of guiWin and MeasurementsViewerWin, the headless entry
+points, flake8 E9/F63/F7/F82 and the push tier of the tests.
+
+Old import paths keep working through cellacdc/_compat.py and the
+generated cellacdc/_compat_moves.py (same objects, a MovedWarning,
+a DeprecationWarning, on use; patches of moved names reach their new
+home); Cell-ACDC itself switches to the new paths in the reference
+rewrite commit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

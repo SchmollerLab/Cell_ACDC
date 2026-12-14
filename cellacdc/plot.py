@@ -22,103 +22,15 @@ from . import GUI_INSTALLED
 
 if GUI_INSTALLED:
     from qtpy import QtGui
-    from . import widgets
+    from cellacdc.shared.widgets import imshow_window as widgets_imshow_window
     import pyqtgraph as pg
     
     
 from . import printl
-from . import _core, error_below, error_close
-from . import _run, core, myutils
-
-VisPyMarkerSymbols = Literal[
-    'disc', 
-    'arrow', 
-    'ring', 
-    'clobber', 
-    'square', 
-    'diamond', 
-    'vbar', 
-    'hbar', 
-    'cross', 
-    'tailed_arrow', 
-    'x', 
-    'triangle_up', 
-    'triangle_down', 
-    'star'
-]
-PyQtGraphScatterPlotSymbolToVispyMapper = {
-    'o': 'disc',
-    's': 'square', 
-    'd': 'diamond',
-    't': 'triangle_up', 
-    't1': 'triangle_down',
-    't2': 'triangle_down',
-    't3': 'triangle_down',
-    'p': 'diamond',
-    'h': 'diamond',
-    'arrow_up': 'arrow',
-    '+': 'cross',
-    'x': 'x',
-    'star': 'star',
-    '|': 'vbar',
-    '_': 'hbar',
-    'arrow_right': 'arrow',
-    'arrow_down': 'arrow',
-    'arrow_left': 'arrow',
-    'crosshair': 'cross',
-}
-
-
-PyQtGraphScatterPlotSymbolPathMatter = {}
-if GUI_INSTALLED:
-    PyQtGraphScatterPlotSymbolPathMatter = (
-        pg.graphicsItems.ScatterPlotItem.Symbols.copy()
-    )
-    # VisPy -> PyQtGraph
-    PyQtGraphScatterPlotSymbolPathMatter['disc'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['o']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['ring'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['o']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['square'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['s']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['diamond'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['d']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['triangle_up'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['t']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['triangle_down'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['t1']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['arrow'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['arrow_up']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['cross'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['+']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['x'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['x']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['star'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['star']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['vbar'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['|']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['hbar'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['_']
-    )
-
-    # Closest available approximations
-    PyQtGraphScatterPlotSymbolPathMatter['clobber'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['x']
-    )
-    PyQtGraphScatterPlotSymbolPathMatter['tailed_arrow'] = (
-        PyQtGraphScatterPlotSymbolPathMatter['arrow_up']
-    )
+from . import error_below, error_close
+from cellacdc.myutils import misc
+from . import _run
+from cellacdc.core import labels as core_labels
     
     
 def matplotlib_cmap_to_lut(
@@ -165,7 +77,8 @@ def imshow(
         win_stay_on_top: bool=True,
     ):
     if print_call_stack:
-        myutils.print_call_stack()
+        from . import debugutils
+        debugutils.print_call_stack()
 
     if isinstance(images[0], dict):
         images_dict = images[0]
@@ -203,7 +116,7 @@ def imshow(
         casted_images.append(image)
 
     app = _run._setup_app()
-    win = widgets.ImShow(
+    win = widgets_imshow_window.ImShow(
         parent=parent, 
         link_scrollbars=link_scrollbars,
         infer_rgb=infer_rgb,
@@ -334,7 +247,7 @@ def _get_groups_data(
         if normalize_x: 
             max_xx = group_xx.max()
             norm_dx = min_dx/max_xx
-            min_dx_rounded = _core.round_to_significant(norm_dx, 2)
+            min_dx_rounded = misc.round_to_significant(norm_dx, 2)
             n_decimals = len(str(min_dx_rounded).split('.')[1])
             if n_decimals > max_n_decimals:
                 max_n_decimals = n_decimals
@@ -428,7 +341,7 @@ def _get_heatmap_yticks(
 def _raise_convert_time_how(convert_time_how):
     print(error_below)
     conversion_methods = [
-        f'    * {how}' for how in _core.time_units_converters.keys()
+        f'    * {how}' for how in misc.time_units_converters.keys()
     ]
     conversion_methods = '\n'.join(conversion_methods)
     print(
@@ -474,7 +387,7 @@ def _get_heatmap_xticks(
         return xticks, xticks_labels
     
     from_unit, to_unit = convert_time_how.split('->')
-    xticks_labels = _core.convert_time_units(xticks_labels, from_unit, to_unit)
+    xticks_labels = misc.convert_time_units(xticks_labels, from_unit, to_unit)
     if xticks_labels is None:
         _raise_convert_time_how(convert_time_how)
     
@@ -808,69 +721,6 @@ def binned_means_plot(
 
     return ax
 
-def text_to_pg_scatter_symbol(text: str, font=None, return_scale=False):
-    if font is None:
-        font = QtGui.QFont()
-        font.setPixelSize(11)
-
-    symbol = QtGui.QPainterPath()
-    symbol.addText(0, 0, font, text)
-    br = symbol.boundingRect()
-    scale = min(1. / br.width(), 1. / br.height())
-    tr = QtGui.QTransform()
-    tr.scale(scale, scale)
-    tr.translate(-br.x() - br.width()/2., -br.y() - br.height()/2.)
-    symbol = tr.map(symbol)
-    if return_scale:
-        return symbol, scale
-    else:
-        return symbol
-
-def get_symbol_sizes(scales: dict, symbols: dict, size: int):
-    scales_arr = np.array([scales[text] for text in symbols.keys()])
-    normalized_scales = scales_arr/scales_arr.max()
-    sizes = np.round(size/normalized_scales).astype(int)
-    sizes = {text:scale for text, scale in zip(symbols.keys(), sizes)}
-    return sizes
-
-def texts_to_pg_scatter_symbols(
-        texts: Union[str, list], font=None, progress=True,
-        return_scales=False
-    ):
-    if font is None:
-        font = QtGui.QFont()
-        font.setPixelSize(11)
-    if isinstance(texts, str):
-        texts = [texts]
-
-    if progress:
-        pbar = tqdm(total=len(texts)*2, ncols=100)
-
-    symbols = {}
-    scales = {}
-    for text in texts:
-        symbol = QtGui.QPainterPath()
-        symbol.addText(0, 0, font, text)
-        br = symbol.boundingRect()
-        scale = min(1. / br.width(), 1. / br.height())
-        if progress:
-            pbar.update()
-        tr = QtGui.QTransform()
-        tr.scale(scale, scale)
-        tr.translate(-br.x() - br.width()*0.5, -br.y() - br.height()*0.5)
-        symbols[text] = tr.map(symbol)
-        scales[text] = scale
-        if progress:
-            pbar.update()
-    
-    if progress:
-        pbar.close()
-    
-    if return_scales:
-        return symbols, scales
-    else:
-        return symbols
-
 def plt_contours(
         ax, lab=None, rp=None, plot_kwargs=None, only_IDs=None, 
         clear_borders=True, obj_contours_kwargs=None
@@ -893,7 +743,7 @@ def plt_contours(
         if only_IDs is not None and obj.label not in only_IDs:
             continue
         
-        contours = core.get_obj_contours(obj=obj, **obj_contours_kwargs)
+        contours = core_labels.get_obj_contours(obj=obj, **obj_contours_kwargs)
         if not isinstance(contours, list):
             contours = [contours]        
         
@@ -938,6 +788,14 @@ def plt_moth_bud_lines(
         y2, x2 = moth_obj.centroid
         
         ax.plot([x1, x2], [y1, y2], **plot_kwargs)
+
+
+# Names that moved out of this module stay reachable here with a
+# DeprecationWarning (cellacdc/_compat.py, see CODEMAP.md).
+from cellacdc import _compat as _acdc_compat  # noqa: E402
+
+__getattr__, __dir__ = _acdc_compat.moved_module(__name__)
+
 
 if __name__ == '__main__':
     x = np.arange(0, 1000).astype(float)

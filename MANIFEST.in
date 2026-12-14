@@ -20,7 +20,7 @@ prune cellacdc/cellacdc.egg-info
 prune cellacdc/utils/deprecated
 prune cellacdc/docs/source/images
 prune cellacdc/docs
-# Read at runtime by rst_utils.get_tooltips_from_docs (GUI tooltips)
+# Read at runtime by html_utils.get_tooltips_from_docs (GUI tooltips)
 include cellacdc/docs/source/tooltips.rst
 
 prune cellacdc/models/YeastMate/detectron2
@@ -39,3 +39,5 @@ prune FijiMacros
 exclude requirements.txt
 exclude not_installed_requirements.txt
 exclude requirements_new.txt
+# Development tools (not part of the package)
+prune tools
