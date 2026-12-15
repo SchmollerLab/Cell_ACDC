@@ -1,0 +1,338 @@
+"""Engine of the workflow execution: read a saved workflow (`Workflow`) and
+run its cards on every Position (`WorkflowExecution`)."""
+import json
+import os
+
+from . import data as execution_data
+
+# Extensions of the card settings files (also searched by the window)
+CARD_FILE_EXTENSIONS = ('.json', '.txt', '.ini')
+
+WorkflowError = execution_data.WorkflowError
+
+
+def card_file_candidates(save_dir, save_path):
+    """Paths the settings file of a card saved as `save_path` (main.json,
+    relative to `save_dir`, usually without extension) can have."""
+    # An absolute `save_path` is kept by os.path.join
+    base_path = os.path.join(save_dir, save_path)
+    if base_path.lower().endswith(CARD_FILE_EXTENSIONS):
+        return [base_path]
+    return [base_path] + [f'{base_path}{ext}' for ext in CARD_FILE_EXTENSIONS]
+
+
+def find_card_file(save_dir, save_path):
+    """The existing settings file of a card (`card_file_candidates`), else
+    None."""
+    return next((
+        candidate for candidate in card_file_candidates(save_dir, save_path)
+        if os.path.isfile(candidate)
+    ), None)
+
+
+class CardSpec:
+    """A card of a saved workflow.
+
+    Attributes:
+        card_id (str): ID of the card in main.json.
+        card_key (str): Type of the card (`cards.py`).
+        title (str): Title shown on the card (main.json `kind`).
+        content: The card's settings, read by its runner's `read_content`.
+        choice (str): Choice made when the card was dropped (main.json
+            `preInitWorkflow_res`: model or tracker name), else None.
+        inputs (dict): {input port: (card_id, output port)} of the
+            connections into the card.
+    """
+    def __init__(self, card_id, card_key, title, content, choice, inputs):
+        self.card_id = card_id
+        self.card_key = card_key
+        self.title = title
+        self.content = content
+        self.choice = choice
+        self.inputs = inputs
+
+    @property
+    def label(self):
+        return f'card {self.card_id} ("{self.title}")'
+
+    def __repr__(self):
+        return f'CardSpec({self.card_id!r}, {self.card_key!r})'
+
+
+class CardRunner:
+    """Execution of one card type. Subclasses (one per `card_key`, in the
+    modules of `runner_modules`) implement `run` and, if needed,
+    `read_content`, `prepare` and `release`."""
+    card_key = None
+
+    def read_content(self, path):
+        """Return the content of the settings file `path` (default: JSON,
+        the `getContent()` of the card's dialog)."""
+        with open(path, encoding='utf-8') as file:
+            return json.load(file)
+
+    def prepare(self, card, context):
+        """Called once per run, before the Positions (e.g. start a model).
+        Return False if the user cancelled.
+
+        Args:
+            card (CardSpec): The card.
+            context (RunContext): Logger and the factories of the run.
+        """
+        return True
+
+    def run(self, card, inputs, position, context):
+        """Run the card on one Position.
+
+        Args:
+            card (CardSpec): The card.
+            inputs (dict): {input port: WorkflowData} of the connected
+                inputs.
+            position (data.Position): The Position.
+            context (RunContext): Logger and the factories of the run.
+
+        Returns:
+            dict: {output port: WorkflowData}.
+        """
+        raise NotImplementedError
+
+    def release(self, card, context):
+        """Called once at the end of the run, also after errors (e.g. stop
+        a model)."""
+
+    @staticmethod
+    def input(card, inputs, port, kind):
+        """The data connected to input `port` of `card` (0-based), checked
+        to be of `kind` ('img', 'segm' or 'metrics')."""
+        label = f'Input {port + 1} of {card.label}'
+        if port not in inputs:
+            raise WorkflowError(f'{label} is not connected.')
+        execution_data.validate_kind(inputs[port], kind, label)
+        return inputs[port]
+
+
+def runner_modules():
+    """The modules with the `CardRunner` subclasses (imported here: they
+    import the image analysis code)."""
+    from . import inputs, images, segmentation, measurements, saving
+    return (inputs, images, segmentation, measurements, saving)
+
+
+def card_runners():
+    """{card_key: CardRunner instance} of every card type that runs."""
+    runners = {}
+    for module in runner_modules():
+        for obj in vars(module).values():
+            is_runner = (
+                isinstance(obj, type) and issubclass(obj, CardRunner)
+                and obj.card_key is not None
+            )
+            if is_runner:
+                runners[obj.card_key] = obj()
+    return runners
+
+
+class Workflow:
+    """A saved workflow folder (main.json and the card settings files).
+
+    Attributes:
+        save_dir (str): The folder.
+        cards (dict): {card_id: CardSpec}.
+        selectedExpPaths (dict): {experiment folder: [Position folders]}.
+        runners (dict): {card_key: CardRunner}.
+    """
+    def __init__(self, save_dir, runners=None):
+        self.save_dir = save_dir
+        self.runners = card_runners() if runners is None else runners
+        with open(os.path.join(save_dir, 'main.json'), encoding='utf-8') as file:
+            main_data = json.load(file)
+
+        inputs = {str(card_id): {} for card_id in main_data['cards']}
+        for line in main_data['lines']:
+            start, end = line['from'], line['to']
+            inputs[str(end['card_id'])][int(end['port'])] = (
+                str(start['card_id']), int(start['port'])
+            )
+
+        self.cards = {}
+        for card_id, card_info in main_data['cards'].items():
+            card_key = card_info['card_key']
+            title = card_info['kind']
+            if card_key not in self.runners:
+                raise WorkflowError(
+                    f'Card {card_id} ("{title}") cannot run: card type '
+                    f'"{card_key}" is unknown.'
+                )
+            path = find_card_file(save_dir, card_info['save_path'])
+            if path is None:
+                raise WorkflowError(
+                    f'The settings file of card {card_id} ("{title}") is '
+                    f'missing in "{save_dir}".'
+                )
+            content = self.runners[card_key].read_content(path)
+            self.cards[str(card_id)] = CardSpec(
+                str(card_id), card_key, title, content,
+                card_info.get('preInitWorkflow_res'), inputs[str(card_id)]
+            )
+        self.selectedExpPaths = main_data.get('selectedExpPaths') or {}
+        self.order = self._upstreamFirst()
+
+    def _upstreamFirst(self):
+        """Card IDs with every card after the cards connected to its
+        inputs."""
+        order, done = [], set()
+        pending = sorted(self.cards, key=_cardIdSortKey)
+        while pending:
+            ready = [
+                card_id for card_id in pending
+                if all(
+                    source_id in done
+                    for source_id, _ in self.cards[card_id].inputs.values()
+                )
+            ]
+            if not ready:
+                labels = ', '.join(self.cards[card_id].label for card_id in pending)
+                raise WorkflowError(
+                    f'The connections of these cards form a cycle: {labels}.'
+                )
+            order.extend(ready)
+            done.update(ready)
+            pending = [card_id for card_id in pending if card_id not in done]
+        return order
+
+    def imagesPaths(self):
+        """The Images folders of the workflow's Positions."""
+        return [
+            os.path.join(exp_path, pos_foldername, 'Images')
+            for exp_path, pos_foldernames in self.selectedExpPaths.items()
+            for pos_foldername in pos_foldernames
+        ]
+
+
+def _cardIdSortKey(card_id):
+    try:
+        return (0, int(card_id), '')
+    except ValueError:
+        return (1, 0, card_id)
+
+
+class RunContext:
+    """What runners get besides their card and data.
+
+    Attributes:
+        logger_func (callable): Logs a line (str).
+        model_execution_factory (callable): `factory(model_name)` returns a
+            `service.model_execution.ModelExecution` (the GUI passes one
+            that asks its questions in Qt, headless runs one without
+            prompts).
+        resources (dict): {card_id: object} that `prepare` creates and
+            `run` uses (models, trackers).
+        is_aborted (callable): True once the user stopped the run.
+    """
+    def __init__(
+            self, logger_func=print, model_execution_factory=None,
+            is_aborted=lambda: False
+        ):
+        self.logger_func = logger_func
+        self.model_execution_factory = model_execution_factory
+        self.resources = {}
+        self.is_aborted = is_aborted
+
+
+class WorkflowAborted(Exception):
+    """The user stopped the run."""
+
+
+class WorkflowExecution:
+    """Run a `Workflow` on its Positions.
+
+    Call `prepare()` (on the GUI thread in the GUI: models may ask
+    questions), then `run()` (in a worker thread in the GUI), and
+    `release()` at the end, also after errors.
+
+    Args:
+        workflow (Workflow): The workflow.
+        context (RunContext): Logger, model factory, abort check.
+        progress_func (callable): `progress_func(done, total)` after each
+            card of each Position.
+    """
+    def __init__(self, workflow, context=None, progress_func=None):
+        self.workflow = workflow
+        self.context = RunContext() if context is None else context
+        self.progress_func = progress_func
+        self._prepared = []
+
+    def _runner(self, card):
+        return self.workflow.runners[card.card_key]
+
+    def prepare(self):
+        """Prepare every card (e.g. start models). Return False if the user
+        cancelled."""
+        for card_id in self.workflow.order:
+            card = self.workflow.cards[card_id]
+            self._prepared.append(card)
+            if not self._runner(card).prepare(card, self.context):
+                return False
+        return True
+
+    def release(self):
+        """Release what `prepare` created (e.g. stop models)."""
+        while self._prepared:
+            card = self._prepared.pop()
+            self._runner(card).release(card, self.context)
+
+    def run(self, images_paths=None):
+        """Run every card on every Position (default: the workflow's).
+
+        Raises:
+            WorkflowError: The first problem met (the run stops there).
+            WorkflowAborted: If the user stopped the run.
+        """
+        if images_paths is None:
+            images_paths = self.workflow.imagesPaths()
+        if not images_paths:
+            raise WorkflowError('The workflow has no Positions to run on.')
+
+        total = len(images_paths) * len(self.workflow.order)
+        done = 0
+        for pos_i, images_path in enumerate(images_paths):
+            self.context.logger_func(
+                f'Running the workflow on Position {pos_i + 1} of '
+                f'{len(images_paths)} ({images_path})...'
+            )
+            position = execution_data.Position(images_path)
+            for _ in self.runPosition(position):
+                done += 1
+                if self.progress_func is not None:
+                    self.progress_func(done, total)
+        self.context.logger_func('Workflow run completed.')
+
+    def runPosition(self, position):
+        """Run the cards on `position`, upstream cards first; yield after
+        each card."""
+        outputs = {}
+        for card_id in self.workflow.order:
+            if self.context.is_aborted():
+                raise WorkflowAborted('The workflow run was stopped.')
+            card = self.workflow.cards[card_id]
+            inputs = {
+                port: outputs[source]
+                for port, source in card.inputs.items()
+                if source in outputs
+            }
+            missing = [
+                port + 1 for port, source in card.inputs.items()
+                if source not in outputs
+            ]
+            if missing:
+                raise WorkflowError(
+                    f'Input(s) {missing} of {card.label} are connected to '
+                    'outputs that the cards upstream do not have.'
+                )
+            self.context.logger_func(f'  {card.label}...')
+            card_outputs = self._runner(card).run(
+                card, inputs, position, self.context
+            )
+            for port, data in card_outputs.items():
+                outputs[(card_id, port)] = data
+            yield card

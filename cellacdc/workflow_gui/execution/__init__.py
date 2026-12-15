@@ -1,0 +1,31 @@
+"""Execution of the workflows of the workflow GUI, from the GUI (Run
+workflow) and headless (`acdc -p <workflow folder>/workflow.ini`).
+
+Both run the saved workflow folder (`main.json` and the card files, see the
+`workflow_gui` package docstring) with the same code, which never imports
+Qt at module level (`acdc -p` runs without a GUI):
+
+- `engine.py`: `Workflow` (the saved folder: cards, their content and
+  connections, experiment folders), `CardRunner` (base of the card types'
+  execution) and `WorkflowExecution` (prepare models once, then run every
+  card on every Position, upstream cards first).
+- `data.py`: `WorkflowData` (what flows between cards) and `Position` (a
+  Position loaded with the shared loader `load.loadData`: basename, paths,
+  metadata, segmInfo, data prep ROIs).
+- one module of `CardRunner`s per theme: `inputs.py` (input cards),
+  `images.py` (combine channels, pre-processing, z-stack, crop),
+  `segmentation.py` (segment, post-process, track), `measurements.py` (set
+  measurements), `saving.py` (save image, save segmentation).
+
+Conventions of the runners:
+
+- Images and segmentations are (T, Z, Y, X) arrays (`data.to_tzyx` reads
+  files with the Position's SizeT and SizeZ), measurements are DataFrames
+  indexed by (frame_i, Cell_ID).
+- A runner never changes its inputs in place (the same output can feed
+  several cards): copy before calling functions that do.
+- Files are read and written with the shared code of the other modules
+  (`load.py`, `io.py`, `myutils/image_utils.py`) and their file names.
+- Errors are raised (`WorkflowError` for problems of the workflow or of the
+  data) and stop the run: nothing is skipped silently.
+"""

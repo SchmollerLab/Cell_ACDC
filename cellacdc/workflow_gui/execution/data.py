@@ -1,0 +1,137 @@
+"""Data of a workflow run: what flows between cards (`WorkflowData`) and the
+Positions they run on (`Position`)."""
+import dataclasses
+
+from cellacdc import load
+
+
+class WorkflowError(Exception):
+    """A workflow that cannot run on its data (unknown card, input not
+    connected, channel missing in a Position, shapes not matching, ...)."""
+
+
+@dataclasses.dataclass(eq=False)
+class WorkflowData:
+    """Output of a card for one Position.
+
+    Attributes:
+        kind (str): 'img', 'segm' or 'metrics' (the type names of
+            `workflow_gui.data_types`).
+        data: (T, Z, Y, X) array for 'img' and 'segm' (Z = 1 for 2D, T = 1
+            for a single time point); for 'metrics' a DataFrame indexed by
+            (frame_i, Cell_ID).
+        filename (str): Stem of the file the image comes from (e.g.
+            '<basename>GFP_aligned'): the rows of segmInfo.csv. Kept by the
+            cards that do not change which file the data shows.
+        table: For 'segm', the acdc_output table a tracker made (lineage,
+            cell cycle annotations), indexed by (frame_i, Cell_ID).
+        measured (WorkflowData): For 'metrics', the segmentation measured.
+    """
+    kind: str
+    data: object
+    filename: str = None
+    table: object = None
+    measured: 'WorkflowData' = None
+
+    @property
+    def SizeT(self):
+        return self.data.shape[0]
+
+    @property
+    def SizeZ(self):
+        return self.data.shape[1]
+
+
+def to_tzyx(arr, SizeT, SizeZ, name='The data'):
+    """`arr` (squeezed, as the loaders of `load.py` return it) as a
+    (T, Z, Y, X) array, with SizeT and SizeZ of the Position's metadata.
+
+    Raises:
+        WorkflowError: If the shape does not fit SizeT and SizeZ (e.g. an
+            RGB image or wrong metadata).
+    """
+    SizeT, SizeZ = int(SizeT), int(SizeZ)
+    expected_ndim = 2 + (SizeT > 1) + (SizeZ > 1)
+    leading = tuple(size for size in (SizeT, SizeZ) if size > 1)
+    if arr.ndim != expected_ndim or arr.shape[:len(leading)] != leading:
+        raise WorkflowError(
+            f'{name} has shape {arr.shape}, which does not fit the '
+            f'metadata of the Position (SizeT = {SizeT}, SizeZ = {SizeZ}).'
+        )
+    return arr.reshape((SizeT, SizeZ, *arr.shape[-2:]))
+
+
+def segm_to_tzyx(arr, SizeT, SizeZ, name='The segmentation'):
+    """`to_tzyx` for a segmentation, which is 2D also for z-stack images."""
+    if SizeZ > 1 and arr.ndim == 2 + (SizeT > 1):
+        SizeZ = 1
+    return to_tzyx(arr, SizeT, SizeZ, name=name)
+
+
+def squeeze_tzyx(arr):
+    """(T, Z, Y, X) `arr` without the T and Z axes of size 1: the layout of
+    the files of Cell-ACDC."""
+    if arr.shape[1] == 1:
+        arr = arr[:, 0]
+    if arr.shape[0] == 1:
+        arr = arr[0]
+    return arr
+
+
+class Position:
+    """A Position of the workflow's experiment folders, loaded with the
+    shared loader like the segmentation module does (`cli.SegmKernel.run`):
+    basename, file paths (`buildPaths`), metadata (SizeT, SizeZ, physical
+    sizes), segmInfo.csv and the data prep ROIs. Its images are read by the
+    input cards.
+
+    Args:
+        images_path (str): The Position's Images folder.
+    """
+    def __init__(self, images_path):
+        self.images_path = images_path
+        posData = load.loadData(images_path)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        posData.loadOtherFiles(
+            load_segm_data=False,
+            load_metadata=True,
+            loadSegmInfo=True,
+            load_dataPrep_ROIcoords=True,
+            load_dataprep_free_roi=True,
+            load_shifts=True,
+            load_customCombineMetrics=True,
+        )
+        self.posData = posData
+
+    @property
+    def basename(self):
+        return self.posData.basename
+
+    @property
+    def relPath(self):
+        return self.posData.relPath
+
+    def __repr__(self):
+        return f'Position({self.images_path!r})'
+
+
+def validate_kind(data, kind, label):
+    """Raise `WorkflowError` if `data` is not of `kind` ('img', 'segm',
+    'metrics'); `label` names the input (e.g. 'Input 1 of card 3')."""
+    if data.kind != kind:
+        raise WorkflowError(
+            f'{label} gets data of type "{data.kind}", it needs "{kind}".'
+        )
+
+
+def same_shape_yx(first, second, label):
+    """Raise `WorkflowError` unless the two arrays have the same T, Y, X."""
+    first_shape = (first.shape[0], *first.shape[-2:])
+    second_shape = (second.shape[0], *second.shape[-2:])
+    if first_shape != second_shape:
+        raise WorkflowError(
+            f'{label}: the inputs have different sizes (T, Y, X '
+            f'{first_shape} and {second_shape}).'
+        )
+
