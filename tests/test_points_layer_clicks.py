@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (
-    QAction, QApplication, QButtonGroup, QToolBar, QToolButton
+    QAction, QApplication, QButtonGroup, QMainWindow, QToolBar, QToolButton
 )
 
 from cellacdc.gui.dialogs import warning_boxes as gui_dialogs_warning_boxes
@@ -450,3 +450,28 @@ def test_unchecking_another_tool_keeps_magic_prompts_on(app):
 
     assert host.magicPromptsToolButton.isChecked()
     assert host.pointsButton.isChecked()
+
+
+def test_second_level_toolbar_stays_visible_with_control_toolbars(app):
+    """Turning Magic prompts on (its points button calls
+    `uncheckLeftClickButtons` while the Magic prompts toolbar is shown) hid
+    the second level toolbar (delete object action); turning Magic prompts
+    off then left the row empty and the image zoomed out."""
+    host = _PromptsHost()
+    window = QMainWindow()
+    host.secondLevelToolbar = QToolBar()
+    magicPromptsToolbar = QToolBar()
+    magicPromptsToolbar.keepVisibleWhenActive = True
+    otherToolbar = QToolBar()
+    window.addToolBar(host.secondLevelToolbar)
+    window.addToolBar(magicPromptsToolbar)
+    window.addToolBar(otherToolbar)
+    host.controlToolBars = [magicPromptsToolbar, otherToolbar]
+    window.show()
+
+    host.uncheckLeftClickButtons(host.pointsButton)
+
+    assert host.secondLevelToolbar.isVisible()
+    assert magicPromptsToolbar.isVisible()
+    assert not otherToolbar.isVisible()
+    window.close()
