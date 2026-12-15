@@ -546,3 +546,50 @@ def test_segment_card_reads_the_model_parameters_in_its_environment(
         workflow_cards.SegmentFunctions().setupDialog(
             workflowGui=win, preInitWorkflow_res='cellpose_v3'
         )
+
+
+# --- shared fixes ---
+
+
+def _addMeasurementInputs(dialog, n):
+    """Add `n` inputs ("Add input") without selected measurements."""
+    for _ in range(n):
+        dialog.addCustomChannelsButton.click()
+    inputs = dialog._customChannelGroupboxes()
+    for gbox in inputs:
+        for checkBox in gbox.checkBoxes:
+            checkBox.setChecked(False)
+    return inputs
+
+
+def test_set_measurements_card_keeps_inputs_without_measurements(
+        loadedWin, tmp_path
+    ):
+    """An input without selected measurements stays (with the selection of
+    the next one) when a reopened card is cancelled and when the card is
+    saved and loaded."""
+    win = loadedWin
+    card = _addCard(win, 'set_measurements', ok=False)
+    dialog = card.dialog
+    _, input2 = _addMeasurementInputs(dialog, 2)
+    mean, = [c for c in input2.checkBoxes if c.text() == 'Input 2_mean']
+    mean.setChecked(True)
+    _clickOk(dialog)
+    expected = dialog.currentSelectionMapper()
+    assert expected['Input 2'] == {'Input 2_mean': 'Yes'}
+    assert len(card.input_circles) == 3
+
+    card._openDialog()
+    dialog.cancelButton.click()
+    assert dialog.currentSelectionMapper() == expected
+    assert len(card.input_circles) == 3
+
+    path = str(tmp_path / 'measurements')
+    dialog.saveContent(path)
+    # A fresh dialog, as when loading a workflow
+    newDialog = workflow_cards.WorkflowSetMeasurementsFunctions().setupDialog(
+        workflowGui=win, posData=card.posData
+    )
+    newDialog.loadContent(path)
+    assert newDialog.currentSelectionMapper() == expected
+    newDialog.deleteLater()
