@@ -1339,6 +1339,8 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         self._emitCustomChannelsChangedSignals()
 
     def _emitCustomChannelsChangedSignals(self):
+        # After `_reflowCustomChannels`: the results show the input names
+        self.updateMeasurementSearchRecords()
         self.sigNumberChannelsRequested.emit(len(self.chNameGroupboxes))
         self.sigSelectedMetricsChanged.emit()
 

@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
-from qtpy.QtCore import QPointF
+from qtpy.QtCore import QPointF, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
@@ -593,3 +593,23 @@ def test_set_measurements_card_keeps_inputs_without_measurements(
     newDialog.loadContent(path)
     assert newDialog.currentSelectionMapper() == expected
     newDialog.deleteLater()
+
+
+def test_set_measurements_search_lists_the_added_inputs(loadedWin):
+    """The search popup lists the measurements of the inputs added with
+    "Add input" and forgets those of removed inputs."""
+    card = _addCard(loadedWin, 'set_measurements', ok=False)
+    dialog = card.dialog
+
+    def targets():
+        model = dialog.searchWidget.model
+        return [
+            model.item(row).data(Qt.UserRole + 2)
+            for row in range(model.rowCount())
+        ]
+
+    input1, = _addMeasurementInputs(dialog, 1)
+    assert set(input1.checkBoxes) <= set(targets())
+    input1._removeButton.click()
+    assert not set(input1.checkBoxes) & set(targets())
+    _clickOk(dialog)
