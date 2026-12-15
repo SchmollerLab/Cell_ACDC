@@ -3,7 +3,6 @@ cards (subclasses of the shared model and tracker parameter dialogs).
 """
 import logging
 import os
-import json
 import io
 
 from qtpy.QtWidgets import QVBoxLayout
@@ -17,39 +16,10 @@ from cellacdc.shared.dialogs import (
 )
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
+from . import content_files as workflow_dialogs_content_files
 
 # Default for dialogs created without the window's logger (card previews)
 _logger = logging.getLogger(__name__)
-
-
-def _withExt(path, ext):
-    return path if path.endswith(ext) else f'{path}{ext}'
-
-
-def _applyAndAccept(dialog, apply):
-    """Apply loaded card content with `apply()` and accept it with OK, which
-    needs the dialog shown (the base dialogs stay open on invalid values).
-    Errors (e.g. a malformed card file) are raised: the window logs them."""
-    dialog.show()
-    try:
-        apply()
-        dialog.ok_cb()
-    finally:
-        dialog.hide()
-
-
-class _JsonContentFile:
-    """`saveContent` / `loadContent` of the dialogs whose content
-    (`getContent` / `setContent`) is saved as JSON."""
-
-    def saveContent(self, path):
-        with open(_withExt(path, '.json'), 'w') as f:
-            json.dump(self.getContent(), f, indent=2)
-
-    def loadContent(self, path):
-        with open(_withExt(path, '.json')) as f:
-            content = json.load(f)
-        _applyAndAccept(self, lambda: self.setContent(content))
 
 
 class SegmModelParamsDialogWorkflow(dialogs_model_params.QDialogModelParams):
@@ -122,13 +92,16 @@ class SegmModelParamsDialogWorkflow(dialogs_model_params.QDialogModelParams):
         self._loadConfigPars(cp)
 
     def saveContent(self, path):
-        with open(_withExt(path, '.ini'), 'w') as f:
+        ini_path = workflow_dialogs_content_files.withExt(path, '.ini')
+        with open(ini_path, 'w') as f:
             self._configPars().write(f)
 
     def loadContent(self, path):
         cp = config.ConfigParser()
-        cp.read(_withExt(path, '.ini'))
-        _applyAndAccept(self, lambda: self._loadConfigPars(cp))
+        cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
+        workflow_dialogs_content_files.applyAndAccept(
+            self, lambda: self._loadConfigPars(cp), self.ok_cb
+        )
 
     def passInput2AsSecondChannelToggled_cb(self, checked):
         inputs = {0: workflow_data_types.WfImageDC()}
@@ -144,7 +117,9 @@ class TrackingModelParamsDialogWorkflow(SegmModelParamsDialogWorkflow):
         super().__init__(*args, **kwargs)
 
 
-class _BaseTrackerDialogWorkflow(_JsonContentFile):
+class _BaseTrackerDialogWorkflow(
+        workflow_dialogs_content_files.JsonContentFile
+    ):
     """Workflow behavior of the tracker parameter windows: OK and Cancel
     emit the card's signals (declared by each subclass) and Cancel hides."""
 
@@ -349,18 +324,23 @@ class ThresholdSegmDialogWorkflow(dialogs_model_params.QDialogAutomaticThreshold
         cp['thresholding.segment'] = {
             key: str(value) for key, value in self.getContent().items()
         }
-        with open(_withExt(path, '.ini'), 'w') as f:
+        ini_path = workflow_dialogs_content_files.withExt(path, '.ini')
+        with open(ini_path, 'w') as f:
             cp.write(f)
 
     def loadContent(self, path):
         cp = config.ConfigParser()
-        cp.read(_withExt(path, '.ini'))
-        _applyAndAccept(
-            self, lambda: self.setContent(cp['thresholding.segment'])
+        cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
+        workflow_dialogs_content_files.applyAndAccept(
+            self, lambda: self.setContent(cp['thresholding.segment']),
+            self.ok_cb,
         )
 
 
-class PostProcessSegmDialogWorkflow(_JsonContentFile, dialogs_base.QBaseDialog):
+class PostProcessSegmDialogWorkflow(
+        workflow_dialogs_content_files.JsonContentFile,
+        dialogs_base.QBaseDialog
+    ):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
     sigInputsChanged = Signal(dict)  # never emitted (connected by the card)

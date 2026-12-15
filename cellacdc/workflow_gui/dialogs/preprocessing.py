@@ -5,7 +5,6 @@ import ast
 import logging
 import os
 import traceback
-import json
 
 import pandas as pd
 from qtpy.QtWidgets import (
@@ -21,13 +20,10 @@ from cellacdc.shared.dialogs import (
 )
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
+from . import content_files as workflow_dialogs_content_files
 
 # Default for dialogs created without the window's logger (card previews)
 _logger = logging.getLogger(__name__)
-
-
-def _withExt(path, ext):
-    return path if path.endswith(ext) else f'{path}{ext}'
 
 
 def _selectData(comboBox, data):
@@ -140,7 +136,10 @@ def _hasDataPrepCrop(posData):
     )
 
 
-class CombineChannelsSetupDialogWorkflow(dialogs_preprocessing.CombineChannelsSetupDialog):
+class CombineChannelsSetupDialogWorkflow(
+        workflow_dialogs_content_files.JsonContentFile,
+        dialogs_preprocessing.CombineChannelsSetupDialog
+    ):
     """Combine channels dialog of the workflow card: Cancel/OK buttons that
     emit `sigCancelClicked`/`sigOkClicked`, the recipe saved as JSON."""
     sigOkClicked = Signal()
@@ -160,16 +159,6 @@ class CombineChannelsSetupDialogWorkflow(dialogs_preprocessing.CombineChannelsSe
     def updatedInputTypes(self):
         self.combineChannelsWidget.setBinarizeCheckableAndNorm()
         self.autoCheckSaveAsSegmCheckbox()
-
-    def saveContent(self, path):
-        self.saveRecipe(filepath=_withExt(path, '.json'))
-
-    def loadContent(self, path):
-        self.show()
-        with open(_withExt(path, '.json'), 'r') as f:
-            self.setContent(json.load(f))
-        self.ok_cb()  # Emits sigOkClicked: the card updates its preview
-        self.hide()
 
     def ok_cb(self):
         self.sigOkClicked.emit()
@@ -208,14 +197,15 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
         cp['acdc.preprocess.metadata'] = {
             'keep_input_data_type': str(self.keepInputDataTypeToggle.isChecked())
         }
-        with open(_withExt(path, '.ini'), 'w') as f:
+        ini_path = workflow_dialogs_content_files.withExt(path, '.ini')
+        with open(ini_path, 'w') as f:
             cp.write(f)
 
     def loadContent(self, path):
         self.show()
         try:  # The user may have edited the INI file
             cp = config.ConfigParser()
-            cp.read(_withExt(path, '.ini'))
+            cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
             sorted_config_pars = self.preProcessParamsWidget.sortStepsConfigPars({
                 section: cp[section]
                 for section in cp.sections()
@@ -278,7 +268,10 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
         }
 
 
-class _InputSizesDialogWorkflow(dialogs_base.QBaseDialog):
+class _InputSizesDialogWorkflow(
+        workflow_dialogs_content_files.JsonContentFile,
+        dialogs_base.QBaseDialog
+    ):
     """Base of the z-stack and crop dialogs: their output type is the type
     connected to input 0 with other sizes, their content is saved as JSON.
     Subclasses implement `_computeOutputType`, `ok_clicked`, `getContent`
@@ -352,13 +345,8 @@ class _InputSizesDialogWorkflow(dialogs_base.QBaseDialog):
         self.sigCancelClicked.emit()
         super().closeEvent(event)
 
-    def saveContent(self, path):
-        with open(_withExt(path, '.json'), 'w') as f:
-            json.dump(self.getContent(), f, indent=2)
-
     def loadContent(self, path):
-        with open(_withExt(path, '.json'), 'r') as f:
-            self.setContent(json.load(f))
+        self.setContent(workflow_dialogs_content_files.readJson(path))
         self._emitOutputType()
 
 
