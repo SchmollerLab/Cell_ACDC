@@ -1361,7 +1361,7 @@ def test_set_measurements_card_keeps_inputs_without_measurements(
     dialog.saveContent(path)
     # A fresh dialog, as when loading a workflow
     newDialog = workflow_cards.WorkflowSetMeasurementsFunctions().setupDialog(
-        workflowGui=win, posData=card.posData
+        workflowGui=win, posData=win.posData
     )
     newDialog.loadContent(path)
     assert newDialog.currentSelectionMapper() == expected

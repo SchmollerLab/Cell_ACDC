@@ -444,7 +444,7 @@ class WorkflowCardZoneWidget(QWidget):
 
     Args:
         functions (WorkflowBaseFunctions): The card type.
-        posData: Position data of the loaded experiment.
+        posData: Position data of the loaded experiment, for the dialog.
         zone (WorkflowZone): The canvas.
         workflowGui (WorkflowGui): The workflow GUI.
         logger: Logger of the card and its dialog.
@@ -468,7 +468,6 @@ class WorkflowCardZoneWidget(QWidget):
         ):
         super().__init__()
 
-        self.posData = posData
         self.workflowGui = workflowGui
         self.functions = functions
         self.logger = logger
@@ -577,7 +576,7 @@ class WorkflowCardZoneWidget(QWidget):
         main_layout.addWidget(self.outputs_container)
 
         self.dialog = self.functions.setupDialog_cb(
-            workflowGui=workflowGui, posData=self.posData, logger=self.logger,
+            workflowGui=workflowGui, posData=posData, logger=self.logger,
             preInitWorkflow_res=preInitWorkflow_res
         )
         self.functions.initializeDialog_cb(self.dialog)
