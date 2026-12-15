@@ -571,6 +571,17 @@ def _answerPrompts(monkeypatch, answer=None):
     return shown
 
 
+def _selectExperimentFolders(monkeypatch, selectedExpPaths):
+    """The folder selection of New/Open New Image Folder... answered."""
+    def exec_(self):
+        self.cancel = False
+        self.selectedExpFolderToPosFoldernamesMapper = selectedExpPaths
+
+    monkeypatch.setattr(
+        dialogs_file_selection.SelectFoldersToAnalyse, 'exec_', exec_
+    )
+
+
 def _savedFiles(save_dir):
     return {
         name: (save_dir / name).read_bytes()
@@ -617,3 +628,22 @@ def test_load_workflow_asks_to_save_unsaved_changes(loadedWin, monkeypatch):
     assert [title for title, _ in shown] == ['Unsaved workflow changes']
     assert folderPrompts == []
     assert len(win.dropZone.cards) == 1
+
+
+def test_open_new_image_folder_keeps_unsaved_changes(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """The card edits and the folder choice (saved in main.json) stay
+    unsaved after Open New Image Folder... (it cleared the flag)."""
+    win = loadedWin
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    _addCard(win, 'input_image')
+    win._onLoadImagesTriggered()
+    assert win.unsaved_work
+
+    win.saveWorkflow(str(tmp_path / 'workflow'))
+    assert not win.unsaved_work
+    win._onLoadImagesTriggered()
+    assert win.unsaved_work
+    # The window is raised after 50 ms
+    QTest.qWait(100)

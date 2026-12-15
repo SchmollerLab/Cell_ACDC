@@ -838,7 +838,6 @@ class WorkflowGui(QMainWindow):
             return False
 
         self._notifyDialogsNewImageLoaded()
-        self.setUnsavedWork(False)
         if selectedExpPaths:
             self.logger.info(f'Loaded data from {len(self.data)} positions.')
         else:
@@ -1546,7 +1545,10 @@ class WorkflowGui(QMainWindow):
     def _onLoadImagesTriggered(self):
         """Load or change experiment data."""
         with self._lockIoActions():
-            self._loadExperimentData()
+            # main.json saves the selected folders
+            loaded = self._loadExperimentData()
+            if loaded and (self.dropZone.cards or self.loadedWorkflowPath):
+                self.setUnsavedWork(True)
 
     def keyPressEvent(self, event):
         """In debug mode, Q opens the Python debugger (pdb)."""
