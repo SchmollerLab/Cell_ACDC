@@ -139,7 +139,10 @@ class WorkflowBaseFunctions():
 
     def _applyInputUniformityRules(self, dialog, input_types):
         first_input = input_types.get(0)
-        if not self.all_inputs_uniform or first_input is None:
+        # Unconnected, or measurements (no sizes): a wrong type that the
+        # workflow validation reports
+        sized_types = (workflow_data_types.WfImageDC, workflow_data_types.WfSegmDC)
+        if not self.all_inputs_uniform or not isinstance(first_input, sized_types):
             return
 
         accepted = dialog.curr_input_types_accepted

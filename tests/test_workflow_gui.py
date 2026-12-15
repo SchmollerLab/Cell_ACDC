@@ -636,3 +636,17 @@ def test_the_selection_scan_sees_the_tracker_list_of_the_track_card():
     scope = ast.parse(source).body[0]
     found = test_list_selection_required._unchecked_single_choices(scope)
     assert [row[1:] for row in found] == [('dialog', False)]
+
+
+def test_measurements_connected_to_input_0_of_uniform_cards(loadedWin):
+    """Cards whose inputs take the sizes of input 0 (combine channels,
+    post-processing) accept a measurements output on input 0 (it has no
+    sizes): the validation reports the wrong type."""
+    win = loadedWin
+    measCard = _addCard(win, 'set_measurements')
+    for x, card_key in ((250, 'combine_channels'), (500, 'postprocess_segmentation')):
+        card = _addCard(win, card_key, x=x)
+        line = _connect(win, measCard, 0, card, 0)
+        assert line in win.dropZone.lines
+    _is_valid, errors = win.validateWorkflowGraph(log_errors=False)
+    assert sum(error.startswith('Type mismatch') for error in errors) == 2
