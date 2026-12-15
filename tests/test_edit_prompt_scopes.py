@@ -48,6 +48,7 @@ from cellacdc.gui.main_window import (
     window as gui_window,
 )
 from cellacdc.myutils import model_installs, segm_models
+from cellacdc.promptable_models import utils as prompt_utils
 from cellacdc.regionprops import acdcRegionprops
 from cellacdc.shared.dialogs import generic as dialogs_generic
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
@@ -1336,6 +1337,53 @@ def test_magic_prompts_on_the_current_frame(app, monkeypatch, result):
     else:
         assert host.prompts() == []
         host.updateAllImages.assert_called_once()
+
+
+@pytest.mark.parametrize('selected', ['new', 'union', 'intersection'])
+def test_magic_prompts_on_zoom_apply_the_whole_result(
+        app, monkeypatch, selected
+    ):
+    """"Compute on zoom" (PR #1387 manual test): object 1 is segmented
+    again in a zoom with a mask that differs from the old one. "New masks"
+    replace object 1 entirely (its old pixels go, also outside of the
+    zoom), "Intersection" removes the pixels outside of the overlaps. The
+    other objects stay where the new masks do not cover them, and keep
+    all their pixels with "Union" (the new pixels outside of the old
+    objects go to object 1, which the new mask overlaps most)."""
+    # Object 1 extends beyond the zoom (rows 0-12), object 2 is outside of
+    # it and object 3 is partly covered by the new mask of object 1
+    lab = _lab({1: (2, 10, 2, 12), 2: (2, 8, 30, 36), 3: (14, 20, 14, 20)})
+    zoom_slice = (slice(0, 24), slice(8, 24))
+    model_out = np.zeros(SHAPE, np.uint32)
+    model_out[6:15, 10:18] = 1
+    results = prompt_utils.insert_model_output_into_labels(lab, model_out)
+
+    host = _Host(lab.copy(), 'magicPromptsWorkerFinished')
+    host.magicPromptsWorkerLoop = Mock()
+    host.posData.img_data = [np.zeros(SHAPE)]
+    selected_idx = ('new', 'union', 'intersection').index(selected) + 1
+    monkeypatch.setattr(
+        cellacdc.plot, 'imshow',
+        Mock(return_value=SimpleNamespace(selected_idx=selected_idx))
+    )
+
+    host.magicPromptsWorkerFinished(results, zoom_slice=zoom_slice)
+
+    out = host.posData.lab
+    old_1, new_1 = lab == 1, model_out == 1
+    if selected == 'new':
+        assert np.array_equal(out == 1, new_1)
+        assert np.array_equal(out == 3, (lab == 3) & ~new_1)
+    elif selected == 'union':
+        assert np.array_equal(out == 1, old_1 | (new_1 & (lab == 0)))
+        assert np.array_equal(out == 3, lab == 3)
+    else:
+        assert np.array_equal(out == 1, old_1 & new_1)
+        # Every old object overlapped by the new mask keeps only the overlap
+        assert np.array_equal(out == 3, (lab == 3) & new_1)
+    assert np.array_equal(out == 2, lab == 2)
+    assert set(np.unique(out)) <= {0, 1, 2, 3}
+    assert host.prompts() == [('Segment with magic prompts', {})]
 
 
 @pytest.mark.parametrize('gap', [True, False])
