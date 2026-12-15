@@ -200,7 +200,8 @@ def test_switching_between_keep_ids_and_whitelist(app):
     window.leftClickButtons = [window.whitelistIDsButton]
     window.controlToolBars = []
     _bind(
-        window, 'keepIDs_cb', 'whitelistIDs_cb', 'uncheckLeftClickButtons'
+        window, 'keepIDs_cb', 'whitelistIDs_cb', 'uncheckLeftClickButtons',
+        'uncheckMagicPromptsForOtherTool',
     )
     # PyQt cannot connect methods bound to a non-QObject --> lambda
     window.keepIDsButton.toggled.connect(
