@@ -318,8 +318,9 @@ class _InputSizesDialogWorkflow(dialogs_base.QBaseDialog):
         in_type = self.curr_input_types.get(0)
         if not workflow_data_types.is_workflow_data_class(in_type):
             return workflow_data_types.WfImageDC()
+        # The str of a type is its name
         return workflow_data_types.make_workflow_data_class(
-            in_type, **{**self._inputSizes(), **sizes}
+            str(in_type), **{**self._inputSizes(), **sizes}
         )
 
     def _emitOutputType(self):

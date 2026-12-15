@@ -25,6 +25,8 @@ from cellacdc.workflow_gui import cards as workflow_cards
 from cellacdc.workflow_gui import data_types as workflow_data_types
 from cellacdc.workflow_gui import main_window as workflow_main_window
 from cellacdc.workflow_gui import widgets as workflow_widgets
+from cellacdc.workflow_gui.dialogs import input_data as workflow_dialogs_input_data
+from cellacdc.workflow_gui.dialogs import preprocessing as workflow_dialogs_preprocessing
 from tests.conftest import flushDeferredDeletes
 
 pytestmark = pytest.mark.gui
@@ -546,3 +548,60 @@ def test_segment_card_reads_the_model_parameters_in_its_environment(
         workflow_cards.SegmentFunctions().setupDialog(
             workflowGui=win, preInitWorkflow_res='cellpose_v3'
         )
+
+
+# --- dialogs fixes ---
+
+
+def _cardsByKey(win, card_key):
+    """Cards `card_key` of the canvas, from left to right."""
+    proxies = sorted(
+        win.dropZone.cards.values(), key=lambda proxy: proxy.pos().x()
+    )
+    return [
+        proxy.widget() for proxy in proxies
+        if proxy.widget().functions.card_key == card_key
+    ]
+
+
+def _writeRoiCsv(path, rois):
+    """Data prep ROI table: roi_id -> (x_left, x_right, y_top, y_bottom)."""
+    descriptions = ('x_left', 'x_right', 'y_top', 'y_bottom')
+    pd.DataFrame([
+        {'roi_id': roi_id, 'description': description, 'value': value}
+        for roi_id, bounds in rois.items()
+        for description, value in zip(descriptions, bounds)
+    ]).to_csv(path, index=False)
+
+
+@pytest.fixture
+def browsedRois(tmp_path, monkeypatch):
+    """Browse... of the crop card selects a table with ROI 0 (5 x 5 px)
+    and ROI 1 (8 x 7 px)."""
+    roi_csv = tmp_path / 'rois.csv'
+    _writeRoiCsv(roi_csv, {0: (0, 5, 0, 5), 1: (2, 10, 1, 8)})
+    monkeypatch.setattr(
+        workflow_dialogs_preprocessing, 'getopenfilename',
+        lambda **kwargs: (str(roi_csv), '')
+    )
+    return roi_csv
+
+
+def _selectItem(comboBox, data):
+    index = comboBox.findData(data)
+    assert index >= 0
+    comboBox.setCurrentIndex(index)
+
+
+def _outputSize(card):
+    output = card.output_types[0]
+    return output.SizeY, output.SizeX
+
+
+def test_zstack_and_crop_cards_take_the_sizes_of_their_input(loadedWin):
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    for x, card_key in enumerate(('zstack_manipulation', 'crop_images')):
+        card = _addCard(win, card_key, x=250*(x + 1))
+        _connect(win, imgCard, 0, card, 0)
+        assert card.output_types[0] == imgCard.output_types[0]
