@@ -8,7 +8,10 @@ Qt at module level (`acdc -p` runs without a GUI):
 - `engine.py`: `Workflow` (the saved folder: cards, their content and
   connections, experiment folders), `CardRunner` (base of the card types'
   execution) and `WorkflowExecution` (prepare models once, then run every
-  card on every Position, upstream cards first).
+  card on every Position, upstream cards first), and the files of the Save
+  cards (`SAVE_CARD_FILENAMES`): `Workflow.existingSaveFiles` (the GUI asks
+  before overwriting them, `acdc -p` logs them) and `duplicateSaveNames`
+  (Save cards that would write the same files).
 - `data.py`: `WorkflowData` (what flows between cards) and `Position` (a
   Position loaded with the shared loader `load.loadData`: basename, paths,
   metadata, segmInfo, data prep ROIs).

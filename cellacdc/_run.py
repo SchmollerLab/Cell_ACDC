@@ -716,9 +716,12 @@ def run_workflow_gui_workflow(workflow_dir, logger):
     )
     logger.info(f'Running the workflow saved in "{workflow_dir}"...')
     try:
+        workflow = workflow_execution_engine.Workflow(workflow_dir)
+        # The GUI asks before overwriting them
+        for path in workflow.existingSaveFiles():
+            logger.info(f'[WARNING]: The Save cards overwrite "{path}".')
         execution = workflow_execution_engine.WorkflowExecution(
-            workflow_execution_engine.Workflow(workflow_dir),
-            context=workflow_execution_engine.RunContext(
+            workflow, context=workflow_execution_engine.RunContext(
                 logger_func=logger.info
             ),
         )

@@ -1,6 +1,7 @@
 """Workflow execution (`cellacdc.workflow_gui.execution`, spec: package
 docstring): saved workflow folders (written here without the GUI) run on
 synthetic Positions, card by card, and the files they save."""
+import dataclasses
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ import skimage.exposure
 import skimage.filters
 import skimage.io
 
-from cellacdc import _run, config, load
+from cellacdc import _run, config, load, measurements
 from cellacdc.myutils import app_info, filesystem
 from cellacdc.myutils import segm_models
 from cellacdc.workflow_gui.execution import data as execution_data
@@ -168,6 +169,37 @@ def test_inputs_saved_as_new_files(tmp_path):
         os.path.join(images_path, f'{BASENAME}metadata.csv'), index_col=0
     )
     assert metadata.at['segm_copy_isSegm3D', 'values'] == 'False'
+
+
+def test_existing_files_of_the_save_cards(tmp_path):
+    """`Workflow.existingSaveFiles` lists the files of the Save cards that
+    exist in any Position (the GUI asks before a run, `acdc -p` logs them),
+    also channels and segmentations that only some Positions have."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path)
+    second = write_position(
+        exp_path, pos=2, channels={'phase': None, 'mCherry': None},
+        segms={'segm': None, 'segm_cp': None}
+    )
+    for filename in ('acdc_output_cp.csv', 'tracked_lost_centroids_cp.json'):
+        open(os.path.join(second, f'{BASENAME}{filename}'), 'w').close()
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('save_image', {'end_name': 'mCherry'}),
+            2: ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}}),
+            3: ('save_segmentation', {'end_name': 'cp'}),
+        },
+        [((0, 0), (1, 0)), ((2, 0), (3, 0))],
+        {exp_path: ['Position_1', 'Position_2']},
+    )
+    assert execution_engine.Workflow(save_dir).existingSaveFiles() == [
+        os.path.join(second, f'{BASENAME}{filename}') for filename in (
+            'mCherry.tif', 'segm_cp.npz', 'acdc_output_cp.csv',
+            'tracked_lost_centroids_cp.json',
+        )
+    ]
 
 
 def test_workflow_errors_name_the_card(tmp_path):
@@ -549,6 +581,9 @@ def test_btrack_volume_text():
 
 # --- Set measurements card (`execution/measurements.py`) ---
 
+# Data cut by a Crop card from a 20 x 24 frame
+CROP = {'y_top': 3, 'x_left': 5, 'SizeY': 20, 'SizeX': 24}
+
 MEASUREMENTS_INI = """\
 [Input 1]
 Input 1_mean = Yes
@@ -573,13 +608,17 @@ def files_content(folder):
     return content
 
 
-def measurements_workflow(save_dir, exp_path, image_selection='GFP', save=True):
+def measurements_workflow(
+        save_dir, exp_path, image_selection='GFP', save=True,
+        selection=MEASUREMENTS_INI
+    ):
     """Input image (card 0) and segmentation (card 1) -> Set measurements
-    (card 2) -> Save segmentation (card 3, input 2 the measurements)."""
+    (card 2, `selection`) -> Save segmentation (card 3, input 2 the
+    measurements)."""
     cards = {
         0: ('input_image', {'selected_value': image_selection, 'metadata_state': {}}),
         1: ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}}),
-        2: ('set_measurements', MEASUREMENTS_INI),
+        2: ('set_measurements', selection),
     }
     lines = [((1, 0), (2, 0)), ((0, 0), (2, 1))]
     if save:
@@ -628,7 +667,8 @@ def test_set_measurements_saved_with_the_segmentation(tmp_path):
 
 def test_set_measurements_keeps_the_tracker_table(tmp_path):
     """The table of a tracker (here a lineage column) is the base of the
-    measurements and is not changed."""
+    measurements and is not changed; the crop of the inputs is kept, inputs
+    cropped differently are refused."""
     exp_path = str(tmp_path / 'exp')
     images_path = write_position(exp_path, channels={'GFP': None})
     position = execution_data.Position(images_path)
@@ -646,24 +686,85 @@ def test_set_measurements_keeps_the_tracker_table(tmp_path):
         'img', execution_data.to_tzyx(
             load.load_image_file(os.path.join(images_path, f'{BASENAME}GFP.tif')),
             2, 1
-        )
+        ), crop=CROP
     )
-    segm_data = execution_data.WorkflowData('segm', segm, table=table)
+    segm_data = execution_data.WorkflowData(
+        'segm', segm, table=table, crop=CROP
+    )
     card = execution_engine.CardSpec(
         '2', 'set_measurements', 'Set measurements',
         {'selection_mapper': {'Input 1': {'Input 1_mean': 'Yes'}}}, None, {}
     )
     runner = execution_engine.card_runners()['set_measurements']
-    outputs = runner.run(
-        card, {0: segm_data, 1: image}, position,
-        execution_engine.RunContext(logger_func=lambda text: None)
-    )
+    context = execution_engine.RunContext(logger_func=lambda text: None)
+    outputs = runner.run(card, {0: segm_data, 1: image}, position, context)
     metrics = outputs[0]
     assert metrics.kind == 'metrics' and metrics.measured is segm_data
+    assert metrics.crop == CROP
     assert metrics.data.index.names == ['frame_i', 'Cell_ID']
     assert metrics.data['generation_num_tree'].tolist() == [1, 2, 1, 2]
     assert metrics.data['Input 1_mean'].notna().all()
     pd.testing.assert_frame_equal(table, table_copy)
+
+    uncropped = dataclasses.replace(image, crop=None)
+    with pytest.raises(
+            execution_data.WorkflowError,
+            match='segmentation and input 2 of card 2 .* cropped differently'
+        ):
+        runner.run(card, {0: segm_data, 1: uncropped}, position, context)
+
+
+@pytest.mark.parametrize('selection, equations, match', [
+    # Custom measurement and combined equation missing on this computer, a
+    # z-stack measurement of 2D data, unknown size and mixed measurements
+    (
+        '[Input 1]\nInput 1_mean = Yes\nInput 1_notinstalled = Yes\n'
+        'Input 1_ratio = Yes\nInput 1_mean_maxProj = Yes\n'
+        '[Physical measurements]\nbogus_size = Yes\n'
+        '[Mixed channels combined measurements]\nmixed = Yes\n',
+        '',
+        r'cannot compute these selected measurements in \S+: '
+        'Input 1_notinstalled, Input 1_ratio, Input 1_mean_maxProj, '
+        r'bogus_size, mixed\. ',
+    ),
+    # Combined measurements whose equation fails (they were NaN or left
+    # out without a message)
+    (
+        '[Input 1]\nInput 1_bad = Yes\n',
+        '[equations]\nInput 1_bad = `Input 1_mean` + not_a_column\n',
+        r'"Input 1_bad = `Input 1_mean` \+ not_a_column" cannot be evaluated',
+    ),
+    (
+        '[Input 1]\nInput 1_mean = Yes\n'
+        '[Mixed channels combined measurements]\nmixed = Yes\n',
+        '[mixed_channels_equations]\n'
+        'mixed = `Input 1_mean` / `Input 2_mean`\n',
+        '"mixed" reads measurements that are not computed: Input 2_mean',
+    ),
+], ids=['uncomputable', 'failing_equation', 'mixed_missing_input'])
+def test_set_measurements_refuses_what_it_cannot_compute(
+        tmp_path, monkeypatch, selection, equations, match
+    ):
+    """Selected measurements that cannot be computed and combined
+    measurements that fail stop the run (they were saved as zeros or NaN,
+    e.g. running a workflow on another computer)."""
+    # No custom measurements or equations of the user profile
+    metrics_path = tmp_path / 'acdc-metrics'
+    os.makedirs(metrics_path)
+    monkeypatch.setattr(measurements, 'acdc_metrics_path', str(metrics_path))
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path, channels={'GFP': None})
+    ini_path = os.path.join(images_path, f'{BASENAME}custom_combine_metrics.ini')
+    with open(ini_path, 'w') as file:
+        file.write(equations)
+    save_dir = measurements_workflow(
+        str(tmp_path / 'workflow'), exp_path, selection=selection
+    )
+    with pytest.raises((execution_data.WorkflowError, ValueError), match=match):
+        run_workflow(save_dir)
+    assert not os.path.exists(
+        os.path.join(images_path, f'{BASENAME}acdc_output_measured.csv')
+    )
 
 
 def test_set_measurements_refuses_other_sizes_and_zstacks(tmp_path):
@@ -1120,8 +1221,9 @@ def cliRecords(monkeypatch, tmp_path):
 
 
 def test_acdc_p_runs_a_saved_workflow(tmp_path, cliRecords):
-    """`acdc -p <workflow folder>/workflow.ini` runs the workflow; a problem
-    of the data is logged and exits with code 1."""
+    """`acdc -p <workflow folder>/workflow.ini` runs the workflow, logging
+    the existing files that it overwrites; a problem of the data is logged
+    and exits with code 1."""
     exp_path = str(tmp_path / 'exp')
     images_path = write_position(exp_path)
     save_dir = write_workflow(
@@ -1137,13 +1239,17 @@ def test_acdc_p_runs_a_saved_workflow(tmp_path, cliRecords):
     assert execution_engine.read_ini(ini_path) == save_dir
 
     _run.run_cli(ini_path)
-    assert os.path.isfile(os.path.join(images_path, f'{BASENAME}copy.tif'))
+    copy_path = os.path.join(images_path, f'{BASENAME}copy.tif')
+    assert os.path.isfile(copy_path)
     assert 'Workflow run completed.' in cliRecords.messages
+    overwrite_message = f'[WARNING]: The Save cards overwrite "{copy_path}".'
+    assert overwrite_message not in cliRecords.messages
 
     os.remove(os.path.join(images_path, f'{BASENAME}phase.tif'))
     with pytest.raises(SystemExit) as exit_info:
         _run.run_cli(ini_path)
     assert exit_info.value.code == 1
+    assert overwrite_message in cliRecords.messages
     assert cliRecords.messages[-1].startswith('The workflow run failed: ')
     assert '"phase"' in cliRecords.messages[-1]
 

@@ -121,6 +121,9 @@ class WorkflowGui(QMainWindow):
             the order of the first Position.
         segm_channels (list): Segmentation end names that every Position
             has, in the order of the first Position.
+        img_channels_any_pos, segm_channels_any_pos (list): The image
+            channels and segmentation end names of any Position (the names
+            that the Save cards warn about).
         sidebar (WorkflowSidebar): The available cards.
         dropZone (WorkflowZone): The canvas.
 
@@ -162,8 +165,8 @@ class WorkflowGui(QMainWindow):
     def initData(self):
         """Load the Positions of `self.selectedExpPaths` and the channels
         and segmentation files that all of them have, in the order of the
-        first Position (the data loaded before is replaced only once every
-        Position is loaded).
+        first Position, and those of any Position (the data loaded before is
+        replaced only once every Position is loaded).
 
         Only the first Position is loaded (`_loadFirstPosition`): it gives
         the sizes and defaults of the dialogs, the others are only needed
@@ -175,12 +178,16 @@ class WorkflowGui(QMainWindow):
         ]
         firstPosData = None
         img_channels, segm_channels = [], []
+        # dict: ordered union
+        img_channels_any_pos, segm_channels_any_pos = {}, {}
         for images_path in images_paths:
             self.logger.info(f'Loading data from {images_path}')
             basename, chNames = filesystem.getBasenameAndChNames(images_path)
             segm_endnames = load.get_endnames(
                 basename, load.get_segm_files(images_path)
             )
+            img_channels_any_pos.update(dict.fromkeys(chNames))
+            segm_channels_any_pos.update(dict.fromkeys(segm_endnames))
             if firstPosData is None:
                 firstPosData = self._loadFirstPosition(images_path)
                 img_channels = list(chNames)
@@ -196,6 +203,8 @@ class WorkflowGui(QMainWindow):
 
         self.data, self.posData = images_paths, firstPosData
         self.img_channels, self.segm_channels = img_channels, segm_channels
+        self.img_channels_any_pos = list(img_channels_any_pos)
+        self.segm_channels_any_pos = list(segm_channels_any_pos)
 
     def _loadFirstPosition(self, images_path):
         """posData of the Position in `images_path`, loaded as the
@@ -1492,7 +1501,8 @@ class WorkflowGui(QMainWindow):
         Issues: invalid selections reported by the dialogs, required inputs
         not connected, outputs not connected (open ends: only the save
         cards save results), connections between incompatible types, stale
-        feature selections and loops.
+        feature selections, Save cards writing the same files
+        (`execution.engine.duplicateSaveNames`) and loops.
 
         Returns:
             tuple: (errors, issue_card_ids, issue_line_keys)
@@ -1583,6 +1593,23 @@ class WorkflowGui(QMainWindow):
                     "Update or remove the highlighted metrics."
                 )
                 issue_card_ids.add(card_id)
+
+        # Save cards writing the same files (the last one would win)
+        save_cards = [
+            (card_id, card.functions.card_key, card.dialog.getContent()['end_name'])
+            for card_id, card in cards.items()
+            if card.functions.card_key
+            in workflow_execution_engine.SAVE_CARD_FILENAMES
+        ]
+        for group in workflow_execution_engine.duplicateSaveNames(save_cards):
+            labels = ', '.join(self._formatCardLabel(card_id) for card_id in group)
+            end_name = cards[group[0]].dialog.getContent()['end_name']
+            errors.append(
+                f'Cards {labels} save files with the same name "{end_name}": '
+                'each one would overwrite the files of the others. Give each '
+                'card its own name.'
+            )
+            issue_card_ids.update(group)
 
         # Loops, by depth-first search (each back edge closes one loop)
         visit_state = dict.fromkeys(card_ids, 0)  # 0=unvisited, 1=visiting, 2=done
@@ -1764,11 +1791,41 @@ class WorkflowGui(QMainWindow):
         self._onSaveWorkflowTriggered()
         return self.loadedWorkflowPath is not None and not self.unsaved_work
 
+    def _askOverwriteExistingFiles(self, paths):
+        """Return True if nothing exists at `paths` (the files of the Save
+        cards in every Position) or the user chose to overwrite them."""
+        if not paths:
+            return True
+
+        max_files_to_show = 15
+        self._logErrors('Files that the Save cards overwrite:', paths)
+        files = '<br>'.join(
+            f'<code>{html.escape(path, quote=False)}</code>'
+            for path in paths[:max_files_to_show]
+        )
+        if len(paths) > max_files_to_show:
+            files += (
+                f'<br>... and {len(paths) - max_files_to_show} more (listed '
+                'in the log).'
+            )
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        txt = html_utils.paragraph(
+            'The Save cards of the workflow write files that <b>already '
+            f'exist</b>:<br><br>{files}<br><br>'
+            'Do you want to <b>overwrite</b> them?'
+        )
+        msg.warning(
+            self, 'Overwrite existing files?', txt,
+            buttonsTexts=('Cancel', 'Overwrite')
+        )
+        return not msg.cancel
+
     def _startWorkflowRun(self, save_dir):
-        """Run the workflow saved in `save_dir` (`execution` package):
-        prepare its cards on the GUI thread (models may ask questions), run
-        them in a worker thread with a progress window (Ctrl+Alt+C stops the
-        run after the current card), release them in
+        """Run the workflow saved in `save_dir` (`execution` package): ask
+        before overwriting files of the Positions with the Save cards'
+        files, prepare its cards on the GUI thread (models may ask
+        questions), run them in a worker thread with a progress window
+        (Ctrl+Alt+C stops the run after the current card), release them in
         `_finishWorkflowRun`."""
         self.logger.info(f'Running the workflow saved in "{save_dir}"...')
         # A second run would replace the running QThread (crash):
@@ -1786,8 +1843,13 @@ class WorkflowGui(QMainWindow):
             is_aborted=lambda: self._runAborted,
         )
         try:
+            workflow = workflow_execution_engine.Workflow(save_dir)
+            if not self._askOverwriteExistingFiles(workflow.existingSaveFiles()):
+                raise workflow_execution_engine.WorkflowAborted(
+                    'Workflow run cancelled.'
+                )
             self._runExecution = workflow_execution_engine.WorkflowExecution(
-                workflow_execution_engine.Workflow(save_dir), context=context
+                workflow, context=context
             )
             if not self._runExecution.prepare():
                 raise workflow_execution_engine.WorkflowAborted(
