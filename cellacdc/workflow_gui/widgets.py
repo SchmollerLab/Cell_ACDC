@@ -17,7 +17,7 @@ import logging
 from contextlib import contextmanager
 from functools import partial
 
-from cellacdc import qutils
+from cellacdc import _palettes, qutils
 
 from . import cards as workflow_cards
 from . import data_types as workflow_data_types
@@ -55,11 +55,6 @@ def _formatTypeInfo(type_info):
 def _cardLabel(card):
     label = f'Card {card.card_id}'
     return f'{label} ({card.title})' if card.title else label
-
-
-def _portColor(type_value):
-    """Border color of a port circle: the type's color, black if untyped."""
-    return QColor('black' if type_value is None else type_value.color)
 
 
 def _normalizeTypeInfo(type_info):
@@ -189,7 +184,7 @@ class _ConnectionLine(QGraphicsLineItem):
         self.end_circle = end_circle
         self.workflowZone = zone
         self.setAcceptHoverEvents(True)
-        pen = QPen(QColor(0, 0, 0))
+        pen = QPen(zone.painterColor)
         pen.setWidth(2)
         self.setPen(pen)
         self._blink_timer = None
@@ -327,7 +322,8 @@ class _InputOutputCircle(QLabel):
     output and then an input (or the other way round) to connect them;
     right-click cancels.
 
-    The border has the color of the type (`_portColor`; black if untyped);
+    The border has the color of the type (`_portColor`; the text color of
+    the color scheme if untyped);
     ports accepting several types alternate the colors of the first two.
 
     Args:
@@ -401,6 +397,13 @@ class _InputOutputCircle(QLabel):
 
         return qutils.wrap_tooltip('\n'.join(lines))
 
+    def _portColor(self, type_value):
+        """Border color for `type_value`: the type's color, the canvas'
+        `painterColor` if untyped."""
+        if type_value is None:
+            return self.card.workflowZone.painterColor
+        return QColor(type_value.color)
+
     def enterEvent(self, event):
         # Built when shown: types and connections change
         self.setToolTip(self._buildPortTooltipText())
@@ -416,7 +419,9 @@ class _InputOutputCircle(QLabel):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         if self.is_alternating:
-            colors = [_portColor(type_value) for type_value in self.type_info[:2]]
+            colors = [
+                self._portColor(type_value) for type_value in self.type_info[:2]
+            ]
             num_dashes = 12
             angle_step = 360.0 / num_dashes
             for i in range(num_dashes):
@@ -430,7 +435,7 @@ class _InputOutputCircle(QLabel):
                     int(i * angle_step * 16), int(angle_step * 16)
                 )
         else:
-            pen = QPen(_portColor(self.type_info))
+            pen = QPen(self._portColor(self.type_info))
             pen.setWidth(2)
             painter.setPen(pen)
             painter.drawEllipse(center, int(radius), int(radius))
@@ -1006,6 +1011,9 @@ class WorkflowZone(QGraphicsView):
         self.logger = logger
         self.workflowGui = parent
         super().__init__(parent)
+        # Lines and untyped ports (black is invisible in the dark scheme);
+        # read once: the color scheme changes after a restart
+        self.painterColor = QColor(*_palettes.getPainterColor())
         self.scene = QGraphicsScene()
         self.setScene(self.scene)
         self.setStyleSheet("QGraphicsView { border: 3px dashed gray }")

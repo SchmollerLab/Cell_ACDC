@@ -101,14 +101,18 @@ class Logger(logging.Logger):
             self.debug(text.encode('ascii', errors='replace').decode('ascii'))
 
     def close(self):
-        for handler in self.handlers:
+        for handler in self.handlers[:]:
             handler.close()
             self.removeHandler(handler)
-        sys.stdout = self._stdout
-        self._stderr.close()
+        self._restoreStreams()
     
     def __del__(self):
-        sys.stdout = self._stdout
+        self._restoreStreams()
+
+    def _restoreStreams(self):
+        # Only while still installed: a window opened later replaced them
+        if sys.stdout is self:
+            sys.stdout = self._stdout
         self._stderr.close()
     
     def info(self, text, *args, **kwargs):
@@ -213,8 +217,10 @@ class StdErr:
         self._sys_stderr.flush()
     
     def close(self):
-        """Close the StdErr stream"""
-        sys.stderr = self._sys_stderr
+        """Close the StdErr stream (restores `sys.stderr` if it is this
+        stream)"""
+        if sys.stderr is self:
+            sys.stderr = self._sys_stderr
 
 def delete_older_log_files(logs_path):
     if not os.path.exists(logs_path):
