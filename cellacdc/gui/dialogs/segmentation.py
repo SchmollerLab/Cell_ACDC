@@ -740,12 +740,9 @@ class PostProcessSegmDialog(dialogs_base.QBaseDialog):
             self, posData, 
             mainWin=None, 
             useSliders=True, 
-            maxSize=None,
-            parent=None
+            maxSize=None
         ):
-        if mainWin is not None and parent is not None:
-            raise ValueError('You cannot specify both mainWin and parent.')
-        super().__init__(mainWin if mainWin is not None else parent)
+        super().__init__(mainWin)
         self.cancel = True
         self.mainWin = mainWin
         self.isTimelapse = False
