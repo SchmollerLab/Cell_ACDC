@@ -100,6 +100,11 @@ class KernelCliSignals:
         self.progressBar = HeadlessSignal(int)
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
+        # Called by trackers (trackpy)
+        self.initProgressBar = HeadlessSignal(int)
+        self.sigInitInnerPbar = HeadlessSignal(int)
+        # Set by `SegmKernel.run` (the GUI's inner bar counts the frames)
+        self.innerPbar_available = False
         self.sigStep = HeadlessSignal(str)
         self.modelBar = TerminalProgressBar()
         self.progress_tqdm = CallbackCliSignal(self.modelBar.update)

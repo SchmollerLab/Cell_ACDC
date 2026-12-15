@@ -6,7 +6,6 @@ Paths to the tracker folders are built from cellacdc_path, not from this
 file location.
 """
 import os
-import re
 from qtpy.QtCore import Qt, QEventLoop
 from qtpy.QtWidgets import (
     QLabel, QVBoxLayout, QLineEdit, QHBoxLayout, QDialog, QComboBox,
@@ -21,6 +20,7 @@ from ..widgets import (
     push_buttons as widgets_push_buttons,
 )
 from cellacdc import cellacdc_path
+from cellacdc.myutils import segm_models
 from cellacdc import fonts
 
 
@@ -300,13 +300,8 @@ class BayesianTrackerParamsWin(QDialog):
     def ok_cb(self, checked=False):
         self.cancel = False
         try:
-            m = re.findall(r'\((\d+), *(\d+)\)', self.volumeLineEdit.text())
-            if len(m) < 2:
-                raise
-            self.volume = tuple([(int(start), int(end)) for start, end in m])
-            if len(self.volume) == 2:
-                self.volume = (self.volume[0], self.volume[1], (-1e5, 1e5))
-        except Exception as e:
+            self.volume = segm_models.btrack_volume(self.volumeLineEdit.text())
+        except ValueError:
             self.warnNotAcceptedVolume()
             return
 

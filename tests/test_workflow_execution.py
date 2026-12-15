@@ -10,8 +10,10 @@ import pytest
 import skimage.io
 
 from cellacdc import load
+from cellacdc.myutils import segm_models
 from cellacdc.workflow_gui.execution import data as execution_data
 from cellacdc.workflow_gui.execution import engine as execution_engine
+from cellacdc.workflow_gui.execution import segmentation as segmentation_runners
 
 pytestmark = pytest.mark.core
 
@@ -56,14 +58,15 @@ def write_workflow(save_dir, cards, lines, selectedExpPaths):
     """Write a workflow folder as the window saves it.
 
     Args:
-        cards (dict): {card_id: (card_key, content)}; content is a dict
-            (saved as JSON) or a str (saved as .ini).
+        cards (dict): {card_id: (card_key, content[, choice])}; content
+            is a dict (saved as JSON) or a str (saved as .ini), choice the
+            model or tracker chosen when the card was dropped.
         lines (list): [((from_id, from_port), (to_id, to_port)), ...].
         selectedExpPaths (dict): {experiment folder: [Position folders]}.
     """
     os.makedirs(save_dir, exist_ok=True)
     main_cards = {}
-    for card_id, (card_key, content) in cards.items():
+    for card_id, (card_key, content, *choice) in cards.items():
         save_path = f'{card_id}_{card_key}'
         if isinstance(content, str):
             with open(os.path.join(save_dir, f'{save_path}.ini'), 'w') as file:
@@ -76,6 +79,7 @@ def write_workflow(save_dir, cards, lines, selectedExpPaths):
             'card_key': card_key,
             'position': {'x': 0, 'y': 0},
             'save_path': save_path,
+            'preInitWorkflow_res': choice[0] if choice else None,
         }
     main = {
         'cards': main_cards,
@@ -198,3 +202,342 @@ def test_workflow_errors_name_the_card(tmp_path):
     )
     with pytest.raises(execution_data.WorkflowError, match='cycle'):
         execution_engine.Workflow(save_dir)
+
+
+# ---------------------------------------------------------------------------
+# Segmentation cards (`execution/segmentation.py`): segment, post-process,
+# track
+# ---------------------------------------------------------------------------
+
+def _load_segm(images_path, endname):
+    return np.load(
+        os.path.join(images_path, f'{BASENAME}segm_{endname}.npz')
+    )['arr_0']
+
+
+def _squares_video(SizeT=2, shape=(12, 14)):
+    """Two bright squares on a dark background in every frame."""
+    video = np.full((SizeT, *shape), 10, np.uint16)
+    video[:, 2:5, 2:5] = 900
+    video[:, 7:10, 8:12] = 900
+    return video
+
+
+def test_thresholding_segments_and_saves(tmp_path):
+    """Input image -> Segment (automatic thresholding) -> Save segmentation:
+    one 2D frame at a time (the model reads a 3D array as a z-stack)."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path, channels={'phase': _squares_video()})
+    ini = (
+        '[thresholding.segment]\ngauss_sigma = 0.0\n'
+        'threshold_method = threshold_otsu\nsegment_3D_volume = False\n'
+    )
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('segment', ini, 'Automatic thresholding'),
+            2: ('save_segmentation', {'end_name': 'thresh'}),
+        },
+        [((0, 0), (1, 0)), ((1, 0), (2, 0))],
+        {exp_path: ['Position_1']},
+    )
+    run_workflow(save_dir)
+
+    segm = _load_segm(images_path, 'thresh')
+    assert segm.dtype == np.uint32 and segm.shape == (2, 12, 14)
+    for lab in segm:
+        assert set(np.unique(lab)) == {0, 1, 2}
+        assert np.all(lab[2:5, 2:5] > 0) and np.all(lab[7:10, 8:12] > 0)
+
+
+class _FakeModel:
+    def __init__(self, calls, bad=False):
+        self.calls = calls
+        self.bad = bad
+
+    def segment(self, image, flag=False, size=1, name='a'):
+        self.calls.append(('segment', image.shape, flag, size, name))
+        if self.bad:
+            return np.zeros((3, 3))
+        return image[..., 0] > 500
+
+    def segment3DT(self, video, signals=None, flag=False, size=1, name='a'):
+        self.calls.append(('segment3DT', video.shape, flag, size, name, signals))
+        return video > 500
+
+    def second_ch_img_to_stack(self, first, second):
+        return np.stack([first, second], axis=-1)
+
+
+class _FakeExecution:
+    """`ModelExecution` of an in-process model with three segment
+    parameters."""
+    backend_type = 'in_process'
+
+    def __init__(self, model_name, executions):
+        self.model_name = model_name
+        self.calls = []
+        self.stopped = False
+        executions.append(self)
+
+    def prepare(self):
+        ArgSpec = segm_models.ArgSpec
+        return (
+            [ArgSpec('threshold', 0, int, '', '')],
+            [ArgSpec('flag', False, bool, '', ''), ArgSpec('size', 1, int, '', ''),
+             ArgSpec('name', 'a', str, '', '')],
+            None,
+        )
+
+    def init_model(self, init_kwargs, is_rgb=None):
+        self.init = (init_kwargs, is_rgb)
+        self.model = _FakeModel(self.calls, bad=self.model_name == 'bad')
+        return self.model
+
+    def release(self, model):
+        self.released = model
+
+    def stop(self):
+        self.stopped = True
+
+
+def _fake_model_ini(model_name, reduce_memory):
+    return (
+        f'[{model_name}.init]\nthreshold = 7\n'
+        f'[{model_name}.segment]\nflag = True\nsize = 3\nname = None\n'
+        f'[{model_name}.additional_segm_params]\n'
+        f'Reduce memory usage = {reduce_memory}\n'
+    )
+
+
+def test_model_gets_cast_parameters_and_second_channel(tmp_path):
+    """The saved INI text is cast with the model's argument specs; input 2
+    is stacked as second channel (`is_rgb`); "Reduce memory usage" False
+    sends the whole 2D time-lapse to `segment3DT`."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(
+        exp_path, channels={'phase': _squares_video(), 'GFP': None}
+    )
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('input_image', {'selected_value': 'GFP', 'metadata_state': {}}),
+            2: ('segment', _fake_model_ini('fake', True), 'fake'),
+            3: ('segment', _fake_model_ini('fake', False), 'fake'),
+            4: ('save_segmentation', {'end_name': 'frames'}),
+            5: ('save_segmentation', {'end_name': 'video'}),
+        },
+        [((0, 0), (2, 0)), ((1, 0), (2, 1)), ((0, 0), (3, 0)),
+         ((2, 0), (4, 0)), ((3, 0), (5, 0))],
+        {exp_path: ['Position_1']},
+    )
+    executions = []
+    run_workflow(
+        save_dir,
+        model_execution_factory=lambda name: _FakeExecution(name, executions),
+    )
+
+    per_frame, whole_video = executions
+    assert per_frame.init == ({'threshold': 7}, True)
+    assert per_frame.calls == [
+        ('segment', (12, 14, 2), True, 3, None),
+        ('segment', (12, 14, 2), True, 3, None),
+    ]
+    assert whole_video.init == ({'threshold': 7}, None)
+    [(method, shape, flag, size, name, signals)] = whole_video.calls
+    assert (method, shape, flag, size, name) == (
+        'segment3DT', (2, 12, 14), True, 3, None
+    )
+    assert signals[1] is False
+    assert all(execution.stopped for execution in executions)
+    assert per_frame.released is per_frame.model
+
+    for endname in ('frames', 'video'):
+        segm = _load_segm(images_path, endname)
+        assert segm.dtype == np.uint32 and segm.shape == (2, 12, 14)
+        assert np.all(segm[:, 2:5, 2:5] == 1) and segm.sum() == 2 * 21
+
+
+def test_model_output_of_another_shape_stops_the_run(tmp_path):
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path)
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('segment', _fake_model_ini('bad', True), 'bad'),
+        },
+        [((0, 0), (1, 0))],
+        {exp_path: ['Position_1']},
+    )
+    executions = []
+    with pytest.raises(execution_data.WorkflowError, match='card 1.*Position_1'):
+        run_workflow(
+            save_dir,
+            model_execution_factory=lambda name: _FakeExecution(name, executions),
+        )
+    assert executions[0].stopped
+
+
+def _postprocess_card(content, inputs=(0,)):
+    return execution_engine.CardSpec(
+        '5', 'postprocess_segmentation', 'Post-process', content, None,
+        {port: (str(port), 0) for port in inputs},
+    )
+
+
+def _segm_with_small_object():
+    """Frame 0: objects 1 (3 x 3) and 2 (4 x 5); frame 1: object 2 only."""
+    segm = np.zeros((2, 1, 12, 14), np.uint32)
+    segm[0, 0, 2:5, 2:5] = 1
+    segm[:, 0, 6:10, 7:12] = 2
+    return execution_data.WorkflowData('segm', segm)
+
+
+def test_postprocess_filters_without_and_with_measurements():
+    """Disabled filters (None) are skipped; measurement ranges of input 2
+    ('<section>/<column>') remove the objects outside them, per frame;
+    the input is not changed."""
+    runner = segmentation_runners.PostProcessSegmentationRunner()
+    context = execution_engine.RunContext()
+    kwargs = {'min_solidity': None, 'min_area': 10, 'max_elongation': None,
+              'min_obj_no_zslices': 0}
+    segm = _segm_with_small_object()
+    original = segm.data.copy()
+
+    card = _postprocess_card({
+        'kwargs': kwargs, 'selected_features_range': {},
+        'selected_features_group': {},
+    })
+    out = runner.run(card, {0: segm}, None, context)[0].data
+    assert np.array_equal(segm.data, original)
+    assert set(np.unique(out[0])) == {0, 2} and np.array_equal(out[1], original[1])
+
+    metrics = execution_data.WorkflowData(
+        'metrics',
+        pd.DataFrame(
+            {'cell_area_pxl': [9, 20, 20]},
+            index=pd.MultiIndex.from_tuples(
+                [(0, 1), (0, 2), (1, 2)], names=['frame_i', 'Cell_ID']
+            ),
+        ),
+        measured=segm,
+    )
+    no_filters = dict.fromkeys(kwargs)
+    card = _postprocess_card({
+        'kwargs': no_filters,
+        'selected_features_range': {'Size/cell_area_pxl': [None, 15]},
+        'selected_features_group': {'Size/cell_area_pxl': 'external_metrics'},
+    }, inputs=(0, 1))
+    out = runner.run(card, {0: segm, 1: metrics}, None, context)[0].data
+    assert set(np.unique(out[0])) == {0, 1} and not out[1].any()
+
+    other = execution_data.WorkflowData('segm', original.copy())
+    with pytest.raises(execution_data.WorkflowError, match='another segmentation'):
+        runner.run(card, {0: other, 1: metrics}, None, context)
+    card.content['selected_features_range'] = {'Size/cell_vol_fl': [1, None]}
+    with pytest.raises(execution_data.WorkflowError, match='"Size/cell_vol_fl"'):
+        runner.run(card, {0: segm, 1: metrics}, None, context)
+    with pytest.raises(execution_data.WorkflowError, match='no measurements'):
+        runner.run(_postprocess_card(card.content), {0: segm}, None, context)
+
+
+def _untracked_video():
+    """Frame 0: objects 1, 2; frame 1: the same objects as 2, 1; frame 2:
+    as 5, 7, the first moved by one pixel."""
+    video = np.zeros((3, 12, 14), np.uint32)
+    video[0, 2:6, 2:6], video[0, 7:11, 8:12] = 1, 2
+    video[1, 2:6, 2:6], video[1, 7:11, 8:12] = 2, 1
+    video[2, 3:7, 2:6], video[2, 7:11, 8:12] = 5, 7
+    return video
+
+
+def test_cellacdc_tracker_keeps_the_ids(tmp_path):
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(
+        exp_path, SizeT=3, segms={'segm': _untracked_video()}
+    )
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}}),
+            1: ('track', {'IoA_thresh': 0.4}, 'CellACDC'),
+            2: ('save_segmentation', {'end_name': 'tracked'}),
+        },
+        [((0, 0), (1, 0)), ((1, 0), (2, 0))],
+        {exp_path: ['Position_1']},
+    )
+    run_workflow(save_dir)
+
+    tracked = _load_segm(images_path, 'tracked')
+    assert tracked.dtype == np.uint32
+    for lab in tracked:
+        assert lab[4, 4] == 1 and lab[8, 10] == 2
+    # The Cell-ACDC tracker makes no table
+    assert not os.path.exists(
+        os.path.join(images_path, f'{BASENAME}acdc_output_tracked.csv')
+    )
+
+
+def test_tracker_table_is_attached_without_writing_files(tmp_path):
+    """The lineage table of the normal division tracker (INI parameters)
+    comes with the segmentation; nothing is written during the run (no
+    lost-centroids JSON)."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(
+        exp_path, SizeT=3, segms={'segm': _untracked_video()}
+    )
+    position = execution_data.Position(images_path)
+    files_before = set(os.listdir(images_path))
+    name = 'CellACDC_normal_division'
+    card = execution_engine.CardSpec(
+        '1', 'track', 'Track', {
+            f'{name}.init': {'annotate_objects_tracked_second_step': 'True'},
+            f'{name}.segment': {'IoA_thresh': '0.4', 'record_lineage': 'True'},
+        }, name, {0: ('0', 0)},
+    )
+    runner = segmentation_runners.TrackRunner()
+    context = execution_engine.RunContext(logger_func=lambda text: None)
+    assert runner.prepare(card, context)
+    assert context.resources['1'].track_kwargs == {
+        'IoA_thresh': 0.4, 'record_lineage': True
+    }
+    segm = execution_data.WorkflowData(
+        'segm', _untracked_video().reshape((3, 1, 12, 14))
+    )
+    out = runner.run(card, {0: segm}, position, context)[0]
+    runner.release(card, context)
+
+    assert set(os.listdir(images_path)) == files_before
+    assert out.data.shape == (3, 1, 12, 14) and out.data.dtype == np.uint32
+    assert out.data[2, 0, 4, 4] == out.data[0, 0, 4, 4]
+    assert out.table.index.names == ['frame_i', 'Cell_ID']
+    assert 'generation_num_tree' in out.table.columns
+    assert set(out.table.index.get_level_values('frame_i')) == {0, 1, 2}
+
+
+def test_track_errors_and_single_frames(tmp_path):
+    """delta cannot run in workflows; a single frame passes through."""
+    context = execution_engine.RunContext()
+    runner = segmentation_runners.TrackRunner()
+    card = execution_engine.CardSpec('1', 'track', 'Track', {}, 'delta', {0: ('0', 0)})
+    with pytest.raises(execution_data.WorkflowError, match='delta'):
+        runner.prepare(card, context)
+
+    segm = execution_data.WorkflowData('segm', np.ones((1, 1, 4, 4), np.uint32))
+    card = execution_engine.CardSpec('2', 'track', 'Track', {}, 'CellACDC', {0: ('0', 0)})
+    assert runner.run(card, {0: segm}, None, context)[0] is segm
+
+
+def test_btrack_volume_text():
+    """The BayesianTracker volume of its window and of Track cards."""
+    assert segm_models.btrack_volume('  (0, 512), (0, 256)  ') == (
+        (0, 512), (0, 256), (-1e5, 1e5)
+    )
+    assert segm_models.btrack_volume('(0, 5), (0, 6), (0, 3)') == (
+        (0, 5), (0, 6), (0, 3)
+    )
+    with pytest.raises(ValueError, match='x and y'):
+        segm_models.btrack_volume('(0, 512)')

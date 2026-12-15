@@ -167,7 +167,7 @@ cellacdc/                                    the package root; library modules (
     preprocessing.py                   280   runs preprocessing recipes (steps in preprocess.py)
     segmentation.py                    610   model segmentation and tracking calls, segmentation post-processing, overlap helpers
     split_ids.py                      1.5k   splitting merged objects (2D cuts, 3D convexity-defect planes, mother-bud line)
-    tracking.py                        520   tracking helpers: sub-cellular objects, tracking from tables, tracked-ID mappers, velocities
+    tracking.py                        550   tracking helpers: sub-cellular objects, tracking from tables, tracked-ID mappers, velocities
   data_prep/                                 PART data prep module: z-slices, frames, crops, alignment, background ROIs
     dialogs.py                         310   data-prep-only dialogs (sub-crops paths, frame-range crop tool)
     main_window.py                    3.6k   dataPrepWin, the data prep window
@@ -302,7 +302,7 @@ cellacdc/                                    the package root; library modules (
     misc.py                            310   standard-library-only helpers: text formatting, iteration, try_kwargs, time and length units
     model_installs.py                  670   check_install_<model> functions, Cellpose versions, GPU checks
     model_modules.py                   290   Qt-free model module introspection (its own ArgSpec), import acdcSegment
-    segm_models.py                     790   model/tracker registry and discovery, ArgSpec, import/init models and trackers
+    segm_models.py                     810   model/tracker registry and discovery, ArgSpec, import/init models and trackers
     segm_progress.py                   410   step and frame times of a segmentation run and their texts (SegmRunClock; no Qt, also acdc -p)
     table_utils.py                    1.1k   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df, data families that segmentation edits make wrong (acdc_df_data_families, blank_data_families_from_frames), rows of the single mother-bud pair tool (outdated_moth_bud_pairs_IDs, add_moth_bud_pairs_cca)
     terminal_line.py                   150   live line at the bottom of the terminal under all other output (segmentation step clock)
@@ -346,7 +346,7 @@ cellacdc/                                    the package root; library modules (
       model_selection.py              1.4k   QDialogSelectModel, downloadModel, InstallPyTorchDialog
       preprocessing.py                1.9k   FunctionParamsDialog, ArgWidget, preprocessing recipe dialogs
       set_measurements.py             2.4k   SetMeasurementsDialog, askDeleteUncheckedExistingMeasurements, _metricsQGBox
-      tracker_params.py                550   Cell-ACDC, BayesianTracker and Delta tracker parameter windows
+      tracker_params.py                540   Cell-ACDC, BayesianTracker and Delta tracker parameter windows
       warning_boxes.py                  47   restart warnings after a color scheme change (launcher, viewer tools) or an icon update (_run._setup_app at app start)
     widgets/                                 shared widgets and pyqtgraph items, by theme (__init__ imports style)
       __init__.py                       41   imports style.py first (pyqtgraph setup, colormap registry); module map and import-cycle notes
@@ -413,15 +413,22 @@ cellacdc/                                    the package root; library modules (
     __init__.py                         56   SPEC (docstring): cards, connections, saving, undo
     cards.py                           550   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
     data_types.py                       62   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
-    execution.py                        14   headless workflow execution (placeholder)
     main_window.py                    1.7k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
-    widgets.py                        1.3k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
+    widgets.py                        1.4k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
     dialogs/                                 dialogs of the workflow GUI cards, by theme
       content_files.py                  43   card settings files: saveContent/loadContent helpers (JsonContentFile, applyAndAccept)
       input_data.py                    490   input image/segmentation selection and card metadata dialogs
       measurements.py                  110   set measurements card dialog
       preprocessing.py                1.0k   combine channels, pre-processing, z-stack and crop card dialogs
       segmentation.py                  480   segmentation, tracking and post-processing card dialogs
+    execution/                               Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
+      data.py                          140   Data of a workflow run: what flows between cards (`WorkflowData`) and the Positions they run on (`Position`).
+      engine.py                        340   Engine of the workflow execution: read a saved workflow (`Workflow`) and run its cards on every Position...
+      images.py                          6   Runners of the image cards: combine channels, pre-processing, z-stack manipulation and crop.
+      inputs.py                         78   Runners of the input cards: a channel image or a segmentation file of the Position (or a file chosen with...
+      measurements.py                    5   Runner of the Set measurements card.
+      saving.py                         89   Runners of the save cards: write an image or a segmentation (with its acdc_output table) into the Position's...
+      segmentation.py                  360   Runners of the segmentation cards: segment (model or thresholding), post-process and track.
 ```
 <!-- codemap:tree:end -->
 

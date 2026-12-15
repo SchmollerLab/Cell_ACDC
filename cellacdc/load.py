@@ -48,6 +48,7 @@ from . import io
 from cellacdc.core import (
     labels as core_labels,
     lineage as core_lineage,
+    tracking as core_tracking,
 )
 from . import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, ACDC_IMAGE_EXTENSIONS
 from . import fonts
@@ -282,13 +283,8 @@ def read_segm_workflow_from_config(filepath) -> dict:
                 else:
                     ini_items[section][option] = value_list
                 continue
-            if value == 'False':
-                value = False
-            elif value == 'True':
-                value = True
-            elif value == 'None':
-                value = None
-            elif option == 'SizeT' or option == 'SizeZ':
+            value = config.text_to_value(value)
+            if option in ('SizeT', 'SizeZ') and isinstance(value, str):
                 value = int(value)
                 
             if section == 'standard_postprocess_features' and value is not None:
@@ -2609,53 +2605,24 @@ class loadData:
     def fromTrackerToAcdcDf(
             self, tracker, tracked_video, save=False, start_frame_i=0
         ):
-        cca_dfs_attr = hasattr(tracker, 'cca_dfs')
-        cca_dfs_auto_attr = hasattr(tracker, 'cca_dfs_auto')
-
         if hasattr(tracker, 'tracked_lost_centroids'):
             self.trackedLostCentroidsPath()
             self.saveTrackedLostCentroids(tracker.tracked_lost_centroids)
 
-        if not cca_dfs_attr and not cca_dfs_auto_attr:
+        acdc_df = core_tracking.tracker_acdc_df(
+            tracker, tracked_video, start_frame_i=start_frame_i
+        )
+        if acdc_df is None:
             return
-        
-        if cca_dfs_attr:
-            end_frame_i = start_frame_i+len(tracker.cca_dfs)
-            keys = list(range(start_frame_i, end_frame_i))
-            acdc_df = pd.concat(tracker.cca_dfs, keys=keys, names=['frame_i'])
-        else:
-            end_frame_i = start_frame_i+len(tracker.cca_dfs_auto)
-            keys = list(range(start_frame_i, end_frame_i))
-            acdc_df = pd.concat(tracker.cca_dfs_auto, keys=keys, names=['frame_i'])
-
-        acdc_df['is_cell_dead'] = 0
-        acdc_df['is_cell_excluded'] = 0
-        acdc_df['was_manually_edited'] = 0
-        acdc_df['x_centroid'] = 0
-        acdc_df['y_centroid'] = 0
-        for i, lab in enumerate(tracked_video):
-            frame_i = start_frame_i + i
-            rp = skimage.measure.regionprops(lab)
-            for obj in rp:
-                centroid = obj.centroid
-                yc, xc = centroid[-2:]
-                acdc_df.at[(frame_i, obj.label), 'x_centroid'] = int(xc)
-                acdc_df.at[(frame_i, obj.label), 'y_centroid'] = int(yc)
-
-                if len(centroid) == 3:
-                    if 'z_centroid' not in acdc_df.columns:
-                        acdc_df['z_centroid'] = 0
-                    zc = centroid[0]
-                    acdc_df.at[(frame_i, obj.label), 'z_centroid'] = int(zc)                
 
         if not save:
             return acdc_df
 
         acdc_df = pd_bool_and_float_to_int_to_str(acdc_df, inplace=False)
-        if cca_dfs_attr:
+        if hasattr(tracker, 'cca_dfs'):
             acdc_df.to_csv(self.acdc_output_csv_path)
             self.loadAcdcDf(self.acdc_output_csv_path)
-        elif cca_dfs_auto_attr:
+        else:
             acdc_df.to_csv(self.acdc_output_auto_csv_path)
 
     def getAcdcDfEndname(self):
