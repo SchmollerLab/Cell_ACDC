@@ -237,7 +237,31 @@ class _metricsQGBox(QGroupBox):
         for metric_colname, infoButton in self._infoButtons.items():
             if metric_colname in desc_dict:
                 infoButton.info = desc_dict[metric_colname]
-    
+
+    def renameMetrics(self, oldPrefix, newPrefix):
+        """Replace `oldPrefix` of the measurement names with `newPrefix`
+        (workflow GUI: an input renamed after an earlier one was removed).
+
+        shortcut: the descriptions keep the old name until `updateZmode`
+        sets them again (on each opening of a connected input), recompute
+        them here if an unconnected input's description must be right.
+        """
+        def renamed(name):
+            if not name.startswith(oldPrefix):
+                return name
+            return f'{newPrefix}{name[len(oldPrefix):]}'
+
+        for checkBox in self.checkBoxes:
+            checkBox.setText(renamed(checkBox.text()))
+        self.metricDescriptions = {
+            renamed(name): desc for name, desc in self.metricDescriptions.items()
+        }
+        self._infoButtons = {
+            renamed(name): button for name, button in self._infoButtons.items()
+        }
+        for name, infoButton in self._infoButtons.items():
+            infoButton.colname = name
+
     def highlightCheckboxesFromSearchText(self, text):
         for checkbox in self.checkBoxes:
             highlighted = widgets_search_widgets._matchesSearchText(text, checkbox.text())
@@ -508,7 +532,14 @@ class channelMetricsQGBox(QGroupBox):
                 isZstack, self.chName, posData=self.posData, isSegm3D=isSegm3D
             )
             self.customMetricsQGBox.updateMetricDescriptions(custom_metrics_desc)
-    
+
+    def renameChannel(self, chName):
+        """Rename the channel and its measurements '<channel>_...' (workflow
+        GUI: inputs are renamed when an earlier input is removed)."""
+        for groupbox in self.subGroupboxes():
+            groupbox.renameMetrics(f'{self.chName}_', f'{chName}_')
+        self.chName = chName
+
     def toggleCalcForEachZslice(self, label, toggle=None):
         if toggle is None:
             toggle = self.calcForEachZsliceToggle
@@ -1352,7 +1383,12 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         customGroupboxes = self._customChannelGroupboxes()
         for i, gbox in enumerate(customGroupboxes):
             name = f'Input {i + 1}'
-            gbox.chName = name
+            if gbox.chName != name:
+                # The selection is saved by measurement name
+                oldNames = [c.text() for c in gbox.checkBoxes]
+                gbox.renameChannel(name)
+                newNames = dict(zip(oldNames, (c.text() for c in gbox.checkBoxes)))
+                self.all_metrics = [newNames.get(m, m) for m in self.all_metrics]
             gbox.setTitle(name)
             gbox._removeButton.setText(f'Remove {name}')
             col = self.last_col + 1 + i
