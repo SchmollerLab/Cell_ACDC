@@ -363,9 +363,8 @@ class PostProcessSegmDialogWorkflow(
 
         self.postProcessGroupbox.isSegm3D = is_segm_3d
         minObjSizeZ_SB = self.postProcessGroupbox.minObjSizeZ_SB
-        minObjSizeZ_SB.setMaximum(size_z)
-        if not is_segm_3d:
-            minObjSizeZ_SB.setValue(0)
+        # Not below the confirmed value (kept; 2D segmentations ignore it)
+        minObjSizeZ_SB.setMaximum(max(size_z, minObjSizeZ_SB.spinBox.value()))
         minObjSizeZ_SB.setDisabled(not is_segm_3d)
 
         self.postProcessGroupbox.updateExternalMetrics(

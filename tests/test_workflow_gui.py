@@ -3068,3 +3068,272 @@ def test_delta_tracker_ok_without_the_original_images(loadedWin, monkeypatch):
     window.ok_cb()
     assert warnings == ['Invalid path']
     window.deleteLater()
+
+
+# --- review fixes of the PR #1067 fix branch ---
+
+
+def _clickEditorOk(monkeypatch, SizeT=None, SizeZ=None, record=None):
+    """Metadata... sets `SizeT`/`SizeZ` (if given) in the metadata editor
+    and clicks its Ok (`record(editor)` first, if given)."""
+    def exec_(self):
+        if record is not None:
+            record(self)
+        if SizeT is not None:
+            self.SizeT_SpinBox.setValue(SizeT)
+        if SizeZ is not None:
+            self.SizeZ_SpinBox.setValue(SizeZ)
+        self.okButton.click()
+
+    monkeypatch.setattr(dialogs_metadata.QDialogMetadata, 'exec_', exec_)
+
+
+def test_closing_the_metadata_editor_after_a_refused_ok_is_a_cancel(
+        loadedWin, monkeypatch
+    ):
+    """Sizes that do not fit the image shape ("Let me correct") and then
+    closing the editor (X) keep the card's sizes (the refused ones were
+    stored as edited: `QDialogMetadata.cancel` was already False)."""
+    card = _addCard(loadedWin, 'input_image')
+
+    def closeAfterOk(editor):
+        # 5 frames of a (2, 10, 10) image
+        editor.SizeT_SpinBox.setValue(5)
+        editor.okButton.click()
+        editor.close()
+
+    monkeypatch.setattr(dialogs_metadata.QDialogMetadata, 'exec_', closeAfterOk)
+    shown = _answerPrompts(monkeypatch, answer='Let me correct')
+    card._openDialog()
+    card.dialog.editSelectionMetadata()
+    assert [title for title, _ in shown] == ['Shape-metadata mismatch']
+    assert card.dialog.getContent()['edited_sizes'] is None
+    assert card.output_types[0].SizeT == 2
+    card.dialog.cancel_button.click()
+
+
+def test_metadata_editor_disables_the_input_dialog(loadedWin, monkeypatch):
+    """The input dialog is disabled while the (not modal) metadata editor
+    is open, and an editor still open when the dialog was closed (X: a
+    Cancel) changes nothing (its sizes went to the selection seen when it
+    opened, also downstream)."""
+    card = _addCard(loadedWin, 'input_image')
+    dialog = card.dialog
+    enabled = []
+
+    def closeInputDialog(editor):
+        enabled.append((dialog.isEnabled(), editor.isEnabled()))
+        dialog.close()
+
+    _clickEditorOk(monkeypatch, SizeT=1, SizeZ=2, record=closeInputDialog)
+    card._openDialog()
+    dialog.editSelectionMetadata()
+    assert enabled == [(False, True)]
+    assert dialog.isEnabled()
+    assert dialog.getContent()['edited_sizes'] is None
+    output = card.output_types[0]
+    assert (output.SizeT, output.SizeZ) == (2, 1)
+
+
+def test_input_options_have_the_sizes_of_their_own_file(
+        app, tmp_path, monkeypatch
+    ):
+    """The sizes edited for `mGFP` are not those of `GFP`: an option's file
+    is matched exactly (`GFP` found `mGFP.tif`, both shared one cached
+    entry). `getContent()['edited_sizes']` gives the run the edited sizes
+    of the current selection; contents without it (older files) load."""
+    images_path = tmp_path / 'Images'
+    os.makedirs(images_path)
+    for channel in ('GFP', 'mGFP'):
+        skimage.io.imsave(
+            images_path / f'{BASENAME}{channel}.tif',
+            np.zeros((2, 10, 10), dtype=np.uint16), check_contrast=False
+        )
+    posData = SimpleNamespace(
+        images_path=str(images_path), basename=BASENAME, SizeT=2, SizeZ=1,
+        SizeY=10, SizeX=10, img_data_shape=(2, 10, 10), metadata_df=None,
+    )
+    dialog = workflow_dialogs_input_data.WorkflowInputDataDialog(
+        ['GFP', 'mGFP'], 'image', posData=posData
+    )
+    outputs = []
+    dialog.sigSetOutputs.connect(outputs.append)
+    _clickEditorOk(monkeypatch, SizeT=1, SizeZ=2)
+    try:
+        dialog.show()
+        dialog.selection_widget.setCurrentText('mGFP')
+        dialog.editSelectionMetadata()
+        assert dialog.getContent()['edited_sizes'] == {'SizeT': 1, 'SizeZ': 2}
+
+        dialog.selection_widget.setCurrentText('GFP')
+        output = outputs[-1][0]
+        assert (output.SizeT, output.SizeZ) == (2, 1)
+        content = dialog.getContent()
+        assert content['edited_sizes'] is None
+
+        del content['edited_sizes']
+        content['selected_value'] = 'mGFP'
+        dialog.setContent(content)
+        assert dialog.getContent()['edited_sizes'] == {'SizeT': 1, 'SizeZ': 2}
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_segmentation_option_saved_as_2d_is_checked_without_z(
+        loadedWin, expPath, monkeypatch
+    ):
+    """The metadata editor of a segmentation of z-stack data saved as 2D
+    checks its sizes against the image shape without the z axis (the 4D
+    image shape refused every Ok: "the number of z-slices MUST be 3")."""
+    skimage.io.imsave(
+        os.path.join(expPath, 'Position_1', 'Images', f'{BASENAME}phase.tif'),
+        np.zeros((2, 3, 10, 10), dtype=np.uint16), check_contrast=False
+    )
+    _setMetadata(expPath, SizeZ=3, segm_isSegm3D=False)
+    win = loadedWin
+    win.initData()
+    card = _addCard(win, 'input_segmentation')
+    shapes = []
+    _clickEditorOk(monkeypatch, record=lambda editor: shapes.append(
+        editor.imgDataShape
+    ))
+    shown = _answerPrompts(monkeypatch)
+    card._openDialog()
+    card.dialog.editSelectionMetadata()
+    assert shown == []
+    assert shapes == [(2, 10, 10)]
+    assert card.dialog.getContent()['edited_sizes'] == {'SizeT': 2, 'SizeZ': 1}
+    _clickOk(card.dialog)
+
+
+def _writeZstackPosition(images_path, segm):
+    """Position with metadata of 1 frame of 5 z-slices and the
+    segmentation `segm`, returns its path."""
+    os.makedirs(images_path)
+    pd.DataFrame({
+        'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
+        'values': [1, 5, BASENAME, 'phase'],
+    }).to_csv(images_path / f'{BASENAME}metadata.csv', index=False)
+    segm_path = images_path / f'{BASENAME}segm.npz'
+    np.savez_compressed(segm_path, segm)
+    return segm_path
+
+
+def test_browsed_files_are_typed_as_the_run_reads_them(
+        app, tmp_path, monkeypatch
+    ):
+    """A browsed 2D segmentation of z-stack images has SizeZ 1 (it got the
+    images' SizeZ from the metadata of its folder), a 3D one keeps it. A
+    file that cannot be read is refused by Browse... with a warning (it was
+    selected with sizes of 1) and a restored one is invalid."""
+    sizes = []
+    for name, segm in (('2D', np.zeros((8, 8))), ('3D', np.zeros((5, 8, 8)))):
+        segm_path = _writeZstackPosition(
+            tmp_path / name / 'Images', segm.astype(np.uint32)
+        )
+        dialog = workflow_dialogs_input_data.WorkflowInputDataDialog(
+            [], 'segmentation'
+        )
+        outputs = []
+        dialog.sigSetOutputs.connect(outputs.append)
+        dialog.browseSelectionFile(str(segm_path))
+        dialog.deleteLater()
+        sizes.append((outputs[-1][0].SizeT, outputs[-1][0].SizeZ))
+    assert sizes == [(1, 1), (1, 5)]
+
+    csv_path = tmp_path / 'table.csv'
+    pd.DataFrame({'a': [1]}).to_csv(csv_path, index=False)
+    dialog = workflow_dialogs_input_data.WorkflowInputDataDialog([], 'image')
+    errors = []
+    dialog.sigSelectionInvalid.connect(errors.append)
+    shown = _answerPrompts(monkeypatch)
+    try:
+        dialog.browseSelectionFile(str(csv_path))
+        assert [title for title, _ in shown] == ['File cannot be read']
+        assert dialog.selection_widget.findText(str(csv_path)) == -1
+        assert dialog.selection_metadata_state == {}
+
+        dialog.setContent(
+            {'selected_value': str(csv_path), 'metadata_state': {}}
+        )
+        (error,) = errors
+        assert error.startswith(f'{csv_path} cannot be read')
+    finally:
+        dialog.deleteLater()
+
+
+def test_2d_input_keeps_the_confirmed_3d_choices(loadedWin, expPath):
+    """A 2D input disables "Segment 3D volume" and the z-slices filter
+    and keeps their confirmed values (it replaced them for good, without
+    an undo step, by slice-by-slice and 0 z-slices): a 2D run ignores
+    them."""
+    _setMetadata(expPath, SizeZ=2)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    segmCard = _addCard(win, 'input_segmentation', x=250)
+    threshCard = _addCard(win, 'segment', x=500, ok=False)
+    _connect(win, imgCard, 0, threshCard, 0)
+    threshCard.dialog.segment3Dcheckbox.setChecked(True)
+    _clickOk(threshCard.dialog)
+    postCard = _addCard(win, 'postprocess_segmentation', x=750, ok=False)
+    _connect(win, segmCard, 0, postCard, 0)
+    zFilter = postCard.dialog.postProcessGroupbox.minObjSizeZ_SB
+    zFilter.setValue(2)
+    _clickOk(postCard.dialog)
+
+    for SizeZ, is3D in ((1, False), (2, True)):
+        _setMetadata(expPath, SizeZ=SizeZ)
+        win.initData()
+        win._notifyDialogsNewImageLoaded()
+        assert threshCard.dialog.segment3Dcheckbox.isEnabled() == is3D
+        assert threshCard._confirmed_content['segment_3D_volume'] is True
+        assert zFilter.spinBox.isEnabled() == is3D
+        kwargs = postCard._confirmed_content['kwargs']
+        assert kwargs['min_obj_no_zslices'] == 2
+
+
+def test_first_position_keeps_only_the_image_shape(loadedWin):
+    """The window keeps the shape of the first Position's image, not its
+    pixels (the whole stack stayed in memory while the window was open)."""
+    posData = loadedWin.posData
+    assert posData.img_data is None and posData.dset is None
+    assert posData.img_data_shape == (2, 10, 10)
+
+
+def test_browse_modes_need_a_usable_source(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """The z-stack browse mode refuses a source without z-slices for the
+    selected file or that cannot be read anymore, the crop browse mode a
+    missing source (both cards were valid and failed only at run time)."""
+    _setMetadata(expPath, SizeZ=5)
+    win = loadedWin
+    win.initData()
+    segm_info_path = tmp_path / 'segmInfo.csv'
+    pd.DataFrame({
+        'filename': ['a', 'b'], 'frame_i': [0, 0],
+        'z_slice_used_dataPrep': [3, None],
+    }).to_csv(segm_info_path, index=False)
+    _patchBrowse(monkeypatch, segm_info_path)
+    imgCard = _addCard(win, 'input_image')
+    card = _addCard(win, 'zstack_manipulation', x=250, ok=False)
+    _connect(win, imgCard, 0, card, 0)
+    dialog = card.dialog
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_data_prep_browse')
+    dialog.browseDataPrepSourceButton.click()
+    assert dialog._selectionError() is None
+    dialog.filename_selector.setCurrentText('b')
+    assert 'has no z-slice' in dialog._selectionError()
+    dialog.filename_selector.setCurrentText('a')
+    segm_info_path.write_text('no table')
+    assert 'cannot be read' in dialog._selectionError()
+    dialog.cancel_clicked()
+
+    cropCard = _addCard(win, 'crop_images', x=500, ok=False)
+    _selectItem(cropCard.dialog.cropImagesSelector, 'crop_data_browse')
+    _clickOk(cropCard.dialog)
+    assert cropCard.dialog.isVisible()
+    assert 'browse a valid' in cropCard._invalid_selection_value
+    cropCard.dialog.cancel_clicked()

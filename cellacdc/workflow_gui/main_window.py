@@ -191,6 +191,7 @@ class WorkflowGui(QMainWindow):
         segmentation module loads its first Position: its first channel
         file, the image (its shape gives SizeY/SizeX and, without
         metadata.csv, SizeT/SizeZ), the metadata and the data prep files.
+        The pixels are not kept (`img_data` and `dset` are None).
 
         Raises:
             FileNotFoundError: The Position has no channel file.
@@ -223,6 +224,10 @@ class WorkflowGui(QMainWindow):
             load_dataPrep_ROIcoords=True,
             load_dataprep_free_roi=True,
         )
+        # Only `img_data_shape` is used: the pixels would stay in memory
+        # while the window is open
+        posData.img_data = None
+        posData.dset = None
         return posData
 
     def _rebuildSidebarCards(self, build_widgets):

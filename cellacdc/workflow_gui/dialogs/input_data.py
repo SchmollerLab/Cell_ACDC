@@ -44,16 +44,21 @@ class WorkflowInputDataDialog(
     to edit the sizes of the selection.
 
     The sizes of a selection are cached in `selection_metadata_state`
-    (key: the selection's file path, if found) and saved with the
-    selection. An option takes the sizes of `posData`, read again at each
-    use (a changed metadata.csv reaches the card once its folder is loaded
-    again); a segmentation saved as 2D (metadata row `<end name>_isSegm3D`,
-    as the GUI reads it) has SizeZ 1. Any other file is loaded once with
-    the metadata.csv of its own folder, else its sizes come from its image
-    as `loadData.setNotFoundData` reads them. SizeT and SizeZ edited in the
-    metadata editor (`QDialogMetadata`; SizeY and SizeX always come from
-    the image) are a choice of the user: they replace the cached sizes and
-    are never read again (`'edited'`).
+    (key: the selection's file path, if found; an option's file is matched
+    exactly, with the basename) and saved with the selection. An option
+    takes the sizes of `posData`, read again at each use (a changed
+    metadata.csv reaches the card once its folder is loaded again); a
+    segmentation saved as 2D (metadata row `<end name>_isSegm3D`, as the
+    GUI reads it) has SizeZ 1 and the image shape without its z axis. Any
+    other file is loaded once with the metadata.csv of its own folder, else
+    its sizes come from its image as `loadData.setNotFoundData` reads them
+    (a 2D segmentation file of z-stack images has SizeZ 1, as the run reads
+    it); a file that cannot be read is invalid (Browse... refuses it with a
+    warning). SizeT and SizeZ edited in the metadata editor
+    (`QDialogMetadata`, which disables this dialog while it is open; SizeY
+    and SizeX always come from the image) are a choice of the user: they
+    replace the cached sizes, are never read again (`'edited'`) and are
+    given to the run (`getContent()['edited_sizes']`).
 
     Args:
         selection_options (list): Available options.
@@ -147,8 +152,8 @@ class WorkflowInputDataDialog(
         """posData of the selected file (image loaded) with the sizes of the
         metadata.csv of its folder, else of its image (as
         `loadData.setNotFoundData` reads a folder without metadata)."""
-        # No QParent: an unreadable file raises (`_resolveSelectionState`
-        # logs it) instead of showing a prompt that loading would ignore
+        # No QParent: an unreadable file raises (the selection is invalid)
+        # instead of showing a prompt that loading would ignore
         source_pos_data = load.loadData(selection, '')
         source_pos_data.loadImgData()
         try:
@@ -166,18 +171,30 @@ class WorkflowInputDataDialog(
             source_pos_data.setNotFoundData()
         return source_pos_data
 
+    def _optionFilepath(self, option):
+        """File of `option` in the Images folder of `posData` ('' if
+        missing), matched exactly: a suffix match finds `mGFP.tif` for the
+        channel `GFP`."""
+        images_path, basename = self.posData.images_path, self.posData.basename
+        if self.type == 'image':
+            return load.get_filename_from_channel(
+                images_path, option, basename=basename
+            )
+        for file in load.get_segm_files(images_path):
+            if os.path.splitext(file)[0] == f'{basename}{option}':
+                return os.path.join(images_path, file)
+        return ''
+
     def _selectionMetadataKey(self, selection):
         """Cache key of `selection`: the absolute path of its file (also
-        of an end name found in the Images folder of `posData`), else the
+        of an option found in the Images folder of `posData`), else the
         stripped selection."""
         selection = selection.strip()
         filepath = selection if os.path.isfile(selection) else ''
         if not filepath and selection and self.posData is not None:
             # The Images folder may be gone or hold a malformed symlink file
             try:
-                filepath = load.get_filepath_from_endname(
-                    self.posData.images_path, selection
-                )
+                filepath = self._optionFilepath(selection)
             except Exception:
                 pass
         if filepath:
@@ -210,7 +227,12 @@ class WorkflowInputDataDialog(
         """Metadata of `selection` (cached, see the class docstring): the
         edited sizes, else from `posData` for an option (read again), else
         from the file (resolved once), else sizes of 1 (a name without
-        images, not cached)."""
+        images, not cached).
+
+        Raises:
+            Exception: The file `selection` cannot be read (e.g. no image,
+                All Files): nothing is cached.
+        """
         key = self._selectionMetadataKey(selection)
         cached = self.selection_metadata_state.get(key)
         isOption = (
@@ -222,20 +244,18 @@ class WorkflowInputDataDialog(
         if isOption:
             metadata_state = self._metadataFromPosData(self.posData)
             if self.type == 'segmentation' and self._isSegmSavedAs2D(selection):
-                # E.g. segmented on a projection of the z-stack
+                # E.g. segmented on a projection of the z-stack: the shape
+                # of the image without its z axis (checked by the editor)
+                if metadata_state['SizeZ'] > 1:
+                    shape = metadata_state['img_data_shape']
+                    metadata_state['img_data_shape'] = (
+                        *shape[:-3], *shape[-2:]
+                    )
                 metadata_state['SizeZ'] = 1
         elif os.path.isfile(selection):
-            # E.g. a file that is no image (All Files)
-            try:
-                metadata_state = self._metadataFromPosData(
-                    self._loadSelectionSourcePosData(selection)
-                )
-            except Exception as err:
-                self.logger.info(
-                    f'[WARNING]: Could not read "{selection}": {err}. '
-                    'Using default dimensions.'
-                )
-                metadata_state = {}
+            metadata_state = self._metadataFromPosData(
+                self._loadSelectionSourcePosData(selection)
+            )
         else:
             # No source (no images): not cached, these sizes of 1 would
             # replace the real ones when `setContent` re-keys the name to
@@ -243,6 +263,13 @@ class WorkflowInputDataDialog(
             return self._normalizeMetadataState({})
 
         metadata_state = self._normalizeMetadataState(metadata_state)
+        if not isOption and self.type == 'segmentation':
+            ndim = len(metadata_state['img_data_shape'])
+            if ndim == 2 + (metadata_state['SizeT'] > 1):
+                # A 2D segmentation of z-stack images (as the run reads
+                # it, `segm_to_tzyx`): the metadata.csv of its folder has
+                # the images' SizeZ
+                metadata_state['SizeZ'] = 1
         self.selection_metadata_state[key] = metadata_state
         return metadata_state
 
@@ -256,7 +283,22 @@ class WorkflowInputDataDialog(
         return filesystem.getMostRecentPath()
 
     def browseSelectionFile(self, filepath):
-        """Select the file chosen with Browse... (added to the dropdown)."""
+        """Select the file chosen with Browse... (added to the dropdown),
+        unless its sizes cannot be read (the user is told why)."""
+        try:
+            self._resolveSelectionState(filepath)
+        except Exception as err:
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            msg.warning(
+                self, 'File cannot be read', html_utils.paragraph(
+                    f'The sizes of the {self.type} file<br><br>'
+                    f'<code>{html.escape(filepath)}</code><br><br>'
+                    f'cannot be read: {html.escape(str(err))}<br><br>'
+                    'Please, select another file.<br><br>'
+                    'Thank you for your patience!'
+                )
+            )
+            return
         self.selection_widget.setCurrentIndex(
             self._ensureSelectionItem(filepath)
         )
@@ -288,23 +330,28 @@ class WorkflowInputDataDialog(
 
         metadata_state = self._resolveSelectionState(selection)
         shape = metadata_state['img_data_shape']
-        # The editor does not block this dialog
-        self.ok_button.setEnabled(False)
-        self.cancel_button.setEnabled(False)
+        # Only the sizes: the workflow writes no metadata.csv
+        metadataWin = dialogs_metadata.QDialogMetadata(
+            metadata_state['SizeT'], metadata_state['SizeZ'],
+            1.0, 1.0, 1.0, 1.0, True, False, False, parent=self,
+            imgDataShape=None if shape is None else tuple(shape),
+            askSegm3D=False, askAdditionalFields=False,
+        )
+        # The editor does not block this dialog (its `exec_` is not modal),
+        # and as a child window it is disabled with it unless enabled
+        self.setEnabled(False)
+        metadataWin.setEnabled(True)
         try:
-            # Only the sizes: the workflow writes no metadata.csv
-            metadataWin = dialogs_metadata.QDialogMetadata(
-                metadata_state['SizeT'], metadata_state['SizeZ'],
-                1.0, 1.0, 1.0, 1.0, True, False, False, parent=self,
-                imgDataShape=None if shape is None else tuple(shape),
-                askSegm3D=False, askAdditionalFields=False,
-            )
             metadataWin.exec_()
         finally:
-            self.ok_button.setEnabled(True)
-            self.cancel_button.setEnabled(True)
+            self.setEnabled(True)
         metadataWin.deleteLater()
-        if metadataWin.cancel:
+        # Closed meanwhile (X, a disabled window still gets it): the card
+        # restored its confirmed selection
+        isSameSelection = selection == (
+            self.selection_widget.currentText().strip() or self.selected_value
+        )
+        if metadataWin.cancel or not self.isVisible() or not isSameSelection:
             return
 
         key = self._selectionMetadataKey(selection)
@@ -333,18 +380,31 @@ class WorkflowInputDataDialog(
         sizes = {key: metadata_state[key] for key in _SIZE_KEYS}
         self.sigSetOutputs.emit({0: DataClass(**sizes)})
 
+    def _selectionError(self, selection):
+        """Why `selection` is invalid (the value the card reports), None if
+        it is an option or a file whose sizes can be read."""
+        if selection in self.selection_options:
+            return None
+        if not os.path.isfile(selection):
+            return selection
+        try:
+            self._resolveSelectionState(selection)
+        except Exception as err:
+            return f'{selection} cannot be read: {err}'
+        return None
+
     def _isValidSelection(self, selection):
-        """Whether `selection` is an option or an existing file."""
-        return selection in self.selection_options or os.path.isfile(selection)
+        return self._selectionError(selection) is None
 
     def _confirmSelection(self):
         """Report whether `selected_value` is valid and emit the card's
         title and outputs (unsized if it is invalid)."""
-        if self._isValidSelection(self.selected_value):
+        error = self._selectionError(self.selected_value)
+        if error is None:
             self.sigSelectionValid.emit()
             self.selectionChanged(self.selected_value)
         else:
-            self.sigSelectionInvalid.emit(self.selected_value)
+            self.sigSelectionInvalid.emit(error)
             self.sigSetOutputs.emit({0: _OUTPUT_DATA_CLASSES[self.type]()})
 
     def ok_clicked(self):
@@ -369,7 +429,9 @@ class WorkflowInputDataDialog(
 
     def setContent(self, content):
         """Restore the selection and the metadata of `getContent()` and
-        confirm the selection as OK does (Cancel, undo, loading)."""
+        confirm the selection as OK does (Cancel, undo, loading).
+        'edited_sizes' is not read (it comes from 'metadata_state'; older
+        files lack it)."""
         # File paths last: a name re-keyed to its file (sizes cached while
         # the data lacked it, or edited without images) must not replace
         # the file's own entry
@@ -391,10 +453,20 @@ class WorkflowInputDataDialog(
 
     def getContent(self):
         """The selection and the metadata of every selection seen
-        ('selected_value', 'metadata_state')."""
+        ('selected_value', 'metadata_state'), and for the run the SizeT and
+        SizeZ of the selection if the user edited them ('edited_sizes',
+        else None: the run reads the sizes of each Position)."""
+        selected_value = self.get_selected_value()
+        state = self.selection_metadata_state.get(
+            self._selectionMetadataKey(selected_value)
+        )
+        edited_sizes = None
+        if state is not None and state['edited']:
+            edited_sizes = {'SizeT': state['SizeT'], 'SizeZ': state['SizeZ']}
         return {
-            'selected_value': self.get_selected_value(),
+            'selected_value': selected_value,
             'metadata_state': copy.deepcopy(self.selection_metadata_state),
+            'edited_sizes': edited_sizes,
         }
 
     def new_image_loaded(self, posData):

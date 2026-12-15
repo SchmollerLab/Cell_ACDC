@@ -587,17 +587,31 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
                     'Please, click "Browse source..." to select a data prep CSV file.'
                 )
             rows = self._browsedRows()
-            if rows is not None and _isZProjected(rows):
+            if rows is None:
+                return (
+                    'The source file cannot be read or has no rows of the '
+                    f'file "{self.filename_selector.currentText()}". Please, '
+                    'select another source file. '
+                    'Thank you for your patience!'
+                )
+            if _isZProjected(rows):
                 return (
                     'The data prep module used a z-projection instead of a '
                     'z-slice for frames of the selected file. Please, select '
                     'a projection mode or another source file. '
                     'Thank you for your patience!'
                 )
-            z_slices = self._browsedZSlices()
+            z_slices = _zSlicesUsed(rows)
+            if not z_slices:
+                return (
+                    'The source file has no z-slice for the file '
+                    f'"{self.filename_selector.currentText()}". Please, '
+                    'select another file or source file. '
+                    'Thank you for your patience!'
+                )
             max_z = self._maxZFromInput()
             # z-slices are 0-based: valid range is 0 to SizeZ-1
-            if z_slices and max(z_slices) >= max_z:
+            if max(z_slices) >= max_z:
                 return (
                     f'Z-slice {max(z_slices) + 1} in the source file '
                     f'exceeds the input SizeZ ({max_z}). '
@@ -906,6 +920,17 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
                 'no crop). Please, load data with a ROI of the data prep '
                 'module or select another crop source. '
                 'Thank you for your patience!'
+            )
+            return False
+
+        if (
+                self._selectedCropMode() == 'crop_data_browse'
+                and self._roiSourceDf() is None
+            ):
+            self.sigSelectionInvalid.emit(
+                'No ROI to crop with: please, browse a valid '
+                'dataPrepROIs_coords.csv file of the data prep module or '
+                'select another crop source. Thank you for your patience!'
             )
             return False
 
