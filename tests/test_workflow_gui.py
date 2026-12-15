@@ -564,6 +564,60 @@ def _cardsByKey(win, card_key):
     ]
 
 
+def test_preprocess_snapshot_keeps_the_steps_with_parameters(
+        loadedWin, tmp_path
+    ):
+    """Undo snapshots taken while a pre-process dialog has a step without
+    parameters keep the other steps, and saving such a card neither runs
+    nor warns about its steps."""
+    win = loadedWin
+    gaussCard = _addCard(win, 'preprocess_image')
+    gaussCard._openDialog()
+    gaussCard.dialog.preProcessParamsWidget.stepsWidgets[1]['addButton'].click()
+    # A card whose first dialog is open: its step has no parameters yet
+    win.addDroppedCard(_functionsByKey('preprocess_image').title, 250, 0)
+    newCard = _cardsByKey(win, 'preprocess_image')[1]
+    # Its undo snapshots hold both dialogs as they are
+    _addCard(win, 'input_image', x=500)
+    gaussCard.dialog.buttonsLayout.cancelButton.click()
+    newCard.dialog.buttonsLayout.cancelButton.click()
+    assert len(_cardsByKey(win, 'preprocess_image')) == 1
+
+    win._onUndoTriggered()
+    recipes = [
+        card.dialog.getContent()['recipe']
+        for card in _cardsByKey(win, 'preprocess_image')
+    ]
+    assert recipes == [CARD_CONTENTS['preprocess_image']['recipe'], []]
+    assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
+
+
+def test_preprocess_card_file_with_an_unknown_step_is_reported(
+        loadedWin, buildWin, tmp_path
+    ):
+    """A card file with a step that this version does not have (removed,
+    or the file edited) fails to load with an error in the log, without a
+    prompt, and the workflow can still be saved."""
+    win = loadedWin
+    _addCard(win, 'preprocess_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    (ini_path,) = save_dir.glob('*.ini')
+    ini_path.write_text(
+        ini_path.read_text().replace('Gaussian Filter', 'Removed filter')
+    )
+
+    other = buildWin()
+    assert other._loadWorkflowFromPath(str(save_dir))
+    assert any(
+        message.startswith('Failed to load card content')
+        for message in other.records.messages
+    )
+    (card,) = _cardsByKey(other, 'preprocess_image')
+    assert card.dialog.getContent()['recipe'] == []
+    assert other.saveWorkflow(str(tmp_path / 'other')) is not None
+
+
 def _writeRoiCsv(path, rois):
     """Data prep ROI table: roi_id -> (x_left, x_right, y_top, y_bottom)."""
     descriptions = ('x_left', 'x_right', 'y_top', 'y_bottom')

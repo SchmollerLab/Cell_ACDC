@@ -4,7 +4,6 @@ pre-processing, z-stack manipulation, cropping).
 import ast
 import logging
 import os
-import traceback
 
 import pandas as pd
 from qtpy.QtWidgets import (
@@ -193,45 +192,50 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
         super().closeEvent(event)
 
     def saveContent(self, path):
-        cp = self.recipeConfigPars()
+        """Save `getContent()` as an INI recipe (as `recipeConfigPars`,
+        which runs the steps' init functions and refuses steps without
+        parameters)."""
+        content = self.getContent()
+        cp = config.ConfigParser()
+        ini_items = config.preprocess_recipe_to_ini_items(content['recipe'])
+        for section, items in ini_items.items():
+            cp[f'acdc.{section}'] = items
         cp['acdc.preprocess.metadata'] = {
-            'keep_input_data_type': str(self.keepInputDataTypeToggle.isChecked())
+            'keep_input_data_type': str(content['keep_input_data_type'])
         }
         ini_path = workflow_dialogs_content_files.withExt(path, '.ini')
         with open(ini_path, 'w') as f:
             cp.write(f)
 
     def loadContent(self, path):
-        self.show()
-        try:  # The user may have edited the INI file
-            cp = config.ConfigParser()
-            cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
-            sorted_config_pars = self.preProcessParamsWidget.sortStepsConfigPars({
-                section: cp[section]
-                for section in cp.sections()
-                if section.startswith('acdc.preprocess.step')
+        # The user may have edited the INI file: errors (e.g. a step that
+        # this version does not have) are raised, the window logs them
+        cp = config.ConfigParser()
+        cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
+        sorted_config_pars = self.preProcessParamsWidget.sortStepsConfigPars({
+            section: cp[section]
+            for section in cp.sections()
+            if section.startswith('acdc.preprocess.step')
+        })
+        recipe = []
+        for section_items in sorted_config_pars.values():
+            kwargs = dict(section_items)
+            method = kwargs.pop('method')
+            recipe.append({
+                'method': method,
+                'kwargs': _castStepKwargs(method, kwargs),
             })
-            recipe = []
-            for section_items in sorted_config_pars.values():
-                kwargs = dict(section_items)
-                method = kwargs.pop('method')
-                recipe.append({
-                    'method': method,
-                    'kwargs': _castStepKwargs(method, kwargs),
-                })
-            self.setContent({
-                'recipe': recipe,
-                'keep_input_data_type': cp.getboolean(
-                    'acdc.preprocess.metadata', 'keep_input_data_type',
-                    fallback=True,
-                ),
-            })
-        except Exception as e:
-            self.logger.info(f"Failed to load content from {path}: {e}")
-            traceback.print_exc()
-
-        self.ok_cb()  # Emits sigOkClicked: the card updates its preview
-        self.hide()
+        content = {
+            'recipe': recipe,
+            'keep_input_data_type': cp.getboolean(
+                'acdc.preprocess.metadata', 'keep_input_data_type',
+                fallback=True,
+            ),
+        }
+        # OK emits sigOkClicked: the card updates its preview
+        workflow_dialogs_content_files.applyAndAccept(
+            self, lambda: self.setContent(content), self.ok_cb
+        )
 
     def setContent(self, content):
         recipe = content['recipe']  # In step order
@@ -239,29 +243,29 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
         self.preProcessParamsWidget.loadRecipe(ini_items)
         # loadRecipe only pre-fills the steps' parameter dialogs: without
         # step_kwargs, OK and saving asked to set every step again
+        # The methods are the selector's items: `getContent` reads them
+        # there, `loadContent` casts through PREPROCESS_MAPPER (KeyError on
+        # an unknown step)
         stepsWidgets = self.preProcessParamsWidget.stepsWidgets
         for step_n, step in enumerate(recipe, start=1):
-            # An unknown method leaves the selector on another step
-            if stepsWidgets[step_n]['selector'].currentText() != step['method']:
-                continue
             stepsWidgets[step_n]['step_kwargs'] = dict(step['kwargs'])
         self.keepInputDataTypeToggle.setChecked(content['keep_input_data_type'])
 
     def getContent(self):
         """Read from the steps, not with `recipe()`, which runs the steps'
         init functions (BaSiCpy pip-installs its dependencies): the content
-        is read at every undo snapshot of the workflow.
+        is read at every undo snapshot of the workflow, also while a step
+        has no parameters yet (added, or its method changed): such steps
+        are left out, the others are kept.
         """
         recipe = [
             {
                 'method': stepWidgets['selector'].currentText(),
-                # Missing until the step's parameters are set
-                'kwargs': stepWidgets.get('step_kwargs'),
+                'kwargs': stepWidgets['step_kwargs'],
             }
             for stepWidgets in self.preProcessParamsWidget.stepsWidgets.values()
+            if stepWidgets.get('step_kwargs') is not None
         ]
-        if any(step['kwargs'] is None for step in recipe):
-            recipe = []
         return {
             'recipe': recipe,
             'keep_input_data_type': self.keepInputDataTypeToggle.isChecked(),
