@@ -775,3 +775,24 @@ def test_zstack_and_crop_cards_take_the_sizes_of_their_input(loadedWin):
         card = _addCard(win, card_key, x=250*(x + 1))
         _connect(win, imgCard, 0, card, 0)
         assert card.output_types[0] == imgCard.output_types[0]
+
+
+@pytest.mark.slow
+def test_threshold_card_keeps_slice_by_slice(loadedWin, buildWin, tmp_path):
+    """The choice "No, segment slice-by-slice" survives Cancel and
+    save/load."""
+    win = loadedWin
+    card = _addCard(win, 'segment', ok=False)
+    card.dialog.segmentSliceBySliceCheckbox.setChecked(True)
+    _clickOk(card.dialog)
+    card._openDialog()
+    card.dialog.segment3Dcheckbox.setChecked(True)
+    card.dialog.cancelButton.click()
+    assert card.dialog.segmentSliceBySliceCheckbox.isChecked()
+
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    (loadedCard,) = _cardsByKey(other, 'segment')
+    assert loadedCard.dialog.segmentSliceBySliceCheckbox.isChecked()

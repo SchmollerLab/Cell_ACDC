@@ -314,9 +314,17 @@ class ThresholdSegmDialogWorkflow(dialogs_model_params.QDialogAutomaticThreshold
         self.sigmaGaussSpinbox.setValue(float(content['gauss_sigma']))
         method = content['threshold_method'].removeprefix('threshold_')
         self.threshMethodCombobox.setCurrentText(method.capitalize())
+        # A bool, or its text (bool('False') is True)
+        segment_3D = config.ConfigParser.BOOLEAN_STATES[
+            str(content['segment_3D_volume']).lower()
+        ]
         # Disabled for 2D inputs, with slice-by-slice checked
         if self.segment3Dcheckbox.isEnabled():
-            self.segment3Dcheckbox.setChecked(bool(content['segment_3D_volume']))
+            # Radio buttons: unchecking the checked one is ignored
+            if segment_3D:
+                self.segment3Dcheckbox.setChecked(True)
+            else:
+                self.segmentSliceBySliceCheckbox.setChecked(True)
         self.getContent()
 
     def saveContent(self, path):
