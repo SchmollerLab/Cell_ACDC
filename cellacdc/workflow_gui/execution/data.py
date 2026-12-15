@@ -122,13 +122,20 @@ class Position:
     channel file (`first_channel_file`; the image gives SizeY/SizeX and,
     without metadata.csv, SizeT/SizeZ), basename, file paths
     (`buildPaths`), metadata (SizeT, SizeZ, physical sizes), segmInfo.csv
-    and the data prep ROIs. The input cards read its images.
+    and the data prep ROIs. The input cards read its images (the pixels of
+    the first channel are not kept: `posData.img_data_shape` stays).
 
     Args:
         images_path (str): The Position's Images folder.
+
+    Attributes:
+        sizesSetBy (str): Label of the input card whose edited sizes
+            (`edited_sizes`) the Position uses because it has no
+            metadata.csv, else None.
     """
     def __init__(self, images_path):
         self.images_path = images_path
+        self.sizesSetBy = None
         filePath, chName = first_channel_file(images_path)
         posData = load.loadData(filePath, chName)
         posData.getBasenameAndChNames()
@@ -143,6 +150,10 @@ class Position:
             load_shifts=True,
             load_customCombineMetrics=True,
         )
+        # Read only for the sizes without metadata.csv (.h5 files are not
+        # read)
+        if hasattr(posData, 'img_data'):
+            del posData.img_data, posData.dset
         self.posData = posData
 
     @property

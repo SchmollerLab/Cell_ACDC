@@ -16,6 +16,9 @@ INI_TYPE = 'workflow GUI'
 
 WorkflowError = execution_data.WorkflowError
 
+# Cards that write files named by their `end_name` (`saving.py`)
+SAVE_CARD_KEYS = ('save_image', 'save_segmentation')
+
 
 def card_file_candidates(save_dir, save_path):
     """Paths the settings file of a card saved as `save_path` (main.json,
@@ -113,6 +116,15 @@ class CardRunner:
         """
         return True
 
+    def preparePosition(self, card, position):
+        """Called for every card on each Position before its cards run
+        (e.g. the input cards set the sizes the Position is read with).
+
+        Args:
+            card (CardSpec): The card.
+            position (data.Position): The Position.
+        """
+
     def run(self, card, inputs, position, context):
         """Run the card on one Position.
 
@@ -208,6 +220,29 @@ class Workflow:
             )
         self.selectedExpPaths = main_data.get('selectedExpPaths') or {}
         self.order = self._upstreamFirst()
+        self._checkSaveNames()
+
+    def _checkSaveNames(self):
+        """Raise `WorkflowError` if two save cards of the same type write
+        the same files (end names equal up to case: one file on NTFS and
+        APFS)."""
+        cards_by_name = {}
+        for card_id in self.order:
+            card = self.cards[card_id]
+            if card.card_key not in SAVE_CARD_KEYS:
+                continue
+            end_name = card.content['end_name']
+            key = (card.card_key, end_name.casefold())
+            cards_by_name.setdefault(key, []).append(
+                f'{card.label} ("{end_name}")'
+            )
+        for cards in cards_by_name.values():
+            if len(cards) > 1:
+                raise WorkflowError(
+                    f'{" and ".join(cards)} save their files with the same '
+                    'name (the later card would overwrite the files of the '
+                    'earlier one): give each card its own name.'
+                )
 
     def _upstreamFirst(self):
         """Card IDs with every card after the cards connected to its
@@ -342,6 +377,9 @@ class WorkflowExecution:
     def runPosition(self, position):
         """Run the cards on `position`, upstream cards first; yield after
         each card."""
+        for card_id in self.workflow.order:
+            card = self.workflow.cards[card_id]
+            self._runner(card).preparePosition(card, position)
         outputs = {}
         for card_id in self.workflow.order:
             if self.context.is_aborted():

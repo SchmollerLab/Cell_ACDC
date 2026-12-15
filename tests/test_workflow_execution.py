@@ -4,6 +4,7 @@ synthetic Positions, card by card, and the files they save."""
 import json
 import logging
 import os
+import threading
 from unittest import mock
 
 import numpy as np
@@ -15,8 +16,9 @@ import skimage.filters
 import skimage.io
 
 from cellacdc import _run, config, load
-from cellacdc.myutils import app_info, filesystem
+from cellacdc.myutils import app_info, filesystem, table_utils
 from cellacdc.myutils import segm_models
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.workflow_gui.execution import data as execution_data
 from cellacdc.workflow_gui.execution import engine as execution_engine
 from cellacdc.workflow_gui.execution import segmentation as segmentation_runners
@@ -28,11 +30,11 @@ BASENAME = 'exp_s01_'
 
 def write_position(
         exp_path, pos=1, SizeT=2, SizeZ=1, shape=(12, 14),
-        channels={'phase': None}, segms={'segm': None}
+        channels={'phase': None}, segms={'segm': None}, metadata=True
     ):
     """Write a Position: channel images (random uint16 unless given),
-    segmentations (two squares unless given), metadata.csv. Return its
-    Images folder."""
+    segmentations (two squares unless given), metadata.csv (unless
+    `metadata` is False). Return its Images folder."""
     images_path = os.path.join(exp_path, f'Position_{pos}', 'Images')
     os.makedirs(images_path)
     rng = np.random.default_rng(pos)
@@ -52,6 +54,8 @@ def write_position(
         np.savez_compressed(
             os.path.join(images_path, f'{BASENAME}{endname}.npz'), segm
         )
+    if not metadata:
+        return images_path
     pd.DataFrame({
         'Description': ['SizeT', 'SizeZ', 'basename', 'PhysicalSizeX',
                         'PhysicalSizeY', 'PhysicalSizeZ', 'TimeIncrement'],
@@ -101,12 +105,28 @@ def write_workflow(save_dir, cards, lines, selectedExpPaths):
     return save_dir
 
 
-def run_workflow(save_dir, **kwargs):
-    """Read and run the workflow; return the log lines."""
+class _CaptureRunner(execution_engine.CardRunner):
+    """Test-only card 'capture': records the data of its input 0."""
+    card_key = 'capture'
+
+    def __init__(self):
+        self.captured = []
+
+    def run(self, card, inputs, position, context):
+        self.captured.append(inputs[0])
+        return {}
+
+
+def run_workflow(save_dir, capture=None, **kwargs):
+    """Read and run the workflow (with the test card 'capture' if given a
+    `_CaptureRunner`); return the log lines."""
     lines = []
     context = execution_engine.RunContext(logger_func=lines.append, **kwargs)
+    runners = execution_engine.card_runners()
+    if capture is not None:
+        runners['capture'] = capture
     execution = execution_engine.WorkflowExecution(
-        execution_engine.Workflow(save_dir), context=context
+        execution_engine.Workflow(save_dir, runners=runners), context=context
     )
     try:
         assert execution.prepare()
@@ -206,6 +226,190 @@ def test_workflow_errors_name_the_card(tmp_path):
     )
     with pytest.raises(execution_data.WorkflowError, match='cycle'):
         execution_engine.Workflow(save_dir)
+
+
+def test_input_segmentation_keeps_its_table(tmp_path):
+    """An input segmentation of the Position comes with its existing
+    acdc_output table (read raw), so measuring and saving it keeps the
+    annotations; the .npz is read, not an old segm.npy next to it. A
+    browsed file has no table: saving it under a name with a table keeps
+    that table, with a warning."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path, channels={'GFP': None})
+    cca_df = table_utils.getBaseCca_df([1, 2])
+    cca_df['my_annot'] = [1, 0]
+    pd.concat([cca_df, cca_df.assign(my_annot=[0, 1])], keys=[0, 1], names=['frame_i']).to_csv(
+        os.path.join(images_path, f'{BASENAME}acdc_output.csv')
+    )
+    # Masks of an older version, not corrected later
+    np.save(
+        os.path.join(images_path, f'{BASENAME}segm.npy'),
+        np.zeros((2, 12, 14), np.uint32)
+    )
+    segm_path = os.path.join(images_path, f'{BASENAME}segm.npz')
+    segm = np.load(segm_path)['arr_0']
+
+    run_workflow(measurements_workflow(str(tmp_path / 'workflow'), exp_path))
+    saved_segm = _load_segm(images_path, 'measured')
+    assert np.array_equal(saved_segm, segm)
+    csv_path = os.path.join(images_path, f'{BASENAME}acdc_output_measured.csv')
+    df = pd.read_csv(csv_path).set_index(['frame_i', 'Cell_ID'])
+    assert df['cell_cycle_stage'].tolist() == ['G1'] * 4
+    assert df['my_annot'].tolist() == [1, 0, 0, 1]
+    assert df['Input 1_mean'].notna().all()
+
+    save_dir = write_workflow(
+        str(tmp_path / 'browsed'),
+        {
+            0: ('input_segmentation', {'selected_value': segm_path, 'metadata_state': {}}),
+            1: ('capture', {}),
+            2: ('save_segmentation', {'end_name': 'measured'}),
+        },
+        [((0, 0), (1, 0)), ((0, 0), (2, 0))],
+        {exp_path: ['Position_1']},
+    )
+    capture = _CaptureRunner()
+    lines = run_workflow(save_dir, capture=capture)
+    assert capture.captured[0].table is None
+    assert os.path.isfile(csv_path)
+    assert any(
+        line.strip().startswith('WARNING') and csv_path in line
+        for line in lines
+    )
+
+    save_dir = write_workflow(
+        str(tmp_path / 'capture'),
+        {
+            0: ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}}),
+            1: ('capture', {}),
+        },
+        [((0, 0), (1, 0))],
+        {exp_path: ['Position_1']},
+    )
+    capture = _CaptureRunner()
+    run_workflow(save_dir, capture=capture)
+    table = capture.captured[0].table
+    assert table.index.names == ['frame_i', 'Cell_ID']
+    assert table['my_annot'].tolist() == [1, 0, 0, 1]
+
+
+def test_positions_load_in_a_worker_thread_without_prompts(tmp_path, monkeypatch):
+    """Runs load their Positions in a worker thread (GUI) or without Qt
+    (`acdc -p`): a file not sharing the basename (no channel names in
+    metadata.csv) is reported without a message box."""
+    messageBox = mock.Mock()
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox', messageBox)
+    images_path = write_position(str(tmp_path / 'exp'))
+    with open(os.path.join(images_path, 'notes.txt'), 'w') as file:
+        file.write('x')
+    results = []
+    thread = threading.Thread(target=lambda: results.append(
+        execution_data.Position(images_path).basename
+    ))
+    thread.start()
+    thread.join()
+    assert results == [BASENAME]
+    messageBox.assert_not_called()
+
+
+def _sizes_workflow(save_dir, exp_path, edited_sizes, save=False):
+    """Input image 'phase' (card 0, `edited_sizes` per input card) ->
+    capture (card 1); input card n + 10 is another input image; with
+    `save`, input segmentation (card 5) -> Save segmentation (card 6)."""
+    cards = {1: ('capture', {})}
+    lines = [((0, 0), (1, 0))]
+    for card_id, sizes in zip((0, 10), edited_sizes):
+        cards[card_id] = ('input_image', {
+            'selected_value': 'phase', 'metadata_state': {},
+            'edited_sizes': sizes,
+        })
+    if save:
+        cards[5] = ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}})
+        cards[6] = ('save_segmentation', {'end_name': 'out'})
+        lines.append(((5, 0), (6, 0)))
+    return write_workflow(save_dir, cards, lines, {exp_path: ['Position_1']})
+
+
+def test_input_cards_read_with_the_edited_sizes(tmp_path):
+    """Sizes edited in an input card replace the guesses of a Position
+    without metadata.csv (a 3D stack of 6 planes is guessed as a z-stack),
+    must be the same in every input card and agree with metadata.csv.
+    Save segmentation refuses a Position without metadata.csv."""
+    video = np.random.default_rng(0).integers(0, 100, (6, 12, 14), np.uint16)
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path, SizeT=6, channels={'phase': video}, metadata=False)
+    timelapse = {'SizeT': 6, 'SizeZ': 1}
+
+    for edited_sizes, shape in (([None], (1, 6, 12, 14)), ([timelapse], (6, 1, 12, 14))):
+        capture = _CaptureRunner()
+        save_dir = _sizes_workflow(
+            str(tmp_path / f'sizes{len(shape)}{shape[0]}'), exp_path, edited_sizes
+        )
+        run_workflow(save_dir, capture=capture)
+        assert capture.captured[0].data.shape == shape
+
+    save_dir = _sizes_workflow(
+        str(tmp_path / 'other'), exp_path, [timelapse, {'SizeT': 1, 'SizeZ': 6}]
+    )
+    with pytest.raises(execution_data.WorkflowError, match='set the same sizes'):
+        run_workflow(save_dir, capture=_CaptureRunner())
+
+    save_dir = _sizes_workflow(str(tmp_path / 'save'), exp_path, [timelapse], save=True)
+    with pytest.raises(execution_data.WorkflowError, match='no metadata.csv'):
+        run_workflow(save_dir, capture=_CaptureRunner())
+
+    exp_path = str(tmp_path / 'exp_metadata')
+    write_position(exp_path, SizeT=6, channels={'phase': video})
+    save_dir = _sizes_workflow(str(tmp_path / 'agree'), exp_path, [timelapse])
+    run_workflow(save_dir, capture=_CaptureRunner())
+    save_dir = _sizes_workflow(
+        str(tmp_path / 'contradict'), exp_path, [{'SizeT': 1, 'SizeZ': 6}]
+    )
+    with pytest.raises(execution_data.WorkflowError, match='metadata.csv of'):
+        run_workflow(save_dir, capture=_CaptureRunner())
+
+
+def test_save_card_names(tmp_path):
+    """End names are checked as the save dialogs check them (a workflow
+    file must not write outside the Images folder), Save segmentation
+    names must not contain "segm", and two save cards of the same type
+    must not write the same files (names equal up to case)."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path)
+    positions = {exp_path: ['Position_1']}
+    for card_key, end_name, match in (
+            ('save_image', os.path.join('..', '..', 'x'), 'not valid'),
+            ('save_image', 'with space', 'not valid'),
+            ('save_segmentation', 'mysegm', '"segm"'),
+        ):
+        input_card = (
+            ('input_image', {'selected_value': 'phase', 'metadata_state': {}})
+            if card_key == 'save_image' else
+            ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}})
+        )
+        save_dir = write_workflow(
+            str(tmp_path / f'{card_key}{len(end_name)}'),
+            {0: input_card, 1: (card_key, {'end_name': end_name})},
+            [((0, 0), (1, 0))], positions
+        )
+        with pytest.raises(execution_data.WorkflowError, match=match):
+            run_workflow(save_dir)
+    assert not os.path.exists(os.path.join(exp_path, 'Position_1', 'x.tif'))
+
+    cards = {
+        0: ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}}),
+        1: ('save_segmentation', {'end_name': 'Out'}),
+        2: ('save_segmentation', {'end_name': 'out'}),
+    }
+    lines = [((0, 0), (1, 0)), ((0, 0), (2, 0))]
+    save_dir = write_workflow(str(tmp_path / 'same'), cards, lines, positions)
+    with pytest.raises(execution_data.WorkflowError, match='card 1.*card 2'):
+        execution_engine.Workflow(save_dir)
+
+    # Different file names
+    cards[2] = ('save_image', {'end_name': 'out'})
+    save_dir = write_workflow(str(tmp_path / 'types'), cards, lines, positions)
+    execution_engine.Workflow(save_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -698,7 +902,10 @@ def run_image_card(
         save='save_image', **position_kwargs
     ):
     """Run input cards (input n to port n) -> `card_key` -> `save` on one
-    Position; return the saved array (squeezed, as Cell-ACDC reads it)."""
+    Position; return the saved array (squeezed, as Cell-ACDC reads it), or
+    with `save='capture'` the card's output (squeezed, not saved: e.g. a
+    crop or z-projection, which the save cards put back into the Position's
+    sizes or refuse)."""
     exp_path = str(tmp_path / 'exp')
     images_path = write_position(exp_path, **position_kwargs)
     cards = {0: (card_key, content), 1: (save, {'end_name': 'out'})}
@@ -711,6 +918,10 @@ def run_image_card(
     save_dir = write_workflow(
         str(tmp_path / 'workflow'), cards, lines, {exp_path: ['Position_1']}
     )
+    if save == 'capture':
+        capture = _CaptureRunner()
+        run_workflow(save_dir, capture=capture)
+        return execution_data.squeeze_tzyx(capture.captured[0].data)
     run_workflow(save_dir)
     filename = 'out.tif' if save == 'save_image' else 'segm_out.npz'
     return load.load_image_file(
@@ -896,7 +1107,7 @@ ZSTACK = np.arange(2 * 3 * 4 * 5, dtype=np.uint16).reshape(2, 3, 4, 5) % 17
 def test_zstack_collapse(tmp_path, content, expected):
     out = run_image_card(
         tmp_path, 'zstack_manipulation', zstack_content(**content),
-        SizeZ=3, shape=(4, 5), channels={'phase': ZSTACK},
+        save='capture', SizeZ=3, shape=(4, 5), channels={'phase': ZSTACK},
     )
     assert out.shape == expected.shape
     assert np.allclose(out, expected)
@@ -921,13 +1132,14 @@ def test_zstack_collapse_with_the_data_prep_z_slices(tmp_path):
             1: ('zstack_manipulation', zstack_content(
                 collapse_3d_to_2d='single_plane_data_prep_loaded'
             )),
-            2: ('save_image', {'end_name': 'out'}),
+            2: ('capture', {}),
         },
         [((0, 0), (1, 0)), ((1, 0), (2, 0))],
         {exp_path: ['Position_1']},
     )
-    run_workflow(save_dir)
-    out = load.load_image_file(os.path.join(images_path, f'{BASENAME}out.tif'))
+    capture = _CaptureRunner()
+    run_workflow(save_dir, capture=capture)
+    out = execution_data.squeeze_tzyx(capture.captured[0].data)
     assert np.array_equal(out, np.stack([ZSTACK[0, 2], ZSTACK[1].max(axis=0)]))
 
 
@@ -938,7 +1150,7 @@ def test_zstack_expand_and_segmentations(tmp_path):
         tmp_path / 'expand', 'zstack_manipulation',
         zstack_content(expand_2d_to_3d='repeat', num_expand_slices=3,
                        collapse_3d_to_2d='max'),
-        channels={'phase': ZSTACK[:, 0]}, shape=(4, 5),
+        save='capture', channels={'phase': ZSTACK[:, 0]}, shape=(4, 5),
     )
     assert np.array_equal(out, np.repeat(ZSTACK[:, :1], 3, axis=1))
 
@@ -1005,7 +1217,7 @@ def test_crop_images(tmp_path):
     out = run_image_card(
         tmp_path / 'browse', 'crop_images',
         crop_content('crop_data_browse', roi_id=3, source=roi_path),
-        channels={'phase': phase},
+        save='capture', channels={'phase': phase},
     )
     assert np.array_equal(out, phase[:, 1:6, 2:9])
 
@@ -1020,14 +1232,15 @@ def test_crop_images(tmp_path):
         {
             0: ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}}),
             1: ('crop_images', crop_content('crop_data_prep_loaded')),
-            2: ('save_segmentation', {'end_name': 'out'}),
+            2: ('capture', {}),
         },
         [((0, 0), (1, 0)), ((1, 0), (2, 0))],
         {exp_path: ['Position_1']},
     )
-    run_workflow(save_dir)
+    capture = _CaptureRunner()
+    run_workflow(save_dir, capture=capture)
     segm = np.load(os.path.join(images_path, f'{BASENAME}segm.npz'))['arr_0']
-    out = np.load(os.path.join(images_path, f'{BASENAME}segm_out.npz'))['arr_0']
+    out = execution_data.squeeze_tzyx(capture.captured[0].data)
     assert np.array_equal(out, segm[:, 1:6, 2:9])
 
 
@@ -1087,6 +1300,79 @@ def test_crop_images_errors(tmp_path, rois, free_roi, roi_id, match):
     )
     with pytest.raises(execution_data.WorkflowError, match=match):
         run_workflow(save_dir)
+
+
+def test_save_cards_refuse_data_not_fitting_the_position(tmp_path):
+    """A z-projection is not a channel of a z-stack Position, a segmentation
+    expanded to 3D not one of a 2D Position: the save cards refuse them
+    instead of writing files that contradict the metadata."""
+    with pytest.raises(execution_data.WorkflowError, match='would not fit'):
+        run_image_card(
+            tmp_path / 'projection', 'zstack_manipulation',
+            zstack_content(collapse_3d_to_2d='max'),
+            SizeZ=3, shape=(4, 5), channels={'phase': ZSTACK},
+        )
+    with pytest.raises(execution_data.WorkflowError, match='would not fit'):
+        run_image_card(
+            tmp_path / 'expand', 'zstack_manipulation',
+            zstack_content(expand_2d_to_3d='repeat', num_expand_slices=3),
+            inputs=(('input_segmentation', 'segm'),), save='save_segmentation',
+        )
+
+
+def test_save_cards_put_crops_back_into_the_position(tmp_path):
+    """Data cut by a Crop card is saved in the whole frame (zeros outside),
+    with the centroids of its table and its tracked lost centroids moved by
+    the crop offset."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path)
+    position = execution_data.Position(images_path)
+    context = execution_engine.RunContext(logger_func=lambda text: None)
+    runners = execution_engine.card_runners()
+    crop = {'y_top': 1, 'x_left': 2, 'SizeY': 12, 'SizeX': 14}
+    labels = np.zeros((2, 1, 5, 7), np.uint32)
+    labels[:, 0, 1:3, 1:3] = 1
+    table = pd.DataFrame(
+        {'x_centroid': [1.5, 1.5], 'y_centroid': [1.5, 1.5]},
+        index=pd.MultiIndex.from_tuples(
+            [(0, 1), (1, 1)], names=['frame_i', 'Cell_ID']
+        )
+    )
+    segm = execution_data.WorkflowData(
+        'segm', labels, table=table, crop=crop,
+        tracked_lost_centroids={1: [(1.5, 1.5)]}
+    )
+    card = execution_engine.CardSpec(
+        '5', 'save_segmentation', 'Save segmentation', {'end_name': 'out'},
+        None, {}
+    )
+    runners['save_segmentation'].run(card, {0: segm}, position, context)
+
+    expected = np.zeros((2, 12, 14), np.uint32)
+    expected[:, 2:4, 3:5] = 1
+    assert np.array_equal(_load_segm(images_path, 'out'), expected)
+    df = pd.read_csv(
+        os.path.join(images_path, f'{BASENAME}acdc_output_out.csv')
+    )
+    assert df['x_centroid'].tolist() == [3.5, 3.5]
+    assert df['y_centroid'].tolist() == [2.5, 2.5]
+    with open(os.path.join(
+            images_path, f'{BASENAME}tracked_lost_centroids_out.json'
+        )) as file:
+        assert json.load(file) == {'1': [[2.5, 3.5]]}
+    assert table['x_centroid'].tolist() == [1.5, 1.5]
+
+    image = execution_data.WorkflowData(
+        'img', labels.astype(np.uint16) + 7, crop=crop
+    )
+    card = execution_engine.CardSpec(
+        '6', 'save_image', 'Save image', {'end_name': 'out'}, None, {}
+    )
+    runners['save_image'].run(card, {0: image}, position, context)
+    out = load.load_image_file(os.path.join(images_path, f'{BASENAME}out.tif'))
+    assert out.shape == (2, 12, 14)
+    assert np.array_equal(out[:, 1:6, 2:9], labels[:, 0] + 7)
+    assert out.sum() == (labels[:, 0] + 7).sum()
 
 
 # --- acdc -p: the workflow.ini of a saved workflow (`_run.run_cli`) ---

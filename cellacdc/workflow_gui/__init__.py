@@ -9,10 +9,12 @@ measurements, save image, save segmentation) whose parameters are set in its
 dialog. Only the save cards write files: "Save image" saves an image as a
 new channel `<basename><end name>.tif`, "Save segmentation" saves a
 segmentation as `<basename>segm_<end name>.npz` (and its table, e.g. the
-measurements of its optional input 2, as `<basename>acdc_output_<end
-name>.csv`) into each Position; their dialogs ask the end name in the shared
-file name dialog (`filenameDialog`) and warn about the files of the loaded
-data that it would overwrite.
+measurements of its optional input 2 or the existing table of an input
+segmentation, as `<basename>acdc_output_<end name>.csv`) into each Position;
+their dialogs ask the end name in the shared file name dialog
+(`filenameDialog`) and warn about the files of the loaded data that it would
+overwrite. The saved files always fit the Position (details: the
+`execution` package docstring).
 
 Modules (paths relative to this package):
 
