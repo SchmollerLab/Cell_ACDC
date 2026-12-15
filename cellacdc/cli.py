@@ -1277,6 +1277,66 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 win.existingUncheckedColnames, bool(win.delExistingCols)
             )
 
+    def set_metrics_from_selection_mapper(self, selection_mapper, posData):
+        """Set the measurements to compute from a selection saved by
+        `dialogs_set_measurements.SetMeasurementsDialog.currentSelectionMapper`
+        (`{section: {colname: 'Yes'}}`, e.g. the .ini file of the workflow
+        GUI's Set measurements card), without the dialog.
+
+        The sections are the dialog's groups (`measurements.SIZE_METRICS_GROUP`,
+        ...) and one per channel (channels without selected measurements are
+        skipped). Only the listed measurements are computed (channel
+        combined measurements too: the offered ones that are not listed go
+        to `metricsToSkip`) and existing columns are kept.
+
+        Parameters
+        ----------
+        selection_mapper : dict
+            `{section: {colname: value}}`.
+        posData : load.loadData
+            The Position, for its channel combined measurements.
+        """
+        groups = (
+            measurements.SIZE_METRICS_GROUP, measurements.REGIONPROPS_GROUP,
+            measurements.CH_INDIPEND_CUSTOM_METRICS_GROUP,
+            measurements.MIXED_CHANNELS_COMBINE_METRICS_GROUP,
+        )
+        selected = {
+            section: list(colnames)
+            for section, colnames in selection_mapper.items()
+        }
+        channels = [section for section in selected if section not in groups]
+        self.init_args(channels, '')
+        self.metricsToSave = {channel: selected[channel] for channel in channels}
+        self.chNamesToProcess = [ch for ch in channels if selected[ch]]
+        self.chNamesToSkip = [ch for ch in channels if not selected[ch]]
+        self.metricsToSkip = {}
+        for channel in channels:
+            offered, _ = measurements.channel_combine_metrics_desc(
+                channel, posData=posData
+            )
+            self.metricsToSkip[channel] = [
+                name for name in offered if name not in selected[channel]
+            ]
+        self.calc_for_each_zslice_mapper = {}
+        self.calc_size_for_each_zslice = False
+        self.sizeMetricsToSave = selected.get(measurements.SIZE_METRICS_GROUP, [])
+        self.regionPropsToSave = tuple(
+            selected.get(measurements.REGIONPROPS_GROUP, ())
+        )
+        # Always set: missing means every one (`_init_metrics_to_save`)
+        self.chIndipendCustomMetricsToSave = tuple(
+            selected.get(measurements.CH_INDIPEND_CUSTOM_METRICS_GROUP, ())
+        )
+        self.mixedChCombineMetricsToSkip = []
+        self.mixedChCombineMetricsToSave = tuple(
+            selected.get(measurements.MIXED_CHANNELS_COMBINE_METRICS_GROUP, ())
+        )
+        self._unselected_existing_cache = None
+        self.delete_unselected_existing_measurements = None
+        self.existing_measurements_to_delete = set()
+        self.existing_measurements_answered = set()
+
     def _combined_equations(self, posData):
         """Equations of the combined measurements that the kernel evaluates.
 
@@ -1870,8 +1930,12 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             posData=None,
             save_metrics=True,
             do_init_metrics=True,
-            last_cca_frame_i=None
-        ):      
+            last_cca_frame_i=None,
+            return_table=False
+        ):
+        # `return_table`: return the acdc_output table instead of saving it
+        # and raise the errors of the frames instead of logging them
+        # (workflow GUI: the Save segmentation card saves it)
         if posData is None:
             posData = self._load_posData(img_path, end_filename_segm)
         
@@ -1909,11 +1973,12 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         
         self.init_signals(computeMetricsWorker, saveDataWorker)
         
-        self.log(
-            'Loading the following files:\n'
-            f'Segmentation file name: {os.path.basename(posData.segm_npz_path)}\n'
-            f'ACDC output file name: {os.path.basename(posData.acdc_output_csv_path)}'
-        )
+        if not return_table:
+            self.log(
+                'Loading the following files:\n'
+                f'Segmentation file name: {os.path.basename(posData.segm_npz_path)}\n'
+                f'ACDC output file name: {os.path.basename(posData.acdc_output_csv_path)}'
+            )
         
         posData.init_segmInfo_df()
 
@@ -2015,6 +2080,8 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                     *calc_metrics_addtional_args
                 )
             except Exception as error:
+                if return_table:
+                    raise
                 traceback_format = traceback.format_exc()    
                 self.log(f'\n{traceback_format}')
                 if computeMetricsWorker is not None:
@@ -2039,6 +2106,8 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                     acdc_df, prev_lab, lab, posData
                 )
             except Exception as error:
+                if return_table:
+                    raise
                 traceback_format = traceback.format_exc()
                 self.log(f'\n{traceback_format}')
                 if computeMetricsWorker is not None:
@@ -2069,19 +2138,21 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             print('-'*30)
             return
         
-        self._concat_and_save_acdc_df(
+        return self._concat_and_save_acdc_df(
             acdc_df_li, keys, posData, save_metrics,
             computeMetricsWorker=computeMetricsWorker,
             saveDataWorker=saveDataWorker,
             last_cca_frame_i=last_cca_frame_i,
             stop_frame_n=stop_frame_n,
-            existing_cols=existing_cols
+            existing_cols=existing_cols,
+            return_table=return_table
         )
     
     def _concat_and_save_acdc_df(
             self, acdc_df_li, keys, posData, save_metrics,
             computeMetricsWorker=None, saveDataWorker=None,
-            last_cca_frame_i=None, stop_frame_n=None, existing_cols=None
+            last_cca_frame_i=None, stop_frame_n=None, existing_cols=None,
+            return_table=False
         ):
         
         all_frames_acdc_df = pd.concat(
@@ -2119,6 +2190,9 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             all_frames_acdc_df = self._add_rows_after_stop_frame(
                 all_frames_acdc_df, posData, stop_frame_n, save_metrics
             )
+        if return_table:
+            return all_frames_acdc_df
+        
         custom_annot_columns = posData.getCustomAnnotColumnNames()
         self.log(
             f'Saving acdc_output to: "{posData.acdc_output_csv_path}"'

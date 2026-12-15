@@ -1036,6 +1036,46 @@ def test_selected_combined_named_like_a_vs_column_is_saved(app, experiment):
     assert df['GFP_sum_meanProj_vs_mCherry'].notna().all()
 
 
+
+@pytest.mark.slow
+def test_kernel_from_selection_mapper_selects_as_the_dialog(app, experiment):
+    """`set_metrics_from_selection_mapper` (the saved selection, without the
+    dialog: Set measurements card of the workflow GUI) selects what the
+    dialog selects, also among the combined measurements."""
+    images_path, _ = experiment
+    posData = add_equations(
+        images_path,
+        channel=[
+            ('GFP_double', 'GFP_mean_meanProj*2'),
+            ('GFP_half', 'GFP_mean_meanProj/2'),
+        ],
+        mixed=[('mix1', 'GFP_mean_meanProj*mCherry_mean_meanProj')]
+    )
+    win = build_dialog(posData, existing_cols=[])
+    select_only(win, 'GFP_double', 'mix1')
+    win.ok_cb()
+    from_dialog = kernel_from_dialog(win)
+    from_mapper = cli.ComputeMeasurementsKernel(None, '', False)
+    from_mapper.set_metrics_from_selection_mapper(
+        win.currentSelectionMapper(), posData
+    )
+    win.deleteLater()
+
+    def selection(kernel):
+        return (
+            kernel.chNamesToProcess,
+            {ch: sorted(cols) for ch, cols in kernel.metricsToSave.items() if cols},
+            sorted(kernel.sizeMetricsToSave),
+            tuple(kernel.regionPropsToSave),
+            tuple(getattr(kernel, 'chIndipendCustomMetricsToSave', ())),
+            tuple(kernel.mixedChCombineMetricsToSave),
+            kernel._combined_plan(posData).selected,
+        )
+
+    assert selection(from_mapper) == selection(from_dialog)
+    assert from_mapper._combined_plan(posData).selected == {'GFP_double', 'mix1'}
+
+
 def test_stop_frame_keeps_the_later_frames(tmp_path):
     """The Compute measurements utility and headless runs compute the
     frames before the stop frame: the later rows (with their annotations)
