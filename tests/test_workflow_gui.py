@@ -1956,3 +1956,92 @@ def test_closed_dialogs_confirm_the_content_the_workflow_changes(loadedWin):
     zCard._openDialog()
     zCard.dialog.cancel_clicked()
     assert zCard.dialog.getContent() == content
+
+
+# --- undo follow-up fixes ---
+
+
+def test_undoing_an_ok_restores_the_connections_its_dialog_removed(
+        loadedWin
+    ):
+    """Undoing the OK of a dialog that removed a connection while it was
+    open (a step of the combine card deleted) restores the connection (it
+    restored only the card's content)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    combineCard = _addCard(win, 'combine_channels', x=250, ok=False)
+    combineCard.dialog.combineChannelsWidget.addStep()
+    _clickOk(combineCard.dialog)
+    _connect(win, imgCard, 0, combineCard, 0)
+    _connect(win, imgCard, 0, combineCard, 1)
+    combineCard._openDialog()
+    combineCard.dialog.combineChannelsWidget.removeStep(step_n=2)
+    assert len(win.dropZone.lines) == 1
+    _clickOk(combineCard.dialog)
+
+    win._onUndoTriggered()
+    (combineCard,) = _cardsByKey(win, 'combine_channels')
+    assert len(combineCard.dialog.combineChannelsWidget.stepsWidgets) == 2
+    assert len(win.dropZone.lines) == 2
+
+
+def _zStackChain(win):
+    """Image of 5 z-slices -> z-stack card A (no collapse) -> z-stack card
+    B (z-slice 4)."""
+    win.posData.SizeZ = 5
+    imgCard = _addCard(win, 'input_image')
+    zCardA = _addCard(win, 'zstack_manipulation', x=250)
+    zCardB = _addCard(win, 'zstack_manipulation', x=500)
+    _connect(win, imgCard, 0, zCardA, 0)
+    _connect(win, zCardA, 0, zCardB, 0)
+    zCardB._openDialog()
+    _selectItem(zCardB.dialog.collapse3dTo2dSelector, 'single_plane_z_slice')
+    zCardB.dialog.singlePlaneZSliceSpinbox.setValue(4)
+    _clickOk(zCardB.dialog)
+    return zCardA, zCardB
+
+
+def _zSlices(win):
+    return [
+        card.dialog.getContent()['single_plane_z_slice']
+        for card in _cardsByKey(win, 'zstack_manipulation')
+    ]
+
+
+def test_undoing_an_ok_restores_the_dialogs_it_changed_downstream(
+        loadedWin
+    ):
+    """Undoing the OK of a dialog whose edits changed a closed dialog
+    downstream (its z-slice lowered to the new input's maximum) restores
+    that one too (it stayed lowered)."""
+    win = loadedWin
+    zCardA, _ = _zStackChain(win)
+    zCardA._openDialog()
+    _selectItem(zCardA.dialog.collapse3dTo2dSelector, 'max')
+    assert _zSlices(win) == [1, 1]
+    _clickOk(zCardA.dialog)
+
+    win._onUndoTriggered()
+    zCardA, _ = _cardsByKey(win, 'zstack_manipulation')
+    assert zCardA.dialog.getContent()['collapse_3d_to_2d'] == 'none'
+    assert _zSlices(win) == [1, 4]
+
+
+def test_ok_that_only_changed_a_dialog_downstream_is_an_undo_step(
+        loadedWin
+    ):
+    """An OK whose dialog has its old content again, but whose edits changed
+    a closed dialog downstream, is an unsaved change and an undo step (it
+    was neither: closing did not ask to save)."""
+    win = loadedWin
+    zCardA, _ = _zStackChain(win)
+    win.setUnsavedWork(False)  # As after saving
+    zCardA._openDialog()
+    _selectItem(zCardA.dialog.collapse3dTo2dSelector, 'max')
+    _selectItem(zCardA.dialog.collapse3dTo2dSelector, 'none')
+    _clickOk(zCardA.dialog)
+    assert _zSlices(win) == [1, 1]
+    assert win.unsaved_work
+
+    win._onUndoTriggered()
+    assert _zSlices(win) == [1, 4]

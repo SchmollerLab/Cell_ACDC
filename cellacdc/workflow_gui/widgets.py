@@ -448,7 +448,9 @@ class WorkflowCardZoneWidget(QWidget):
     undo states hold only confirmed content, and Cancel restores it in the
     dialog. A new card is unconfirmed until the first OK of its dialog: the
     undo states leave it out, so that OK is the undo step that adds it, and
-    Cancel removes it.
+    Cancel removes it. The undo step of an OK is the workflow when the
+    dialog opened (its edits may remove connections and change dialogs
+    downstream), or the current one if other undo steps came meanwhile.
 
     Args:
         functions (WorkflowBaseFunctions): The card type.
@@ -493,6 +495,9 @@ class WorkflowCardZoneWidget(QWidget):
         self._creation_aborted = False
         # When restoring state the card is already configured — no initial dialog.
         self._is_first_dialog_interaction_pending = show_initial_dialog
+        # (workflow state, undo steps registered) when the dialog opened,
+        # None if never opened (loading accepts the dialogs)
+        self._workflow_at_open = None
 
         self.functions.setAcceptedInputs = self.setAcceptedInputs
         self.functions.setOutputs = self.setOutputs
@@ -610,10 +615,17 @@ class WorkflowCardZoneWidget(QWidget):
         self.updatePreview()
 
     def _onDialogAccepted(self):
-        """Confirm the dialog content: the undo step reverts only this
-        card's content (or, at the first OK, removes the card)."""
+        """Confirm the dialog content. The undo step reverts the workflow
+        to when the dialog opened (also the connections and the dialogs
+        downstream that its edits changed), or, if other undo steps came
+        meanwhile, only this card's content (at the first OK: removes the
+        card)."""
         # The workflow with the previous content (without the card if new)
         previous_state = self.workflowGui._captureWorkflowState()
+        if self._workflow_at_open is not None:
+            state_at_open, steps_at_open = self._workflow_at_open
+            if steps_at_open == self.workflowGui._undo_steps_registered:
+                previous_state = state_at_open
         self._is_first_dialog_interaction_pending = False
         self._confirmContent()
         self.workflowGui._registerWorkflowChange(previous_state)
@@ -856,6 +868,12 @@ class WorkflowCardZoneWidget(QWidget):
 
     def _openDialog(self):
         """Open the configuration dialog for this card."""
+        # Reopening an open dialog keeps the workflow from its first opening
+        if not self.dialog.isVisible():
+            self._workflow_at_open = (
+                self.workflowGui._captureWorkflowState(),
+                self.workflowGui._undo_steps_registered,
+            )
         self.functions.runDialog_cb(self.dialog)
 
     def _deleteCard(self):

@@ -46,4 +46,11 @@ those folders until others are selected. New Workflow, Load Workflow and the
 recent workflows ask to save unsaved changes first; Open New Image Folder
 keeps the cards and marks the workflow as changed (main.json saves the
 folders).
+
+Undo and redo restore whole workflow states, which hold each card's
+confirmed content (set at each OK and when the workflow changes a closed
+dialog), never the edits of an open dialog, and leave out the new cards
+whose first dialog is still open (Cancel removes them). An OK undoes back to
+when its dialog opened, with the connections and the dialogs downstream that
+its edits changed, unless other undo steps came meanwhile.
 """

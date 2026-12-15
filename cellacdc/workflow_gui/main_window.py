@@ -119,6 +119,8 @@ class WorkflowGui(QMainWindow):
         self._isAskingSaveBeforeClosing = False
         self._undo_stack = deque(maxlen=100)
         self._redo_stack = []
+        # Counts the undo steps (the stack is capped: its length stops)
+        self._undo_steps_registered = 0
         self._io_actions_lock_depth = 0
         self._validationErrorsMsgBox = None
         self.data_loaded = False
@@ -688,6 +690,7 @@ class WorkflowGui(QMainWindow):
             return
 
         self._undo_stack.append(previous_state)
+        self._undo_steps_registered += 1
         self._redo_stack.clear()
         self._updateUndoRedoActions()
         self.setUnsavedWork(True)
