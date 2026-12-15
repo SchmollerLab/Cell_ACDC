@@ -23,7 +23,9 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from qtpy.QtCore import Qt
-from qtpy.QtWidgets import QAction, QApplication, QToolBar, QToolButton
+from qtpy.QtWidgets import (
+    QAction, QApplication, QButtonGroup, QToolBar, QToolButton
+)
 
 from cellacdc.gui.dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc.gui.main_window import (
@@ -330,6 +332,7 @@ class _PromptsHost:
     REAL_METHODS = (
         'magicPrompts_cb', 'applyMagicPromptsPromptType',
         'uncheckLeftClickButtons', 'promptPointsLayerClickButtons',
+        'uncheckMagicPromptsForOtherTool', 'uncheckQButton',
         'deactivatePromptPointsLayerClickButtons',
         'reactivatePromptPointsLayerClickButtons',
     )
@@ -353,6 +356,13 @@ class _PromptsHost:
         self.brushButton = QToolButton()
         self.brushButton.setCheckable(True)
         self.leftClickButtons = [self.pointsButton, self.brushButton]
+        # Right-click tools (e.g., Edit ID), also with the points buttons
+        self.editIDButton = QToolButton()
+        self.editIDButton.setCheckable(True)
+        self.checkableQButtonsGroup = QButtonGroup()
+        self.checkableQButtonsGroup.setExclusive(False)
+        self.checkableQButtonsGroup.addButton(self.pointsButton)
+        self.checkableQButtonsGroup.addButton(self.editIDButton)
         self.controlToolBars = []
         self.promptPointsButtonsToRecheck = []
         self.undoAddPointQueueMapper = {}
@@ -385,11 +395,28 @@ def test_turning_magic_prompts_off_and_on_keeps_adding_points(app):
     assert host.pointsButton.isChecked()
 
 
+def _activate_tool(host, tool):
+    """As the slots of the tools do when they are checked"""
+    if tool == 'brush':
+        # `Brush_cb`
+        host.brushButton.setChecked(True)
+        host.uncheckLeftClickButtons(host.brushButton)
+    elif tool == 'keep_ids':
+        # `keepIDs_cb`
+        host.uncheckLeftClickButtons(None)
+    else:
+        # A click on a button of `checkableQButtonsGroup` (Edit ID, Copy
+        # lost object, ...) checks it, then emits `buttonClicked`
+        host.editIDButton.setChecked(True)
+        host.uncheckQButton(host.editIDButton)
+
+
+@pytest.mark.parametrize('tool', ['brush', 'keep_ids', 'edit_id'])
 @pytest.mark.parametrize('prompt_type', ['point', 'box'])
 def test_other_tool_and_magic_prompts_again_keep_adding_points(
-        app, prompt_type
+        app, prompt_type, tool
     ):
-    """Picking another left-click tool (e.g., brush) unchecked the
+    """Picking another tool (e.g., brush, Keep IDs, Edit ID) unchecked the
     click-to-add button of the prompts points layer for good: turning Magic
     prompts on again did not check it (no add-points cursor). The tool now
     turns Magic prompts off, which records the button."""
@@ -398,9 +425,7 @@ def test_other_tool_and_magic_prompts_again_keep_adding_points(
     host.magicPromptsToolButton.setChecked(True)
     host.pointsButton.setChecked(True)
 
-    # As `Brush_cb` does when the brush is checked
-    host.brushButton.setChecked(True)
-    host.uncheckLeftClickButtons(host.brushButton)
+    _activate_tool(host, tool)
     assert not host.magicPromptsToolButton.isChecked()
     assert not host.pointsButton.isChecked()
 
@@ -408,3 +433,20 @@ def test_other_tool_and_magic_prompts_again_keep_adding_points(
 
     assert host.pointsButton.isChecked()
     assert not host.brushButton.isChecked()
+
+
+def test_unchecking_another_tool_keeps_magic_prompts_on(app):
+    """Clicking a checked right-click tool to turn it off (also emits
+    `buttonClicked`) leaves Magic prompts on, and so does a click on the
+    points button of Magic prompts."""
+    host = _PromptsHost()
+    host.editIDButton.setChecked(True)
+    host.magicPromptsToolButton.setChecked(True)
+
+    host.editIDButton.setChecked(False)
+    host.uncheckQButton(host.editIDButton)
+    host.pointsButton.setChecked(True)
+    host.uncheckQButton(host.pointsButton)
+
+    assert host.magicPromptsToolButton.isChecked()
+    assert host.pointsButton.isChecked()

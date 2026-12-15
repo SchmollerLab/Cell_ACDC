@@ -69,6 +69,8 @@ class ModesGuiElements:
             )
 
     def uncheckQButton(self, button):
+        if button.isChecked():
+            self.uncheckMagicPromptsForOtherTool(button)
         # Manual exclusive where we allow to uncheck all buttons
         for b in self.checkableQButtonsGroup.buttons():
             if b != button:
@@ -396,19 +398,21 @@ class ModesGuiElements:
                 # Not all the LeftClickButtons have toggled connected
                 pass
 
-    def uncheckLeftClickButtons(self, sender):
-        isOtherTool = (
-            sender is not None
-            and sender is not self.magicPromptsToolButton
-            and sender not in self.promptPointsLayerClickButtons()
-        )
-        if self.magicPromptsToolButton.isChecked() and isOtherTool:
-            # Activating another left-click tool (e.g., brush) turns Magic
-            # prompts off (W is not a left-click button). Before unchecking
-            # the buttons, so that it records the checked prompt points
-            # buttons, checked again when Magic prompts is turned on
-            self.magicPromptsToolButton.setChecked(False)
+    def uncheckMagicPromptsForOtherTool(self, sender):
+        """Activating another tool (e.g., brush, Keep IDs (`sender` None),
+        Edit ID) turns Magic prompts off. Called before the other tool
+        unchecks the buttons, so that Magic prompts records its checked
+        prompt points buttons, checked again when it is turned on."""
+        if not self.magicPromptsToolButton.isChecked():
+            return
+        if sender is self.magicPromptsToolButton:
+            return
+        if sender in self.promptPointsLayerClickButtons():
+            return
+        self.magicPromptsToolButton.setChecked(False)
 
+    def uncheckLeftClickButtons(self, sender):
+        self.uncheckMagicPromptsForOtherTool(sender)
         for button in self.leftClickButtons:
             if button != sender:
                 button.setChecked(False)
