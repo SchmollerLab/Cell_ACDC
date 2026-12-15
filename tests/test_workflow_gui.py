@@ -749,3 +749,24 @@ def test_loading_warns_about_cards_that_cannot_be_restored(
     assert len(other.dropZone.cards) == 1
     assert [title for title, _ in shown] == ['Workflow cards not loaded']
     assert 'Obsolete' in shown[0][1]
+
+
+def test_validation_message_does_not_block_saving(
+        loadedWin, tmp_path, monkeypatch
+    ):
+    """Only an open card dialog blocks saving (any visible dialog did,
+    e.g. the window's own validation message)."""
+    win = loadedWin
+    segmentCard = _addCard(win, 'segment')
+    win._onValidationStatusLabelClicked()
+    assert win._validationErrorsMsgBox.isVisible()
+    shown = _answerPrompts(monkeypatch)
+    save_dir = str(tmp_path / 'workflow')
+    assert win.saveWorkflow(save_dir) is not None
+    assert shown == []
+
+    segmentCard._openDialog()
+    assert win.saveWorkflow(save_dir) is None
+    assert [title for title, _ in shown] == ['Save blocked']
+    segmentCard.dialog.hide()
+    win._validationErrorsMsgBox.close()

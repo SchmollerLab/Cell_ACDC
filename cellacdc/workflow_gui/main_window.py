@@ -5,7 +5,7 @@ from qtpy.QtGui import QIcon, QGuiApplication
 from qtpy.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QListWidgetItem, QLabel, QVBoxLayout,
     QSizePolicy, QPlainTextEdit, QAbstractItemView, QAction,
-    QPushButton, QApplication, QDialog, QDockWidget,
+    QPushButton, QDockWidget,
 )
 from qtpy.QtCore import Signal, Qt, QTimer
 
@@ -720,10 +720,11 @@ class WorkflowGui(QMainWindow):
         self._updateUndoRedoActions()
 
     def _canSaveWorkflow(self):
-        """Return True if no dialog is open, else ask to close it first."""
+        """Return True if no card dialog is open (its edits are not
+        confirmed yet), else ask to close it first."""
         open_dialog = next((
-            widget for widget in QApplication.topLevelWidgets()
-            if widget.isVisible() and isinstance(widget, QDialog)
+            proxy.widget().dialog for proxy in self.dropZone.cards.values()
+            if proxy.widget().dialog.isVisible()
         ), None)
         if open_dialog is None:
             return True
