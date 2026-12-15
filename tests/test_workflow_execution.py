@@ -1,9 +1,11 @@
 """Workflow execution (`cellacdc.workflow_gui.execution`, spec: package
 docstring): saved workflow folders (written here without the GUI) run on
 synthetic Positions, card by card, and the files they save."""
+import dataclasses
 import json
 import logging
 import os
+import types
 from unittest import mock
 
 import numpy as np
@@ -15,6 +17,7 @@ import skimage.filters
 import skimage.io
 
 from cellacdc import _run, config, load
+from cellacdc.core import segmentation as core_segmentation
 from cellacdc.myutils import app_info, filesystem
 from cellacdc.myutils import segm_models
 from cellacdc.workflow_gui.execution import data as execution_data
@@ -24,6 +27,9 @@ from cellacdc.workflow_gui.execution import segmentation as segmentation_runners
 pytestmark = pytest.mark.core
 
 BASENAME = 'exp_s01_'
+CROP = {'y_top': 5, 'x_left': 3, 'SizeY': 30, 'SizeX': 40}
+# `position` of runners run alone: only its name is used, in messages
+POSITION = types.SimpleNamespace(relPath='Position_1')
 
 
 def write_position(
@@ -255,20 +261,57 @@ def test_thresholding_segments_and_saves(tmp_path):
         assert np.all(lab[2:5, 2:5] > 0) and np.all(lab[7:10, 8:12] > 0)
 
 
+def test_thresholding_segments_3d_volumes_only_of_zstacks(monkeypatch):
+    """A confirmed "Segment 3D volume" (the card keeps it for 2D inputs)
+    reaches the model only for z-stacks."""
+    calls = []
+    segment = core_segmentation.segm_model_segment
+
+    def recordingSegment(model, image, model_kwargs, **kwargs):
+        calls.append((image.ndim, model_kwargs['segment_3D_volume']))
+        return segment(model, image, model_kwargs, **kwargs)
+
+    monkeypatch.setattr(core_segmentation, 'segm_model_segment', recordingSegment)
+    runner = segmentation_runners.SegmentRunner()
+    context = execution_engine.RunContext(logger_func=lambda text: None)
+    card = execution_engine.CardSpec(
+        '1', 'segment', 'Segment', {'thresholding.segment': {
+            'gauss_sigma': '0.0', 'threshold_method': 'threshold_otsu',
+            'segment_3D_volume': 'True',
+        }}, 'Automatic thresholding', {0: ('0', 0)},
+    )
+    assert runner.prepare(card, context)
+    for SizeZ in (1, 3):
+        video = np.repeat(_squares_video(SizeT=1)[:, None], SizeZ, axis=1)
+        image = execution_data.WorkflowData('img', video)
+        runner.run(card, {0: image}, POSITION, context)
+    runner.release(card, context)
+    assert calls == [(2, False), (3, True)]
+
+
 class _FakeModel:
-    def __init__(self, calls, bad=False):
+    def __init__(self, calls, bad=False, writes=False):
         self.calls = calls
         self.bad = bad
+        # Writes into its image, as some models do
+        self.writes = writes
 
     def segment(self, image, flag=False, size=1, name='a'):
         self.calls.append(('segment', image.shape, flag, size, name))
         if self.bad:
             return np.zeros((3, 3))
-        return image[..., 0] > 500
+        # (Y, X, channels) with a second channel
+        lab = (image[..., 0] if image.ndim == 3 else image) > 500
+        if self.writes:
+            image[...] = 0
+        return lab
 
     def segment3DT(self, video, signals=None, flag=False, size=1, name='a'):
         self.calls.append(('segment3DT', video.shape, flag, size, name, signals))
-        return video > 500
+        lab = video > 500
+        if self.writes:
+            video[...] = 0
+        return lab
 
     def second_ch_img_to_stack(self, first, second):
         return np.stack([first, second], axis=-1)
@@ -296,7 +339,10 @@ class _FakeExecution:
 
     def init_model(self, init_kwargs, is_rgb=None):
         self.init = (init_kwargs, is_rgb)
-        self.model = _FakeModel(self.calls, bad=self.model_name == 'bad')
+        self.model = _FakeModel(
+            self.calls, bad=self.model_name == 'bad',
+            writes=self.model_name == 'writes',
+        )
         return self.model
 
     def release(self, model):
@@ -385,6 +431,44 @@ def test_model_output_of_another_shape_stops_the_run(tmp_path):
     assert executions[0].stopped
 
 
+def test_in_process_model_gets_a_copy_and_the_crop_is_kept(tmp_path):
+    """A model of this process that writes into its image changes neither
+    the input (per frame and whole time-lapse) nor its other users; the
+    segmentation keeps the image's crop; a second channel cropped otherwise
+    is refused."""
+    executions = []
+    context = execution_engine.RunContext(
+        logger_func=lambda text: None,
+        model_execution_factory=lambda name: _FakeExecution(name, executions),
+    )
+    runner = segmentation_runners.SegmentRunner()
+    video = _squares_video().reshape((2, 1, 12, 14))
+    image = execution_data.WorkflowData('img', video.copy(), crop=CROP)
+    for card_id, reduce_memory in (('1', True), ('2', False)):
+        ini_path = tmp_path / f'{card_id}.ini'
+        ini_path.write_text(_fake_model_ini('writes', reduce_memory))
+        card = execution_engine.CardSpec(
+            card_id, 'segment', 'Segment',
+            segmentation_runners.read_ini(str(ini_path)), 'writes',
+            {0: ('0', 0)},
+        )
+        assert runner.prepare(card, context)
+        out = runner.run(card, {0: image}, POSITION, context)[0]
+        runner.release(card, context)
+        assert np.array_equal(image.data, video)
+        assert out.crop == CROP and out.data[:, 0, 2:5, 2:5].all()
+    assert [execution.calls[0][0] for execution in executions] == [
+        'segment', 'segment3DT'
+    ]
+
+    card = execution_engine.CardSpec(
+        '3', 'segment', 'Segment', {}, 'writes', {0: ('0', 0), 1: ('1', 0)}
+    )
+    second = execution_data.WorkflowData('img', video.copy())
+    with pytest.raises(execution_data.WorkflowError, match='not cropped the same'):
+        runner.run(card, {0: image, 1: second}, POSITION, context)
+
+
 def _postprocess_card(content, inputs=(0,)):
     return execution_engine.CardSpec(
         '5', 'postprocess_segmentation', 'Post-process', content, None,
@@ -446,6 +530,37 @@ def test_postprocess_filters_without_and_with_measurements():
         runner.run(card, {0: segm, 1: metrics}, None, context)
     with pytest.raises(execution_data.WorkflowError, match='no measurements'):
         runner.run(_postprocess_card(card.content), {0: segm}, None, context)
+
+
+def test_postprocess_keeps_the_annotations_only_if_no_object_is_removed():
+    """The table and tracked lost centroids of a tracker (or of an input
+    segmentation) are passed on when no object was removed, else dropped
+    with a log line; the crop is always kept."""
+    runner = segmentation_runners.PostProcessSegmentationRunner()
+    lines = []
+    context = execution_engine.RunContext(logger_func=lines.append)
+    segm = dataclasses.replace(
+        _segm_with_small_object(),
+        table=pd.DataFrame({'generation_num_tree': [1, 1, 1]}),
+        tracked_lost_centroids={0: [], 1: [(3.0, 3.0)]}, crop=CROP,
+    )
+    kwargs = {'min_solidity': None, 'min_area': 5, 'max_elongation': None,
+              'min_obj_no_zslices': 0}
+    card = _postprocess_card({
+        'kwargs': kwargs, 'selected_features_range': {},
+        'selected_features_group': {},
+    })
+    out = runner.run(card, {0: segm}, POSITION, context)[0]
+    assert out.table is segm.table and out.crop == CROP
+    assert out.tracked_lost_centroids is segm.tracked_lost_centroids
+    assert not lines
+
+    card.content['kwargs'] = {**kwargs, 'min_area': 10}
+    out = runner.run(card, {0: segm}, POSITION, context)[0]
+    assert out.table is None and out.tracked_lost_centroids is None
+    assert out.crop == CROP and not out.data[0, 0, 3, 3]
+    [line] = lines
+    assert 'card 5' in line and 'Position_1' in line and 'not passed on' in line
 
 
 def _untracked_video():
@@ -520,6 +635,43 @@ def test_tracker_table_is_attached_without_writing_files(tmp_path):
     assert out.table.index.names == ['frame_i', 'Cell_ID']
     assert 'generation_num_tree' in out.table.columns
     assert set(out.table.index.get_level_values('frame_i')) == {0, 1, 2}
+
+
+def test_normal_division_tracker_passes_its_lost_centroids_and_the_crop():
+    """The centroids of the mothers that divided come with the tracked
+    segmentation ({frame_i: [(y, x)]}, as `loadData.saveTrackedLostCentroids`
+    saves them), which keeps the input's crop; the table of the input
+    segmentation is not passed on (logged); an image cropped otherwise is
+    refused."""
+    name = 'CellACDC_normal_division'
+    content = {f'{name}.init': {}, f'{name}.segment': {'IoA_thresh': '0.8'}}
+    card = execution_engine.CardSpec(
+        '1', 'track', 'Track', content, name, {0: ('0', 0)}
+    )
+    runner = segmentation_runners.TrackRunner()
+    lines = []
+    context = execution_engine.RunContext(logger_func=lines.append)
+    assert runner.prepare(card, context)
+    # Frame 0: object 1; frames 1, 2: its daughters (rows 2-5 and 6-9)
+    video = np.zeros((3, 1, 12, 14), np.uint32)
+    video[0, 0, 2:10, 3:11] = 1
+    video[1:, 0, 2:6, 3:11] = 4
+    video[1:, 0, 6:10, 3:11] = 3
+    table = pd.DataFrame({'cell_cycle_stage': ['G1']})
+    segm = execution_data.WorkflowData('segm', video, table=table, crop=CROP)
+    out = runner.run(card, {0: segm}, POSITION, context)[0]
+    assert out.tracked_lost_centroids == {0: [], 1: [(5.5, 6.5)], 2: []}
+    assert out.crop == CROP and out.table is not table
+    assert [line for line in lines if 'not passed on' in line] == [
+        '    card 1 ("Track"): the annotation table of the segmentation of '
+        'Position_1 is not passed on, because tracking changes the IDs.'
+    ]
+
+    card.inputs[1] = ('2', 0)
+    image = execution_data.WorkflowData('img', np.zeros((3, 1, 12, 14)))
+    with pytest.raises(execution_data.WorkflowError, match='not cropped the same'):
+        runner.run(card, {0: segm, 1: image}, POSITION, context)
+    runner.release(card, context)
 
 
 def test_track_errors_and_single_frames(tmp_path):
