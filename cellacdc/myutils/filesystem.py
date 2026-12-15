@@ -146,24 +146,23 @@ def get_images_folderpath(folderpath):
     
     return ''
 
-def checkDataIntegrity(filenames, parent_path, parentQWidget=None, warn=True):
+def checkDataIntegrity(filenames, parent_path, parentQWidget=None):
     if not filenames:
-        if warn:
-            msg = widgets_message_box.myMessageBox(wrapText=False)
-            txt = html_utils.paragraph(
-                'Cell-ACDC could not find any files in the folder '
-                f'<b>{parent_path}</b>.<br><br>'
-                'Please make sure that the folder contains at least one image file.<br><br>'
-                'Thank you for your patience!'
-            )
-            msg.warning(parentQWidget, 'Selected folder is emppty', txt)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(
+            'Cell-ACDC could not find any files in the folder '
+            f'<b>{parent_path}</b>.<br><br>'
+            'Please make sure that the folder contains at least one image file.<br><br>'
+            'Thank you for your patience!'
+        )
+        msg.warning(parentQWidget, 'Selected folder is emppty', txt)
         raise FileNotFoundError(
             f'No files found in the folder {parent_path}. '
         )
             
     char = filenames[0][:2]
     startWithSameChar = all([f.startswith(char) for f in filenames])
-    if not startWithSameChar and warn:
+    if not startWithSameChar:
         msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(
             'Cell-ACDC detected files inside the folder '
@@ -196,7 +195,6 @@ def checkDataIntegrity(filenames, parent_path, parentQWidget=None, warn=True):
             raise TypeError(
                 'Process aborted by the user.'
             )
-    if not startWithSameChar:
         return False
     return True
 

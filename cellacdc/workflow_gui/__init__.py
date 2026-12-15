@@ -35,5 +35,22 @@ the connections (`from`/`to` card id and port), plus the selected experiment
 folders; each card writes its dialog content next to it. Saving copies the
 previous workflow's files (its `main.json` and the card files it lists) to
 `backups/workflow_<timestamp>` (the last 5 are kept) and replaces them; other
-files and folders of the save folder are never touched.
+files and folders of the save folder are never touched. The card files are
+written to a temporary folder first: a card that cannot be saved leaves the
+previous save as it is (the user is warned).
+
+Loading a workflow reports in a prompt the cards it cannot restore (unknown
+type, unreadable settings file). If its experiment folders cannot be loaded
+(e.g. moved), the user can continue without images: the workflow keeps saving
+those folders until others are selected. New Workflow, Load Workflow and the
+recent workflows ask to save unsaved changes first; Open New Image Folder
+keeps the cards and marks the workflow as changed (main.json saves the
+folders).
+
+Undo and redo restore whole workflow states, which hold each card's
+confirmed content (set at each OK and when the workflow changes a closed
+dialog), never the edits of an open dialog, and leave out the new cards
+whose first dialog is still open (Cancel removes them). An OK undoes back to
+when its dialog opened, with the connections and the dialogs downstream that
+its edits changed, unless other undo steps came meanwhile.
 """

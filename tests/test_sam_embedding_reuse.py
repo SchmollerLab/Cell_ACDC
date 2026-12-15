@@ -395,3 +395,40 @@ def test_postprocess_settings_accept_missing_legacy_option(option, value, expect
     )
     dialogs_model_params.QDialogModelParams.loadLastSelectionPostProcess(window)
     group.setChecked.assert_called_once_with(expected)
+
+
+def test_segmentation_parameters_have_pre_and_post_processing(
+        monkeypatch, tmp_path
+    ):
+    """The parameters dialog of the main GUI and the segmentation module
+    (`init_segm_model_params`) has the pre- and post-processing sections,
+    and "Restore default" shows the custom feature button's prompt again."""
+    from qtpy.QtWidgets import QApplication
+    from cellacdc.myutils import segm_models
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+
+    QApplication.instance() or QApplication([])
+    thresholding = segm_models.import_segment_module('thresholding')
+    init_params, segment_params = segm_models.getModelArgSpec(thresholding)
+    position = SimpleNamespace(
+        sam_embeddings_path=str(tmp_path / 'embeddings.pt'),
+        images_path=str(tmp_path), basename='image_', chNames=['phase'],
+        metadata_df=None, SizeZ=1, isSegm3D=False, user_ch_name='phase',
+    )
+    monkeypatch.setattr(
+        dialogs_model_params.QDialogModelParams, 'exec_', lambda self: None
+    )
+    win = dialogs_model_params.init_segm_model_params(
+        position, 'thresholding', init_params, segment_params
+    )['win']
+    try:
+        assert win.preProcessParamsWidget is not None
+        assert win.postProcessGroupbox is not None
+        selector, = win.postProcessGroupbox.selectedFeaturesDialog.groupbox.selectors
+        prompt = selector.selectButton.text()
+        assert prompt == 'Click to select feature...'
+        selector.setText('cell_area_pxl')
+        win.restoreDefaultPostprocess()
+        assert selector.selectButton.text() == prompt
+    finally:
+        win.close()

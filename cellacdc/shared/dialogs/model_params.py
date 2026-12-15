@@ -227,7 +227,6 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         super().__init__(parent)
 
         self.cancel = True
-        
         self.hide_on_close = hide_on_close
 
         self.setWindowTitle('Automatic thresholding parameters')
@@ -235,6 +234,7 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         layout = QVBoxLayout()
         formLayout = QGridLayout()
         buttonsLayout = QHBoxLayout()
+
         row = 0
         self.sigmaGaussSpinbox = QDoubleSpinBox()
         self.sigmaGaussSpinbox.setValue(1)
@@ -300,7 +300,6 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         self.setFont(fonts.font)
 
         self.configPars = self.loadLastSelection()
-        self._set3DCheckboxEnabled(isSegm3D)
 
     
     def help_cb(self):
@@ -315,8 +314,9 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
             self.hide()
             return
         self.close()
-        
+
     def getContent(self):
+        """Read the parameters (also returned as `segment_kwargs`)."""
         self.gaussSigma = self.sigmaGaussSpinbox.value()
         threshMethod = self.threshMethodCombobox.currentText().lower()
         self.threshMethod = f'threshold_{threshMethod}'
@@ -329,15 +329,11 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         if self.segment3Dcheckbox is not None:
             doSegm3D = self.segment3Dcheckbox.isChecked()
             self.segment_kwargs['segment_3D_volume'] = doSegm3D
-            
         return self.segment_kwargs
 
     def _set3DCheckboxEnabled(self, is_input_3d):
-        if self.segment3Dcheckbox is None:
-            return
-
         self.segment3Dcheckbox.setEnabled(is_input_3d)
-        if not is_input_3d and self.segmentSliceBySliceCheckbox is not None:
+        if not is_input_3d:
             self.segmentSliceBySliceCheckbox.setChecked(True)
     
     def loadLastSelection(self):
@@ -357,8 +353,8 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         self.sigmaGaussSpinbox.setValue(float(section['gauss_sigma']))
 
         threshold_method = section['threshold_method']
-        method = threshold_method[10:].capitalize()
-        self.threshMethodCombobox.setCurrentText(method)
+        Method = threshold_method[10:].capitalize()
+        self.threshMethodCombobox.setCurrentText(Method)
         if self.segment3Dcheckbox is None:
             return
         self.segment3Dcheckbox.setChecked(section.getboolean('segment_3D_volume'))
@@ -367,6 +363,7 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
 class PostProcessSegmParams(QGroupBox):
     valueChanged = Signal(object)
     editingFinished = Signal()
+    # Never emitted (connected by the workflow GUI's post-processing dialog)
     sigNumberChannelsRequested = Signal(int)
 
     def __init__(
@@ -375,9 +372,11 @@ class PostProcessSegmParams(QGroupBox):
             parent=None, 
             maxSize=None, 
             force_postprocess_2D=False,
-            addCustomChannels=False,
             external_metrics=None
         ):
+        """`external_metrics` (list of names): the custom features are
+        chosen among them instead of in the set measurements dialog (see
+        `SelectFeaturesRange`)."""
         QGroupBox.__init__(self, title, parent)
         SizeZ = posData.SizeZ
         self.isSegm3D = posData.isSegm3D
@@ -504,17 +503,12 @@ class PostProcessSegmParams(QGroupBox):
         self.selectedFeaturesDialog = SelectFeaturesRangeDialog(
             posData=posData, parent=self, 
             force_postprocess_2D=force_postprocess_2D,
-            addCustomChannels=addCustomChannels,
             external_metrics=external_metrics,
         )
         self.selectedFeaturesDialog.hide()
         self.addCustomFeaturesButton.clicked.connect(
             self.selectedFeaturesDialog.show
         )
-        if addCustomChannels:
-            self.selectedFeaturesDialog.sigNumberChannelsRequested.connect(
-                self.sigNumberChannelsRequested
-            )
         self.selectedFeaturesDialog.sigValueChanged.connect(self.onValueChanged)
         
         layout.addLayout(addCustomFeatureLayout, row, 0, 1, 2)
@@ -593,7 +587,6 @@ class PostProcessSegmParams(QGroupBox):
 
 
 class QDialogModelParams(QDialog):
-    sigSecondChannelToggled = Signal(bool)
     def __init__(
             self, 
             init_params, 
@@ -929,13 +922,9 @@ class QDialogModelParams(QDialog):
         # self.setModal(True)
         
     def _exit_local_loop_if_running(self):
-        if not hasattr(self, 'loop'):
-            return
-        try:
-            if self.loop.isRunning():
-                self.loop.exit()
-        except Exception:
-            pass
+        # Only a blocking `show` creates the loop
+        if hasattr(self, 'loop'):
+            self.loop.exit()
     
     def warningNoSegmRecipes(self):
         msg = widgets_message_box.myMessageBox(wrapText=False)
@@ -1326,28 +1315,28 @@ class QDialogModelParams(QDialog):
         if askSecondChannel:
             label = QLabel('Second channel (optional):  ')
             groupBoxLayout.addWidget(label, start_row, 0, alignment=Qt.AlignRight)
-            infoText = (
-                'Some models can merge two channels (e.g., cyto + '
-                'nucleus) to obtain better perfomance.\n\n'
-                'Select a channel as additional input to the model.'
-            )
             if self.useInput2AsSecondChannelToggle:
                 self.passInput2AsSecondChannelToggle = widgets_push_buttons.Toggle()
                 groupBoxLayout.addWidget(
                     self.passInput2AsSecondChannelToggle,
                     start_row, 1, 1, 2, alignment=Qt.AlignCenter
                 )
+                # Defined by the workflow GUI's subclass
+                self.passInput2AsSecondChannelToggle.toggled.connect(
+                    self.passInput2AsSecondChannelToggled_cb
+                )
                 infoText = (
                     'Enable this to pass workflow Input 2 as the model second '
                     'channel.\n\nIf disabled, no second channel is used.'
                 )
-                if hasattr(self, 'passInput2AsSecondChannelToggled_cb'):
-                    self.passInput2AsSecondChannelToggle.toggled.connect(
-                    self.passInput2AsSecondChannelToggled_cb
-                )
             else:
                 self.channelsCombobox = widgets_combo_boxes.QCenteredComboBox()
                 groupBoxLayout.addWidget(self.channelsCombobox, start_row, 1, 1, 2)
+                infoText = (
+                    'Some models can merge two channels (e.g., cyto + '
+                    'nucleus) to obtain better perfomance.\n\n'
+                    'Select a channel as additional input to the model.'
+                )
             infoButton = self.getInfoButton('Second channel', infoText)
             groupBoxLayout.addWidget(infoButton, start_row, 3)
             start_row += 1
@@ -1853,10 +1842,7 @@ class QDialogModelParams(QDialog):
             self.applyPostProcessing = self.postProcessGroupbox.isChecked()
             self.standardPostProcessKwargs = self.postProcessGroupbox.kwargs()
         self.secondChannelName = None
-        if hasattr(self, 'passInput2AsSecondChannelToggle'):
-            if self.passInput2AsSecondChannelToggle.isChecked():
-                self.secondChannelName = '__input_2__'
-        elif hasattr(self, 'channelsCombobox'):
+        if hasattr(self, 'channelsCombobox'):
             self.secondChannelName = self.channelsCombobox.currentText()
         if self.secondChannelName == 'None':
             self.secondChannelName = None
@@ -1871,12 +1857,13 @@ class QDialogModelParams(QDialog):
         self.customPostProcessGroupedFeatures = self.groupedFeatures()
 
         if self.hideOnClosing:
+            # Kept for reuse, without saving the last selection (workflow
+            # GUI, whose `closeEvent` cancels)
             self.hide()
             self._exit_local_loop_if_running()
             return
 
         self.saveLastSelection()
-
         self.freePosData()
         self.close()
 
@@ -1994,22 +1981,12 @@ class QDialogModelParams(QDialog):
         if self.hideOnClosing:
             event.ignore()
             self.hide()
-            self._exit_local_loop_if_running()
-            return
-
-        try:
+        else:
             self.freePosData()
-        except Exception as err:
-            pass
-        if hasattr(self, 'loop'):
-            self.loop.exit()
+        self._exit_local_loop_if_running()
 
     def cancel_cb(self, checked):
         self.cancel = True
-        if self.hideOnClosing:
-            self.hide()
-            self._exit_local_loop_if_running()
-            return
         self.freePosData()
     
     def showEvent(self, event) -> None:
@@ -2088,22 +2065,22 @@ class SelectFeaturesRange:
             force_postprocess_2D=False, 
             qparent=None,
             sigValueChanged=None,
-            sigNumberChannelsRequested=None,
-            addCustomChannels=False,
             external_metrics=None,
         ) -> None:
+        """`external_metrics` (list of names, workflow GUI): the feature is
+        chosen in a combobox of these names instead of the set measurements
+        dialog. A name set with `setText` that is not one of them is added
+        in red (stale) and is not a valid selection."""
         self.posData = posData
         self.qparent = qparent
         self.force_postprocess_2D = force_postprocess_2D
         self.sigValueChanged = sigValueChanged
-        self.sigNumberChannelsRequested = sigNumberChannelsRequested
-        self.addCustomChannels = addCustomChannels
-        self.external_metrics = external_metrics
-        self.featureGroup = 'external_metrics'
+        self.isExternal = external_metrics is not None
+        
         self.lowRangeWidgets = CheckableSpinBoxWidgets()
         self.highRangeWidgets = CheckableSpinBoxWidgets()        
         
-        if self.external_metrics is None:
+        if not self.isExternal:
             self.selectButton = widgets_push_buttons.FeatureSelectorButton(
                 'Click to select feature...'
             )
@@ -2113,7 +2090,7 @@ class SelectFeaturesRange:
             self.selectButton.clicked.connect(self.selectFeature)
             self.selectButton.setCursor(Qt.PointingHandCursor)
         else:
-            # Use a combo-box when features come from an external source.
+            self.featureGroup = 'external_metrics'
             self.selectButton = QComboBox()
             self.selectButton.currentTextChanged.connect(
                 self._onExternalMetricChanged
@@ -2121,7 +2098,6 @@ class SelectFeaturesRange:
             self.updateExternalMetrics(external_metrics)
 
         self.selectedFeatureGroups = {}
-        self._selectionBlinker = None
 
         self.widgets = [
             {'pos': (0, 0), 'widget': self.lowRangeWidgets.checkbox}, 
@@ -2134,96 +2110,68 @@ class SelectFeaturesRange:
             {'pos': (2, 0), 'widget': VerticalSpacerEmptyWidget(height=10)}
         ]
         self.columnsStretches = {0: 0, 1: 0, 2: 1, 3: 0, 4: 0}
-        
+    
+    def _isStale(self):
+        combo = self.selectButton
+        return combo.itemData(combo.currentIndex(), Qt.ForegroundRole) is not None
+
+    def _selectExternalMetric(self, text):
+        combo = self.selectButton
+        idx = combo.findText(text)
+        if idx == -1:
+            combo.addItem(text)
+            idx = combo.count() - 1
+            combo.setItemData(idx, QColor('red'), Qt.ForegroundRole)
+        combo.setCurrentIndex(idx)
+
     def _setSelectionInvalidState(self, is_invalid):
-        if not isinstance(self.selectButton, QComboBox):
-            return
         self.selectButton.setStyleSheet(
             self._invalidSelectionStyle if is_invalid else ''
         )
 
     def setText(self, text):
-        if isinstance(self.selectButton, QComboBox):
-            if text == '':
-                self.selectButton.setCurrentIndex(0)
-                self._setSelectionInvalidState(False)
-                return
-
-            idx = self.selectButton.findText(text)
-            if idx == -1:
-                self.selectButton.addItem(text)
-                idx = self.selectButton.findText(text)
-                self.selectButton.setItemData(idx, QColor('red'), Qt.ForegroundRole)
-                self.selectButton.setCurrentIndex(idx)
-                self._setSelectionInvalidState(True)
-                return
-            self.selectButton.setCurrentIndex(idx)
-            has_stale_color = (
-                self.selectButton.itemData(idx, Qt.ForegroundRole) is not None
-            )
-            self._setSelectionInvalidState(has_stale_color)
+        """Set the feature, '' for none."""
+        if not self.isExternal:
+            self.selectButton.setText(text or 'Click to select feature...')
             return
 
-        self.selectButton.setText(text)
+        if text:
+            self._selectExternalMetric(text)
+        else:
+            self.selectButton.setCurrentIndex(0)
+        self._setSelectionInvalidState(bool(text) and self._isStale())
 
     def text(self):
-        if isinstance(self.selectButton, QComboBox):
+        if self.isExternal:
             return self.selectButton.currentText()
         return self.selectButton.text()
 
     def hasValidSelection(self, blink_on_invalid=False):
         text = self.text()
-        if not text:
-            if blink_on_invalid:
-                self._setSelectionInvalidState(True)
-            return False
-        if isinstance(self.selectButton, QComboBox):
-            idx = self.selectButton.currentIndex()
-            has_stale_color = (
-                self.selectButton.itemData(idx, Qt.ForegroundRole) is not None
-            )
-            isValid = (
-                text != self._externalMetricPlaceholder
-                and not has_stale_color
-            )
-            if not isValid and blink_on_invalid:
-                self._setSelectionInvalidState(True)
-            elif isValid:
-                self._setSelectionInvalidState(False)
-            return isValid
+        if not self.isExternal:
+            return bool(text) and 'Click' not in text
 
-        isValid = text.find('Click') == -1
-        if not isValid and blink_on_invalid:
-            self._setSelectionInvalidState(True)
+        isValid = (
+            bool(text) and text != self._externalMetricPlaceholder
+            and not self._isStale()
+        )
+        if isValid or blink_on_invalid:
+            self._setSelectionInvalidState(not isValid)
         return isValid
 
     def hasInvalidExternalMetric(self, blink_on_invalid=False):
         """Return True when a stale (red) external metric is selected."""
-        if not isinstance(self.selectButton, QComboBox):
+        if not self.isExternal:
             return False
-        idx = self.selectButton.currentIndex()
-        color = self.selectButton.itemData(idx, Qt.ForegroundRole)
-        invalid = color is not None
-        if invalid and blink_on_invalid:
-            self._setSelectionInvalidState(True)
-        elif not invalid:
-            self._setSelectionInvalidState(False)
-        return invalid
+        isStale = self._isStale()
+        if not isStale or blink_on_invalid:
+            self._setSelectionInvalidState(isStale)
+        return isStale
 
     def _onExternalMetricChanged(self, text):
-        if isinstance(self.selectButton, QComboBox):
-            is_placeholder = text == self._externalMetricPlaceholder
-            idx = self.selectButton.currentIndex()
-            has_stale_color = (
-                self.selectButton.itemData(idx, Qt.ForegroundRole) is not None
-            )
-            self._setSelectionInvalidState(is_placeholder or has_stale_color)
-
-        if self.sigValueChanged is None:
-            return
-        if text == self._externalMetricPlaceholder:
-            return
-        self.sigValueChanged(None)
+        self._setSelectionInvalidState(
+            text == self._externalMetricPlaceholder or self._isStale()
+        )
     
     def selectFeature(self):
         loadedChNames = [self.posData.user_ch_name]
@@ -2233,14 +2181,9 @@ class SelectFeaturesRange:
         self.selectFeatureDialog = dialogs_set_measurements.SetMeasurementsDialog(
             loadedChNames, notLoadedChNames, isZstack, isSegm3D,
             posData=self.posData, parent=self.qparent,
-            isSingleSelection=True, is_concat=True,
-            addCustomChannels=self.addCustomChannels
+            isSingleSelection=True, is_concat=True
         )
         # self.selectFeatureDialog.resizeVertical()
-        if self.sigNumberChannelsRequested is not None:
-            self.selectFeatureDialog.sigNumberChannelsRequested.connect(
-                self.sigNumberChannelsRequested
-            )
         self.selectFeatureDialog.sigClosed.connect(self.setFeatureText)
         self.selectFeatureDialog.show()
     
@@ -2255,68 +2198,39 @@ class SelectFeaturesRange:
         self.featureGroup = selectedMetricGroup
         
     def updateExternalMetrics(self, external_metrics):
-        if not isinstance(self.selectButton, QComboBox):
-            raise RuntimeError(
-                'updateExternalMetrics can only be called for external-metrics '
-                'selectors'
-            )
-
-        currentText = self.selectButton.currentText()
-        if external_metrics is None:
-            self.external_metrics = []
-        elif isinstance(external_metrics, (list, tuple, set)):
-            self.external_metrics = list(external_metrics)
-        else:
-            raise TypeError(
-                'external_metrics must be None, list, tuple, or set of strings'
-                'However, got type: ' + str(type(external_metrics)) + ' with value: ' + str(external_metrics)
-            )
-
-        if any(not isinstance(metric, str) for metric in self.external_metrics):
-            raise TypeError('external_metrics values must be strings')
-
-        self.selectButton.blockSignals(True)
-        self.selectButton.clear()
-        self.selectButton.addItem(self._externalMetricPlaceholder)
-        self.selectButton.addItems(self.external_metrics)
-
-        for i in range(1, self.selectButton.count()):
-            self.selectButton.setItemData(i, None, Qt.ForegroundRole)
-
+        """Offer `external_metrics`, keeping the selected one (in red if it
+        is not one of them anymore)."""
+        combo = self.selectButton
+        currentText = combo.currentText()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(self._externalMetricPlaceholder)
+        combo.addItems(external_metrics)
         if currentText and currentText != self._externalMetricPlaceholder:
-            idx = self.selectButton.findText(currentText)
-            if idx == -1:
-                self.selectButton.addItem(currentText)
-                idx = self.selectButton.findText(currentText)
-                self.selectButton.setItemData(idx, QColor('red'), Qt.ForegroundRole)
-            self.selectButton.setCurrentIndex(idx)
+            self._selectExternalMetric(currentText)
         else:
-            self.selectButton.setCurrentIndex(0)
-
-        self.selectButton.blockSignals(False)
-
-        if self.sigValueChanged is not None:
-            self.sigValueChanged(None)
+            combo.setCurrentIndex(0)
+        combo.blockSignals(False)
 
 class SelectFeaturesRangeDialog(dialogs_base.QBaseDialog):
     sigValueChanged = Signal(object)
-    sigNumberChannelsRequested = Signal(int)
     
-    def __init__(self, posData=None, parent=None, force_postprocess_2D=False,
-                 addCustomChannels=False, external_metrics=None):
+    def __init__(
+            self, posData=None, parent=None, force_postprocess_2D=False,
+            external_metrics=None
+        ):
         super().__init__(parent)
         
         self.force_postprocess_2D = force_postprocess_2D
+        
         layout = QVBoxLayout()
         self.setWindowTitle('Custom features for post-processing')
         
         self.groupbox = SelectFeaturesRangeGroupbox(
             posData=posData, parent=parent, 
             force_postprocess_2D=force_postprocess_2D,
-            addCustomChannels=addCustomChannels,
             external_metrics=external_metrics
         )
-        self.groupbox.sigNumberChannelsRequested.connect(self.sigNumberChannelsRequested.emit)
         
         buttonsLayout = QHBoxLayout()
         okPushButton = widgets_push_buttons.okPushButton(' Ok ')
@@ -2345,10 +2259,9 @@ class SelectFeaturesRangeDialog(dialogs_base.QBaseDialog):
         return super().showEvent(event)
 
 class SelectFeaturesRangeGroupbox(QGroupBox):
-    sigNumberChannelsRequested = Signal(int)
     def __init__(
             self, posData=None, parent=None, force_postprocess_2D=False,
-            addCustomChannels=False,external_metrics=None
+            external_metrics=None
         ):
         super().__init__(parent)
 
@@ -2357,18 +2270,12 @@ class SelectFeaturesRangeGroupbox(QGroupBox):
 
         self.posData = posData
         self.force_postprocess_2D = force_postprocess_2D
-        self.addCustomChannels = addCustomChannels
         self.external_metrics = external_metrics
         
         self._layout = QGridLayout()
         self._layout.setVerticalSpacing(0)
 
-        firstSelector = SelectFeaturesRange(
-            posData, force_postprocess_2D=force_postprocess_2D,
-            addCustomChannels=self.addCustomChannels,
-            sigNumberChannelsRequested=self.sigNumberChannelsRequested.emit,
-            external_metrics=external_metrics,
-        )
+        firstSelector = self._newSelector()
         self.addButton = widgets_push_buttons.addPushButton('  Add feature    ')
         self.addButton.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
@@ -2390,14 +2297,15 @@ class SelectFeaturesRangeGroupbox(QGroupBox):
 
         self.addButton.clicked.connect(self.addFeatureField)
 
-    def addFeatureField(self):
-        row = self._layout.rowCount()
-        selector = SelectFeaturesRange(
+    def _newSelector(self):
+        return SelectFeaturesRange(
             self.posData, force_postprocess_2D=self.force_postprocess_2D,
-            addCustomChannels=self.addCustomChannels,
-            sigNumberChannelsRequested=self.sigNumberChannelsRequested.emit,
             external_metrics=self.external_metrics,
         )
+
+    def addFeatureField(self):
+        row = self._layout.rowCount()
+        selector = self._newSelector()
         delButton = widgets_push_buttons.delPushButton('Remove feature')
         delButton.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
@@ -2453,8 +2361,11 @@ class SelectFeaturesRangeGroupbox(QGroupBox):
             selector.updateExternalMetrics(external_metrics)
 
     def hasInvalidExternalMetrics(self, blink_on_invalid=False):
-        results = [s.hasInvalidExternalMetric(blink_on_invalid=blink_on_invalid) for s in self.selectors]
-        return any(results)
+        # A list, not a generator: every selector updates its red state
+        return any([
+            selector.hasInvalidExternalMetric(blink_on_invalid)
+            for selector in self.selectors
+        ])
 
     def groupedFeatures(self):
         featuresGroup = self.selectedFeaturesGroup()
@@ -2568,8 +2479,7 @@ def init_segm_model_params(
         qparent=None, help_url=None, init_last_params=False, 
         check_sam_embeddings=True, is_gui_caller=False,
         extraParams=None, extraParamsTitle=None,
-        ini_filename=None, add_additional_segm_params=False,
-        addPreProcessParams=False, addPostProcessParams=False,
+        ini_filename=None, add_additional_segm_params=False
     ):
     from cellacdc import load
     out = {}
@@ -2612,9 +2522,7 @@ def init_segm_model_params(
         extraParams=extraParams,
         extraParamsTitle=extraParamsTitle,
         ini_filename=ini_filename,
-        add_additional_segm_params=add_additional_segm_params,
-        addPreProcessParams=addPreProcessParams,
-        addPostProcessParams=addPostProcessParams
+        add_additional_segm_params=add_additional_segm_params
     )
     win.setChannelNames(posData.chNames)
     out['win'] = win

@@ -620,8 +620,6 @@ def addCustomModelMessages(QParent=None):
 
 
 class QDialogSelectModel(QDialog):
-    sigCancelClicked = Signal()
-    sigOkClicked = Signal(str)
     def __init__(
             self, parent=None, addSkipSegmButton=False, customFirst='',
             allowMultiSelection=False, lastSelection=None,
@@ -635,10 +633,8 @@ class QDialogSelectModel(QDialog):
             recipe_ext=None,
             custom_title=None,
             info_label='',
-            hide_on_closing=False
         ):
         self.cancel = True
-        self.hide_on_closing = hide_on_closing
         self.loadLastRecipe = False
         self.loadSavedRecipe = False
         self.selectedRecipeFilepath = None
@@ -1112,18 +1108,15 @@ class QDialogSelectModel(QDialog):
         elif model == 'Automatic thresholding':
             self.selectedModel = model
             self.cancel = False
-            self.sigOkClicked.emit(self.selectedModel)
             self.close()
         else:
             self.selectedModel = model
             self.cancel = False
-            self.sigOkClicked.emit(self.selectedModel)
             self.close()
 
     def cancel_cb(self, event=None):
         self.cancel = True
         self.selectedModel = None
-        self.sigCancelClicked.emit()
         self.close()
 
     def exec_(self):
@@ -1142,13 +1135,6 @@ class QDialogSelectModel(QDialog):
             self.loop.exec_()
 
     def closeEvent(self, event):
-        if self.hide_on_closing:
-            event.ignore()
-            self.hide()
-            if hasattr(self, 'loop'):
-                self.loop.exit()
-            return
-
         if hasattr(self, 'loop'):
             self.loop.exit()
 

@@ -344,7 +344,7 @@ cellacdc/                                    the package root; library modules (
       metadata.py                      640   QDialogMetadata
       model_params.py                 2.6k   QDialogModelParams, post-processing and feature-range widgets, model prompts (init_segm_model_params)
       model_selection.py              1.4k   QDialogSelectModel, downloadModel, InstallPyTorchDialog
-      preprocessing.py                2.0k   FunctionParamsDialog, ArgWidget, preprocessing recipe dialogs
+      preprocessing.py                1.9k   FunctionParamsDialog, ArgWidget, preprocessing recipe dialogs
       set_measurements.py             2.4k   SetMeasurementsDialog, askDeleteUncheckedExistingMeasurements, _metricsQGBox
       tracker_params.py                550   Cell-ACDC, BayesianTracker and Delta tracker parameter windows
       warning_boxes.py                  47   restart warnings after a color scheme change (launcher, viewer tools) or an icon update (_run._setup_app at app start)
@@ -410,16 +410,18 @@ cellacdc/                                    the package root; library modules (
     utils.py                            88   frame stacking, display scale, demo data download
     _demos/                                  demo scripts, not imported
   workflow_gui/                              PART workflow GUI (WorkflowGui): workflows built from cards on a canvas; SPEC: package docstring
-    cards.py                           880   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
-    data_types.py                       97   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
-    execution.py                        13   headless workflow execution (placeholder)
-    main_window.py                    2.2k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
-    widgets.py                        2.0k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
+    __init__.py                         56   SPEC (docstring): cards, connections, saving, undo
+    cards.py                           550   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
+    data_types.py                       62   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
+    execution.py                        14   headless workflow execution (placeholder)
+    main_window.py                    1.7k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
+    widgets.py                        1.3k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
     dialogs/                                 dialogs of the workflow GUI cards, by theme
-      input_data.py                    950   input image/segmentation selection and card metadata dialogs
-      measurements.py                  150   set measurements card dialog
-      preprocessing.py                1.2k   combine channels, pre-processing, z-stack and crop card dialogs
-      segmentation.py                  730   segmentation, tracking and post-processing card dialogs
+      content_files.py                  43   card settings files: saveContent/loadContent helpers (JsonContentFile, applyAndAccept)
+      input_data.py                    490   input image/segmentation selection and card metadata dialogs
+      measurements.py                  110   set measurements card dialog
+      preprocessing.py                1.0k   combine channels, pre-processing, z-stack and crop card dialogs
+      segmentation.py                  480   segmentation, tracking and post-processing card dialogs
 ```
 <!-- codemap:tree:end -->
 

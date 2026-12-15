@@ -5,7 +5,7 @@ from qtpy.QtGui import QIcon, QGuiApplication
 from qtpy.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QListWidgetItem, QLabel, QVBoxLayout,
     QSizePolicy, QPlainTextEdit, QAbstractItemView, QAction,
-    QPushButton, QApplication, QDialog, QDockWidget,
+    QPushButton, QDockWidget,
 )
 from qtpy.QtCore import Signal, Qt, QTimer
 
@@ -14,9 +14,11 @@ import re
 import html
 import shutil
 import copy
+import tempfile
 import logging
 import traceback
 import pandas as pd
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime
 
@@ -33,266 +35,194 @@ from . import data_types as workflow_data_types
 from . import widgets as workflow_widgets
 
 
-SUPPORTED_EXTENSIONS_CARD_SETTINGS = ['.json', '.txt', '.ini']
+SUPPORTED_EXTENSIONS_CARD_SETTINGS = ('.json', '.txt', '.ini')
 
 
 FUNCTIONS_TO_ADD = [
-            workflow_cards.WorkflowInputImgFunctions(),
-            workflow_cards.WorkflowInputSegmFunctions(),
-            
-            workflow_cards.WorkflowCombineChannelsFunctions(),
-            workflow_cards.WorkflowPreProcessFunctions(),
-            workflow_cards.WorkflowZStackManipulationFunctions(),
-            workflow_cards.WorkflowCropImagesFunctions(),
-            
-            workflow_cards.SegmentFunctions(),
-            workflow_cards.TrackingFunctions(),
-            workflow_cards.WorkflowPostProcessSegmFunctions(),
+    workflow_cards.WorkflowInputImgFunctions(),
+    workflow_cards.WorkflowInputSegmFunctions(),
 
-            workflow_cards.WorkflowSetMeasurementsFunctions(),
+    workflow_cards.WorkflowCombineChannelsFunctions(),
+    workflow_cards.WorkflowPreProcessFunctions(),
+    workflow_cards.WorkflowZStackManipulationFunctions(),
+    workflow_cards.WorkflowCropImagesFunctions(),
 
-            ]
+    workflow_cards.SegmentFunctions(),
+    workflow_cards.TrackingFunctions(),
+    workflow_cards.WorkflowPostProcessSegmFunctions(),
 
+    workflow_cards.WorkflowSetMeasurementsFunctions(),
+]
 
-def _resolveSidebarGroupName(functions: workflow_cards.WorkflowBaseFunctions):
-    """Return the accordion subgroup name for a workflow sidebar card."""
-    card_key = str(getattr(functions, 'card_key', '') or '').strip().lower()
-
-    if card_key in ('input_image', 'input_segmentation'):
-        return 'Inputs'
-
-    if card_key in ('preprocess_image', 'combine_channels', 'zstack_manipulation', 'crop_images'):
-        return 'Image processing'
-
-    if card_key in ('segment', 'track', 'postprocess_segmentation'):
-        return 'Segmentation'
-    
-    if card_key in ('set_measurements', 'export_measurements'):
-        return 'Measurements'
-
-    if 'input' in card_key or 'load' in card_key:
-        return 'Inputs'
-    if 'segment' in card_key or 'track' in card_key:
-        return 'Segmentation'
-    if 'measure' in card_key or 'export' in card_key:
-        return 'Measurements'
+# Sidebar group of each card (`card_key`), other cards go to 'Other'
+_SIDEBAR_GROUPS = {
+    'input_image': 'Inputs',
+    'input_segmentation': 'Inputs',
+    'combine_channels': 'Image processing',
+    'preprocess_image': 'Image processing',
+    'zstack_manipulation': 'Image processing',
+    'crop_images': 'Image processing',
+    'segment': 'Segmentation',
+    'track': 'Segmentation',
+    'postprocess_segmentation': 'Segmentation',
+    'set_measurements': 'Measurements',
+}
 
 
-    return 'Other'
+def _savedCardIdSortKey(card_id):
+    """Numeric order of saved card IDs ('10' after '9'); IDs of edited
+    main.json files that are not numbers sort as text."""
+    try:
+        return int(card_id)
+    except ValueError:
+        return card_id
+
+
+def _upstreamFirst(lines_data):
+    """The connections of `lines_data` (main.json entries) with those into
+    a card before those out of it: a card outputs the sizes of its input,
+    the dialogs downstream adapt their content to it (z-slice lowered to
+    the maximum of an unconnected card). Cycles keep their order."""
+    ordered, pending = [], list(lines_data)
+    while pending:
+        targets = {str(line['to']['card_id']) for line in pending}
+        ready = [
+            line for line in pending
+            if str(line['from']['card_id']) not in targets
+        ] or pending
+        ordered.extend(ready)
+        pending = [line for line in pending if line not in ready]
+    return ordered
 
 
 class WorkflowGui(QMainWindow):
-    """Main window for the workflow editor GUI.
-    
-    Provides a complete workflow editing interface with:
-    - Sidebar showing available workflow cards
-    - Workflow zone for arranging and connecting cards
-    - Automatic data type propagation and compatibility checking
-    - Dialog-based configuration for each workflow step
-    
-    The workflow is built by dragging cards from the sidebar onto the zone,
-    connecting them by clicking ports, and configuring each card.
-    
+    """Main window of the workflow editor.
+
+    Cards are dragged from the sidebar onto the canvas (`dropZone`),
+    connected by clicking an output circle and an input circle, and
+    configured in their dialog.
+
     Args:
-        app: The QApplication instance.
-        parent: Parent widget (optional).
-        buttonToRestore: Button to re-enable when GUI closes (optional).
-        mainWin: Reference to the main Cell-ACDC window (optional).
+        parent (QWidget): Parent widget (optional).
         version (str): GUI version string (optional).
-        launcherSlot (callable): Callback to invoke when GUI closes (optional).
-        selectedExpPaths (dict): {path: [positions]} data directories to process (optional).
-    
+
     Attributes:
-        data (dict): Loaded position data indexed by position number.
-        posData: The first position's data (used for UI defaults).
-        img_channels (set): Available image channel names.
-        segm_channels (set): Available segmentation data names.
-        sidebar (WorkflowSidebar): The available cards panel.
-        dropZone (WorkflowZone): The workflow editing area.
-        debug (bool): Debug mode flag from configuration.
-    
+        data (list): Loaded position data, one per Position.
+        posData: The first Position's data (defaults of the dialogs).
+        img_channels (set): Image channels that every Position has.
+        segm_channels (set): Segmentation files that every Position has.
+        sidebar (WorkflowSidebar): The available cards.
+        dropZone (WorkflowZone): The canvas.
+
     Signals:
-        sigClosed(object): Emitted when the GUI window is closed.
+        sigClosed(object): Emitted when the window is closed.
     """
     sigClosed = Signal(object)
-        
-    def __init__(
-            self, app, parent=None, buttonToRestore=None,
-            mainWin=None, version=None, launcherSlot=None,
-        ):
-        """Initialize the workflow GUI.
-        
-        Loads data from selected positions, discovers available image and
-        segmentation channels, and builds the UI.
-        
-        Args:
-            app: The QApplication instance.
-            parent: Parent widget (optional).
-            buttonToRestore: Button to re-enable when closing (optional).
-            mainWin: Main window reference (optional).
-            version: Version string (optional).
-            launcherSlot: Callback for GUI close (optional).
-            selectedExpPaths: Dict mapping paths to position lists (optional).
-        """
 
+    def __init__(self, parent=None, version=None):
         super().__init__(parent)
-        
-        from cellacdc.config import parser_args
-        self.debug = parser_args['debug']
-        
-        self.buttonToRestore = buttonToRestore
-        self.launcherSlot = launcherSlot
-        self.mainWin = mainWin
-        self.app = app
-        self.closeGUI = False
-        self._acdc_version = app_info.read_version()
+
         self._version = version
-        self.selectedExpPaths = None 
+        self.closeGUI = False
+        self.selectedExpPaths = None
+        # Folders of the loaded workflow that could not be loaded ('Continue
+        # without images'): saved again until other folders are selected
+        self._unloadedExpPaths = {}
         self.loadedWorkflowPath = None
-        self.logDisplay = None
-        self._guiLogHandler = None
         self.unsaved_work = False
-        self._suspend_unsaved_tracking = False
-        self._isAskingSaveBeforeClosing = False
+        # The canvas is being rebuilt (undo/redo, loading a workflow): its
+        # edits are neither user changes nor undo steps
         self._history_restoring = False
-        self._undo_stack = []
+        self._isAskingSaveBeforeClosing = False
+        self._undo_stack = deque(maxlen=100)
         self._redo_stack = []
-        self._history_max_steps = 100
+        # Counts the undo steps (the stack is capped: its length stops)
+        self._undo_steps_registered = 0
         self._io_actions_lock_depth = 0
+        self._validationErrorsMsgBox = None
         self.data_loaded = False
 
         self.setAcceptDrops(True)
-        self._appName = 'Cell-ACDC'
-                
 
-        
     def initData(self):
-        """Load and analyze data from selected experiments.
-        
-        Loads position data and discovers available image and segmentation
-        channels, keeping only channels common to all selected positions.
-        Stores the first position's data in self.posData for UI defaults.
-        """
-        self.data = {}
-        self.posData = None # store first data loaded, as this is relevant for UI.
-        # all other data is only relevant for running the workflow
-        self.img_channels = set()
-        self.segm_channels = set()
-        
-        i = 0
+        """Load the Positions of `self.selectedExpPaths` and the channels
+        and segmentation files that all of them have (the data loaded
+        before is replaced only once every Position is loaded)."""
+        data = []
+        # The first Position gives the defaults of the dialogs, the others
+        # are only needed to run the workflow
+        firstPosData = None
+        img_channels = set()
+        segm_channels = set()
+
         for path, positions in self.selectedExpPaths.items():
             for pos in positions:
-                path_loc = os.path.join(path, pos, 'Images')
-                self._logInfo(f'Loading data from {path_loc}')
+                images_path = os.path.join(path, pos, 'Images')
+                self.logger.info(f'Loading data from {images_path}')
+                posData = load.loadData(images_path)
+                data.append(posData)
+                basename, chNames = filesystem.getBasenameAndChNames(
+                    images_path
+                )
+                segm_endnames = set(load.get_endnames(
+                    basename, load.get_segm_files(images_path)
+                ))
+                if firstPosData is not None:
+                    img_channels &= set(chNames)
+                    segm_channels &= segm_endnames
+                    continue
 
-                posData = load.loadData(path_loc)
-                posData.total_path = path_loc
-                if self.posData is None:
-                    # Keep a first loaded reference for dialogs that need
-                    # current position metadata defaults.
-                    self.posData = posData
+                firstPosData = posData
+                posData.loadOtherFiles(
+                    load_metadata=True,
+                    load_customCombineMetrics=True,
+                    load_customAnnot=True,
+                    loadSegmInfo=True,
+                    loadBkgrROIs=True,
+                    load_segm_data=False,
+                    load_dataPrep_ROIcoords=True,
+                    load_dataprep_free_roi=True,
+                )
+                img_channels = set(chNames)
+                segm_channels = segm_endnames
 
-                # Safely try to load all useful side metadata once at init.
-                    posData.loadOtherFiles(
-                        load_metadata=True,
-                        load_customCombineMetrics=True,
-                        load_customAnnot=True,
-                        loadSegmInfo=True,
-                        loadBkgrROIs=True,
-                        load_segm_data=False,
-                        load_dataPrep_ROIcoords=True,
-                        load_dataprep_free_roi=True,
-                    )
-
-                self.data[i] = posData
-                i += 1
-
-        for i, posData in enumerate(self.data.values()):
-            basename, chNames_loc = filesystem.getBasenameAndChNames(
-                posData.total_path
-            )
-            segm_files = load.get_segm_files(posData.total_path)
-            segm_endnames = load.get_endnames(posData.total_path, segm_files)
-            basename, chNames_loc = filesystem.getBasenameAndChNames(
-                posData.total_path
-            )
-            segm_files = load.get_segm_files(posData.total_path)
-            segm_endnames = load.get_endnames(
-                basename, segm_files
-            )
-            if i == 0:
-                self.img_channels = set(chNames_loc)
-                self.segm_channels = set(segm_endnames)
-                continue
-
-            self.img_channels = self.img_channels.intersection(chNames_loc)
-            self.segm_channels = self.segm_channels.intersection(segm_endnames)
-
-
-
-    def _setupDragCard(self, functions: workflow_cards.WorkflowBaseFunctions, build_widget=True, group_name=None):
-        """Add a workflow card to the sidebar.
-        
-        Creates a list item and optionally attaches the full preview widget.
-        When data is not loaded yet, we keep the sidebar lightweight by
-        skipping full widget initialization.
-        
-        Args:
-            functions (WorkflowBaseFunctions): The workflow operation to add.
-            build_widget (bool): If True, create full list widget with preview.
-            group_name (str): Accordion subgroup where the card is placed.
-        """
-        group_name = group_name or _resolveSidebarGroupName(functions)
-
-        channels_card = QListWidgetItem()
-        channels_card.setData(Qt.UserRole, functions)
-        self.sidebar.addItem(channels_card)
-        self.sidebar.registerGroupItem(group_name, channels_card)
-        
-        if not build_widget:
-            channels_card.setText(getattr(functions, 'title', 'Workflow Card'))
-            return
-
-        # Custom item widget handles title/preview painting.
-        channels_card.setText('')
-        card_widget = workflow_widgets.WorkflowCardListWidget(functions, parent=self, posData=self.posData)
-        channels_card.setSizeHint(card_widget.sizeHint())
-        self.sidebar.setItemWidget(channels_card, card_widget)
+        self.data, self.posData = data, firstPosData
+        self.img_channels, self.segm_channels = img_channels, segm_channels
 
     def _rebuildSidebarCards(self, build_widgets):
-        """Recreate sidebar cards.
+        """Fill the sidebar with the cards of `FUNCTIONS_TO_ADD` by group
+        (the first group expanded).
 
         Args:
-            build_widgets (bool): If True attach full card widgets, otherwise
-                create lightweight text-only items.
+            build_widgets (bool): If True the cards show the preview of their
+                dialog, else they are text items (before data is loaded).
         """
-        if not hasattr(self, 'sidebar') or self.sidebar is None:
-            return
-
         self.sidebar.clear()
-        functions_to_add = FUNCTIONS_TO_ADD
-        group_order = []
-        grouped_functions = {}
+        groups = {}
+        for functions in FUNCTIONS_TO_ADD:
+            group_name = _SIDEBAR_GROUPS.get(functions.card_key, 'Other')
+            groups.setdefault(group_name, []).append(functions)
 
-        for functions in functions_to_add:
-            group_name = _resolveSidebarGroupName(functions)
-            if group_name not in grouped_functions:
-                grouped_functions[group_name] = []
-                group_order.append(group_name)
-            grouped_functions[group_name].append(functions)
-
-        for idx, group_name in enumerate(group_order):
-            # Start with the first group expanded; other groups collapsed.
+        for idx, (group_name, group_functions) in enumerate(groups.items()):
             self.sidebar.addGroupHeader(group_name, expanded=(idx == 0))
-            for functions in grouped_functions[group_name]:
-                self._setupDragCard(
-                    functions,
-                    build_widget=build_widgets,
-                    group_name=group_name,
-                )
+            for functions in group_functions:
+                item = QListWidgetItem()
+                item.setData(Qt.UserRole, functions)
+                self.sidebar.addItem(item)
+                self.sidebar.registerGroupItem(group_name, item)
+                if not build_widgets:
+                    item.setText(functions.title)
+                    continue
 
-    def _buildWorkflowHelpText(self):
-        """Build short help text for the workflow info message box."""
+                # The item widget shows the title and the preview
+                card_widget = workflow_widgets.WorkflowCardListWidget(
+                    functions, parent=self, posData=self.posData
+                )
+                item.setSizeHint(card_widget.sizeHint())
+                self.sidebar.setItemWidget(item, card_widget)
+
+    def _onWorkflowInfoTriggered(self):
+        """Show short usage instructions and the cards of the workflow GUI."""
         lines = [
             'Quick guide',
             '',
@@ -304,49 +234,18 @@ class WorkflowGui(QMainWindow):
             '',
             'Cards',
         ]
+        for functions in FUNCTIONS_TO_ADD:
+            # First line of the card class docstring
+            doc = (type(functions).__doc__ or '').strip()
+            info = (
+                doc.splitlines()[0] if doc
+                else 'Configure this card and connect it within the workflow.'
+            )
+            lines.append(f'- {functions.title}: {info}')
 
-        functions_to_add = FUNCTIONS_TO_ADD
-        for functions in functions_to_add:
-            title = getattr(functions, 'title', type(functions).__name__)
-
-            info = getattr(functions, 'info', '')
-            if callable(info):
-                try:
-                    info = info()
-                except Exception:
-                    info = ''
-
-            if not info:
-                doc = getattr(type(functions), '__doc__', '') or ''
-                doc_lines = [line.strip() for line in doc.splitlines() if line.strip()]
-                info = doc_lines[0] if doc_lines else ''
-
-            if not info:
-                info = 'Configure this card and connect it within the workflow.'
-
-            lines.append(f'- {title}: {str(info).strip()}')
-
-        return '\n'.join(lines)
-
-    def _onWorkflowInfoTriggered(self):
-        """Show short usage instructions for the workflow GUI."""
-        txt = html.escape(self._buildWorkflowHelpText()).replace('\n', '<br>')
+        txt = html.escape('\n'.join(lines)).replace('\n', '<br>')
         msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         msg.information(self, 'Workflow help', html_utils.paragraph(txt))
-
-    def _onOpenLogFileLocationTriggered(self):
-        """Open the folder containing workflow GUI log files."""
-        logs_path = getattr(self, 'logs_path', None)
-        if not logs_path or not os.path.isdir(logs_path):
-            msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
-            msg.information(
-                self,
-                'Log file location unavailable',
-                html_utils.paragraph('Log file location is not available yet.'),
-            )
-            return
-
-        filesystem.showInExplorer(logs_path)
 
     def _onAboutCellAcdcTriggered(self):
         """Show the standard Cell-ACDC About dialog."""
@@ -356,49 +255,22 @@ class WorkflowGui(QMainWindow):
         self.aboutWin.show()
 
     def addDroppedCard(self, card: str, x: int, y: int):
-        """Handle a card dropped into the WorkflowZone at position (x, y).
-        
-        Finds the card definition from the sidebar, creates a zone card widget,
-        and adds it at the specified position.
-        
-        Args:
-            card (str): The name/title of the card dropped.
-            x (int): X coordinate in the zone.
-            y (int): Y coordinate in the zone.
-        """
-        previous_state = self._captureWorkflowState()
-
-        # Find the card data from the sidebar
-        card_data = None
-        for i in range(self.sidebar.count()):
-            item = self.sidebar.item(i)
-            data = item.data(Qt.UserRole)
-            if data and hasattr(data, 'title') and data.title == card:
-                card_data = data
-                break
-        
-        if not card_data:
+        """Add a card of the type titled `card` (dropped from the sidebar)
+        to the canvas at (x, y). The first OK of its dialog is the undo
+        step that adds it."""
+        sidebar_functions = next(
+            functions for functions in FUNCTIONS_TO_ADD
+            if functions.title == card
+        )
+        # A new functions object per card: cards share no state or signals
+        card_widget = workflow_widgets.WorkflowCardZoneWidget(
+            type(sidebar_functions)(), posData=self.posData,
+            zone=self.dropZone, workflowGui=self, logger=self.logger
+        )
+        if card_widget._creation_aborted:
             return
-        
-        # Create a fresh functions instance for each dropped card to avoid
-        # cross-card state/signal leakage from shared function objects.
-        try:
-            card_functions = type(card_data)()
-        except Exception:
-            card_functions = card_data
 
-        # Create a new zone card widget with the card data, passing zone reference
-        card_widget = workflow_widgets.WorkflowCardZoneWidget(card_functions, posData=self.posData, 
-                                              zone=self.dropZone, workflowGui=self, 
-                                              logger=self.logger)
-
-        if getattr(card_widget, '_creation_aborted', False):
-            return
-        
-        # Add it directly to the drop zone at the specified position
         self.dropZone.addCard(card_widget, x, y)
-        self.setUnsavedWork(True)
-        self._registerWorkflowChange(previous_state)
         self._refreshWorkflowValidationLabel()
 
     def _createToolbarIoLegend(self):
@@ -407,11 +279,14 @@ class WorkflowGui(QMainWindow):
         legend_layout = QHBoxLayout(legend_widget)
         legend_layout.setContentsMargins(6, 0, 0, 0)
         legend_layout.setSpacing(8)
+        legend_layout.addWidget(QLabel('I/O:', legend_widget))
 
-        io_label = QLabel('I/O:', legend_widget)
-        legend_layout.addWidget(io_label)
-
-        def add_legend_item(color_name, text):
+        legend_items = (
+            (workflow_data_types.WfSegmDC(), 'segm.'),
+            (workflow_data_types.WfImageDC(), 'image'),
+            (workflow_data_types.WfMetricsDC(), 'metrics'),
+        )
+        for data_class, text in legend_items:
             circle = QLabel(legend_widget)
             circle.setFixedSize(12, 12)
             circle.setStyleSheet(
@@ -419,35 +294,24 @@ class WorkflowGui(QMainWindow):
                 "border: 2px solid %s;"
                 "border-radius: 6px;"
                 "background-color: transparent;"
-                "}" % color_name
+                "}" % data_class.color
             )
-
-            text_label = QLabel(text, legend_widget)
             legend_layout.addWidget(circle)
-            legend_layout.addWidget(text_label)
-
-        add_legend_item(workflow_data_types.WfSegmDC().color, 'segm.')
-        add_legend_item(workflow_data_types.WfImageDC().color, 'image')
-        add_legend_item(workflow_data_types.WfMetricsDC().color, 'metrics')
+            legend_layout.addWidget(QLabel(text, legend_widget))
 
         return legend_widget
 
     def _refreshWorkflowValidationLabel(self):
-        """Refresh toolbar validation label from current graph state."""
-        if not hasattr(self, 'validationStatusLabel') or self.validationStatusLabel is None:
-            return
-
+        """Show the number of workflow issues on the toolbar button."""
         is_valid, errors = self.validateWorkflowGraph(log_errors=False)
         if is_valid:
-            self.validationStatusLabel.setText('Looking good!')
-            self.validationStatusLabel.setStyleSheet(
-                'QPushButton { color: #1f7a1f; font-weight: bold; }'
-            )
+            text, color = 'Looking good!', '#1f7a1f'
         else:
-            self.validationStatusLabel.setText(f'{len(errors)} issue(s) in Workflow')
-            self.validationStatusLabel.setStyleSheet(
-                'QPushButton { color: #b22222; font-weight: bold; }'
-            )
+            text, color = f'{len(errors)} issue(s) in Workflow', '#b22222'
+        self.validationStatusLabel.setText(text)
+        self.validationStatusLabel.setStyleSheet(
+            f'QPushButton {{ color: {color}; font-weight: bold; }}'
+        )
 
     def _onValidationStatusLabelClicked(self):
         """Re-run validation and show current issues when toolbar label is clicked."""
@@ -458,77 +322,56 @@ class WorkflowGui(QMainWindow):
             self._highlightWorkflowIssues(issue_card_ids, issue_line_keys)
             self._showWorkflowValidationErrors(errors)
 
-    def _blinkWidgetControl(self, widget, duration_ms=2000):
-        """Start a blink effect on a widget and keep the blinker referenced."""
-        if widget is None:
-            return
-
-        # Parented to the widget: a card deleted while blinking takes the
-        # timers along (a slot styling a deleted widget aborts the app)
-        blinker = qutils.QControlBlink(
-            widget, duration_ms=duration_ms, qparent=widget
-        )
-        blinker.start()
-        setattr(widget, '_workflow_issue_blinker', blinker)
-
     def _highlightWorkflowIssues(self, issue_card_ids, issue_line_keys):
         """Blink cards, settings buttons and invalid connections after validation."""
-        if hasattr(self, 'dropZone') and self.dropZone is not None:
-            self.dropZone.clearConnectionErrorHighlights()
+        self.dropZone.clearConnectionErrorHighlights()
 
         for card_id in sorted(issue_card_ids):
-            proxy = self.dropZone.cards.get(card_id) if hasattr(self, 'dropZone') else None
-            card_widget = proxy.widget() if proxy is not None else None
-            if card_widget is None:
-                continue
-
-            self._blinkWidgetControl(card_widget, duration_ms=2200)
-            settings_btn = getattr(card_widget, 'settingsButton', None)
-            self._blinkWidgetControl(settings_btn, duration_ms=2200)
+            proxy = self.dropZone.cards[card_id]
+            card_widget = proxy.widget()
+            for widget in (card_widget, card_widget.settingsButton):
+                # Parented to the widget: a card deleted while blinking
+                # takes the timers along (a slot styling a deleted widget
+                # aborts the app)
+                blinker = qutils.QControlBlink(
+                    widget, duration_ms=2200, qparent=widget
+                )
+                blinker.start()
+                widget._workflow_issue_blinker = blinker
 
             # Bring problematic card into view to make issues easier to locate.
-            proxy_item = getattr(card_widget, 'graphics_proxy', None)
-            if proxy_item is not None and hasattr(self, 'dropZone'):
-                self.dropZone.ensureVisible(proxy_item)
+            self.dropZone.ensureVisible(proxy)
 
-        if hasattr(self, 'dropZone') and self.dropZone is not None:
-            self.dropZone.highlightConnectionKeys(issue_line_keys, duration_ms=2200)
+        self.dropZone.highlightConnectionKeys(issue_line_keys, duration_ms=2200)
 
     def setupUI(self):
-        """Build the user interface.
-        
-        Creates:
-        - Sidebar with available workflow cards
-        - Main workflow zone for editing
-        - Connects signals for drag-and-drop
-        """
-        # Create and add toolbar first, before setting up central widget layout
+        """Build the toolbar, menus, card sidebar, canvas and log panel."""
         folder_toolbar = widgets_toolbars.ToolBar("File", parent=self)
-        
-        self.newAction = QAction(self)
-        self.newAction.setText("&New workflow file...")
-        self.newAction.setIcon(QIcon(":file-new.svg"))
+
+        self.newAction = QAction(
+            QIcon(":file-new.svg"), "&New workflow file...", self
+        )
         self.newAction.setShortcut('Ctrl+N')
         self.newAction.triggered.connect(self._onNewWorkflowTriggered)
-        
+
         self.loadWorkflowAction = QAction(
             QIcon(":folder-open.svg"), "&Load Workflow...", self
         )
         self.loadWorkflowAction.setShortcut('Ctrl+O')
         self.loadWorkflowAction.triggered.connect(self._onLoadWorkflowTriggered)
-        
+
         self.saveAction = QAction(
             QIcon(":file-save.svg"), "&Save Workflow...", self
         )
         self.saveAction.setShortcut('Ctrl+S')
         self.saveAction.triggered.connect(self._onSaveWorkflowTriggered)
-        
+
         self.saveNewAction = QAction(
             QIcon(":file_new_save.svg"), "Save Workflow &As...", self
         )
         self.saveNewAction.setShortcut('Ctrl+Shift+S')
         self.saveNewAction.triggered.connect(self._onSaveWorkflowAsTriggered)
-        
+
         self.openImagesAction = QAction(
             QIcon(":image.svg"), "Open New Image Folder...", self
         )
@@ -544,7 +387,7 @@ class WorkflowGui(QMainWindow):
             'Open log file location', self
         )
         self.openLogFileLocationAction.triggered.connect(
-            self._onOpenLogFileLocationTriggered
+            lambda: filesystem.showInExplorer(self.logs_path)
         )
 
         self.aboutAction = QAction('About Cell-ACDC', self)
@@ -581,20 +424,15 @@ class WorkflowGui(QMainWindow):
         self.openRecentWorkflowMenu.aboutToShow.connect(
             self._populateOpenRecentWorkflowsMenu
         )
-        
-        folder_toolbar.addAction(self.newAction)
-        folder_toolbar.addAction(self.loadWorkflowAction)
-        folder_toolbar.addAction(self.saveAction)
-        folder_toolbar.addAction(self.saveNewAction)
-        folder_toolbar.addAction(self.openImagesAction)
-        folder_toolbar.addAction(self.infoAction)
-        folder_toolbar.addAction(self.undoAction)
-        folder_toolbar.addAction(self.redoAction)
+
+        folder_toolbar.addActions([
+            self.newAction, self.loadWorkflowAction, self.saveAction,
+            self.saveNewAction, self.openImagesAction, self.infoAction,
+            self.undoAction, self.redoAction,
+        ])
         folder_toolbar.addSeparator()
-        self.validationStatusLabel = QPushButton('Looking good!', self)
-        self.validationStatusLabel.setStyleSheet(
-            'QPushButton { color: #1f7a1f; font-weight: bold; }'
-        )
+        # Text and color set by _refreshWorkflowValidationLabel
+        self.validationStatusLabel = QPushButton(self)
         self.validationStatusLabel.setCursor(Qt.PointingHandCursor)
         self.validationStatusLabel.setToolTip('Click to show workflow validation issues')
         self.validationStatusLabel.clicked.connect(self._onValidationStatusLabelClicked)
@@ -603,15 +441,13 @@ class WorkflowGui(QMainWindow):
         folder_toolbar.addWidget(self._createToolbarIoLegend())
         self._updateIoActionsEnabledState()
         self._updateUndoRedoActions()
-        
+
         self.addToolBar(folder_toolbar)
 
-        # Now set up central widget and layout
         central = QWidget()
         self.setCentralWidget(central)
         layout = QHBoxLayout(central)
-        
-        # Sidebar
+
         self.sidebar = workflow_widgets.WorkflowSidebar()
         self.sidebar.setDragEnabled(True)
         self.sidebar.setMinimumWidth(200)
@@ -630,19 +466,16 @@ class WorkflowGui(QMainWindow):
         )
         self.sidebarDock.setWidget(self.sidebar)
         self.addDockWidget(Qt.LeftDockWidgetArea, self.sidebarDock)
-        
-        # Main panel
+
         self.mainPanel = QWidget()
         self.mainPanel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         mainLayout = QVBoxLayout(self.mainPanel)
 
-        # Create the drop zone that will directly hold dropped cards
         self.dropZone = workflow_widgets.WorkflowZone(logger=self.logger, parent=self)
         self.dropZone.sigItemDropped.connect(self.addDroppedCard)
         mainLayout.addWidget(self.dropZone)
 
-        logLabel = QLabel('Logs')
-        mainLayout.addWidget(logLabel)
+        mainLayout.addWidget(QLabel('Logs'))
 
         self.logDisplay = QPlainTextEdit(self)
         self.logDisplay.setReadOnly(True)
@@ -656,8 +489,7 @@ class WorkflowGui(QMainWindow):
         layout.addWidget(self.mainPanel)
 
         # Initially disable sidebar and dropZone until data is loaded
-        self.sidebar.setEnabled(False)
-        self.dropZone.setEnabled(False)
+        self._setWorkflowUIEnabled(False)
         self._refreshWorkflowValidationLabel()
 
         # Set window size based on screen resolution
@@ -667,101 +499,50 @@ class WorkflowGui(QMainWindow):
         self.setGeometry((screen.width() - width) // 2, (screen.height() - height) // 2, width, height)
 
     def run(self, module='acdc_workflow', logs_path=None):
-        """Display the window and setup logging.
-        
+        """Set up the logger, build the window and show it.
+
         Args:
             module (str): Module name for logging. Defaults to 'acdc_workflow'.
             logs_path (str): Path for log files (optional).
         """
-        self.setWindowIcon()
-        self.setWindowTitle()
-        
-        logger, logs_path, log_path, log_filename = app_info.setupLogger(
-            module=module, logs_path=logs_path, caller=self._appName
+        self.setWindowIcon(QIcon(":icon.ico"))
+        self.setWindowTitle(
+            f'Cell-ACDC v{app_info.read_version()} - workflow GUI'
+        )
+        self.logger, self.logs_path, _log_path, _log_filename = (
+            app_info.setupLogger(
+                module=module, logs_path=logs_path, caller='Cell-ACDC'
+            )
         )
 
-        self.curr_save_loaded = None
-        self.module = module
-        self.logger = logger
-        self.log_path = log_path
-        self.log_filename = log_filename
-        self.logs_path = logs_path
-        
         self.setupUI()
-        self._attachGuiLogHandler()
+
+        # The log records also go to the log panel of the window
+        handler = workflow_widgets.WorkflowGuiLogHandler(self.logDisplay)
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
+        self.logger.addHandler(handler)
 
         if self._version is not None:
             self.logger.info(f'Initializing GUI v{self._version}')
         else:
             self.logger.info('Initializing GUI...')
-        
+
         self.show()
-
-    def _attachGuiLogHandler(self):
-        """Attach a logging handler that streams records to the GUI panel."""
-        if self.logDisplay is None:
-            return
-
-        if self._guiLogHandler is not None:
-            try:
-                self.logger.removeHandler(self._guiLogHandler)
-            except Exception:
-                pass
-
-        if not hasattr(self.logger, 'addHandler'):
-            return
-
-        handler = workflow_widgets.WorkflowGuiLogHandler(self.logDisplay)
-        handler.setLevel(logging.INFO)
-        handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-        self.logger.addHandler(handler)
-        self._guiLogHandler = handler
-
-    def _logInfo(self, message):
-        """Log message supporting both Logger objects and callables."""
-        try:
-            if hasattr(self.logger, 'info'):
-                self.logger.info(message)
-            elif callable(self.logger):
-                self.logger(message)
-        except Exception:
-            pass
 
     def _setWorkflowUIEnabled(self, enabled=True):
         """Enable or disable the workflow sidebar and dropzone."""
-        if hasattr(self, 'sidebar') and self.sidebar is not None:
-            self.sidebar.setEnabled(enabled)
-        if hasattr(self, 'dropZone') and self.dropZone is not None:
-            self.dropZone.setEnabled(enabled)
-
-    def _setSaveActionsEnabled(self, enabled=True):
-        """Enable or disable workflow save actions."""
-        enabled = bool(enabled) and not self._ioActionsLocked()
-        if hasattr(self, 'saveAction') and self.saveAction is not None:
-            self.saveAction.setEnabled(enabled)
-        if hasattr(self, 'saveNewAction') and self.saveNewAction is not None:
-            self.saveNewAction.setEnabled(enabled)
-
-    def _setLoadImagesActionEnabled(self, enabled=True):
-        """Enable or disable the load-images action."""
-        enabled = bool(enabled) and not self._ioActionsLocked()
-        if hasattr(self, 'openImagesAction') and self.openImagesAction is not None:
-            self.openImagesAction.setEnabled(enabled)
-
-    def _ioActionsLocked(self):
-        """Return True when toolbar I/O actions are temporarily locked."""
-        return self._io_actions_lock_depth > 0
+        self.sidebar.setEnabled(enabled)
+        self.dropZone.setEnabled(enabled)
 
     def _updateIoActionsEnabledState(self):
-        """Recompute enabled state for New/Load/Save/Save As/Load Images actions."""
-        actions_enabled = not self._ioActionsLocked()
-        if hasattr(self, 'newAction') and self.newAction is not None:
-            self.newAction.setEnabled(actions_enabled)
-        if hasattr(self, 'loadWorkflowAction') and self.loadWorkflowAction is not None:
-            self.loadWorkflowAction.setEnabled(actions_enabled)
-
-        self._setSaveActionsEnabled(self.data_loaded)
-        self._setLoadImagesActionEnabled(self.data_loaded)
+        """Enable New/Load when no I/O action runs, Save/Save As/Load
+        images also only once data is loaded."""
+        unlocked = self._io_actions_lock_depth == 0
+        for action in (self.newAction, self.loadWorkflowAction):
+            action.setEnabled(unlocked)
+        for action in (self.saveAction, self.saveNewAction, self.openImagesAction):
+            action.setEnabled(unlocked and self.data_loaded)
 
     @contextmanager
     def _lockIoActions(self):
@@ -771,157 +552,165 @@ class WorkflowGui(QMainWindow):
         try:
             yield
         finally:
-            self._io_actions_lock_depth = max(0, self._io_actions_lock_depth - 1)
+            self._io_actions_lock_depth -= 1
             self._updateIoActionsEnabledState()
 
-    def _captureWorkflowState(self):
-        """Capture cards, dialog content and connections for undo/redo."""
-        state = {'cards': {}, 'lines': []}
-        if not hasattr(self, 'dropZone') or self.dropZone is None:
-            return state
+    def _cardState(self, proxy):
+        """Entry of the card of `proxy` in main.json and undo snapshots."""
+        card_widget = proxy.widget()
+        pos = proxy.pos()
+        return {
+            'kind': card_widget.title,
+            'card_key': card_widget.functions.card_key,
+            'position': {'x': pos.x(), 'y': pos.y()},
+            'preInitWorkflow_res': card_widget.preInitWorkflow_res,
+        }
 
-        for card_id, proxy in self.dropZone.cards.items():
-            card_widget = proxy.widget()
-            if card_widget is None:
-                continue
-
-            dialog = getattr(card_widget, 'dialog', None)
-            content = None
-            if dialog is not None and hasattr(dialog, 'getContent'):
-                content = copy.deepcopy(dialog.getContent())
-
-            pos = proxy.pos()
-            card_functions = getattr(card_widget, 'functions', None)
-            state['cards'][str(card_id)] = {
-                'kind': getattr(card_widget, 'title', '') or '',
-                'card_key': getattr(card_functions, 'card_key', None),
-                'position': {'x': pos.x(), 'y': pos.y()},
-                'preInitWorkflow_res': getattr(card_widget, 'preInitWorkflow_res', None),
-                'content': content,
-            }
-
-        state['lines'] = [
+    def _linesState(self):
+        """Connections as saved in main.json and undo snapshots."""
+        return [
             {
                 'from': {'card_id': start_card_id, 'port': start_idx},
                 'to': {'card_id': end_card_id, 'port': end_idx},
             }
             for (start_card_id, start_idx), (end_card_id, end_idx) in self.dropZone.lines
         ]
-        return state
 
-    def _restoreWorkflowState(self, state):
-        """Restore cards, dialog content and connections from a snapshot."""
-        if not hasattr(self, 'dropZone') or self.dropZone is None:
-            return
+    def _captureWorkflowState(self):
+        """Capture cards, their confirmed content and connections for
+        undo/redo, without the new cards whose first dialog is still open
+        (Cancel removes them) and their connections."""
+        cards = {
+            str(card_id): {
+                **self._cardState(proxy),
+                'content': copy.deepcopy(proxy.widget()._confirmed_content),
+            }
+            for card_id, proxy in self.dropZone.cards.items()
+            if not proxy.widget()._is_first_dialog_interaction_pending
+        }
+        lines = [
+            line for line in self._linesState()
+            if str(line['from']['card_id']) in cards
+            and str(line['to']['card_id']) in cards
+        ]
+        return {'cards': cards, 'lines': lines}
 
-        cards_data = (state or {}).get('cards', {}) or {}
-        lines_data = (state or {}).get('lines', []) or []
+    def _addSavedWorkflow(self, cards_data, lines_data, save_dir=None):
+        """Replace the canvas with the cards and connections of a workflow
+        state: an undo snapshot (the dialogs get its `content`) or, with
+        `save_dir`, a saved workflow (the dialogs load their settings file).
 
-        prev_history_restoring = self._history_restoring
-        prev_suspend_state = self._suspend_unsaved_tracking
+        Cards that cannot be created (unknown type, model preparation
+        cancelled) are skipped with their connections; cards whose settings
+        file cannot be read keep the default settings.
+
+        Returns:
+            list[str]: The problems of these cards.
+        """
+        problems = []
+        prev_restoring = self._history_restoring
         self._history_restoring = True
-        self._suspend_unsaved_tracking = True
         try:
             self._clearWorkflow()
 
             saved_to_new_id = {}
-
-            def _sort_key(card_id_text):
-                try:
-                    return int(card_id_text)
-                except Exception:
-                    return card_id_text
-
-            for saved_card_id in sorted(cards_data.keys(), key=_sort_key):
-                card_info = cards_data[saved_card_id] or {}
-                kind = card_info.get('kind', '')
-                card_key = card_info.get('card_key', None)
-                pre_init_workflow_res = card_info.get('preInitWorkflow_res', None)
-
-                functions = self._resolveWorkflowCardFunctions(kind, card_key=card_key)
-                if functions is None:
-                    continue
-
-                position = card_info.get('position', {}) or {}
-                x = position.get('x', 0)
-                y = position.get('y', 0)
-
-                card_widget = workflow_widgets.WorkflowCardZoneWidget(
-                    functions,
-                    posData=self.posData,
-                    zone=self.dropZone,
-                    workflowGui=self,
-                    logger=self.logger,
-                    show_initial_dialog=False,
-                    preInitWorkflow_res=pre_init_workflow_res,
+            for saved_card_id in sorted(cards_data, key=_savedCardIdSortKey):
+                card_info = cards_data[saved_card_id]
+                kind = card_info['kind']
+                functions = self._resolveWorkflowCardFunctions(
+                    kind, card_key=card_info.get('card_key')
                 )
-                self.dropZone.addCard(card_widget, x, y)
-
-                new_card_id = getattr(card_widget, 'card_id', None)
-                if new_card_id is None:
+                card_label = f"Card {saved_card_id} ('{kind}')"
+                if functions is None:
+                    self.logger.info(
+                        f"Could not resolve workflow card kind '{kind}'. "
+                        f"Skipping card {saved_card_id}."
+                    )
+                    problems.append(f'{card_label}: unknown card type, not loaded')
                     continue
 
-                saved_to_new_id[str(saved_card_id)] = new_card_id
+                position = card_info['position']
+                try:
+                    card_widget = workflow_widgets.WorkflowCardZoneWidget(
+                        functions,
+                        posData=self.posData,
+                        zone=self.dropZone,
+                        workflowGui=self,
+                        logger=self.logger,
+                        show_initial_dialog=False,
+                        preInitWorkflow_res=card_info.get('preInitWorkflow_res'),
+                    )
+                    self.dropZone.addCard(card_widget, position['x'], position['y'])
+                except Exception as e:
+                    # E.g. the preparation of the Segment card's model
+                    # cancelled by the user
+                    self.logger.info(f"Failed to create card '{kind}' ({saved_card_id}): {e}")
+                    self.logger.info(traceback.format_exc())
+                    problems.append(f'{card_label}: not loaded ({e})')
+                    continue
 
-                dialog = getattr(card_widget, 'dialog', None)
-                content = card_info.get('content', None)
-                if content is not None and dialog is not None and hasattr(dialog, 'setContent'):
-                    dialog.setContent(copy.deepcopy(content))
+                saved_to_new_id[str(saved_card_id)] = card_widget.card_id
+
+                if save_dir is None:
+                    card_widget.dialog.setContent(copy.deepcopy(card_info['content']))
                     card_widget.updatePreview()
+                    continue
 
-            for line_info in lines_data:
-                from_info = (line_info or {}).get('from', {}) or {}
-                to_info = (line_info or {}).get('to', {}) or {}
+                card_save_path = self._findExistingCardSavePath(
+                    save_dir, card_info['save_path']
+                )
+                try:
+                    card_widget.dialog.loadContent(card_save_path)
+                except Exception as e:
+                    # The settings file may be malformed or gone
+                    self.logger.info(f"Failed to load card content from {card_save_path}: {e}")
+                    self.logger.info(traceback.format_exc())
+                    problems.append(
+                        f'{card_label}: default settings, its settings file '
+                        f'could not be read ({e})'
+                    )
 
-                saved_from_id = str(from_info.get('card_id'))
-                saved_to_id = str(to_info.get('card_id'))
-                new_from_id = saved_to_new_id.get(saved_from_id)
-                new_to_id = saved_to_new_id.get(saved_to_id)
+            for line_info in _upstreamFirst(lines_data):
+                from_info, to_info = line_info['from'], line_info['to']
+                new_from_id = saved_to_new_id.get(str(from_info['card_id']))
+                new_to_id = saved_to_new_id.get(str(to_info['card_id']))
                 if new_from_id is None or new_to_id is None:
+                    # A card skipped above
                     continue
 
-                from_port = int(from_info.get('port', 0))
-                to_port = int(to_info.get('port', 0))
-
-                start_proxy = self.dropZone.cards.get(new_from_id)
-                end_proxy = self.dropZone.cards.get(new_to_id)
-                if start_proxy is None or end_proxy is None:
-                    continue
-
-                start_card = start_proxy.widget()
-                end_card = end_proxy.widget()
-                if start_card is None or end_card is None:
+                try:
+                    from_port = int(from_info['port'])
+                    to_port = int(to_info['port'])
+                except (TypeError, ValueError):
+                    # Malformed main.json
                     continue
 
                 self.dropZone.createConnection(
-                    start_card,
-                    True,
-                    from_port,
-                    end_card,
-                    False,
-                    to_port,
+                    self.dropZone.cards[new_from_id].widget(), True, from_port,
+                    self.dropZone.cards[new_to_id].widget(), False, to_port,
                 )
-        finally:
-            self._history_restoring = prev_history_restoring
-            self._suspend_unsaved_tracking = prev_suspend_state
 
-        self._refreshWorkflowValidationLabel()
+            for proxy in self.dropZone.cards.values():
+                proxy.widget()._confirmContent()
+        finally:
+            self._history_restoring = prev_restoring
+        return problems
 
     def _registerWorkflowChange(self, previous_state):
-        """Register a committed workflow mutation into the undo history."""
-        if self._history_restoring or previous_state is None:
+        """Register a committed workflow mutation into the undo history
+        and mark the workflow as modified (nothing if `previous_state` is
+        the current state)."""
+        if self._history_restoring:
             return
 
-        current_state = self._captureWorkflowState()
-        if previous_state == current_state:
+        if previous_state == self._captureWorkflowState():
             return
 
-        self._undo_stack.append(copy.deepcopy(previous_state))
-        if len(self._undo_stack) > self._history_max_steps:
-            self._undo_stack = self._undo_stack[-self._history_max_steps:]
-
+        self._undo_stack.append(previous_state)
+        self._undo_steps_registered += 1
         self._redo_stack.clear()
         self._updateUndoRedoActions()
+        self.setUnsavedWork(True)
 
     def _resetHistory(self):
         """Clear undo/redo stacks."""
@@ -931,111 +720,82 @@ class WorkflowGui(QMainWindow):
 
     def _updateUndoRedoActions(self):
         """Enable/disable undo-redo actions from current stack states."""
-        if hasattr(self, 'undoAction') and self.undoAction is not None:
-            self.undoAction.setEnabled(bool(self._undo_stack))
-        if hasattr(self, 'redoAction') and self.redoAction is not None:
-            self.redoAction.setEnabled(bool(self._redo_stack))
+        self.undoAction.setEnabled(bool(self._undo_stack))
+        self.redoAction.setEnabled(bool(self._redo_stack))
 
     def _onUndoTriggered(self):
         """Restore previous workflow snapshot (Ctrl+Z)."""
-        if not self._undo_stack:
-            return
-
-        current_state = self._captureWorkflowState()
-        target_state = self._undo_stack.pop()
-        self._redo_stack.append(current_state)
-        self._restoreWorkflowState(target_state)
-        self.setUnsavedWork(True)
-        self._updateUndoRedoActions()
+        self._stepHistory(self._undo_stack, self._redo_stack)
 
     def _onRedoTriggered(self):
         """Re-apply reverted workflow snapshot (Ctrl+Y)."""
-        if not self._redo_stack:
+        self._stepHistory(self._redo_stack, self._undo_stack)
+
+    def _stepHistory(self, source, target):
+        """Restore the last snapshot of `source`, the current workflow goes
+        to `target`."""
+        if not source:
             return
 
-        current_state = self._captureWorkflowState()
-        target_state = self._redo_stack.pop()
-        self._undo_stack.append(current_state)
-        self._restoreWorkflowState(target_state)
+        target.append(self._captureWorkflowState())
+        state = source.pop()
+        self._addSavedWorkflow(state['cards'], state['lines'])
+        self._refreshWorkflowValidationLabel()
         self.setUnsavedWork(True)
         self._updateUndoRedoActions()
 
-    def _getOpenDialog(self):
-        """Return a visible top-level dialog if one is currently open."""
-        app = QApplication.instance()
-        if app is None:
-            return None
-
-        for widget in app.topLevelWidgets():
-            if widget is None or widget is self:
-                continue
-            if not widget.isVisible():
-                continue
-            if isinstance(widget, QDialog):
-                return widget
-
-        return None
-
     def _canSaveWorkflow(self):
-        """Return True when save operations are allowed."""
-        open_dialog = self._getOpenDialog()
+        """Return True if no card dialog is open (its edits are not
+        confirmed yet), else ask to close it first."""
+        open_dialog = next((
+            proxy.widget().dialog for proxy in self.dropZone.cards.values()
+            if proxy.widget().dialog.isVisible()
+        ), None)
         if open_dialog is None:
             return True
 
         dialog_title = open_dialog.windowTitle() or type(open_dialog).__name__
-        self._logInfo(
+        self.logger.info(
             f'Save blocked while dialog "{dialog_title}" is open. '
             'Close it before saving.'
         )
-        try:
-            open_dialog.raise_()
-            open_dialog.activateWindow()
-        except Exception:
-            pass
+        open_dialog.raise_()
+        open_dialog.activateWindow()
 
-        parent = open_dialog if open_dialog is not None else self
-        msg = widgets_message_box.myMessageBox(wrapText=False, parent=parent)
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=open_dialog)
         txt = html_utils.paragraph(
             'Please, <b>close the currently open dialog</b> '
             f'("{html.escape(dialog_title)}") before saving the workflow.<br><br>'
             'Thank you for your patience!'
         )
-        msg.warning(parent, 'Save blocked', txt)
+        msg.warning(open_dialog, 'Save blocked', txt)
         return False
 
     def _onCardSelectionInvalid(self, card_widget, value):
-        """Called when a dialog reports an invalid or failed configuration.
-
-        Starts a ``QControlBlink`` on the card to attract attention and marks
-        the card with a red background while the issue persists.
-
-        Args:
-            card_widget (WorkflowCardZoneWidget): The card whose configuration is invalid.
-            value (str): Human-readable description of the invalid state.
-        """
-        self._logInfo(
+        """A card's dialog reported an invalid selection (`value`): the card
+        blinks, then stays red until the selection is valid again."""
+        self.logger.info(
             f"Card '{card_widget.title}' reported an invalid state: {value}"
         )
         card_widget._has_invalid_selection = True
         card_widget._invalid_selection_value = value
 
-        # Blink the card widget to alert the user. Blinker and timer are
-        # children of the card: deleting it (Delete, Undo, New) before they
-        # fire must not leave a slot styling a deleted widget (aborts the app)
+        # Blinker and timer are children of the card: deleting it (Delete,
+        # Undo, New) before they fire must not leave a slot styling a
+        # deleted widget (aborts the app). Kept on the card: not
+        # garbage-collected mid-blink
         blinker = qutils.QControlBlink(card_widget, qparent=card_widget)
         blinker.start()
-        # Keep blinker alive on the card so it is not garbage-collected mid-blink
         card_widget._selection_invalid_blinker = blinker
 
-        # Re-apply invalid highlight after blink stops (blink toggles stylesheet).
-        duration_ms = getattr(blinker, 'duration_ms', 2000)
         def _apply_invalid_style_if_needed():
-            if getattr(card_widget, '_has_invalid_selection', False):
+            # The blink resets the stylesheet
+            if card_widget._has_invalid_selection:
                 card_widget.setStyleSheet("background-color: rgba(255, 0, 0, 50);")
         timer = QTimer(card_widget)
         timer.setSingleShot(True)
         timer.timeout.connect(_apply_invalid_style_if_needed)
-        timer.start(duration_ms + 50)
+        timer.start(blinker.duration_ms + 50)
 
     def _onCardSelectionValid(self, card_widget):
         """Clear invalid-selection visual state after a valid selection is confirmed."""
@@ -1044,64 +804,99 @@ class WorkflowGui(QMainWindow):
         card_widget.setStyleSheet('')
 
     def _notifyDialogsNewImageLoaded(self):
-        """Notify existing workflow card dialogs that image data changed."""
-        if not hasattr(self, 'dropZone') or self.dropZone is None:
-            return
-
+        """Tell the cards' dialogs that the experiment data changed."""
         for proxy in self.dropZone.cards.values():
-            card_widget = proxy.widget() if proxy is not None else None
-            if card_widget is None:
-                continue
-
-            dialog = getattr(card_widget, 'dialog', None)
-            if dialog is None:
-                continue
-
-            if hasattr(dialog, 'new_image_loaded'):
-                try:
-                    dialog.new_image_loaded()
-                except TypeError:
-                    try:
-                        dialog.new_image_loaded(self.posData)
-                    except Exception as e:
-                        self._logInfo(f"Error in new_image_loaded for '{card_widget.title}': {e}")
-                except Exception as e:
-                    self._logInfo(f"Error in new_image_loaded for '{card_widget.title}': {e}")
-
-            try:
-                card_widget.updatePreview()
-            except Exception:
-                pass
+            card_widget = proxy.widget()
+            # Only the dialogs that depend on the data have it
+            if hasattr(card_widget.dialog, 'new_image_loaded'):
+                card_widget.dialog.new_image_loaded(self.posData)
+                if not card_widget.dialog.isVisible():
+                    card_widget._confirmContent()
+            card_widget.updatePreview()
 
     def _raiseGuiToFront(self):
         """Bring workflow window in front of other windows after load actions."""
         if not self.isVisible():
             return
 
-        try:
-            if self.isMinimized():
-                self.showNormal()
-            else:
-                self.show()
+        if self.isMinimized():
+            self.showNormal()
 
-            # On Windows, a temporary top-most toggle makes the raise reliable.
-            self.raise_()
-            self.activateWindow()
-            self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
-            self.show()
-            self.setWindowFlag(Qt.WindowStaysOnTopHint, False)
-            self.show()
-            self.raise_()
-            self.activateWindow()
+        # On Windows, a temporary top-most toggle makes the raise reliable.
+        self.raise_()
+        self.activateWindow()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.show()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, False)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _setExperimentData(self, selectedExpPaths, offerWithoutImages=False):
+        """Load the Positions of `selectedExpPaths` ({exp_path: [Position
+        folders]}) and enable the workflow UI.
+
+        If their files cannot be loaded, the user is warned and the data
+        loaded before is kept; with `offerWithoutImages` the user can
+        proceed without images instead.
+
+        Returns:
+            bool: False if no data was loaded.
+        """
+        previousExpPaths = self.selectedExpPaths
+        self.selectedExpPaths = selectedExpPaths
+        try:
+            self.initData()
         except Exception as e:
-            self._logInfo(f'Could not raise workflow GUI to front: {e}')
+            # The experiment folders may have been moved or hold malformed
+            # files
+            self.selectedExpPaths = previousExpPaths
+            self.logger.info(traceback.format_exc())
+            if self._warnExperimentDataNotLoaded(
+                    selectedExpPaths, e, offerWithoutImages
+                ):
+                loaded = self._setExperimentData({})
+                self._unloadedExpPaths = selectedExpPaths
+                return loaded
+            return False
+
+        self._unloadedExpPaths = {}
+        self._rebuildSidebarCards(build_widgets=True)
+        self.data_loaded = True
+        self._setWorkflowUIEnabled(True)
+        self._updateIoActionsEnabledState()
+        return True
+
+    def _warnExperimentDataNotLoaded(
+            self, selectedExpPaths, error, offerWithoutImages
+        ):
+        """Tell that the folders of `selectedExpPaths` could not be loaded.
+        Return True if the user chose to proceed without images."""
+        txt = (
+            'The <b>experiment data could not be loaded</b>:<br><br>'
+            f'<code>{html.escape(str(error))}</code><br><br>'
+            'Please, check that the experiment folders below exist and '
+            'contain the Position folders'
+        )
+        buttonsTexts = None
+        if offerWithoutImages:
+            txt += (
+                ', or continue without images (you can select the moved '
+                'folders later with "Open New Image Folder...")'
+            )
+            buttonsTexts = ('Cancel', 'Continue without images')
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        msg.warning(
+            self, 'Experiment data not loaded',
+            html_utils.paragraph(f'{txt}.<br><br>Thank you for your patience!'),
+            commands=list(selectedExpPaths), buttonsTexts=buttonsTexts,
+        )
+        return offerWithoutImages and not msg.cancel
 
     def _loadExperimentData(self):
-        """Load experiment data by prompting user to select folders.
-        
-        Shows dialog with instructions and lets user select experiment folders.
-        Initializes data and enables the workflow UI if successful.
-        
+        """Ask for the experiment folders and load them (an empty selection
+        proceeds without images).
+
         Returns:
             bool: True if data was successfully loaded, False otherwise.
         """
@@ -1120,53 +915,33 @@ class WorkflowGui(QMainWindow):
         )
         selectFoldersWin.exec_()
         if selectFoldersWin.cancel:
-            self._logInfo('Selection of experiment folders cancelled.')
+            self.logger.info('Selection of experiment folders cancelled.')
             return False
 
         selectedExpPaths = (
             selectFoldersWin.selectedExpFolderToPosFoldernamesMapper
         )
-        if not selectedExpPaths:
-            self.selectedExpPaths = {}
-            self.initData()
-            self._rebuildSidebarCards(build_widgets=True)
-            self._notifyDialogsNewImageLoaded()
-            self.data_loaded = True
-            self._setWorkflowUIEnabled(True)
-            self._setSaveActionsEnabled(True)
-            self._setLoadImagesActionEnabled(True)
-            self.setUnsavedWork(False)
-            self._logInfo('Proceeding without loaded images. You can load folders later.')
-            QTimer.singleShot(50, self._raiseGuiToFront)
-            return True
-        
-        try:
-            self.selectedExpPaths = selectedExpPaths
-            self.initData()
-            self._rebuildSidebarCards(build_widgets=True)
-            self._notifyDialogsNewImageLoaded()
-            self.data_loaded = True
-            self._setWorkflowUIEnabled(True)
-            self._setSaveActionsEnabled(True)
-            self._setLoadImagesActionEnabled(True)
-            self.setUnsavedWork(False)
-            self._logInfo(f'Loaded data from {len(self.data)} positions.')
-            QTimer.singleShot(50, self._raiseGuiToFront)
-            return True
-        except Exception as e:
-            self._logInfo(f'Error loading experiment data: {e}')
-            self._setWorkflowUIEnabled(False)
+        if not self._setExperimentData(selectedExpPaths or {}):
             return False
 
+        self._notifyDialogsNewImageLoaded()
+        if selectedExpPaths:
+            self.logger.info(f'Loaded data from {len(self.data)} positions.')
+        else:
+            self.logger.info('Proceeding without loaded images. You can load folders later.')
+        QTimer.singleShot(50, self._raiseGuiToFront)
+        return True
+
     def setUnsavedWork(self, unsaved=True):
-        """Update the unsaved-work flag, respecting temporary tracking suspension."""
-        unsaved = bool(unsaved)
-        if unsaved and self._suspend_unsaved_tracking:
+        """Set the unsaved-changes flag (edits while the canvas is rebuilt
+        are not user changes)."""
+        if unsaved and self._history_restoring:
             return
         self.unsaved_work = unsaved
 
     def _askSaveBeforeClosing(self):
-        """Ask user how to proceed when there are unsaved workflow changes."""
+        """Ask whether to save the unsaved changes. Return True to proceed
+        (saved or not to be saved), False to cancel."""
         if self._isAskingSaveBeforeClosing:
             return False
 
@@ -1177,13 +952,12 @@ class WorkflowGui(QMainWindow):
             'Do you want to <b>save them</b> first?'
         )
         try:
-            _, discardButton, saveButton = msg.warning(
+            _, _discardButton, saveButton = msg.warning(
                 self,
                 'Unsaved workflow changes',
                 txt,
                 buttonsTexts=('Cancel', 'Do not save', 'Save')
             )
-
             if msg.cancel:
                 return False
 
@@ -1191,27 +965,13 @@ class WorkflowGui(QMainWindow):
                 self._onSaveWorkflowTriggered()
                 return not self.unsaved_work
 
-            if msg.clickedButton == discardButton:
-                return True
-
-            return False
+            return True
         finally:
             self._isAskingSaveBeforeClosing = False
-    
-    def closeEvent(self, event):
-        """Handle window close event.
-        
-        Emits the sigClosed signal and prompts to save if there are
-        unsaved workflow changes.
-        
-        Args:
-            event: The close event.
-        """
-        if self._isAskingSaveBeforeClosing:
-            event.ignore()
-            return
 
-        if self.closeGUI:
+    def closeEvent(self, event):
+        """Ask to save unsaved changes, then emit `sigClosed`."""
+        if self._isAskingSaveBeforeClosing or self.closeGUI:
             event.ignore()
             return
 
@@ -1221,26 +981,6 @@ class WorkflowGui(QMainWindow):
 
         self.closeGUI = True
         self.sigClosed.emit(self)
-        
-    def setWindowIcon(self, icon=None):
-        """Set the window icon.
-        
-        Args:
-            icon (QIcon, optional): Icon to set. Defaults to embedded icon.ico.
-        """
-        if icon is None:
-            icon = QIcon(":icon.ico")
-        super().setWindowIcon(icon)
-    
-    def setWindowTitle(self, title=None):
-        """Set the window title.
-        
-        Args:
-            title (str, optional): Title to set. Defaults to version and 'workflow GUI'.
-        """
-        if title is None:
-            title = f'Cell-ACDC v{self._acdc_version} - workflow GUI'
-        super().setWindowTitle(title)
 
     def _previousWorkflowFiles(self, save_dir):
         """Return the existing files of the workflow saved in `save_dir`.
@@ -1255,32 +995,25 @@ class WorkflowGui(QMainWindow):
 
         files = [main_json_path]
         main_data = load.read_json(
-            main_json_path, logger_func=self._logInfo, desc='workflow data'
+            main_json_path, logger_func=self.logger.info, desc='workflow data'
         )
-        cards_data = None
-        if isinstance(main_data, dict):
-            cards_data = main_data.get('cards')
+        # main.json may be malformed (edited by hand, other programs)
+        cards_data = main_data.get('cards') if isinstance(main_data, dict) else None
         if not isinstance(cards_data, dict):
             return files
 
         save_dir_key = os.path.normcase(os.path.abspath(save_dir))
-        extensions = tuple(SUPPORTED_EXTENSIONS_CARD_SETTINGS)
         for card_info in cards_data.values():
-            if not isinstance(card_info, dict):
-                continue
-            save_path = card_info.get('save_path')
+            save_path = card_info.get('save_path') if isinstance(card_info, dict) else None
             if not isinstance(save_path, str) or not save_path.strip():
                 continue
-            candidates = self._getCardSavePathCandidates(save_dir, save_path)
-            for candidate in candidates:
-                candidate_dir = os.path.dirname(os.path.abspath(candidate))
-                is_card_file = (
-                    candidate.lower().endswith(extensions)
-                    and os.path.normcase(candidate_dir) == save_dir_key
-                    and os.path.isfile(candidate)
-                )
-                if is_card_file:
-                    files.append(candidate)
+            files.extend(
+                candidate
+                for candidate in self._getCardSavePathCandidates(save_dir, save_path)
+                if candidate.lower().endswith(SUPPORTED_EXTENSIONS_CARD_SETTINGS)
+                and os.path.normcase(os.path.dirname(os.path.abspath(candidate))) == save_dir_key
+                and os.path.isfile(candidate)
+            )
 
         return list(dict.fromkeys(files))
 
@@ -1298,20 +1031,17 @@ class WorkflowGui(QMainWindow):
         os.makedirs(backups_dir, exist_ok=True)
 
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        backup_name = f'workflow_{timestamp}'
-        backup_path = os.path.join(backups_dir, backup_name)
+        backup_path = os.path.join(backups_dir, f'workflow_{timestamp}')
         suffix = 1
         while os.path.exists(backup_path):
-            backup_name = f'workflow_{timestamp}_{suffix}'
-            backup_path = os.path.join(backups_dir, backup_name)
+            backup_path = os.path.join(backups_dir, f'workflow_{timestamp}_{suffix}')
             suffix += 1
 
         os.makedirs(backup_path, exist_ok=False)
         for file_path in files:
-            dst_path = os.path.join(backup_path, os.path.basename(file_path))
-            shutil.copy2(file_path, dst_path)
+            shutil.copy2(file_path, os.path.join(backup_path, os.path.basename(file_path)))
 
-        self._logInfo(f'Created workflow backup: {backup_path}')
+        self.logger.info(f'Created workflow backup: {backup_path}')
 
         backup_dirs = [
             os.path.join(backups_dir, name)
@@ -1323,9 +1053,10 @@ class WorkflowGui(QMainWindow):
         for old_backup in backup_dirs[max_backups:]:
             try:
                 shutil.rmtree(old_backup)
-                self._logInfo(f'Removed old workflow backup: {old_backup}')
+                self.logger.info(f'Removed old workflow backup: {old_backup}')
             except Exception as e:
-                self._logInfo(f'Failed to remove old backup {old_backup}: {e}')
+                # E.g. a file of the backup open in another program
+                self.logger.info(f'Failed to remove old backup {old_backup}: {e}')
 
     def _readRecentWorkflowPaths(self):
         """Read recent workflow folder paths sorted by latest opened timestamp."""
@@ -1334,112 +1065,78 @@ class WorkflowGui(QMainWindow):
 
         try:
             df = pd.read_csv(recentWorkflowPaths_path, index_col='index')
-            if 'opened_last_on' in df.columns:
-                df = df.sort_values('opened_last_on', ascending=False)
-            return [
-                str(path).strip()
-                for path in df.get('path', pd.Series(dtype='object')).to_list()
-                if str(path).strip()
-            ]
+            df = df.sort_values('opened_last_on', ascending=False)
+            paths = [str(path).strip() for path in df['path']]
         except Exception as e:
-            self._logInfo(f'Failed to read recent workflows list: {e}')
+            # The settings file may be malformed
+            self.logger.info(f'Failed to read recent workflows list: {e}')
             return []
 
-    def _addToRecentWorkflowPaths(self, workflow_path):
-        """Insert workflow folder into recent-workflows CSV history."""
-        if not workflow_path or not os.path.exists(workflow_path):
-            return
+        return [path for path in paths if path]
 
+    def _addToRecentWorkflowPaths(self, workflow_path):
+        """Put `workflow_path` first in the recent workflows (max. 40)."""
         workflow_path = workflow_path.replace('\\', '/')
+        recent_paths = [workflow_path]
+        opened_on = [datetime.now()]
         if os.path.exists(recentWorkflowPaths_path):
             try:
                 df = pd.read_csv(recentWorkflowPaths_path, index_col='index')
-                recent_paths = df['path'].to_list()
-                if 'opened_last_on' in df.columns:
-                    opened_on = df['opened_last_on'].to_list()
-                else:
-                    opened_on = [None] * len(recent_paths)
-
-                if workflow_path in recent_paths:
-                    pop_idx = recent_paths.index(workflow_path)
-                    recent_paths.pop(pop_idx)
-                    opened_on.pop(pop_idx)
-
-                recent_paths.insert(0, workflow_path)
-                opened_on.insert(0, datetime.now())
-
-                # Keep max 40 recent workflow folders.
-                if len(recent_paths) > 40:
-                    recent_paths.pop(-1)
-                    opened_on.pop(-1)
+                previous = [
+                    (path, opened)
+                    for path, opened in zip(df['path'], df['opened_last_on'])
+                    if path != workflow_path
+                ]
             except Exception:
-                recent_paths = [workflow_path]
-                opened_on = [datetime.now()]
-        else:
-            recent_paths = [workflow_path]
-            opened_on = [datetime.now()]
+                # A malformed settings file is replaced
+                previous = []
+            recent_paths += [path for path, _ in previous]
+            opened_on += [opened for _, opened in previous]
 
         df = pd.DataFrame({
-            'path': recent_paths,
-            'opened_last_on': pd.Series(opened_on, dtype='datetime64[ns]')
+            'path': recent_paths[:40],
+            'opened_last_on': pd.Series(opened_on[:40], dtype='datetime64[ns]')
         })
         df.index.name = 'index'
         df.to_csv(recentWorkflowPaths_path)
 
     def _populateOpenRecentWorkflowsMenu(self):
         """Populate the Open Recent Workflow submenu from CSV history."""
-        menu = getattr(self, 'openRecentWorkflowMenu', None)
-        if menu is None:
-            return
-
+        menu = self.openRecentWorkflowMenu
         menu.clear()
-        actions = []
-        for workflow_path in self._readRecentWorkflowPaths():
-            if not os.path.isdir(workflow_path):
-                continue
-
-            # Parented to the menu: menu.clear() deletes them at the next show
-            action = QAction(workflow_path, menu)
+        recent_paths = [
+            path for path in self._readRecentWorkflowPaths()
+            if os.path.isdir(path)
+        ]
+        for workflow_path in recent_paths:
+            # Owned by the menu: menu.clear() deletes them at the next show
+            action = menu.addAction(workflow_path)
             action.triggered.connect(
                 lambda _checked=False, path=workflow_path: self._openRecentWorkflow(path)
             )
-            actions.append(action)
 
-        if not actions:
-            empty_action = QAction('No recent workflows', menu)
-            empty_action.setEnabled(False)
-            actions.append(empty_action)
-
-        menu.addActions(actions)
+        if not recent_paths:
+            menu.addAction('No recent workflows').setEnabled(False)
 
     def _loadWorkflowFromPath(self, save_dir):
         """Load a workflow folder and update the recent-workflows history."""
-        if self.verifyWorkflowSaveFiles(save_dir):
-            if self.loadWorkflow(save_dir):
-                self.loadedWorkflowPath = save_dir
-                self._resetHistory()
-                self._addToRecentWorkflowPaths(save_dir)
-                QTimer.singleShot(50, self._raiseGuiToFront)
-                return True
-        else:
-            self._logInfo(
-                'Selected folder is missing expected workflow files. '
-                'Please select a valid workflow folder.'
-            )
+        if not self.loadWorkflow(save_dir):
+            return False
 
-        return False
+        self.loadedWorkflowPath = save_dir
+        self._resetHistory()
+        self._addToRecentWorkflowPaths(save_dir)
+        QTimer.singleShot(50, self._raiseGuiToFront)
+        return True
 
     def _openRecentWorkflow(self, workflow_path):
         """Open a workflow folder selected from the recent submenu."""
-        if not workflow_path:
-            return
-
         with self._lockIoActions():
             if self.unsaved_work and not self._askSaveBeforeClosing():
                 return
 
             if not os.path.isdir(workflow_path):
-                self._logInfo(f'Recent workflow path not found: {workflow_path}')
+                self.logger.info(f'Recent workflow path not found: {workflow_path}')
                 msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
                 txt = html_utils.paragraph(
                     'The workflow folder below <b>does not exist anymore</b>.'
@@ -1455,109 +1152,114 @@ class WorkflowGui(QMainWindow):
     def saveWorkflow(self, save_dir):
         """Save the current workflow to disk.
 
-        Creates `save_dir` and writes a `main.json` manifest containing cards
-        metadata and connection lines. Each card also saves its own dialog
-        content through `dialog.saveContent(path)`.
+        Each card saves its dialog content through `dialog.saveContent(path)`
+        into a temporary folder first. Then the previous save is copied to
+        `<save_dir>/backups`, the card files and a `main.json` manifest
+        (cards metadata and connection lines) are written to `save_dir`,
+        and the files of the previous save that were not rewritten are
+        removed (never other files of the folder). If saving fails, the
+        user is warned.
 
         Args:
             save_dir (str): Destination folder for workflow files.
 
         Returns:
-            str or None: Path to the written `main.json` file.
+            str or None: Path to the written `main.json` file, None if a
+            card dialog is open or saving failed.
         """
         if not self._canSaveWorkflow():
             return None
 
-        os.makedirs(save_dir, exist_ok=True)
-        # Remove the files of the previous save (else the cards removed
-        # since stay as orphans), never other files of the folder
-        previous_files = self._previousWorkflowFiles(save_dir)
-        self._backupExistingWorkflow(save_dir, previous_files, max_backups=5)
-        for file_path in previous_files:
-            os.remove(file_path)
         self.logger.info(f"Saving workflow to: {save_dir}")
+        try:
+            main_json_path = self._writeWorkflowFiles(save_dir)
+        except Exception as e:
+            # E.g. disk full, folder not writable or a dialog that cannot
+            # save its content
+            self.logger.info(traceback.format_exc())
+            msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+            txt = html_utils.paragraph(
+                'The workflow <b>could not be saved</b> to the folder below:'
+                f'<br><br><code>{html.escape(str(e))}</code><br><br>'
+                'Please, check the settings of the cards, that the folder is '
+                'writable and that the disk has space, then save again '
+                '(details in the log). Files of the previous save that were '
+                'already replaced are in its <code>backups</code> folder.<br><br>'
+                'Thank you for your patience!'
+            )
+            msg.warning(self, 'Workflow not saved', txt, commands=(save_dir,))
+            return None
+
+        self.setUnsavedWork(False)
+        return main_json_path
+
+    def _writeWorkflowFiles(self, save_dir):
+        """Write the files of `saveWorkflow`, return the path of main.json."""
         cards_data = {}
-        for card_id, proxy in self.dropZone.cards.items():
-            card_widget = proxy.widget()
-            if card_widget is None:
-                continue
+        with tempfile.TemporaryDirectory() as staging_dir:
+            # A card that cannot be saved leaves the previous save as it is
+            for card_id, proxy in self.dropZone.cards.items():
+                card_widget = proxy.widget()
+                safe_title = acdc_regex.to_alphanumeric(card_widget.title).strip('_').lower()
+                save_filename = f'{card_id}_{safe_title or "card"}'
+                card_widget.dialog.saveContent(
+                    os.path.join(staging_dir, save_filename)
+                )
+                cards_data[str(card_id)] = {
+                    **self._cardState(proxy), 'save_path': save_filename
+                }
 
-            title = getattr(card_widget, 'title', '') or ''
-            # Reuse shared helper for filesystem-safe text.
-            safe_title = acdc_regex.to_alphanumeric(title).strip('_').lower()
-            if not safe_title:
-                safe_title = 'card'
-            save_filename = f'{card_id}_{safe_title}'
-            save_path = os.path.join(save_dir, save_filename)
-
-            dialog = getattr(card_widget, 'dialog', None)
-            if dialog is not None and hasattr(dialog, 'saveContent'):
-                dialog.saveContent(save_path)
-
-            pos = proxy.pos()
-            card_functions = getattr(card_widget, 'functions', None)
-            cards_data[str(card_id)] = {
-                'kind': title,
-                'card_key': getattr(card_functions, 'card_key', None),
-                'position': {'x': pos.x(), 'y': pos.y()},
-                'preInitWorkflow_res': getattr(card_widget, 'preInitWorkflow_res', None),
-                'save_path': save_filename,
-            }
-
-        lines_data = [
-            {
-                'from': {'card_id': start_card_id, 'port': start_idx},
-                'to': {'card_id': end_card_id, 'port': end_idx},
-            }
-            for (start_card_id, start_idx), (end_card_id, end_idx) in self.dropZone.lines
-        ]
+            os.makedirs(save_dir, exist_ok=True)
+            previous_files = self._previousWorkflowFiles(save_dir)
+            self._backupExistingWorkflow(save_dir, previous_files)
+            written_files = []
+            for filename in os.listdir(staging_dir):
+                file_path = os.path.join(save_dir, filename)
+                shutil.move(os.path.join(staging_dir, filename), file_path)
+                written_files.append(file_path)
 
         main_data = {
             'cards': cards_data,
-            'lines': lines_data,
-            'selectedExpPaths': self.selectedExpPaths or {},
+            'lines': self._linesState(),
+            'selectedExpPaths': self.selectedExpPaths or self._unloadedExpPaths,
         }
-
         main_json_path = os.path.join(save_dir, 'main.json')
         load.write_json(main_data, main_json_path, indent=2)
-        self.setUnsavedWork(False)
+        written_files.append(main_json_path)
+
+        # Else the cards removed since the previous save leave orphan files
+        for file_path in previous_files:
+            if not any(
+                os.path.samefile(file_path, path) for path in written_files
+            ):
+                os.remove(file_path)
 
         return main_json_path
 
     def _getCardSavePathCandidates(self, save_dir, save_path):
         """Return candidate filesystem paths for a card settings save path."""
-        base_path = (
-            save_path if os.path.isabs(save_path)
-            else os.path.join(save_dir, save_path)
-        )
-
-        candidates = [base_path]
-        base_path_lower = base_path.lower()
-        has_supported_extension = any(
-            base_path_lower.endswith(ext)
-            for ext in SUPPORTED_EXTENSIONS_CARD_SETTINGS
-        )
-        if not has_supported_extension:
-            for ext in SUPPORTED_EXTENSIONS_CARD_SETTINGS:
-                candidates.append(f'{base_path}{ext}')
-
-        # Remove duplicates while preserving order.
-        return list(dict.fromkeys(candidates))
+        # An absolute `save_path` is kept by os.path.join
+        base_path = os.path.join(save_dir, save_path)
+        if base_path.lower().endswith(SUPPORTED_EXTENSIONS_CARD_SETTINGS):
+            return [base_path]
+        return [base_path] + [
+            f'{base_path}{ext}' for ext in SUPPORTED_EXTENSIONS_CARD_SETTINGS
+        ]
 
     def _findExistingCardSavePath(self, save_dir, save_path):
         """Return the first existing card settings path, if any."""
-        candidates = self._getCardSavePathCandidates(save_dir, save_path)
-        for candidate in candidates:
-            if os.path.exists(candidate):
-                return candidate
-        return None
+        return next((
+            candidate
+            for candidate in self._getCardSavePathCandidates(save_dir, save_path)
+            if os.path.exists(candidate)
+        ), None)
 
-    def verifyWorkflowFolderStructure(self, save_dir, require_card_files=True):
-        """Verify the workflow save folder structure and manifest schema.
+    def verifyWorkflowFolderStructure(self, save_dir):
+        """Verify a workflow save folder: `main.json`, its schema and the
+        settings file of every card.
 
         Args:
             save_dir (str): Folder expected to contain workflow save files.
-            require_card_files (bool): If True, verify that each card save file exists.
 
         Returns:
             tuple: (is_valid, errors, main_data)
@@ -1565,155 +1267,119 @@ class WorkflowGui(QMainWindow):
                 errors (list[str]): Validation errors.
                 main_data (dict or None): Parsed main.json if available.
         """
-        errors = []
-        main_data = None
-
         if not os.path.isdir(save_dir):
-            errors.append(f"Workflow folder not found: {save_dir}")
-            return False, errors, main_data
+            return False, [f"Workflow folder not found: {save_dir}"], None
 
         main_json_path = os.path.join(save_dir, 'main.json')
         if not os.path.exists(main_json_path):
-            errors.append(f"Missing workflow manifest: {main_json_path}")
-            return False, errors, main_data
+            return False, [f"Missing workflow manifest: {main_json_path}"], None
 
         main_data = load.read_json(
-            main_json_path, logger_func=self._logInfo, desc='workflow data'
+            main_json_path, logger_func=self.logger.info, desc='workflow data'
         )
         if not isinstance(main_data, dict):
-            errors.append(f"Invalid workflow manifest format: {main_json_path}")
-            return False, errors, None
+            return False, [f"Invalid workflow manifest format: {main_json_path}"], None
 
+        errors = []
         cards_data = main_data.get('cards')
         lines_data = main_data.get('lines')
-
         if not isinstance(cards_data, dict):
             errors.append("Invalid 'cards' section in main.json (expected dict).")
+            cards_data = {}
         if not isinstance(lines_data, list):
             errors.append("Invalid 'lines' section in main.json (expected list).")
+            lines_data = []
 
-        if isinstance(cards_data, dict):
-            for card_id, card_info in cards_data.items():
-                if not isinstance(card_info, dict):
-                    errors.append(f"Card '{card_id}' entry is invalid (expected dict).")
-                    continue
+        for card_id, card_info in cards_data.items():
+            if not isinstance(card_info, dict):
+                errors.append(f"Card '{card_id}' entry is invalid (expected dict).")
+                continue
 
-                kind = card_info.get('kind')
-                if not isinstance(kind, str) or not kind.strip():
-                    errors.append(f"Card '{card_id}' has invalid or missing 'kind'.")
+            kind = card_info.get('kind')
+            if not isinstance(kind, str) or not kind.strip():
+                errors.append(f"Card '{card_id}' has invalid or missing 'kind'.")
 
-                position = card_info.get('position')
-                if not isinstance(position, dict):
-                    errors.append(f"Card '{card_id}' has invalid or missing 'position'.")
-                else:
-                    x = position.get('x')
-                    y = position.get('y')
-                    if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
-                        errors.append(f"Card '{card_id}' position must contain numeric 'x' and 'y'.")
+            position = card_info.get('position')
+            if not isinstance(position, dict):
+                errors.append(f"Card '{card_id}' has invalid or missing 'position'.")
+            elif not all(isinstance(position.get(axis), (int, float)) for axis in 'xy'):
+                errors.append(f"Card '{card_id}' position must contain numeric 'x' and 'y'.")
 
-                save_path = card_info.get('save_path')
-                if not isinstance(save_path, str) or not save_path.strip():
-                    errors.append(f"Card '{card_id}' has invalid or missing 'save_path'.")
-                    continue
+            save_path = card_info.get('save_path')
+            if not isinstance(save_path, str) or not save_path.strip():
+                errors.append(f"Card '{card_id}' has invalid or missing 'save_path'.")
+            elif self._findExistingCardSavePath(save_dir, save_path) is None:
+                candidates = self._getCardSavePathCandidates(save_dir, save_path)
+                errors.append(
+                    f"Card '{card_id}' save file not found. "
+                    f"Tried: {', '.join(candidates)}"
+                )
 
-                if require_card_files:
-                    card_save_path = self._findExistingCardSavePath(save_dir, save_path)
-                    if card_save_path is None:
-                        candidates = self._getCardSavePathCandidates(save_dir, save_path)
-                        errors.append(
-                            f"Card '{card_id}' save file not found. "
-                            f"Tried: {', '.join(candidates)}"
-                        )
+        for idx, line_info in enumerate(lines_data):
+            if not isinstance(line_info, dict):
+                errors.append(f"Line entry at index {idx} is invalid (expected dict).")
+                continue
 
-        if isinstance(lines_data, list):
-            for idx, line_info in enumerate(lines_data):
-                if not isinstance(line_info, dict):
-                    errors.append(f"Line entry at index {idx} is invalid (expected dict).")
-                    continue
+            endpoints = {'from': line_info.get('from'), 'to': line_info.get('to')}
+            if not all(isinstance(endpoint, dict) for endpoint in endpoints.values()):
+                errors.append(f"Line entry at index {idx} must contain dict 'from' and 'to'.")
+                continue
 
-                from_info = line_info.get('from')
-                to_info = line_info.get('to')
-                if not isinstance(from_info, dict) or not isinstance(to_info, dict):
-                    errors.append(f"Line entry at index {idx} must contain dict 'from' and 'to'.")
-                    continue
+            for endpoint_name, endpoint in endpoints.items():
+                if 'card_id' not in endpoint or 'port' not in endpoint:
+                    errors.append(
+                        f"Line entry at index {idx} endpoint '{endpoint_name}' "
+                        "must contain 'card_id' and 'port'."
+                    )
 
-                for endpoint_name, endpoint in (('from', from_info), ('to', to_info)):
-                    if 'card_id' not in endpoint or 'port' not in endpoint:
-                        errors.append(
-                            f"Line entry at index {idx} endpoint '{endpoint_name}' "
-                            "must contain 'card_id' and 'port'."
-                        )
-
-        return len(errors) == 0, errors, main_data
+        return not errors, errors, main_data
 
     def _resolveWorkflowCardFunctions(self, kind, card_key=None):
-        """Resolve saved card type to a sidebar workflow functions object.
+        """Return a new functions object of the saved card type.
 
-        Resolution order:
-        1) Stable internal `card_key` (preferred)
-        2) Backward-compatible title-based matching
+        Matched by `card_key`, else (workflows saved without it) by the
+        title `kind`: exact, then the prefix of titles that the cards change
+        ("image: CH1"), then containment. None if no card type matches.
         """
-        available_functions = []
-        for i in range(self.sidebar.count()):
-            item = self.sidebar.item(i)
-            functions = item.data(Qt.UserRole)
-            if functions is not None:
-                available_functions.append(functions)
-
-        if not available_functions:
-            return None
-
-        card_key_text = str(card_key or '').strip().lower()
-        if card_key_text:
-            for functions in available_functions:
-                functions_key = str(getattr(functions, 'card_key', '') or '').strip().lower()
-                if functions_key and functions_key == card_key_text:
+        # `card_key` comes from main.json: any value
+        card_key = str(card_key or '').strip().lower()
+        if card_key:
+            for functions in FUNCTIONS_TO_ADD:
+                if functions.card_key == card_key:
                     return type(functions)()
 
-        kind_text = str(kind or '').strip()
-        kind_lower = kind_text.lower()
-
-        # First pass: exact title match.
-        for functions in available_functions:
-            if getattr(functions, 'title', '') == kind_text:
-                return type(functions)()
-
-        # Second pass: support dynamic titles like "image: CH1".
-        if ':' in kind_lower:
-            prefix = kind_lower.split(':', 1)[0].strip()
-            if prefix == 'image':
-                for functions in available_functions:
-                    title_lower = getattr(functions, 'title', '').lower()
-                    if 'image' in title_lower:
-                        return type(functions)()
-            if prefix in ('segmentation', 'segm'):
-                for functions in available_functions:
-                    title_lower = getattr(functions, 'title', '').lower()
-                    if 'segmentation' in title_lower or 'segm' in title_lower:
-                        return type(functions)()
-
-        # Final pass: fuzzy containment.
-        for functions in available_functions:
-            title = getattr(functions, 'title', '')
-            title_lower = title.lower()
-            if kind_lower and (kind_lower in title_lower or title_lower in kind_lower):
-                return type(functions)()
+        kind = kind.strip()
+        kind_lower = kind.lower()
+        prefix = kind_lower.split(':', 1)[0].strip() if ':' in kind_lower else None
+        matchers = (
+            lambda title: title == kind,
+            lambda title: prefix == 'image' and 'image' in title.lower(),
+            lambda title: (
+                prefix in ('segmentation', 'segm') and 'segm' in title.lower()
+            ),
+            lambda title: kind_lower and (
+                kind_lower in title.lower() or title.lower() in kind_lower
+            ),
+        )
+        for matcher in matchers:
+            for functions in FUNCTIONS_TO_ADD:
+                if matcher(functions.title):
+                    return type(functions)()
 
         return None
 
     def _clearWorkflow(self):
         """Remove all cards and connections from the current workflow zone."""
-        if not hasattr(self, 'dropZone') or self.dropZone is None:
-            return
-        card_ids = list(self.dropZone.cards.keys())
-        for card_id in card_ids:
-            proxy = self.dropZone.cards.get(card_id)
-            if proxy is None:
-                continue
-            card_widget = proxy.widget()
-            if card_widget is not None:
-                self.dropZone.removeCard(card_widget) # also removes connections
+        for proxy in list(self.dropZone.cards.values()):
+            # Also removes its connections
+            self.dropZone.removeCard(proxy.widget())
         self._refreshWorkflowValidationLabel()
+
+    def _logErrors(self, header, errors):
+        """Log `header` and each of `errors` as a bullet."""
+        self.logger.info(header)
+        for error in errors:
+            self.logger.info(f' - {error}')
 
     def loadWorkflow(self, save_dir):
         """Load a saved workflow from disk and restore cards and connections.
@@ -1724,241 +1390,63 @@ class WorkflowGui(QMainWindow):
         Returns:
             bool: True if loading completed successfully, False otherwise.
         """
-        is_valid, errors, main_data = self.verifyWorkflowFolderStructure(
-            save_dir, require_card_files=True
-        )
+        is_valid, errors, main_data = self.verifyWorkflowFolderStructure(save_dir)
         if not is_valid:
-            self._logInfo('Invalid workflow folder structure:')
-            for error in errors:
-                self._logInfo(f' - {error}')
+            self._logErrors('Invalid workflow folder structure:', errors)
             return False
 
-        cards_data = main_data.get('cards', {})
-        lines_data = main_data.get('lines', [])
-        saved_selected_paths = main_data.get('selectedExpPaths', {})
-        
-        # Restore selectedExpPaths and reload data if they exist
-        if saved_selected_paths:
-            try:
-                self.selectedExpPaths = saved_selected_paths
-                self.initData()
-                self._rebuildSidebarCards(build_widgets=True)
-                self.data_loaded = True
-                self._setWorkflowUIEnabled(True)
-                self._setSaveActionsEnabled(True)
-                self._setLoadImagesActionEnabled(True)
-            except Exception as e:
-                self._logInfo(f'Error restoring experiment data: {e}')
-                self._setWorkflowUIEnabled(False)
-                return False
-        else:
-            self.selectedExpPaths = {}
-            self.initData()
-            self._rebuildSidebarCards(build_widgets=True)
-            self.data_loaded = True
-            self._setWorkflowUIEnabled(True)
-            self._setSaveActionsEnabled(True)
-            self._setLoadImagesActionEnabled(True)
+        if not self._setExperimentData(
+                main_data.get('selectedExpPaths') or {},
+                offerWithoutImages=True
+            ):
+            return False
 
-        prev_suspend_state = self._suspend_unsaved_tracking
-        self._suspend_unsaved_tracking = True
-        try:
-            self._clearWorkflow()
-
-            saved_to_new_id = {}
-
-            def _sort_key(card_id_text):
-                try:
-                    return int(card_id_text)
-                except Exception:
-                    return card_id_text
-
-            for saved_card_id in sorted(cards_data.keys(), key=_sort_key):
-                card_info = cards_data[saved_card_id] or {}
-                kind = card_info.get('kind', '')
-                card_key = card_info.get('card_key', None)
-                pre_init_workflow_res = card_info.get('preInitWorkflow_res', None)
-
-                functions = self._resolveWorkflowCardFunctions(kind, card_key=card_key)
-                if functions is None:
-                    self._logInfo(
-                        f"Could not resolve workflow card kind '{kind}'. "
-                        f"Skipping card {saved_card_id}."
-                    )
-                    continue
-
-                position = card_info.get('position', {}) or {}
-                x = position.get('x', 0)
-                y = position.get('y', 0)
-
-                try:
-                    card_widget = workflow_widgets.WorkflowCardZoneWidget(
-                        functions,
-                        posData=self.posData,
-                        zone=self.dropZone,
-                        workflowGui=self,
-                        logger=self.logger,
-                        show_initial_dialog=False,
-                        preInitWorkflow_res=pre_init_workflow_res,
-                    )
-                    self.dropZone.addCard(card_widget, x, y)
-                except Exception as e:
-                    self._logInfo(f"Failed to create card '{kind}' ({saved_card_id}): {e}")
-                    self._logInfo(traceback.format_exc())
-                    continue
-
-                new_card_id = getattr(card_widget, 'card_id', None)
-                if new_card_id is None:
-                    continue
-
-                saved_to_new_id[str(saved_card_id)] = new_card_id
-
-                save_path = card_info.get('save_path')
-                if save_path:
-                    card_save_path = self._findExistingCardSavePath(save_dir, save_path)
-                    dialog = getattr(card_widget, 'dialog', None)
-                    try:
-                        dialog.loadContent(card_save_path)
-                    except Exception as e:
-                        self._logInfo(f"Failed to load card content from {card_save_path}: {e}")
-                        self._logInfo(traceback.format_exc())
-
-            for line_info in lines_data:
-                from_info = (line_info or {}).get('from', {}) or {}
-                to_info = (line_info or {}).get('to', {}) or {}
-
-                saved_from_id = str(from_info.get('card_id'))
-                saved_to_id = str(to_info.get('card_id'))
-                new_from_id = saved_to_new_id.get(saved_from_id)
-                new_to_id = saved_to_new_id.get(saved_to_id)
-
-                if new_from_id is None or new_to_id is None:
-                    continue
-
-                from_port = from_info.get('port', 0)
-                to_port = to_info.get('port', 0)
-
-                try:
-                    from_port = int(from_port)
-                    to_port = int(to_port)
-                except Exception:
-                    continue
-
-                start_proxy = self.dropZone.cards.get(new_from_id)
-                end_proxy = self.dropZone.cards.get(new_to_id)
-                if start_proxy is None or end_proxy is None:
-                    continue
-
-                start_card = start_proxy.widget()
-                end_card = end_proxy.widget()
-                if start_card is None or end_card is None:
-                    continue
-
-                self.dropZone.createConnection(
-                    start_card,
-                    True,
-                    from_port,
-                    end_card,
-                    False,
-                    to_port,
-                )
-        finally:
-            self._suspend_unsaved_tracking = prev_suspend_state
-
+        problems = self._addSavedWorkflow(
+            main_data['cards'], main_data['lines'], save_dir=save_dir
+        )
         self._notifyDialogsNewImageLoaded()
-        # Re-apply connector colors once all post-load updates have completed.
-        for proxy in self.dropZone.cards.values():
-            card = proxy.widget()
-            if card is not None and hasattr(card, 'refreshPortColors'):
-                card.refreshPortColors()
-        self._setSaveActionsEnabled(True)
         self.setUnsavedWork(False)
         self._refreshWorkflowValidationLabel()
+        if problems:
+            self._warnCardsNotLoaded(problems)
         return True
-    
+
+    def _warnCardsNotLoaded(self, problems):
+        """Tell which cards of the loaded workflow are missing or have the
+        default settings (`problems` of `_addSavedWorkflow`)."""
+        items = '<br>'.join(f'- {html.escape(problem)}' for problem in problems)
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        txt = html_utils.paragraph(
+            'Some cards of the workflow <b>could not be loaded</b> (details '
+            f'in the log):<br><br>{items}<br><br>'
+            '<b>Saving</b> the workflow to its folder <b>removes</b> the cards '
+            'not loaded and saves the default settings of the others listed '
+            '(a copy of the previous save is kept in its '
+            '<code>backups</code> folder).<br><br>'
+            'To keep them, please, do not save this workflow and load it '
+            'again once the problem is solved. Thank you for your patience!'
+        )
+        msg.warning(self, 'Workflow cards not loaded', txt)
+
     def verifyWorkflowSaveFiles(self, save_dir):
-        """Verify that all expected card save files exist in the workflow folder.
-
-        Args:
-            save_dir (str): Folder containing `main.json` and per-card files.   
-            
-        Returns:
-            bool: True if all expected card files exist, False otherwise.
-        """
-        main_json_path = os.path.join(save_dir, 'main.json')
-        if not os.path.exists(main_json_path):
-            self._logInfo(f"Workflow manifest not found: {main_json_path}")
-            return False
-
-        main_data = load.read_json(
-            main_json_path, logger_func=self._logInfo, desc='workflow data'
-        )
-        if not isinstance(main_data, dict):
-            self._logInfo(f"Invalid workflow manifest format: {main_json_path}")
-            return False
-
-        cards_data = main_data.get('cards')
-        if not isinstance(cards_data, dict):
-            self._logInfo("Invalid 'cards' section in main.json (expected dict).")
-            return False
-
-        all_files_exist = True
-        for card_id, card_info in cards_data.items():
-            save_path = card_info.get('save_path')
-            if not isinstance(save_path, str) or not save_path.strip():
-                self._logInfo(f"Card '{card_id}' has invalid or missing 'save_path'.")
-                all_files_exist = False
-                continue
-
-            card_save_path = self._findExistingCardSavePath(save_dir, save_path)
-            if card_save_path is None:
-                candidates = self._getCardSavePathCandidates(save_dir, save_path)
-                self._logInfo(
-                    f"Card '{card_id}' save file not found. "
-                    f"Tried: {', '.join(candidates)}"
-                )
-                all_files_exist = False
-
-        return all_files_exist
-
-    def _getCardOptionalInputIndices(self, card_widget):
-        """Return optional input indices declared by the card dialog.
-
-        Supported ``dialog.optional_inputs_n`` values:
-        - missing/None: no optional inputs
-        - bool: apply value to all inputs (True=all optional, False=none)
-        - dict[int, bool]: per-input optional flags
-
-        Parsing is intentionally permissive: malformed dict entries are skipped.
-        """
-        dialog = getattr(card_widget, 'dialog', None)
-        optional_inputs_n = getattr(dialog, 'optional_inputs_n', None)
-        n_inputs = len(getattr(card_widget, 'input_circles', []))
-        if n_inputs <= 0:
-            return set()
-
-        if optional_inputs_n is None:
-            return set()
-
-        if isinstance(optional_inputs_n, bool):
-            return set(range(n_inputs)) if optional_inputs_n else set()
-
-        return set(
-            idx for idx, is_optional in (optional_inputs_n or {}).items()
-            if is_optional and isinstance(idx, int) and (0 <= idx < n_inputs)
-        )
+        """Return True if `save_dir` holds a valid saved workflow (with every
+        card settings file), else log its problems and return False."""
+        is_valid, errors, _main_data = self.verifyWorkflowFolderStructure(save_dir)
+        if not is_valid:
+            self._logErrors('Invalid workflow folder structure:', errors)
+        return is_valid
 
     def _formatCardLabel(self, card_id):
         """Return a short human-readable card label."""
-        proxy = self.dropZone.cards.get(card_id) if hasattr(self, 'dropZone') else None
-        card = proxy.widget() if proxy is not None else None
-        title = getattr(card, 'title', '') if card is not None else ''
-        if title:
-            return f"ID={card_id} ('{title}')"
-        return f"ID={card_id}"
+        title = self.dropZone.cards[card_id].widget().title
+        return f"ID={card_id} ('{title}')"
 
     def _analyzeWorkflowGraphIssues(self):
         """Analyze workflow graph and return errors plus issue targets.
+
+        Issues: invalid selections reported by the dialogs, required inputs
+        not connected, connections between incompatible types, stale
+        feature selections and loops.
 
         Returns:
             tuple: (errors, issue_card_ids, issue_line_keys)
@@ -1967,42 +1455,32 @@ class WorkflowGui(QMainWindow):
         issue_card_ids = set()
         issue_line_keys = []
 
-        if not hasattr(self, 'dropZone') or self.dropZone is None:
-            return errors, issue_card_ids, issue_line_keys
-
-        card_ids = set(self.dropZone.cards.keys())
+        cards = {
+            card_id: proxy.widget()
+            for card_id, proxy in self.dropZone.cards.items()
+        }
+        card_ids = set(cards)
         incoming_by_card = {card_id: set() for card_id in card_ids}
         adjacency = {card_id: set() for card_id in card_ids}
-
-        for line_data in self.dropZone.lines:
-            (from_card_id, _from_port), (to_card_id, to_port) = line_data
-            if to_card_id in incoming_by_card:
-                incoming_by_card[to_card_id].add(to_port)
-            if from_card_id in adjacency and to_card_id in adjacency:
-                adjacency[from_card_id].add(to_card_id)
+        for (from_card_id, _from_port), (to_card_id, to_port) in self.dropZone.lines:
+            incoming_by_card[to_card_id].add(to_port)
+            adjacency[from_card_id].add(to_card_id)
 
         for card_id in card_ids:
-            proxy = self.dropZone.cards.get(card_id)
-            card_widget = proxy.widget() if proxy is not None else None
-            if card_widget is None:
-                continue
-
-            invalid_value = getattr(card_widget, '_invalid_selection_value', None)
-            if getattr(card_widget, '_has_invalid_selection', False) and invalid_value:
+            card_widget = cards[card_id]
+            # Set when the card's dialog reports its selection
+            invalid_value = card_widget._invalid_selection_value
+            if invalid_value:
                 errors.append(
                     f"Card {self._formatCardLabel(card_id)} has invalid configuration: {invalid_value}."
                 )
 
-            n_inputs = len(getattr(card_widget, 'input_circles', []))
-            if n_inputs <= 0:
-                continue
-
-            optional_indices = self._getCardOptionalInputIndices(card_widget)
-            connected_inputs = incoming_by_card.get(card_id, set())
-
+            # Only some dialogs have optional inputs ({index: True})
+            optional_inputs = getattr(card_widget.dialog, 'optional_inputs_n', {})
             missing_required = [
-                idx for idx in range(n_inputs)
-                if idx not in connected_inputs and idx not in optional_indices
+                idx for idx in range(len(card_widget.input_circles))
+                if idx not in incoming_by_card[card_id]
+                and not optional_inputs.get(idx)
             ]
             if not missing_required:
                 continue
@@ -2013,18 +1491,12 @@ class WorkflowGui(QMainWindow):
             )
             issue_card_ids.add(card_id)
 
-        for line_data in self.dropZone.lines:
-            (from_card_id, from_port), (to_card_id, to_port) = line_data
-
-            from_proxy = self.dropZone.cards.get(from_card_id)
-            to_proxy = self.dropZone.cards.get(to_card_id)
-            from_card = from_proxy.widget() if from_proxy is not None else None
-            to_card = to_proxy.widget() if to_proxy is not None else None
-            if from_card is None or to_card is None:
-                continue
-
-            output_type = from_card.output_types.get(from_port)
-            input_type_accepted = to_card._getDialogInputTypesAccepted().get(to_port)
+        for line_key in self.dropZone.lines:
+            (from_card_id, from_port), (to_card_id, to_port) = line_key
+            output_type = cards[from_card_id].output_types.get(from_port)
+            input_type_accepted = (
+                cards[to_card_id]._getDialogInputTypesAccepted().get(to_port)
+            )
             if self.dropZone._areTypesCompatible(output_type, input_type_accepted):
                 continue
 
@@ -2035,47 +1507,35 @@ class WorkflowGui(QMainWindow):
                 f"{self._formatCardLabel(to_card_id)} input {to_port + 1} "
                 f"(accepts={input_type_accepted})."
             )
-            issue_line_keys.append(line_data)
-            issue_card_ids.add(from_card_id)
-            issue_card_ids.add(to_card_id)
+            issue_line_keys.append(line_key)
+            issue_card_ids.update((from_card_id, to_card_id))
 
         for card_id in card_ids:
-            proxy = self.dropZone.cards.get(card_id)
-            card_widget = proxy.widget() if proxy is not None else None
-            if card_widget is None:
-                continue
-            dialog = getattr(card_widget, 'dialog', None)
-            if dialog is not None and hasattr(dialog, 'hasInvalidContent') and dialog.hasInvalidContent():
+            dialog = cards[card_id].dialog
+            # Only the dialogs with feature selections can have stale ones
+            if hasattr(dialog, 'hasInvalidContent') and dialog.hasInvalidContent():
                 errors.append(
                     f"{self._formatCardLabel(card_id)} has stale feature selections. "
                     "Update or remove the highlighted metrics."
                 )
                 issue_card_ids.add(card_id)
 
-        visit_state = {card_id: 0 for card_id in card_ids}  # 0=unvisited, 1=visiting, 2=done
+        # Loops, by depth-first search (each back edge closes one loop)
+        visit_state = dict.fromkeys(card_ids, 0)  # 0=unvisited, 1=visiting, 2=done
         recursion_stack = []
         found_cycles = []
-        seen_cycle_signatures = set()
 
         def _dfs(card_id):
             visit_state[card_id] = 1
             recursion_stack.append(card_id)
-
-            for downstream_id in adjacency.get(card_id, ()):
-                state = visit_state.get(downstream_id, 2)
-                if state == 0:
+            for downstream_id in adjacency[card_id]:
+                if visit_state[downstream_id] == 0:
                     _dfs(downstream_id)
-                elif state == 1:
-                    try:
-                        start_idx = recursion_stack.index(downstream_id)
-                    except ValueError:
-                        start_idx = 0
-                    cycle = recursion_stack[start_idx:] + [downstream_id]
-                    signature = tuple(cycle)
-                    if signature not in seen_cycle_signatures:
-                        seen_cycle_signatures.add(signature)
-                        found_cycles.append(cycle)
-
+                elif visit_state[downstream_id] == 1:
+                    start_idx = recursion_stack.index(downstream_id)
+                    found_cycles.append(
+                        recursion_stack[start_idx:] + [downstream_id]
+                    )
             recursion_stack.pop()
             visit_state[card_id] = 2
 
@@ -2098,40 +1558,31 @@ class WorkflowGui(QMainWindow):
                 is_valid (bool): True when no validation issue was found.
                 errors (list[str]): Human-readable validation messages.
         """
-        errors, _issue_card_ids, _issue_line_keys = self._analyzeWorkflowGraphIssues()
-        is_valid = len(errors) == 0
-        if (not is_valid) and log_errors:
-            self._logInfo('Workflow validation failed:')
-            for error in errors:
-                self._logInfo(f' - {error}')
-
-        return is_valid, errors
+        errors = self._analyzeWorkflowGraphIssues()[0]
+        if errors and log_errors:
+            self._logErrors('Workflow validation failed:', errors)
+        return not errors, errors
 
     def _showWorkflowValidationErrors(self, errors):
-        """Show workflow validation errors in a compact warning dialog."""
-        if not errors:
-            return
-
+        """Show the first 12 validation `errors` in a non-blocking warning
+        (the cards with issues blink behind it)."""
         max_errors_to_show = 12
-        visible_errors = errors[:max_errors_to_show]
         bullet_list = '<br>'.join(
-            f'- {html.escape(error)}' for error in visible_errors
+            f'- {html.escape(error)}' for error in errors[:max_errors_to_show]
         )
-        hidden_count = max(0, len(errors) - len(visible_errors))
-        suffix = '' if hidden_count == 0 else f'<br>... and {hidden_count} more issue(s).'
+        hidden_count = len(errors) - max_errors_to_show
+        if hidden_count > 0:
+            bullet_list += f'<br>... and {hidden_count} more issue(s).'
         txt = html_utils.paragraph(
-            'Workflow validation issues:<br><br>'
-            f'{bullet_list}{suffix}'
+            f'Workflow validation issues:<br><br>{bullet_list}'
         )
-        previous_msg = getattr(self, '_validationErrorsMsgBox', None)
-        if previous_msg is not None:
+        if self._validationErrorsMsgBox is not None:
             try:
-                previous_msg.close()
-            except Exception:
+                self._validationErrorsMsgBox.close()
+            except RuntimeError:
                 # Already closed and deleted (WA_DeleteOnClose)
                 pass
 
-        # Non-blocking, as before: the cards with issues blink behind it
         msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         msg.setAttribute(Qt.WA_DeleteOnClose, True)
         msg.warning(self, 'Invalid workflow', txt, showDialog=False)
@@ -2143,23 +1594,24 @@ class WorkflowGui(QMainWindow):
     def _onNewWorkflowTriggered(self):
         """Load experiment data and create a new workflow."""
         with self._lockIoActions():
-            # check for unsaved work before clearing
             if self.unsaved_work and not self._askSaveBeforeClosing():
                 return
-            
-            # Load experiment data first
+
             if not self._loadExperimentData():
                 return
-            
+
             self._clearWorkflow()
             self.loadedWorkflowPath = None
             self.setUnsavedWork(False)
             self._resetHistory()
-            self._logInfo('Created new empty workflow.')
+            self.logger.info('Created new empty workflow.')
 
     def _onLoadWorkflowTriggered(self):
         """Prompt for a workflow folder and load it."""
         with self._lockIoActions():
+            if self.unsaved_work and not self._askSaveBeforeClosing():
+                return
+
             save_dir = self.selectSaveFolder(save=False)
             if save_dir is None:
                 return
@@ -2173,6 +1625,7 @@ class WorkflowGui(QMainWindow):
             return
 
         with self._lockIoActions():
+            # Before asking for the folder (saveWorkflow checks it again)
             if not self._canSaveWorkflow():
                 return
 
@@ -2180,8 +1633,7 @@ class WorkflowGui(QMainWindow):
             if not save_dir:
                 return
 
-            main_json_path = self.saveWorkflow(save_dir)
-            if main_json_path is not None:
+            if self.saveWorkflow(save_dir) is not None:
                 self.loadedWorkflowPath = save_dir
                 self._addToRecentWorkflowPaths(save_dir)
 
@@ -2191,38 +1643,22 @@ class WorkflowGui(QMainWindow):
         if not self.data_loaded:
             return
 
+        if self.loadedWorkflowPath is None:
+            self._onSaveWorkflowAsTriggered()
+            return
+
         with self._lockIoActions():
-            if not self._canSaveWorkflow():
-                return
-
-            if self.loadedWorkflowPath is None:
-                self._onSaveWorkflowAsTriggered()
-                return
-
-            main_json_path = self.saveWorkflow(self.loadedWorkflowPath)
-            if main_json_path is not None:
+            if self.saveWorkflow(self.loadedWorkflowPath) is not None:
                 self._addToRecentWorkflowPaths(self.loadedWorkflowPath)
 
     def _onLoadImagesTriggered(self):
         """Load or change experiment data."""
         with self._lockIoActions():
-            self._loadExperimentData()
-        
-    # handle key press events for shortcuts
-    def keyPressEvent(self, event):
-        """Handle keyboard shortcuts.
-        
-        In debug mode, pressing 'Q' prints the workflow connection data.
-        
-        Args:
-            event: The key event.
-        """
-        if event.key() == Qt.Key_Q and self.debug:
-            # print each curr_input_types for each card in the workflow if dialog has attr
-            import pdb; pdb.set_trace()
+            # main.json saves the selected folders
+            loaded = self._loadExperimentData()
+            if loaded and (self.dropZone.cards or self.loadedWorkflowPath):
+                self.setUnsavedWork(True)
 
-        super().keyPressEvent(event)
-        
     def selectSaveFolder(self, save=True):
         """Select workflow folder.
 
@@ -2265,20 +1701,5 @@ class WorkflowGui(QMainWindow):
         name_win.exec_()
         if name_win.cancel:
             return None
-        
-        path = os.path.join(base_dir, name_win.entryText)
-        # check if path is empty
-        # if os.path.exists(path) and os.listdir(path):
-        #     msg = widgets.myMessageBox(wrapText=False, parent=self)
-        #     txt = (
-        #         f"The folder <br>'{path}'<br>already exists and is not empty. "
-        #         "Saving the workflow here may overwrite existing files. "
-        #         "Do you want to proceed?"
-        #     )
-        #     _, noButton, yesButton = msg.warning(
-        #         self, 'Folder not empty', txt, 
-        #         buttonsTexts=('No', 'Yes'),
-        #     )
-        #     if msg.cancel or msg.clickedButton == noButton:
-        #         return None
-        return path
+
+        return os.path.join(base_dir, name_win.entryText)

@@ -900,13 +900,9 @@ class CombineChannelsWidget(PreProcessParamsWidget):
         name_edit.textChanged.connect(self.emitValuesChanged)
 
         if self.channel_names is not None:
-            tooltip = (
-                'Number corresponds to input'
-            )
+            tooltip = 'Select a channel or a segmentation mask'
         else:
-            tooltip = (
-                'Select a channel or a segmentation mask'
-            )
+            tooltip = 'Number corresponds to input'
         if is_first:
             label = QLabel('Channel')
             label.setToolTip(
@@ -1024,19 +1020,20 @@ class CombineChannelsWidget(PreProcessParamsWidget):
         self.sigValuesChangedCombineChannels.emit()
         
     def setBinarizeCheckableAndNorm(self):
+        # Workflow GUI (no channel names): types of the connected inputs
+        # (printed as 'img' or 'segm', None if not connected), set by the
+        # card after the dialog is built
+        inputTypes = getattr(self.parent, 'curr_input_types', {})
         for step_n, stepWidgets in self.stepsWidgets.items():
             binarizeSelector = stepWidgets['binarize']
-            segm = False
-            is_none = False
             if self.channel_names is None:
                 idx = step_n - 1
-                if hasattr(self.parent, 'curr_input_types') and idx in self.parent.curr_input_types:
-                    # Workflow GUI input types print as 'img' or 'segm'
-                    segm = str(self.parent.curr_input_types[idx]) == 'segm'
-                    is_none = self.parent.curr_input_types[idx] is None
+                is_none = idx in inputTypes and inputTypes[idx] is None
+                segm = str(inputTypes.get(idx)) == 'segm'
             else:
+                is_none = False
                 channel = stepWidgets['selector'].currentText()
-                segm = True if 'segm' in channel.lower() else False
+                segm = 'segm' in channel.lower()
             if is_none: # allow everything
                 binarizeSelector.setEnabled(True)
                 stepWidgets['minValueSpinbox'].setEnabled(True)
@@ -1112,7 +1109,7 @@ class CombineChannelsWidget(PreProcessParamsWidget):
         for step_number, stepWidgets in self.stepsWidgets.items():
             name = stepWidgets['name_edit'].text()
             if self.channel_names is None:
-                channel =  stepWidgets['selector'].text()
+                channel = stepWidgets['selector'].text()
             else:
                 channel = stepWidgets['selector'].currentText()
             binarize = stepWidgets['binarize'].currentText()
@@ -1538,7 +1535,7 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
             self.emitValuesChangedSteps
         )
         self.combineChannelsWidget.sigNumStepsChanged.connect(
-            self.emitNumStepsChanged
+            self.sigNumStepsChanged
         )
 
         self.segm_blinked = False
@@ -1619,9 +1616,6 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
         
         self.keepInputDataTypeLayout.insertWidget(0, label)
         self.keepInputDataTypeLayout.insertWidget(1, self.saveAsSegmCheckbox)
-
-    def emitNumStepsChanged(self, numSteps):
-        self.sigNumStepsChanged.emit(numSteps)
 
     def _validateFormula(self, formula):
         # Without channel names (workflow GUI) the selectors are labels
@@ -1732,62 +1726,55 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
 
     def setContent(self, content):
         """Set dialog content from an in-memory recipe mapping."""
-        self.keepInputDataTypeToggle.setChecked(
-            bool(content['keep_input_data_type'])
-        )
-        self.saveAsSegmCheckbox.setChecked(bool(content['save_as_segm']))
+        widget = self.combineChannelsWidget
+        steps = {
+            int(key): step for key, step in content.items()
+            if key not in ('formula', 'keep_input_data_type', 'save_as_segm')
+        }
+        for step_n, step in sorted(steps.items()):
+            while step_n > len(widget.stepsWidgets):
+                widget.addStep()
 
-        step_entries = []
-        for key, value in content.items():
-            if str(key) in ('formula', 'keep_input_data_type', 'save_as_segm'):
-                continue
-            step_n = int(key)
-            step_entries.append((step_n, value))
-
-        step_entries.sort(key=lambda x: x[0])
-        keys_used = set()
-
-        for step_n, step_data in step_entries:
-            while step_n > len(self.combineChannelsWidget.stepsWidgets):
-                self.combineChannelsWidget.addStep()
-
-            step_widgets = self.combineChannelsWidget.stepsWidgets[step_n]
-
-            channel = step_data['channel']
+            stepWidgets = widget.stepsWidgets[step_n]
+            selector = stepWidgets['selector']
+            channel = step['channel']
+            # Without channel names (workflow GUI) the selectors are labels
             if self.channel_names is not None:
-                idx = step_widgets['selector'].findText(channel)
-                if idx == -1:
-                    step_widgets['selector'].addItem(channel)
-                    blinker = qutils.QControlBlink(
-                        step_widgets['selector'],
-                        qparent=self
+                if selector.findText(channel) == -1:
+                    selector.addItem(channel)
+                    selector.blinker = qutils.QControlBlink(
+                        selector, qparent=self
                     )
-                    blinker.start()
-                    step_widgets['selector'].blinker = blinker
+                    selector.blinker.start()
                     self.forbiddenChannels.add(channel)
+                selector.setCurrentText(channel)
 
-                step_widgets['selector'].setCurrentText(channel)
+            stepWidgets['name_edit'].setText(step['name'])
+            stepWidgets['binarize'].setCurrentText(step['binarize'])
+            stepWidgets['minValueSpinbox'].setValue(float(step['min_val']))
+            stepWidgets['maxValueSpinbox'].setValue(float(step['max_val']))
 
-            step_widgets['name_edit'].setText(str(step_data['name']))
-            step_widgets['binarize'].setCurrentText(str(step_data['binarize']))
-            step_widgets['minValueSpinbox'].setValue(float(step_data['min_val']))
-            step_widgets['maxValueSpinbox'].setValue(float(step_data['max_val']))
-            keys_used.add(step_n)
+        # After the steps: a new step starts on an image channel, which
+        # unchecks "Save as segmentation"
+        self.keepInputDataTypeToggle.setChecked(content['keep_input_data_type'])
+        self.saveAsSegmCheckbox.setChecked(content['save_as_segm'])
 
-        keys_present = set(range(1, len(self.combineChannelsWidget.stepsWidgets) + 1))
-        extra_keys = sorted(keys_present - keys_used, reverse=True)
-        for step_n in extra_keys:
-            self.combineChannelsWidget.removeStep(step_n=step_n)
+        # Remove extra steps (from the last, removing renumbers the next ones)
+        extra_steps = set(range(1, len(widget.stepsWidgets) + 1)) - set(steps)
+        for step_n in sorted(extra_steps, reverse=True):
+            widget.removeStep(step_n=step_n)
 
-        self.formulaEditWidget.setText(str(content['formula']))
+        self.formulaEditWidget.setText(content['formula'])
 
-        if self.channel_names is not None:
-            for step_widgets in self.combineChannelsWidget.stepsWidgets.values():
-                combo = step_widgets['selector']
-                for i in range(combo.count()):
-                    item = combo.itemText(i)
-                    if item in self.forbiddenChannels:
-                        combo.setItemData(i, QColor('red'), Qt.ForegroundRole)
+        if self.channel_names is None:
+            return
+        
+        # Set forbidden channels red in all steps
+        for stepWidgets in widget.stepsWidgets.values():
+            combo = stepWidgets['selector']
+            for i in range(combo.count()):
+                if combo.itemText(i) in self.forbiddenChannels:
+                    combo.setItemData(i, QColor('red'), Qt.ForegroundRole)
         
     def saveRecipe(self, dummy=None, filepath=None):
         os.makedirs(combine_channels_recipes_path, exist_ok=True)
@@ -1873,27 +1860,22 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
         if self.validFormula:
             self.sigSaveAsSegmCheckboxToggled.emit(self.saveAsSegm())
     
-    def autoCheckSaveAsSegmCheckbox(self, dummy=None, return_bool=False):
-        any_not_seg = False
-        for step_n, step in self.combineChannelsWidget.steps().items():
-            if self.channel_names is None and hasattr(self, 'curr_input_types'):
-                idx = step_n - 1
-                is_none = self.curr_input_types.get(idx, None) is None
-                if is_none:
-                    continue
+    def autoCheckSaveAsSegmCheckbox(self):
+        steps = self.combineChannelsWidget.steps()
+        # Workflow GUI (no channel names): types of the connected inputs
+        # (printed as 'img' or 'segm', None if not connected), set by the
+        # card after the dialog is built
+        inputTypes = getattr(self, 'curr_input_types', None)
+        if self.channel_names is None and inputTypes is not None:
+            types = [inputTypes.get(step_n - 1) for step_n in steps]
+            any_not_seg = any(
+                _type is not None and str(_type) != 'segm' for _type in types
+            )
+        else:
+            any_not_seg = any(
+                'segm' not in step['channel'] for step in steps.values()
+            )
 
-                # Workflow GUI input types print as 'img' or 'segm'
-                segm = str(self.curr_input_types[idx]) == 'segm'
-                if not segm:
-                    any_not_seg = True
-                    break
-                                
-            else:
-                channel = step['channel']
-                if 'segm' not in channel:
-                    any_not_seg = True
-                    break
-           
         if any_not_seg:
             self.saveAsSegmCheckbox.setChecked(False)
             self.saveAsSegmCheckbox.setEnabled(False)
@@ -1906,9 +1888,6 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
                 )
                 self.blinker.start()
                 self.segm_blinked = True
-        
-        if return_bool:
-            return not any_not_seg
 
     def apply(self, checked=False, signal: Signal=None):
         steps = self.combineChannelsWidget.steps()

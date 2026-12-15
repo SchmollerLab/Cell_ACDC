@@ -1495,10 +1495,10 @@ class loadData:
         # when the imgPath is the symlink.ini file
         self.imgPath = imgPath.split(';;')[0]
         self.user_ch_name = user_ch_name
-        # check if imgPath is to the Images folder...
         if os.path.basename(imgPath) == 'Images' and os.path.isdir(imgPath):
+            # A Position without a channel file (e.g., the workflow GUI)
             self.images_path = imgPath
-            self.imgPath = None # If imgPath is to the Images folder, we set it to None to avoid confusion with channel file paths
+            self.imgPath = None
         else:
             self.images_path = os.path.dirname(imgPath)
         self.images_folder_files = os.listdir(self.images_path)
@@ -2076,11 +2076,9 @@ class loadData:
         
         return stop_frame_num
     
-    def getSamEmbeddingsPath(self, user_ch_name=None):
-        if user_ch_name is None:
-            user_ch_name = self.user_ch_name
+    def getSamEmbeddingsPath(self):
         sam_embed_filename = (
-            f'{self.basename}_{user_ch_name}_sam_embeddings.pt'
+            f'{self.basename}_{self.user_ch_name}_sam_embeddings.pt'
         )
         sam_embeddings_path = os.path.join(self.images_path, sam_embed_filename)
         return sam_embeddings_path
@@ -3228,8 +3226,7 @@ class loadData:
     def saveSegmHyperparams(
             self, model_name, init_kwargs, segment_kwargs, 
             post_process_params=None, 
-            preproc_recipe=None,
-            segmented_channel=None
+            preproc_recipe=None
         ):
         cp = config.ConfigParser()
 
@@ -3250,7 +3247,7 @@ class loadData:
         cp[metadata_section] = {}
         
         cp[metadata_section]['segmentation_filename'] = segm_filename
-        cp[metadata_section]['segmented_channel'] = segmented_channel if segmented_channel else self.user_ch_name
+        cp[metadata_section]['segmented_channel'] = self.user_ch_name
         now = datetime.now().strftime(r'%Y-%m-%d %H:%M:%S.%u')
         cp[metadata_section]['segmented_on'] = now
         cp[metadata_section]['model_name'] = model_name

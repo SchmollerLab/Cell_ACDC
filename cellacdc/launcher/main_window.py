@@ -2152,10 +2152,7 @@ class mainWin(QMainWindow):
         self.logger.info('Opening workflow GUI...')
         # Imported lazily: the workflow GUI is large and only needed here
         from cellacdc.workflow_gui import main_window as workflow_window
-        workflowWin = workflow_window.WorkflowGui(
-            self.app, mainWin=self, version=self._version, 
-            launcherSlot=self.launchWorkflowGui,
-        )
+        workflowWin = workflow_window.WorkflowGui(version=self._version)
         self.workflowWins.append(workflowWin)
         workflowWin.sigClosed.connect(self.workflowGuiClosed)
         workflowWin.run()
