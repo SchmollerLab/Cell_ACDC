@@ -1339,6 +1339,8 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         self._emitCustomChannelsChangedSignals()
 
     def _emitCustomChannelsChangedSignals(self):
+        # After `_reflowCustomChannels`: the results show the input names
+        self.updateMeasurementSearchRecords()
         self.sigNumberChannelsRequested.emit(len(self.chNameGroupboxes))
         self.sigSelectedMetricsChanged.emit()
 
@@ -1795,6 +1797,10 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
     
     def currentSelectionMapper(self):
         current_selected_meas = defaultdict(dict)
+        # Every input added with "Add input", in order, also without selected
+        # measurements: `setCurrentSelectionFromMapper` removes missing ones
+        for gbox in self._customChannelGroupboxes():
+            current_selected_meas[gbox.chName] = {}
         for groupbox, _, key in self._stateGroupboxes():
             for colname in self._groupSelectedMetrics(groupbox):
                 current_selected_meas[key][colname] = 'Yes'

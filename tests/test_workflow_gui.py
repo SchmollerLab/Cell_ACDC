@@ -1320,3 +1320,85 @@ def test_zstack_card_restores_its_z_slices(loadedWin, tmp_path, monkeypatch):
     os.remove(segm_info_path)
     _addCard(win, 'input_image', x=500)
     assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
+
+
+# --- shared fixes ---
+
+
+def _addMeasurementInputs(dialog, n):
+    """Add `n` inputs ("Add input") without selected measurements."""
+    for _ in range(n):
+        dialog.addCustomChannelsButton.click()
+    inputs = dialog._customChannelGroupboxes()
+    for gbox in inputs:
+        for checkBox in gbox.checkBoxes:
+            checkBox.setChecked(False)
+    return inputs
+
+
+def test_set_measurements_card_keeps_inputs_without_measurements(
+        loadedWin, tmp_path
+    ):
+    """An input without selected measurements stays (with the selection of
+    the next one) when a reopened card is cancelled and when the card is
+    saved and loaded."""
+    win = loadedWin
+    card = _addCard(win, 'set_measurements', ok=False)
+    dialog = card.dialog
+    _, input2 = _addMeasurementInputs(dialog, 2)
+    mean, = [c for c in input2.checkBoxes if c.text() == 'Input 2_mean']
+    mean.setChecked(True)
+    _clickOk(dialog)
+    expected = dialog.currentSelectionMapper()
+    assert expected['Input 2'] == {'Input 2_mean': 'Yes'}
+    assert len(card.input_circles) == 3
+
+    card._openDialog()
+    dialog.cancelButton.click()
+    assert dialog.currentSelectionMapper() == expected
+    assert len(card.input_circles) == 3
+
+    path = str(tmp_path / 'measurements')
+    dialog.saveContent(path)
+    # A fresh dialog, as when loading a workflow
+    newDialog = workflow_cards.WorkflowSetMeasurementsFunctions().setupDialog(
+        workflowGui=win, posData=card.posData
+    )
+    newDialog.loadContent(path)
+    assert newDialog.currentSelectionMapper() == expected
+    newDialog.deleteLater()
+
+
+def test_set_measurements_search_lists_the_added_inputs(loadedWin):
+    """The search popup lists the measurements of the inputs added with
+    "Add input" and forgets those of removed inputs."""
+    card = _addCard(loadedWin, 'set_measurements', ok=False)
+    dialog = card.dialog
+
+    def targets():
+        model = dialog.searchWidget.model
+        return [
+            model.item(row).data(Qt.UserRole + 2)
+            for row in range(model.rowCount())
+        ]
+
+    input1, = _addMeasurementInputs(dialog, 1)
+    assert set(input1.checkBoxes) <= set(targets())
+    input1._removeButton.click()
+    assert not set(input1.checkBoxes) & set(targets())
+    _clickOk(dialog)
+
+
+def test_set_measurements_card_accepts_a_measurements_connection(loadedWin):
+    """Connecting a measurements output to the segmentation or an image
+    input does not fail (the validation reports the type mismatch)."""
+    win = loadedWin
+    sourceCard = _addCard(win, 'set_measurements')
+    card = _addCard(win, 'set_measurements', x=250, ok=False)
+    _addMeasurementInputs(card.dialog, 1)
+    _clickOk(card.dialog)
+    _connect(win, sourceCard, 0, card, 0)
+    _connect(win, sourceCard, 0, card, 1)
+    is_valid, errors = win.validateWorkflowGraph(log_errors=False)
+    assert not is_valid
+    assert any(e.startswith('Type mismatch') for e in errors)
