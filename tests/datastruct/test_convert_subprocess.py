@@ -10,7 +10,8 @@
   interactive conversion (incl. the sample-data read of the dialog) and an
   upfront one succeed.
 - Error mapping of the child failures (`MetadataReadError` with the failing
-  file, `WorkerError` for a job that does not fit its file, `SettingsError`
+  file, `ValueError` for sample sizes beyond the file, `WorkerError` for a
+  job that does not fit its file, `SettingsError`
   from the `check_positions` child before any raw file is moved).
 """
 from __future__ import annotations
@@ -199,6 +200,16 @@ def test_child_errors_are_mapped(tmp_path, hooks):
     assert err.filename == 'bad, µ.czi'
     assert 'injected open failure' in err.details
     assert isinstance(err.__cause__, runner.WorkerError)
+
+    # Sample sizes beyond the file (3 frames): the child's ValueError
+    # arrives as a ValueError, not as the reader's IndexError
+    with pytest.raises(ValueError) as info:
+        backend.read_sample(good, size_c=1, size_t=5, size_z=1,
+                            lazy_load=True)
+    assert str(info.value) == (
+        f'SizeT=5 does not fit "{good}" (series 0), which has 3 frame(s).'
+    )
+    assert isinstance(info.value.__cause__, runner.WorkerError)
 
     # A plan that no longer fits its file (planned for 3 frames, the file
     # now has 2): the child's ValueError arrives as a WorkerError and

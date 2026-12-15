@@ -728,5 +728,11 @@ class RangeSelector(QWidget):
         self.lowSpinbox.setValue(lowValue)
         self.highSpinbox.setValue(highValue)
     
+    def setBounds(self, minimum, maximum):
+        """Limit both values to [minimum, maximum] (`setRange` sets the
+        values)."""
+        self.lowSpinbox.setRange(minimum, maximum)
+        self.highSpinbox.setRange(minimum, maximum)
+
     def range(self):
         return self.lowSpinbox.value(), self.highSpinbox.value()
