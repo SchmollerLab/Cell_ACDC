@@ -722,3 +722,30 @@ def test_input_cards_get_the_new_experiment_data(
     assert imgCard.output_types[0].SizeT == 5
     # The window is raised after 50 ms
     QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_loading_warns_about_cards_that_cannot_be_restored(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """Cards that cannot be restored are reported (they were skipped with a
+    log line only, and the next save removed their settings file)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+    _connect(win, imgCard, 0, segmentCard, 0)
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    main_json_path = save_dir / 'main.json'
+    main_data = json.loads(main_json_path.read_text())
+    main_data['cards'][str(segmentCard.card_id)].update(
+        kind='Obsolete', card_key='obsolete'
+    )
+    main_json_path.write_text(json.dumps(main_data))
+
+    other = buildWin()
+    shown = _answerPrompts(monkeypatch)
+    assert other._loadWorkflowFromPath(str(save_dir))
+    assert len(other.dropZone.cards) == 1
+    assert [title for title, _ in shown] == ['Workflow cards not loaded']
+    assert 'Obsolete' in shown[0][1]

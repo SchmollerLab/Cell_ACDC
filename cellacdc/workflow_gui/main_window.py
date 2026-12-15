@@ -581,8 +581,13 @@ class WorkflowGui(QMainWindow):
         `save_dir`, a saved workflow (the dialogs load their settings file).
 
         Cards that cannot be created (unknown type, model preparation
-        cancelled) are skipped with their connections.
+        cancelled) are skipped with their connections; cards whose settings
+        file cannot be read keep the default settings.
+
+        Returns:
+            list[str]: The problems of these cards.
         """
+        problems = []
         prev_restoring = self._history_restoring
         self._history_restoring = True
         try:
@@ -595,11 +600,13 @@ class WorkflowGui(QMainWindow):
                 functions = self._resolveWorkflowCardFunctions(
                     kind, card_key=card_info.get('card_key')
                 )
+                card_label = f"Card {saved_card_id} ('{kind}')"
                 if functions is None:
                     self.logger.info(
                         f"Could not resolve workflow card kind '{kind}'. "
                         f"Skipping card {saved_card_id}."
                     )
+                    problems.append(f'{card_label}: unknown card type, not loaded')
                     continue
 
                 position = card_info['position']
@@ -619,6 +626,7 @@ class WorkflowGui(QMainWindow):
                     # cancelled by the user
                     self.logger.info(f"Failed to create card '{kind}' ({saved_card_id}): {e}")
                     self.logger.info(traceback.format_exc())
+                    problems.append(f'{card_label}: not loaded ({e})')
                     continue
 
                 saved_to_new_id[str(saved_card_id)] = card_widget.card_id
@@ -639,6 +647,10 @@ class WorkflowGui(QMainWindow):
                     # The settings file may be malformed or gone
                     self.logger.info(f"Failed to load card content from {card_save_path}: {e}")
                     self.logger.info(traceback.format_exc())
+                    problems.append(
+                        f'{card_label}: default settings, its settings file '
+                        f'could not be read ({e})'
+                    )
 
             for line_info in lines_data:
                 from_info, to_info = line_info['from'], line_info['to']
@@ -661,6 +673,7 @@ class WorkflowGui(QMainWindow):
                 )
         finally:
             self._history_restoring = prev_restoring
+        return problems
 
     def _registerWorkflowChange(self, previous_state):
         """Register a committed workflow mutation into the undo history."""
@@ -1357,13 +1370,32 @@ class WorkflowGui(QMainWindow):
             ):
             return False
 
-        self._addSavedWorkflow(
+        problems = self._addSavedWorkflow(
             main_data['cards'], main_data['lines'], save_dir=save_dir
         )
         self._notifyDialogsNewImageLoaded()
         self.setUnsavedWork(False)
         self._refreshWorkflowValidationLabel()
+        if problems:
+            self._warnCardsNotLoaded(problems)
         return True
+
+    def _warnCardsNotLoaded(self, problems):
+        """Tell which cards of the loaded workflow are missing or have the
+        default settings (`problems` of `_addSavedWorkflow`)."""
+        items = '<br>'.join(f'- {html.escape(problem)}' for problem in problems)
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        txt = html_utils.paragraph(
+            'Some cards of the workflow <b>could not be loaded</b> (details '
+            f'in the log):<br><br>{items}<br><br>'
+            '<b>Saving</b> the workflow to its folder <b>removes</b> the cards '
+            'not loaded and saves the default settings of the others listed '
+            '(a copy of the previous save is kept in its '
+            '<code>backups</code> folder).<br><br>'
+            'To keep them, please, do not save this workflow and load it '
+            'again once the problem is solved. Thank you for your patience!'
+        )
+        msg.warning(self, 'Workflow cards not loaded', txt)
 
     def verifyWorkflowSaveFiles(self, save_dir):
         """Return True if `save_dir` holds a valid saved workflow (with every
