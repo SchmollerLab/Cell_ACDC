@@ -1033,12 +1033,12 @@ class WorkflowGui(QMainWindow):
         try:
             df = pd.read_csv(recentWorkflowPaths_path, index_col='index')
             df = df.sort_values('opened_last_on', ascending=False)
+            paths = [str(path).strip() for path in df['path']]
         except Exception as e:
             # The settings file may be malformed
             self.logger.info(f'Failed to read recent workflows list: {e}')
             return []
 
-        paths = (str(path).strip() for path in df['path'])
         return [path for path in paths if path]
 
     def _addToRecentWorkflowPaths(self, workflow_path):

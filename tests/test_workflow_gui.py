@@ -782,3 +782,17 @@ def test_q_key_does_not_open_the_debugger(buildWin, monkeypatch):
     win = buildWin()
     QTest.keyClick(win, Qt.Key_Q)
     assert calls == []
+
+
+def test_recent_workflows_file_without_paths(buildWin):
+    """A recent workflows file without the 'path' column counts as empty
+    (it raised KeyError when the Open Recent Workflow menu opened)."""
+    win = buildWin()
+    df = pd.DataFrame({'opened_last_on': [pd.Timestamp('2026-01-01')]})
+    df.index.name = 'index'
+    df.to_csv(workflow_main_window.recentWorkflowPaths_path)
+    assert win._readRecentWorkflowPaths() == []
+    win._populateOpenRecentWorkflowsMenu()
+    assert [
+        action.text() for action in win.openRecentWorkflowMenu.actions()
+    ] == ['No recent workflows']
