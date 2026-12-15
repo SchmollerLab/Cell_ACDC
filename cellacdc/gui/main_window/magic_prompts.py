@@ -551,6 +551,12 @@ class MagicPromptsGuiElements:
             lab = lab[z_slice]
             if image.ndim == lab.ndim + 1:
                 image = image[z_slice]
+        if is_zoom:
+            # The results can also change objects outside of the zoom (e.g.,
+            # the old object replaced by the new masks) --> show them too
+            zoom_slice = prompt_utils.changed_area_slice(
+                lab, output, zoom_slice
+            )
         # `image` is the image the model segmented (e.g., the 2D z-slice for
         # 2D segmentation of z-stack data), which matches the labels shape
         img = image[..., zoom_slice[0], zoom_slice[1]]

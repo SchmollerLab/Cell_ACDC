@@ -1350,8 +1350,9 @@ def test_magic_prompts_on_zoom_apply_the_whole_result(
     other objects stay where the new masks do not cover them, and keep
     all their pixels with "Union" (the new pixels outside of the old
     objects go to object 1, which the new mask overlaps most)."""
-    # Object 1 extends beyond the zoom (rows 0-12), object 2 is outside of
-    # it and object 3 is partly covered by the new mask of object 1
+    # Object 1 extends beyond the zoom (columns 2-8 are outside of it),
+    # object 2 is outside of it and object 3 is partly covered by the new
+    # mask of object 1
     lab = _lab({1: (2, 10, 2, 12), 2: (2, 8, 30, 36), 3: (14, 20, 14, 20)})
     zoom_slice = (slice(0, 24), slice(8, 24))
     model_out = np.zeros(SHAPE, np.uint32)
@@ -1362,13 +1363,20 @@ def test_magic_prompts_on_zoom_apply_the_whole_result(
     host.magicPromptsWorkerLoop = Mock()
     host.posData.img_data = [np.zeros(SHAPE)]
     selected_idx = ('new', 'union', 'intersection').index(selected) + 1
-    monkeypatch.setattr(
-        cellacdc.plot, 'imshow',
-        Mock(return_value=SimpleNamespace(selected_idx=selected_idx))
-    )
+    overlays = []
+
+    def imshow(*images, labels_overlays, **kwargs):
+        # Copies: the original masks are a view of the edited labels
+        overlays.extend(overlay.copy() for overlay in labels_overlays)
+        return SimpleNamespace(selected_idx=selected_idx)
+
+    monkeypatch.setattr(cellacdc.plot, 'imshow', imshow)
 
     host.magicPromptsWorkerFinished(results, zoom_slice=zoom_slice)
 
+    # The preview also shows the part of object 1 outside of the zoom,
+    # which "New masks" remove
+    assert np.array_equal(overlays[0], lab[:, 2:24])
     out = host.posData.lab
     old_1, new_1 = lab == 1, model_out == 1
     if selected == 'new':
@@ -1384,6 +1392,40 @@ def test_magic_prompts_on_zoom_apply_the_whole_result(
     assert np.array_equal(out == 2, lab == 2)
     assert set(np.unique(out)) <= {0, 1, 2, 3}
     assert host.prompts() == [('Segment with magic prompts', {})]
+
+
+@pytest.mark.parametrize('selected', ['new', 'intersection'])
+def test_magic_prompts_keep_3D_objects_on_the_z_slices_not_segmented(
+        app, monkeypatch, selected
+    ):
+    """With 3D masks the promptable models segment only the z-slices with
+    prompts: "New masks" and "Intersection" change object 1 only on the
+    z-slice segmented again (review of the fix for the PR #1387 manual
+    test)."""
+    lab = np.zeros((3, *SHAPE), np.uint32)
+    lab[:, 2:10, 2:12] = 1
+    model_out = np.zeros_like(lab)
+    model_out[1, 6:16, 8:18] = 1
+    results = prompt_utils.insert_model_output_into_labels(lab, model_out)
+
+    host = _Host(lab.copy(), 'magicPromptsWorkerFinished')
+    host.isSegm3D = True
+    host.magicPromptsWorkerLoop = Mock()
+    host.posData.img_data = [np.zeros(lab.shape)]
+    selected_idx = 1 if selected == 'new' else 3
+    monkeypatch.setattr(
+        cellacdc.plot, 'imshow',
+        Mock(return_value=SimpleNamespace(selected_idx=selected_idx))
+    )
+
+    host.magicPromptsWorkerFinished(results)
+
+    out = host.posData.lab
+    assert np.array_equal(out[[0, 2]], lab[[0, 2]])
+    if selected == 'new':
+        assert np.array_equal(out[1] == 1, model_out[1] == 1)
+    else:
+        assert np.array_equal(out[1] == 1, (lab[1] == 1) & (model_out[1] == 1))
 
 
 @pytest.mark.parametrize('gap', [True, False])

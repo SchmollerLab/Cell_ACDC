@@ -530,6 +530,16 @@ def build_combined_mask(model_out):
     return combined
 
 
+def _in_segmented_z_slices(mask, segmented_mask):
+    """`mask` limited to the z-slices where `segmented_mask` has pixels,
+    with 3D (z-stack) masks: the promptable models segment only the
+    z-slices with prompts (or those they propagate to), so the old objects
+    stay on the other z-slices. 2D masks: `mask` (the whole image)."""
+    if mask.ndim != 3:
+        return mask
+    return mask & segmented_mask.any(axis=(1, 2))[:, None, None]
+
+
 def _apply_overlap_rule(
         lab_old,
         lab_new,
@@ -542,14 +552,16 @@ def _apply_overlap_rule(
     - union: p OR q region → all become p (old absorbs new). The old
       objects keep all their pixels: if q overlaps several old objects,
       its pixels outside of them go to the one it overlaps most
-    - intersection: only p AND q → p; p XOR q → 0 (deleted)
+    - intersection: only p AND q → p; p XOR q → 0 (deleted). With 3D
+      masks, only on the z-slices where the new masks overlapping p have
+      pixels (p is kept on the other z-slices)
 
     Non-overlapping regions:
     - Old-only IDs: preserved in all modes
     - New-only IDs: added in 'union', deleted in 'intersection'
     """
+    result = np.array(lab_old, copy=True)
     if mode == 'union':
-        result = np.array(lab_old, copy=True)
         for q in set(np.unique(lab_new)) - {0}:
             q_mask = lab_new == q
             overlap = lab_old[q_mask]
@@ -561,42 +573,51 @@ def _apply_overlap_rule(
             result[q_mask & (lab_old == 0)] = ids[counts.argmax()]
         return result
 
-    result = np.zeros_like(lab_old)
-
-    old_ids = set(np.unique(lab_old)) - {0}
-
-    # Process each old object
-    for p in old_ids:
+    # Intersection: cut each old object to its overlap with the new masks
+    # it overlaps (non-overlapping new IDs are not added)
+    for p in set(np.unique(lab_old)) - {0}:
         p_mask = lab_old == p
+        overlapping_q_ids = np.unique(lab_new[p_mask])
+        overlapping_q_ids = overlapping_q_ids[overlapping_q_ids > 0]
+        if not overlapping_q_ids.size:
+            continue
+        in_q = np.isin(lab_new, overlapping_q_ids)
+        result[_in_segmented_z_slices(p_mask & ~in_q, in_q)] = 0
 
-        # Find new IDs that overlap with this old ID
-        overlapping_q_ids = set(np.unique(lab_new[p_mask])) - {0}
-
-        if not overlapping_q_ids:
-            # No overlap - keep old object as is
-            result[p_mask] = p
-        else:
-            # Has overlap with one or more new IDs: only p AND q → p;
-            # p XOR q → 0 (already 0 in result)
-            for q in overlapping_q_ids:
-                q_mask = lab_new == q
-                result[np.logical_and(p_mask, q_mask)] = p
-
-    # In 'intersection' mode, non-overlapping new IDs are not added
     return result
 
 
 def _replace_objects(lab_old, lab_new):
     """Old labels where the new masks replace the old objects with the same
-    IDs (removed entirely, also where the new masks do not reach) and are
-    painted on top of the other old objects."""
+    IDs (removed entirely, also where the new masks do not reach; with 3D
+    masks only on the z-slices where the new mask of the ID has pixels)
+    and are painted on top of the other old objects."""
     result = np.array(lab_old, copy=True)
     new_mask = lab_new > 0
-    new_ids = np.unique(lab_new[new_mask])
-    if new_ids.size:
-        result[np.isin(result, new_ids)] = 0
+    for q in np.unique(lab_new[new_mask]):
+        result[_in_segmented_z_slices(lab_old == q, lab_new == q)] = 0
     result[new_mask] = lab_new[new_mask]
     return result
+
+
+def changed_area_slice(lab, results, area_slice):
+    """(y, x) slices of the bounding box of `area_slice` (e.g., the zoom)
+    and of the pixels that any of the `results` changes in `lab` (on any
+    z-slice of 3D masks)."""
+    Y, X = lab.shape[-2:]
+    changed = np.zeros((Y, X), dtype=bool)
+    changed[area_slice] = True
+    for result in results:
+        diff = np.asarray(result) != lab
+        changed |= diff.reshape(-1, Y, X).any(axis=0)
+    rows = np.flatnonzero(changed.any(axis=1))
+    cols = np.flatnonzero(changed.any(axis=0))
+    if not rows.size:
+        return area_slice
+    return (
+        slice(int(rows[0]), int(rows[-1])+1),
+        slice(int(cols[0]), int(cols[-1])+1)
+    )
 
 
 def insert_model_output_into_labels(
@@ -623,8 +644,9 @@ def insert_model_output_into_labels(
     -------
     lab_new, lab_union, lab_intersection : tuple of np.ndarray
         - lab_new: the new masks replace the old objects with the same IDs
-          (the old ones are removed entirely), other old objects are kept
-          where the new masks do not cover them
+          (the old ones are removed entirely, with 3D masks on the
+          z-slices where the new masks have pixels), other old objects are
+          kept where the new masks do not cover them
         - lab_union: old absorbs new in overlap regions
         - lab_intersection: only overlap regions kept
     """
