@@ -2069,3 +2069,35 @@ def test_escape_in_tracker_and_model_windows_is_a_cancel(
     QTest.keyClick(trackCard.dialog, Qt.Key_Escape)
     assert not trackCard.dialog.isVisible()
     assert _ioaThresholds(win) == [ioa_thresh]
+
+
+@pytest.mark.slow
+def test_undo_and_loading_connect_the_cards_upstream_first(
+        loadedWin, buildWin, tmp_path
+    ):
+    """Undo and loading connect a card's input before its output, also when
+    the user connected them the other way round (the card downstream got the
+    type of an unconnected card first and lowered its z-slice to 1)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    zCardA = _addCard(win, 'zstack_manipulation', x=250, ok=False)
+    _selectItem(zCardA.dialog.expand2dTo3dSelector, 'repeat')
+    zCardA.dialog.numExpandSlicesSpinbox.setValue(10)
+    _clickOk(zCardA.dialog)
+    zCardB = _addCard(win, 'zstack_manipulation', x=500)
+    _connect(win, zCardA, 0, zCardB, 0)
+    _connect(win, imgCard, 0, zCardA, 0)
+    zCardB._openDialog()
+    _selectItem(zCardB.dialog.collapse3dTo2dSelector, 'single_plane_z_slice')
+    zCardB.dialog.singlePlaneZSliceSpinbox.setValue(8)
+    _clickOk(zCardB.dialog)
+    save_dir = str(tmp_path / 'workflow')
+    assert win.saveWorkflow(save_dir) is not None
+
+    _dragCard(imgCard, (100, 100), (130, 140))
+    win._onUndoTriggered()
+    assert _zSlices(win) == [1, 8]
+
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    assert _zSlices(other) == [1, 8]

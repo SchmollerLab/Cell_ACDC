@@ -78,6 +78,23 @@ def _savedCardIdSortKey(card_id):
         return card_id
 
 
+def _upstreamFirst(lines_data):
+    """The connections of `lines_data` (main.json entries) with those into
+    a card before those out of it: a card outputs the sizes of its input,
+    the dialogs downstream adapt their content to it (z-slice lowered to
+    the maximum of an unconnected card). Cycles keep their order."""
+    ordered, pending = [], list(lines_data)
+    while pending:
+        targets = {str(line['to']['card_id']) for line in pending}
+        ready = [
+            line for line in pending
+            if str(line['from']['card_id']) not in targets
+        ] or pending
+        ordered.extend(ready)
+        pending = [line for line in pending if line not in ready]
+    return ordered
+
+
 class WorkflowGui(QMainWindow):
     """Main window of the workflow editor.
 
@@ -653,7 +670,7 @@ class WorkflowGui(QMainWindow):
                         f'could not be read ({e})'
                     )
 
-            for line_info in lines_data:
+            for line_info in _upstreamFirst(lines_data):
                 from_info, to_info = line_info['from'], line_info['to']
                 new_from_id = saved_to_new_id.get(str(from_info['card_id']))
                 new_to_id = saved_to_new_id.get(str(to_info['card_id']))
