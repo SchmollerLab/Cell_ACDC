@@ -370,12 +370,17 @@ class _WorkflowKernel:
         self.logger.info('='*50)
         exit()
 
+class MasksNot2DError(ValueError):
+    """The model returned masks that are not 2D while 2D masks were
+    selected: a user choice to change, shown as a warning (not as a bug)
+    by `segmWin.workerCritical`."""
+
 def check_2D_masks_from_zstack(lab, model_name):
     """With 2D masks the model given all the z-slices ("Pass all z-slices
     to the model", e.g. BABY) must return 2D masks (#1361)."""
     if np.ndim(lab) == 2:
         return
-    raise ValueError(
+    raise MasksNot2DError(
         f'{model_name} returned segmentation masks with shape '
         f'{np.shape(lab)} from all the z-slices, but 2D masks were '
         'selected. Please, activate "Work with 3D segmentation masks '

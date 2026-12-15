@@ -1,6 +1,9 @@
 """2D segmentation masks of z-stack data with "Pass all z-slices to the
 model" (segmentation module, `use3DdataFor2Dsegm` of `acdc -p`): the kernel
-refuses 3D masks returned by the model instead of saving them (#1361)."""
+refuses 3D masks returned by the model instead of saving them (#1361), and
+the segmentation module shows that as a warning, not as a bug."""
+
+import logging
 
 import numpy as np
 import pandas as pd
@@ -8,6 +11,8 @@ import pytest
 import skimage.io
 
 from cellacdc import cli
+from cellacdc.segmentation_module import main_window
+from cellacdc.shared.widgets import message_box
 
 pytestmark = pytest.mark.models
 
@@ -49,7 +54,9 @@ def _run_kernel(tmp_path, SizeT, model):
 
 @pytest.mark.parametrize('SizeT', [1, 2])
 def test_3D_masks_are_refused_with_2D_masks(tmp_path, SizeT):
-    with pytest.raises(ValueError, match='Work with 3D segmentation masks'):
+    with pytest.raises(
+            cli.MasksNot2DError, match='Work with 3D segmentation masks'
+        ):
         _run_kernel(tmp_path, SizeT, _Model(return_2D=False))
 
     assert not (tmp_path / 'exp/Position_1/Images/s01_segm.npz').exists()
@@ -59,3 +66,52 @@ def test_2D_masks_from_all_z_slices_are_saved(tmp_path):
     segm_path = _run_kernel(tmp_path, 1, _Model(return_2D=True))
 
     assert np.load(segm_path)['arr_0'].shape == (16, 16)
+
+
+class _StepsWidget:
+    def __init__(self):
+        self.failed = None
+
+    def endRun(self, failed=False):
+        self.failed = failed
+
+
+class _Worker:
+    class loop:
+        @staticmethod
+        def exit():
+            pass
+
+
+class _SegmWin:
+    def __init__(self):
+        self.stepsWidget = _StepsWidget()
+        self.logger = logging.getLogger('test_segm_kernel_2D_masks')
+
+
+def test_segmentation_module_warns_about_masks_not_2D(monkeypatch):
+    warnings = []
+
+    class _MessageBox:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def warning(self, parent, title, text, **kwargs):
+            warnings.append((parent, text))
+
+    monkeypatch.setattr(message_box, 'myMessageBox', _MessageBox)
+    # Without the error dialog of `exception_handler`
+    workerCritical = main_window.segmWin.workerCritical.__wrapped__
+    win = _SegmWin()
+    error = cli.MasksNot2DError('Masks with shape (4, 16, 16)')
+    workerCritical(win, (_Worker(), error))
+
+    # Parented to the window, so it blocks it
+    [(parent, text)] = warnings
+    assert parent is win and 'shape (4, 16, 16)' in text
+    assert win.stepsWidget.failed
+
+    other = ValueError('a bug')
+    with pytest.raises(ValueError, match='a bug'):
+        workerCritical(_SegmWin(), (_Worker(), other))
+    assert len(warnings) == 1
