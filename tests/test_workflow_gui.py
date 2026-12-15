@@ -14,7 +14,6 @@ import pytest
 import skimage.io
 from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
 from qtpy.QtGui import QMouseEvent, QPen
-from qtpy.QtCore import QPointF, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QDialog
 
@@ -1062,11 +1061,12 @@ def test_preprocess_snapshot_keeps_the_steps_with_parameters(
 
 @pytest.mark.slow
 def test_preprocess_card_file_with_an_unknown_step_is_reported(
-        loadedWin, buildWin, tmp_path
+        loadedWin, buildWin, tmp_path, monkeypatch
     ):
     """A card file with a step that this version does not have (removed,
-    or the file edited) fails to load with an error in the log, without a
-    prompt, and the workflow can still be saved."""
+    or the file edited) fails to load with an error in the log and in the
+    "Workflow cards not loaded" prompt, and the workflow can still be
+    saved."""
     win = loadedWin
     _addCard(win, 'preprocess_image')
     save_dir = tmp_path / 'workflow'
@@ -1077,7 +1077,9 @@ def test_preprocess_card_file_with_an_unknown_step_is_reported(
     )
 
     other = buildWin()
+    shown = _answerPrompts(monkeypatch)
     assert other._loadWorkflowFromPath(str(save_dir))
+    assert [title for title, _ in shown] == ['Workflow cards not loaded']
     assert any(
         message.startswith('Failed to load card content')
         for message in other.records.messages
