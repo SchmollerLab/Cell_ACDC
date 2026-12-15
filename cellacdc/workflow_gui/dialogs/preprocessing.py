@@ -26,22 +26,20 @@ _logger = logging.getLogger(__name__)
 
 
 def _selectData(comboBox, data):
-    # The saved item may be missing (e.g. the item of the loaded data prep
-    # files when the loaded data has none)
+    # The saved item may be missing (e.g. a mode of an edited file)
     index = comboBox.findData(data)
     if index >= 0:
         comboBox.setCurrentIndex(index)
 
 
 def _showItem(comboBox, show, index, text, data):
-    """Insert (at `index`) or remove the item `data`; removing the current
-    item selects the first one."""
+    """Insert (at `index`) or remove the item `data`. The current item is
+    kept: the dialog reports it invalid (a confirmed choice must not turn
+    silently into another one)."""
     current = comboBox.findData(data)
     if show and current == -1:
         comboBox.insertItem(index, text, data)
-    elif not show and current != -1:
-        if comboBox.currentData() == data:
-            comboBox.setCurrentIndex(0)
+    elif not show and current != -1 and comboBox.currentData() != data:
         comboBox.removeItem(current)
 
 
@@ -558,14 +556,19 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
             return self._outputType()
         return self._outputType(SizeZ=self.numExpandSlicesSpinbox.value())
 
-    def _refreshFromLoadedFolderOption(self):
-        """Add or remove the 'from loaded folder' item depending on loaded data."""
+    def _hasLoadedSegmInfo(self):
         # The window loads the segmInfo.csv of its first Position (no
         # posData without images)
         posData = self.parent().posData
-        has_segm_info = posData is not None and posData.segmInfo_df is not None
+        return posData is not None and posData.segmInfo_df is not None
+
+    def _refreshFromLoadedFolderOption(self, show=None):
+        """Add or remove the 'from loaded folder' item depending on loaded
+        data (`show`: add it anyway)."""
+        if show is None:
+            show = self._hasLoadedSegmInfo()
         _showItem(
-            self.collapse3dTo2dSelector, has_segm_info,
+            self.collapse3dTo2dSelector, show,
             # After 'median'
             self.collapse3dTo2dSelector.findData('median') + 1,
             'Single plane (data prep) from loaded folder',
@@ -604,6 +607,16 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
                     f'Selected z-slice {val} exceeds input SizeZ ({max_z}). '
                     'Please, select a z-slice within the input range.'
                 )
+        elif (
+                mode == 'single_plane_data_prep_loaded'
+                and not self._hasLoadedSegmInfo()
+            ):
+            return (
+                'The loaded data has no z-slices selected in the data prep '
+                'module (segmInfo.csv). Please, load data with a data prep '
+                'z-slice or select another mode. '
+                'Thank you for your patience!'
+            )
         return None
 
     def _emitSelectionValidity(self):
@@ -620,6 +633,12 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
         self.singlePlaneZSliceSpinbox.setMaximum(self._maxZFromInput())
         self._emitSelectionValidity()
         self._emitOutputType()
+
+    def new_image_loaded(self, posData):
+        """The window loaded other experiment folders (`posData`, None
+        without images)."""
+        self.pos_data = posData
+        self.updatedInputTypes()
 
     def ok_clicked(self):
         error = self._selectionError()
@@ -649,9 +668,13 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
         _selectData(
             self.expand2dTo3dSelector, content.get('expand_2d_to_3d', 'none')
         )
+        # Also a 'from loaded folder' mode that the loaded data does not
+        # have: kept and reported invalid
+        self._refreshFromLoadedFolderOption(show=True)
         _selectData(
             self.collapse3dTo2dSelector, content.get('collapse_3d_to_2d', 'none')
         )
+        self._refreshFromLoadedFolderOption()
         z_slice = content.get('single_plane_z_slice', 1)
         # The maximum follows the input (`updatedInputTypes`): a new dialog
         # (loaded workflow, undo) would clamp the z-slice to 1
@@ -685,8 +708,9 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
     """Dialog for selecting crop operations from data-prep metadata."""
 
     def __init__(self, parent=None, logger=_logger, posData=None):
+        # posData is not kept: the window's current one is read
+        # (`_currentPosData`)
         super().__init__('Crop images', parent=parent, logger=logger)
-        self._default_pos_data = posData
         self._crop_browse_source_file = ''
         self._crop_browse_source_df = None
         self.current_roi_coords = None
@@ -761,15 +785,16 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
     def _currentPosData(self):
         # The window's posData is replaced when other experiment folders are
         # loaded (None without images)
-        posData = self.parent().posData
-        return self._default_pos_data if posData is None else posData
+        return self.parent().posData
 
     def _roiSourceDf(self):
         """ROI table of the selected crop source (index: roi_id,
         description), None if there is none."""
         mode = self._selectedCropMode()
         if mode == 'crop_data_prep_loaded':
-            roi_df = self._currentPosData().dataPrep_ROIcoords
+            # The mode stays selected without data (reported invalid)
+            posData = self._currentPosData()
+            roi_df = None if posData is None else posData.dataPrep_ROIcoords
         elif mode == 'crop_data_browse':
             roi_df = self._crop_browse_source_df
         else:
@@ -851,8 +876,19 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         )
 
     def _emitCropValidity(self):
-        """Emit whether the selected ROI is within the input, return True
-        if it is."""
+        """Emit whether the crop source is available and the selected ROI
+        is within the input, return True if so."""
+        if (
+                self._selectedCropMode() == 'crop_data_prep_loaded'
+                and not _hasDataPrepCrop(self._currentPosData())
+            ):
+            self.sigSelectionInvalid.emit(
+                'The loaded data has no crop of the data prep module. '
+                'Please, load data cropped in the data prep module or '
+                'select another crop source. Thank you for your patience!'
+            )
+            return False
+
         if self._isSelectedRoiCropWithinInput():
             self.sigSelectionValid.emit()
             return True
@@ -911,19 +947,19 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
             return self._outputType()
         return self._outputType(SizeY=coords['size_y'], SizeX=coords['size_x'])
 
-    def _refreshCropFromLoadedFolderOption(self):
-        """Add or remove the crop item that pulls settings from loaded data."""
+    def _refreshCropFromLoadedFolderOption(self, show=None):
+        """Add or remove the crop item that pulls settings from loaded data
+        (`show`: add it anyway)."""
+        if show is None:
+            show = _hasDataPrepCrop(self._currentPosData())
         _showItem(
-            self.cropImagesSelector,
-            _hasDataPrepCrop(self._currentPosData()),
+            self.cropImagesSelector, show,
             1, 'Use crop from loaded image', 'crop_data_prep_loaded',
         )
 
-    def new_image_loaded(self, posData=None):
-        if posData is None:
-            posData = self._currentPosData()
-        if posData is not None:
-            self._default_pos_data = posData
+    def new_image_loaded(self, posData):
+        """The window loaded other experiment folders (`posData`, None
+        without images; read from the window by `_currentPosData`)."""
         self.updatedInputTypes()
 
     def updatedInputTypes(self):
@@ -957,9 +993,13 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
             self._readCropBrowseSource()
         else:
             self._crop_browse_source_df = None
+        # Also a 'loaded image' mode that the loaded data does not have:
+        # kept and reported invalid
+        self._refreshCropFromLoadedFolderOption(show=True)
         _selectData(
             self.cropImagesSelector, content.get('crop_images_mode', 'none')
         )
+        self._refreshCropFromLoadedFolderOption()
         self._updateCropBrowsePathLabel()
         self._updateBrowseControlsVisibility()
         self._updateRoiSelectorOptions(content.get('selected_roi_id'))
