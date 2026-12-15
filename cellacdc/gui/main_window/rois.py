@@ -33,6 +33,14 @@ from cellacdc import qutils
 from cellacdc import transformation
 
 
+def _clip_roi_start(start, size, length):
+    """Start of a ROI of `size` that keeps it inside an image side of
+    `length` (0 for a view range that is not finite)."""
+    if not np.isfinite(start):
+        return 0
+    return min(max(start, 0), max(length - size, 0))
+
+
 class DeleteRoisGuiElements:
     """Deletion ROIs (rectangle and poly-line): creation, preview,
     propagation to future frames and application.
@@ -429,11 +437,13 @@ class DeleteRoisGuiElements:
 
     def createDelROI(self, xl=None, yb=None, w=32, h=32, anchors=None, key=None):
         posData = self.data[self.pos_i]
-        if xl is None:
-            xRange, yRange = self.ax1.viewRange()
-            xl = 0 if xRange[0] < 0 else xRange[0]
-            yb = 0 if yRange[0] < 0 else yRange[0]
         Y, X = self.currentLab2D.shape
+        if xl is None:
+            # Top-left corner of the view, inside the image (also when the
+            # view shows no image, e.g. zoomed or panned out of it)
+            xRange, yRange = self.ax1.viewRange()
+            xl = _clip_roi_start(xRange[0], w, X)
+            yb = _clip_roi_start(yRange[0], h, Y)
         if anchors is None:
             roi = gui_widgets_main_window_items.DelROI(
                 [xl, yb], [w, h],
@@ -553,9 +563,9 @@ class DeleteRoisGuiElements:
                 rr, cc = skimage.draw.polygon(r, c, shape=self.currentLab2D.shape)
 
             Y, X = self.currentLab2D.shape
-            rr = rr[(rr>=0) & (rr<Y)]
-            cc = cc[(cc>=0) & (cc<X)]
-            return rr, cc
+            # Rows and columns of the same pixels
+            inside = (rr>=0) & (rr<Y) & (cc>=0) & (cc<X)
+            return rr[inside], cc[inside]
         elif isinstance(roi, pg.LineROI):
             (_, point1), (_, point2) = roi.getSceneHandlePositions()
             point1 = self.ax1.vb.mapSceneToView(point1)
@@ -567,7 +577,10 @@ class DeleteRoisGuiElements:
         else:
             x0, y0 = [int(c) for c in roi.pos()]
             w, h = [int(c) for c in roi.size()]
-            rr, cc = np.mgrid[y0:y0+h, x0:x0+w]
+            # Only the pixels in the image (the mask of `getRoiCoords` must
+            # have the shape of the labels it cuts out)
+            Y, X = self.currentLab2D.shape
+            rr, cc = np.mgrid[max(y0, 0):min(y0+h, Y), max(x0, 0):min(x0+w, X)]
             return rr.ravel(), cc.ravel()
 
 

@@ -45,7 +45,7 @@ REAL_METHODS = (
     'applyDelROI', 'update_rp', 'changeIDfutureFrames', '_changeIDhelper',
     'delROIstartedMoving', 'delROImoving', 'updateROIpreview',
     '_getROIDelIDs', 'getRoiCoords', 'getRoiPixelCoords', 'rpCurr2D',
-    'get_2Dlab',
+    'get_2Dlab', 'createDelROI',
 )
 
 
@@ -501,3 +501,45 @@ def test_changing_position_shows_its_deletion_rois(app):
     host.updatePos()
 
     assert host.ax1.isDelRoiItemPresent(roi)
+
+
+@pytest.mark.parametrize('viewRange', [
+    # Zoomed out of the image (e.g. after the toolbar row emptied)
+    ([-500.0, 900.0], [400.0, 1200.0]),
+    ([np.nan, np.nan], [np.nan, np.nan]),
+    # Panned so that the image is at the bottom right of the view
+    ([25.0, 60.0], [-40.0, 18.0]),
+])
+def test_new_deletion_roi_is_placed_and_applied_inside_the_image(
+        app, viewRange
+    ):
+    """A new deletion ROI was placed at the top-left corner of the view
+    also outside the image, and applying it failed ("operands could not be
+    broadcast together with shapes (32,32) (0,32)"): its mask was not
+    clipped to the image (32 x 32 ROI on a 20 x 30 image here)."""
+    frame0 = _lab({1: np.s_[2:8, 2:8], 2: np.s_[10:16, 20:26]})
+    host = _Host([frame0])
+    host.ax1.viewRange = Mock(return_value=viewRange)
+    host.delROImovingFinished = Mock()
+    roi, _ = host.createDelROI()
+    x0, y0 = roi.pos()
+    assert 0 <= x0 < SHAPE[1] and 0 <= y0 < SHAPE[0]
+    host.addRoiToDelRoiInfo(roi)
+
+    host.applyDelROI(roi, update_img=False)
+
+    # The ROI covers the whole image or its bottom-right part
+    assert 2 not in host.posData.lab
+
+
+def test_roi_partly_outside_the_image_deletes_only_inside(app):
+    frame0 = _lab({1: np.s_[2:8, 2:8], 2: np.s_[10:16, 20:26]})
+    host = _Host([frame0])
+    roi = pg.ROI((22, 14), (12, 10))
+    host.addRoiToDelRoiInfo(roi)
+
+    host.applyDelROI(roi, update_img=False)
+
+    np.testing.assert_array_equal(
+        host.posData.lab, _lab({1: np.s_[2:8, 2:8]})
+    )
