@@ -599,6 +599,8 @@ class WorkflowCardZoneWidget(QWidget):
         first dialog removes the card."""
         if self._is_first_dialog_interaction_pending:
             self._is_first_dialog_interaction_pending = False
+            # The workflow before the drop (the dialog opened before addCard)
+            state_before_drop = self._dialog_workflow_snapshot_before_open
             self._dialog_workflow_snapshot_before_open = None
             prev_restoring = self.workflowGui._history_restoring
             self.workflowGui._history_restoring = True
@@ -606,7 +608,19 @@ class WorkflowCardZoneWidget(QWidget):
                 self.workflowZone.removeCard(self)
             finally:
                 self.workflowGui._history_restoring = prev_restoring
-            self.workflowGui.setUnsavedWork(self._unsaved_work_before_first_dialog)
+            # The undo entries of the changes made while the dialog was open
+            # hold the card: an undo must not bring it back
+            for state in self.workflowGui._undo_stack:
+                state['cards'].pop(str(self.card_id), None)
+                state['lines'] = [
+                    line for line in state['lines']
+                    if self.card_id not in (
+                        line['from']['card_id'], line['to']['card_id']
+                    )
+                ]
+            # Changes made while the dialog was open stay unsaved changes
+            if self.workflowGui._captureWorkflowState() == state_before_drop:
+                self.workflowGui.setUnsavedWork(self._unsaved_work_before_first_dialog)
             self.workflowGui._refreshWorkflowValidationLabel()
             return
 
