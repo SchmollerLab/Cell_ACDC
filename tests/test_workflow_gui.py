@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
-from qtpy.QtCore import QPointF
+from qtpy.QtCore import QPointF, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
@@ -770,3 +770,15 @@ def test_validation_message_does_not_block_saving(
     assert [title for title, _ in shown] == ['Save blocked']
     segmentCard.dialog.hide()
     win._validationErrorsMsgBox.close()
+
+
+def test_q_key_does_not_open_the_debugger(buildWin, monkeypatch):
+    """In debug mode Q opened pdb, which blocks the window."""
+    import pdb
+    from cellacdc import config
+    monkeypatch.setitem(config.parser_args, 'debug', True)
+    calls = []
+    monkeypatch.setattr(pdb, 'set_trace', lambda *args: calls.append(args))
+    win = buildWin()
+    QTest.keyClick(win, Qt.Key_Q)
+    assert calls == []

@@ -109,9 +109,6 @@ class WorkflowGui(QMainWindow):
         ):
         super().__init__(parent)
 
-        from cellacdc.config import parser_args
-        self.debug = parser_args['debug']
-
         self._version = version
         self.closeGUI = False
         self.selectedExpPaths = None
@@ -1628,13 +1625,6 @@ class WorkflowGui(QMainWindow):
             loaded = self._loadExperimentData()
             if loaded and (self.dropZone.cards or self.loadedWorkflowPath):
                 self.setUnsavedWork(True)
-
-    def keyPressEvent(self, event):
-        """In debug mode, Q opens the Python debugger (pdb)."""
-        if event.key() == Qt.Key_Q and self.debug:
-            import pdb; pdb.set_trace()
-
-        super().keyPressEvent(event)
 
     def selectSaveFolder(self, save=True):
         """Select workflow folder.
