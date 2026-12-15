@@ -14,7 +14,7 @@ import pytest
 import skimage.io
 from qtpy.QtCore import QPointF
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication, QDialog
 
 from cellacdc.myutils import app_info, segm_models
 from cellacdc.service import model_execution
@@ -546,3 +546,26 @@ def test_segment_card_reads_the_model_parameters_in_its_environment(
         workflow_cards.SegmentFunctions().setupDialog(
             workflowGui=win, preInitWorkflow_res='cellpose_v3'
         )
+
+
+# --- widgets fixes ---
+
+
+def test_replaced_cards_delete_their_dialogs(loadedWin):
+    """Undo/redo, load and New replace the cards (`removeCard`): their
+    dialogs go with them (an open one stayed visible, did nothing and
+    blocked saving; every restore leaked one dialog per card)."""
+    win = loadedWin
+    card = _addCard(win, 'input_image')
+    _addCard(win, 'input_segmentation', x=250)
+    card._openDialog()
+    openDialog = card.dialog
+    numDialogs = len(win.findChildren(QDialog))
+
+    win._onUndoTriggered()
+    win._onRedoTriggered()
+    flushDeferredDeletes()
+
+    with pytest.raises(RuntimeError, match='deleted'):
+        openDialog.isVisible()
+    assert len(win.findChildren(QDialog)) == numDialogs

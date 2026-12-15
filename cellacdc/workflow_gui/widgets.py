@@ -857,7 +857,6 @@ class WorkflowCardZoneWidget(QWidget):
         """Delete this card and its dialog from the workflow zone."""
         self.workflowGui.setUnsavedWork(True)
         self.workflowZone.removeCard(self)
-        self.dialog.deleteLater()
 
     def updatePreview(self):
         """Update the preview image by capturing the current dialog state."""
@@ -1092,6 +1091,8 @@ class WorkflowZone(QGraphicsView):
                 line_key for line_key in self.lines
                 if line_key[0][0] == card_id or line_key[1][0] == card_id
             ])
+            # The dialog is parented to the window, not to the card
+            card_widget.dialog.deleteLater()
             card_widget.deleteLater()
             if not self.cards:
                 self.placeholder_proxy.show()
