@@ -10,7 +10,10 @@ scripted button after `delay_ms` (0 = at once).
 Checks: no deadlock or lost wake-up (50 files answered at once, files
 answered after 300 ms), each file is written only after its dialog was
 accepted, Cancel, the eye re-read loop, and an error: `critical`, then
-`finished` and the thread finishes (GV-19).
+`finished` and the thread finishes (GV-19), also when the eye re-read asks
+for frames the file does not have; `createDataStructWin.workerCritical`
+then shows the error (politely for invalid settings) and closes the
+window.
 """
 from __future__ import annotations
 
@@ -230,3 +233,85 @@ def test_error_reports_critical_then_finishes_the_thread(
     assert events[-2:] == [('critical', 'RuntimeError', 'disk full'),
                            ('finished',)]
     assert worker.isCriticalError and worker.cancelled
+
+
+def test_eye_reread_beyond_the_file_ends_the_run(
+        qt, scripted_dialogs, tmp_path):
+    """#1387 review: a z-stack (T=1) turned into a time-lapse in the
+    dialog, then the eye: the sample read fails with a SettingsError naming
+    SizeT (not the reader's IndexError), then `finished`: the thread ends
+    and nothing is written."""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    files = [fake_file(src, 'pos1.czi', T=1, Z=2)]
+    events = []
+    backend = SpyBackend()
+    backend.calls = events
+    scripted_dialogs(['eye'], 0, events)
+    worker, finished = run_in_thread(qt, src, files, dst, backend=backend,
+                                     events=events)
+    assert finished
+    raw_path = os.path.join(str(src), 'pos1.czi')
+    assert events[-3:] == [
+        ('read_sample', (2, 2, 1)),
+        ('critical', 'SettingsError',
+         f'SizeT=2 does not fit "{raw_path}" (series 0), which has 1 '
+         'frame(s).'),
+        ('finished',),
+    ]
+    assert worker.isCriticalError and worker.cancelled
+    assert written_positions(dst) == []
+
+
+@pytest.mark.parametrize('error, box', [
+    ('settings', 'warning'), ('other', 'error dialog'),
+])
+def test_worker_critical_shows_the_error_and_closes_the_window(
+        qt, monkeypatch, error, box):
+    """The window does not stay open with "Stop process" disabled after
+    the worker stopped: invalid settings get a polite warning, other errors
+    the error dialog, then the window closes."""
+    import cellacdc
+    from cellacdc.acdc_datastruct import errors
+    from cellacdc.data_structure import data_struct
+    from cellacdc.shared.widgets import message_box as widgets_message_box
+
+    shown = []
+
+    class MessageBox:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def warning(self, parent, title, text, **kwargs):
+            shown.append(('warning', title, text))
+
+    def critical_exception_gui(self, func_name):
+        shown.append(('error dialog', func_name))
+
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox', MessageBox)
+    monkeypatch.setattr(cellacdc, '_critical_exception_gui',
+                        critical_exception_gui)
+    Win = data_struct.createDataStructWin
+
+    class Host:
+        workerCritical = Win.workerCritical
+        warnInvalidSettings = Win.warnInvalidSettings
+        showWorkerError = Win.showWorkerError
+        progressWin = None
+        closed = False
+
+        def close(self) -> None:
+            shown.append(('closed',))
+
+    if error == 'settings':
+        exc = errors.SettingsError('SizeT=2 does not fit "a <b>.czi"')
+    else:
+        exc = RuntimeError('disk full')
+    Host().workerCritical(exc)
+    assert [entry[0] for entry in shown] == [box, 'closed']
+    if box == 'warning':
+        _, title, text = shown[0]
+        assert title == 'Invalid settings or metadata'
+        assert 'SizeT=2 does not fit "a &lt;b&gt;.czi"' in text
+        assert 'Please, ' in text and 'Thank you for your patience!' in text
+    else:
+        assert shown[0] == ('error dialog', 'showWorkerError')

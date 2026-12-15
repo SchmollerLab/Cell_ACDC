@@ -6,6 +6,7 @@ Fiji macro conversion setup InitFijiMacro.
 """
 import sys
 import os
+import html
 import logging
 
 from typing import Literal
@@ -1816,9 +1817,37 @@ class createDataStructWin(QMainWindow):
             parent=self,
         )
     
-    @exception_handler
     def workerCritical(self, error):
+        """Show the error that stopped the worker, then close the window
+        (the worker ends after `critical`, so nothing is left to do: the
+        window used to stay open with "Stop process" disabled). Invalid
+        settings or metadata (`errors.UsageError`, e.g. SizeT edited in the
+        metadata dialog beyond the frames of the file) get a polite
+        warning, other errors the error dialog."""
+        if isinstance(error, errors.UsageError):
+            self.warnInvalidSettings(error)
+        else:
+            self.showWorkerError(error)
+        self.close()
+
+    @exception_handler
+    def showWorkerError(self, error):
         raise error
+
+    def warnInvalidSettings(self, error):
+        txt = html_utils.paragraph(f"""
+            <b>The conversion was stopped</b> because the settings or the
+            metadata do not fit the raw files:<br><br>
+            {html.escape(error.message, quote=False)}<br><br>
+            Please, check the metadata (e.g., the number of frames,
+            z-slices and channels) and try again.<br><br>
+            Thank you for your patience!
+        """)
+        msg = widgets_message_box.myMessageBox()
+        msg.warning(
+            self, 'Invalid settings or metadata', txt,
+            detailsText=error.details
+        )
 
     def instructManualStruct(self):
         manual_url = 'https://github.com/SchmollerLab/Cell_ACDC/blob/main/UserManual/Cell-ACDC_User_Manual.pdf'

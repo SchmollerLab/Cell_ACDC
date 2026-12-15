@@ -276,6 +276,44 @@ def test_read_sample_rejects_empty_sizes(tmp_path):
         }, make_ctx(tmp_path))
 
 
+@pytest.mark.parametrize('lazy_load', [True, False])
+@pytest.mark.parametrize('sizes, message', [
+    ((1, 2, 1), 'SizeT=2 does not fit "{path}" (series 0), which has 1 '
+                'frame(s).'),
+    ((1, 1, 4), 'SizeZ=4 does not fit "{path}" (series 0), which has 3 '
+                'z-slice(s).'),
+    ((3, 1, 1), 'SizeC=3 does not fit "{path}" (series 0), which has 2 '
+                'channel(s).'),
+])
+def test_read_sample_rejects_sizes_beyond_the_file(
+        tmp_path, sizes, message, lazy_load):
+    """Sizes edited in the metadata dialog (e.g. a z-stack turned into a
+    time-lapse) that the file does not have: a ValueError naming the size
+    and the file before any plane is read, not the reader's IndexError."""
+    path = fake_raw(tmp_path, 'a.czi', T=1, C=2, Z=3, Y=4, X=5)
+    size_c, size_t, size_z = sizes
+    with pytest.raises(ValueError) as info:
+        tasks.read_sample({
+            'path': path, 'size_c': size_c, 'size_t': size_t,
+            'size_z': size_z, 'lazy_load': lazy_load,
+        }, make_ctx(tmp_path))
+    assert str(info.value) == message.format(path=path)
+    assert closes_match_opens()
+
+
+def test_read_sample_checks_only_what_it_reads(tmp_path):
+    """Only the first 4 frames are read: SizeT=6 of a 5-frame file reads
+    its sample (the saved frames are checked when the file is written)."""
+    path = fake_raw(tmp_path, 'a.czi', T=5, C=1, Z=1, Y=4, X=5)
+    ctx = make_ctx(tmp_path)
+    result = tasks.read_sample({
+        'path': path, 'size_c': 1, 'size_t': 6, 'size_z': 1,
+        'lazy_load': True,
+    }, ctx)
+    array = np.load(os.path.join(ctx.out_dir, result['arrays'][0]))
+    assert array.shape == (4, 4, 5)
+
+
 # -------------------------------------------------------- check_positions
 def check(jobs, ctx) -> dict:
     params = {'jobs': [job.to_dict() for job in jobs]}

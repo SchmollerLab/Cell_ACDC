@@ -130,6 +130,11 @@ def read_sample(params: dict, ctx: TaskContext) -> dict:
     ``min(size_z, max_z)`` z-slices are read plane by plane, stacked
     (z inside t) and squeezed, then saved as ``out_dir/sample_<c>.npy``.
     Returns ``{'arrays': [file names relative to out_dir]}``.
+
+    Raises ``ValueError`` (naming the file and the size) when a size is
+    below 1 or when the channels, frames or z-slices to read are more than
+    the file has (sizes edited in the metadata dialog), before any plane is
+    read.
     """
     import numpy as np
 
@@ -148,6 +153,20 @@ def read_sample(params: dict, ctx: TaskContext) -> dict:
     with reader.ImageReader(
             path, qparent=None, lazy_load=params['lazy_load'],
             bioimage_factory=ctx.reader_factory) as image_reader:
+        file_size_t, file_size_c, file_size_z, _, _ = image_reader.dims(
+            series
+        )
+        for name, size, read, file_size, what in (
+                ('SizeC', size_c, size_c, file_size_c, 'channel(s)'),
+                ('SizeT', params['size_t'], sample_size_t, file_size_t,
+                 'frame(s)'),
+                ('SizeZ', params['size_z'], sample_size_z, file_size_z,
+                 'z-slice(s)')):
+            if read > file_size:
+                raise ValueError(
+                    f'{name}={size} does not fit "{path}" (series '
+                    f'{series}), which has {file_size} {what}.'
+                )
         for c in range(size_c):
             frames = []
             for t in range(sample_size_t):
