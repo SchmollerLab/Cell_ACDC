@@ -1,6 +1,7 @@
 """Runners of the image cards: combine channels, pre-processing, z-stack
 manipulation and crop."""
 import copy
+import dataclasses
 import os
 
 import numpy as np
@@ -35,6 +36,21 @@ def _imageOrSegm(card, inputs, port):
     return engine.CardRunner.input(card, inputs, port, kind)
 
 
+def _withoutAnnotations(source, card, position, context, **changes):
+    """`source` (input data) with `changes`, without its annotation table
+    and tracked lost centroids, which the card makes wrong (it changes the
+    objects); logs that they are not passed on."""
+    if source.table is not None or source.tracked_lost_centroids is not None:
+        context.logger_func(
+            f'    {card.label}: the annotations (table, lost centroids) of '
+            f'{position.relPath} are not passed on: the card changes the '
+            'objects; put it before the Track card to keep the lineage.'
+        )
+    return dataclasses.replace(
+        source, table=None, tracked_lost_centroids=None, **changes
+    )
+
+
 class CombineChannelsRunner(engine.CardRunner):
     """Combine the inputs with the recipe of the card (the Combine channels
     dialog's `getContent()`: steps '1'..'N', `formula`,
@@ -46,8 +62,9 @@ class CombineChannelsRunner(engine.CardRunner):
     channels utility does). The output is a segmentation if
     `save_as_segm`, else an image.
 
-    Inputs must have the same T, Y, X; a z-stack may be combined with 2D
-    data (Z = 1, broadcast over z).
+    Inputs must have the same T, Y, X and crop (`WorkflowData.crop`, kept
+    by the output); a z-stack may be combined with 2D data (Z = 1,
+    broadcast over z).
     """
     card_key = 'combine_channels'
 
@@ -87,6 +104,12 @@ class CombineChannelsRunner(engine.CardRunner):
             execution_data.same_shape_yx(
                 first.data, step_data.data, f'Input {step_n} of {card.label}'
             )
+            if step_data.crop != first.crop:
+                raise WorkflowError(
+                    f'Input {step_n} of {card.label} is cropped differently '
+                    f'from input {min(steps)} in {position.relPath} '
+                    f'({step_data.crop} and {first.crop}).'
+                )
         z_sizes = {step_data.SizeZ for step_data in data.values()} - {1}
         if len(z_sizes) > 1:
             raise WorkflowError(
@@ -111,7 +134,7 @@ class CombineChannelsRunner(engine.CardRunner):
         if txt:
             context.logger_func(f'    {txt}')
         kind = 'segm' if save_as_segm else 'img'
-        return {0: execution_data.WorkflowData(kind, output)}
+        return {0: execution_data.WorkflowData(kind, output, crop=first.crop)}
 
 
 class PreprocessImageRunner(engine.CardRunner):
@@ -149,9 +172,7 @@ class PreprocessImageRunner(engine.CardRunner):
         output = output.reshape(arr.shape)
         if card.content['keep_input_data_type']:
             output = image_utils.convert_to_dtype_or_cast(output, arr.dtype)
-        return {0: execution_data.WorkflowData(
-            'img', output, filename=image.filename
-        )}
+        return {0: dataclasses.replace(image, data=output)}
 
 
 def _segmInfoZSlices(card, image, position):
@@ -196,6 +217,10 @@ class ZStackManipulationRunner(engine.CardRunner):
     z-slices (`expand_2d_to_3d` 'repeat', only for inputs with one
     z-slice). The card stores both modes: the input decides which applies.
 
+    Expanding keeps the annotation table of a segmentation (its tracked
+    lost centroids are 2D: not passed on); collapsing does not pass them on
+    (`_withoutAnnotations`: the objects change).
+
     Collapse modes: 'max', 'mean', 'median' projections (for
     segmentations only 'max', which keeps the IDs (the highest ID wins
     where objects overlap in z): mean and median would make new IDs),
@@ -216,8 +241,13 @@ class ZStackManipulationRunner(engine.CardRunner):
             if content['expand_2d_to_3d'] == 'none':
                 return {0: data}
             output = np.repeat(arr, content['num_expand_slices'], axis=1)
-            return {0: execution_data.WorkflowData(
-                data.kind, output, filename=data.filename, table=data.table
+            if data.tracked_lost_centroids is not None:
+                context.logger_func(
+                    f'    {card.label}: the tracked lost centroids of '
+                    f'{position.relPath} are not passed on: they are 2D.'
+                )
+            return {0: dataclasses.replace(
+                data, data=output, tracked_lost_centroids=None
             )}
 
         mode = content['collapse_3d_to_2d']
@@ -260,8 +290,8 @@ class ZStackManipulationRunner(engine.CardRunner):
             core_images.z_project(frame, how, z)
             for frame, (z, how) in zip(arr, z_slices)
         ])[:, np.newaxis]
-        return {0: execution_data.WorkflowData(
-            data.kind, output, filename=data.filename, table=data.table
+        return {0: _withoutAnnotations(
+            data, card, position, context, data=output
         )}
 
 
@@ -271,7 +301,10 @@ class CropImagesRunner(engine.CardRunner):
     `crop_browse_source` ('crop_data_browse', the same for every Position;
     read by `load.read_dataprep_roi_coords_csv`). Images already cropped to
     the ROI by the data prep (Y, X sizes equal to the ROI's) are passed
-    through. Segmentations keep their IDs and table.
+    through. The ROI is in the coordinates of the input; the output's
+    `crop` adds its offset to the input's (the frame size stays the
+    Position's). Segmentations keep their IDs, but not their annotations
+    (`_withoutAnnotations`: objects may be cut).
     """
     card_key = 'crop_images'
 
@@ -354,6 +387,12 @@ class CropImagesRunner(engine.CardRunner):
             coords['y_top']:coords['y_bottom'],
             coords['x_left']:coords['x_right']
         ].copy()
-        return {0: execution_data.WorkflowData(
-            data.kind, output, filename=data.filename, table=data.table
+        crop = data.crop or {'y_top': 0, 'x_left': 0, 'SizeY': Y, 'SizeX': X}
+        crop = {
+            **crop,
+            'y_top': crop['y_top'] + coords['y_top'],
+            'x_left': crop['x_left'] + coords['x_left'],
+        }
+        return {0: _withoutAnnotations(
+            data, card, position, context, data=output, crop=crop
         )}

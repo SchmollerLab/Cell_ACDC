@@ -299,13 +299,25 @@ def convert_to_dtype(data: np.ndarray, dtype):
 
 def convert_to_dtype_or_cast(data: np.ndarray, dtype):
     """`data` (e.g. a pre-processed image) as `dtype`, as the pre-processing
-    keeps the input data type: rescaled by `convert_to_dtype`, else (values
-    it cannot rescale, e.g. floats above 1, or other integer types) cast
-    with `astype`."""
+    keeps the input data type: rescaled by `convert_to_dtype`; floats in
+    [-1, 1] (skimage's scale) for other integer types (e.g. int16, uint32)
+    are scaled by the maximum of the type (negatives clipped for unsigned
+    types); else (raw values, e.g. floats above 1 or integers) cast with
+    `astype`."""
     try:
         return convert_to_dtype(data, dtype)
     except TypeError:
-        return data.astype(dtype)
+        pass
+    dtype = np.dtype(dtype)
+    is_float_scale = (
+        np.issubdtype(data.dtype, np.floating)
+        and data.min() >= -1 and data.max() <= 1
+    )
+    if is_float_scale and np.issubdtype(dtype, np.integer):
+        info = np.iinfo(dtype)
+        scaled = np.round(data.astype(np.float64) * info.max)
+        return np.clip(scaled, info.min, info.max).astype(dtype)
+    return data.astype(dtype)
 
 
 def synthetic_image_geneator(size=(512,512), f_x=1, f_y=1):

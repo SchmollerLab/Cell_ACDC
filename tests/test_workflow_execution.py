@@ -15,10 +15,11 @@ import skimage.filters
 import skimage.io
 
 from cellacdc import _run, config, load
-from cellacdc.myutils import app_info, filesystem
+from cellacdc.myutils import app_info, filesystem, image_utils
 from cellacdc.myutils import segm_models
 from cellacdc.workflow_gui.execution import data as execution_data
 from cellacdc.workflow_gui.execution import engine as execution_engine
+from cellacdc.workflow_gui.execution import images as image_runners
 from cellacdc.workflow_gui.execution import segmentation as segmentation_runners
 
 pytestmark = pytest.mark.core
@@ -866,6 +867,30 @@ def test_preprocess_image_keeps_the_data_type_and_inits_once(tmp_path, monkeypat
         assert out.dtype == np.uint16 and np.array_equal(out, expected)
 
 
+@pytest.mark.parametrize('dtype', [np.int16, np.uint32])
+def test_preprocess_image_keeps_other_integer_data_types(tmp_path, dtype):
+    """Integer types that `convert_to_dtype` does not handle: the [0, 1]
+    floats of the filter are scaled back by the maximum of the type
+    (`image_utils.convert_to_dtype_or_cast`), not truncated to zeros;
+    raw values are cast."""
+    rng = np.random.default_rng(0)
+    image = rng.integers(0, 1000, (1, 1, 12, 14)).astype(dtype)
+    ini_path = tmp_path / 'recipe.ini'
+    ini_path.write_text(PREPROCESS_INI.format(keep=True))
+    runner = image_runners.PreprocessImageRunner()
+    out = _run_image_runner(
+        runner, 'preprocess_image', runner.read_content(str(ini_path)),
+        {0: execution_data.WorkflowData('img', image)}, [],
+    ).data
+    filtered = skimage.filters.gaussian(image[0, 0], sigma=1.0)
+    expected = np.round(filtered * np.iinfo(dtype).max).astype(dtype)
+    assert out.dtype == dtype
+    assert np.abs(out[0, 0].astype(float) - expected).max() <= 1
+    assert out.max() > 0
+    raw = image_utils.convert_to_dtype_or_cast(image * 2.5, dtype)
+    assert np.array_equal(raw, (image * 2.5).astype(dtype))
+
+
 def zstack_content(**content):
     return {
         'expand_2d_to_3d': 'none', 'num_expand_slices': 2,
@@ -1087,6 +1112,138 @@ def test_crop_images_errors(tmp_path, rois, free_roi, roi_id, match):
     )
     with pytest.raises(execution_data.WorkflowError, match=match):
         run_workflow(save_dir)
+
+
+
+def _run_image_runner(runner, card_key, content, inputs, logs):
+    """Run `runner` directly on `inputs` ({port: WorkflowData}) of a
+    Position named 'Position_1'; return output 0."""
+    card = execution_engine.CardSpec(
+        '3', card_key, 'Card', content, None,
+        {port: (str(port), 0) for port in inputs},
+    )
+    position = mock.Mock(relPath='Position_1')
+    context = execution_engine.RunContext(logger_func=logs.append)
+    return runner.run(card, inputs, position, context)[0]
+
+
+def _tracked_segm(SizeZ=1, crop=None):
+    """A tracked segmentation with its annotation table and lost centroids."""
+    segm = np.zeros((2, SizeZ, 12, 14), np.uint32)
+    segm[..., 2:5, 2:5] = 1
+    segm[..., 7:10, 8:12] = 2
+    table = pd.DataFrame(
+        {'frame_i': [0, 0], 'Cell_ID': [1, 2], 'x_centroid': [3, 9]}
+    ).set_index(['frame_i', 'Cell_ID'])
+    return execution_data.WorkflowData(
+        'segm', segm, filename='exp_s01_segm', table=table,
+        tracked_lost_centroids={1: {(3, 3)}}, crop=crop,
+    )
+
+
+def test_crop_sets_the_offset_and_drops_the_annotations(tmp_path):
+    """A crop records where the data lies in the Position's frame (nested
+    crops add their offsets) and does not pass on the table and lost
+    centroids of the uncropped objects (logged); a crop that does not cut
+    passes everything on."""
+    roi_path = str(tmp_path / 'rois.csv')
+    write_roi_table(roi_path, {0: (0, 14, 0, 12, 0), 3: (2, 9, 1, 6, 0)})
+    runner = image_runners.CropImagesRunner()
+    logs = []
+    segm = _tracked_segm()
+    out = _run_image_runner(
+        runner, 'crop_images',
+        crop_content('crop_data_browse', roi_id=3, source=roi_path),
+        {0: segm}, logs,
+    )
+    assert np.array_equal(out.data, segm.data[..., 1:6, 2:9])
+    assert out.crop == {'y_top': 1, 'x_left': 2, 'SizeY': 12, 'SizeX': 14}
+    assert out.table is None and out.tracked_lost_centroids is None
+    assert out.filename == segm.filename
+    assert len(logs) == 1 and 'card 3 ("Card")' in logs[0]
+    assert 'Position_1' in logs[0] and 'not passed on' in logs[0]
+
+    # Nested: the ROI is in the coordinates of the cropped input
+    write_roi_table(roi_path, {0: (1, 4, 2, 5, 0)})
+    nested = _run_image_runner(
+        runner, 'crop_images',
+        crop_content('crop_data_browse', roi_id=0, source=roi_path),
+        {0: out}, logs,
+    )
+    assert nested.crop == {'y_top': 3, 'x_left': 3, 'SizeY': 12, 'SizeX': 14}
+    assert len(logs) == 1
+
+    # The ROI is the whole image: passed through with its annotations
+    write_roi_table(roi_path, {0: (0, 14, 0, 12, 0)})
+    same = _run_image_runner(
+        runner, 'crop_images',
+        crop_content('crop_data_browse', roi_id=0, source=roi_path),
+        {0: segm}, logs,
+    )
+    assert same is segm
+
+
+def test_zstack_collapse_drops_and_expand_keeps_the_table():
+    """Collapsing changes the objects (table and lost centroids not passed
+    on, logged); expanding keeps the table but not the 2D lost centroids;
+    both keep the crop."""
+    crop = {'y_top': 1, 'x_left': 2, 'SizeY': 20, 'SizeX': 30}
+    runner = image_runners.ZStackManipulationRunner()
+    logs = []
+    collapsed = _run_image_runner(
+        runner, 'zstack_manipulation', zstack_content(collapse_3d_to_2d='max'),
+        {0: _tracked_segm(SizeZ=3, crop=crop)}, logs,
+    )
+    assert collapsed.data.shape == (2, 1, 12, 14)
+    assert collapsed.table is None and collapsed.tracked_lost_centroids is None
+    assert collapsed.crop == crop
+    assert len(logs) == 1 and 'Position_1' in logs[0]
+
+    logs.clear()
+    segm = _tracked_segm(crop=crop)
+    expanded = _run_image_runner(
+        runner, 'zstack_manipulation',
+        zstack_content(expand_2d_to_3d='repeat', num_expand_slices=3),
+        {0: segm}, logs,
+    )
+    assert expanded.data.shape == (2, 3, 12, 14)
+    assert expanded.table is segm.table and expanded.crop == crop
+    assert expanded.tracked_lost_centroids is None
+    assert len(logs) == 1 and 'lost centroids' in logs[0]
+
+
+def test_combine_and_preprocess_keep_the_crop(tmp_path):
+    """Combine and pre-process keep the crop of their inputs; combining
+    inputs cropped differently is an error."""
+    crop = {'y_top': 1, 'x_left': 2, 'SizeY': 20, 'SizeX': 30}
+    rng = np.random.default_rng(0)
+    image = execution_data.WorkflowData(
+        'img', rng.random((2, 1, 12, 14)), filename='exp_s01_phase',
+        crop=crop,
+    )
+    content = combine_content(
+        [('img1', 'No', 0, 1), ('img2', 'binarize', 0, 1)], 'img1 * img2'
+    )
+    runner = image_runners.CombineChannelsRunner()
+    out = _run_image_runner(
+        runner, 'combine_channels', content,
+        {0: image, 1: _tracked_segm(crop=crop)}, [],
+    )
+    assert out.crop == crop
+    with pytest.raises(execution_data.WorkflowError, match='cropped differently'):
+        _run_image_runner(
+            runner, 'combine_channels', content,
+            {0: image, 1: _tracked_segm()}, [],
+        )
+
+    ini_path = tmp_path / 'recipe.ini'
+    ini_path.write_text(PREPROCESS_INI.format(keep=False))
+    runner = image_runners.PreprocessImageRunner()
+    out = _run_image_runner(
+        runner, 'preprocess_image', runner.read_content(str(ini_path)),
+        {0: image}, [],
+    )
+    assert out.crop == crop and out.filename == image.filename
 
 
 # --- acdc -p: the workflow.ini of a saved workflow (`_run.run_cli`) ---

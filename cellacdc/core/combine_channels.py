@@ -290,41 +290,64 @@ def _update_target_shape_target_dims(target_dims, target_shape, img_data):
     return target_dims, target_shape
 
 
+# Functions of the formulas: sympy functions and numpy functions (undefined
+# for sympy, evaluated by numpy through `sympy.lambdify`); every one must
+# run (test_every_formula_function_runs)
+FORMULA_FUNCTIONS = frozenset({
+    'sqrt', 'cbrt', 'root', 'exp', 'expm1', 'log', 'ln', 'log10', 'log1p',
+    'abs', 'Abs', 'sign', 'Heaviside', 'Mod', 'floor', 'ceil', 'ceiling',
+    'Min', 'Max', 'min', 'max',
+    'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+    'arcsin', 'arccos', 'arctan', 'arctan2',
+    'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+    'arcsinh', 'arccosh', 'arctanh',
+})
+FORMULA_CONSTANTS = frozenset({'pi', 'E'})
+
+
 def parse_formula(formula, names):
     """The sympy expression of the combine channels `formula` over the step
     variable `names`.
 
     `sympy.sympify` evaluates the text with Python's `eval`, so formulas
     read from files (recipes, workflows) could run programs: the formula
-    must pass `_equations.check_equation` (no attributes, indexing, calls
-    outside its safe functions, names starting with "__") and may use only
-    the step names and numbers (no text: sympy functions sympify text
-    arguments, e.g. `exp('...')`).
+    may use only operators, numbers (no text: sympy functions sympify text
+    arguments, e.g. `exp('...')`), the step names, the constants
+    `FORMULA_CONSTANTS` and calls of `FORMULA_FUNCTIONS` (no attributes,
+    indexing, names starting with "__").
 
     Raises:
-        ValueError: If the formula is not allowed, invalid, or uses names
-            other than `names`.
+        ValueError: If the formula is not allowed (`UnsafeEquationError`),
+            invalid, or uses names other than `names`.
     """
-    _equations.check_equation(formula)
     try:
         tree = ast.parse(formula.strip(), mode='eval')
     except SyntaxError as err:
         raise ValueError(f'The formula "{formula}" is invalid: {err.msg}.')
-    nodes = list(ast.walk(tree))
-    is_text = any(
-        isinstance(node, ast.Constant)
-        and not isinstance(node.value, (int, float, complex))
-        for node in nodes
-    )
-    if is_text:
-        raise ValueError(
-            f'The formula "{formula}" is not allowed: only numbers are '
-            'allowed as constants.'
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Attribute, ast.Subscript)):
+            reason = 'attribute access and indexing are not allowed'
+        elif isinstance(node, ast.Name) and node.id.startswith('__'):
+            reason = f'"{node.id}" starts with "__"'
+        elif isinstance(node, ast.Call) and not (
+                isinstance(node.func, ast.Name)
+                and node.func.id in FORMULA_FUNCTIONS):
+            reason = f'"{ast.unparse(node.func)}" is not a supported function'
+        elif (isinstance(node, ast.Constant)
+                and not isinstance(node.value, (int, float, complex))):
+            reason = 'only numbers are allowed as constants'
+        elif not isinstance(node, _equations._SAFE_NODES):
+            reason = f'{type(node).__name__} expressions are not allowed'
+        else:
+            continue
+        raise _equations.UnsafeEquationError(
+            f'The formula "{formula}" is not allowed: {reason}.'
         )
+    nodes = list(ast.walk(tree))
     called = {node.func.id for node in nodes if isinstance(node, ast.Call)}
     missing = {
         node.id for node in nodes if isinstance(node, ast.Name)
-    } - set(names) - called
+    } - set(names) - called - FORMULA_CONSTANTS
     if missing:
         raise ValueError(f'Missing variables: {missing}')
     symbols = {name: sp.Symbol(name) for name in names}
@@ -411,41 +434,13 @@ def combine_arrays(
 
     txt = ''
     if keep_input_data_type and not output_as_segm:
-        try:
-            output_img = image_utils.convert_to_dtype(
-                output_img, original_dtype
-            )
-            method = 'cellacdc.myutils.image_utils.convert_to_dtype'
-            warning = 'safe'
-            prefix = ''
-        except Exception as err:
-            dtype_info = np.iinfo(original_dtype)
-            dtype_max = dtype_info.max
-            dtype_min = dtype_info.min
-            is_in_bounds = (
-                output_img.max() <= dtype_max
-                and output_img.min() >= dtype_min
-            )
-            if is_in_bounds:
-                output_img = output_img.astype(original_dtype)
-                method = 'output_img.astype(original_dtype)'
-                warning = 'safe' # if weights were set correctly'
-                prefix = '[WARNING]: '
-            else:
-                output_img = skimage.exposure.rescale_intensity(
-                    output_img, out_range=(dtype_min, dtype_max)
-                )
-                output_img = output_img.astype(original_dtype)
-                method = (
-                    'skimage.exposure.rescale_intensity '
-                    '-> output_img.astype (original_dtype)'
-                )
-                warning = '!RESCALING! the image data'
-                prefix = '[WARNING]: '
-
+        # The output is in [0, 1]: scaled to the range of integer types
+        output_img = image_utils.convert_to_dtype_or_cast(
+            output_img, original_dtype
+        )
         txt = (
-            f'{prefix}Converted output image to {original_dtype} '
-            f'using {method}, which is {warning}'
+            f'Converted output image to {original_dtype} '
+            'using cellacdc.myutils.image_utils.convert_to_dtype_or_cast'
         )
     elif output_as_segm:
         output_img[output_img<0] = 0
