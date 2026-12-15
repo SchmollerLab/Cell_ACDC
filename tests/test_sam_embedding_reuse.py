@@ -482,10 +482,13 @@ def test_entire_recipe_restores_disabled_filters_features_and_options(
         loaded.close()
 
 
-def test_automatic_thresholding_restores_slice_by_slice():
+def test_automatic_thresholding_keeps_3d_preselected():
     """The automatic thresholding window of the main GUI and the
-    segmentation module restores a saved "No, segment slice-by-slice" (its
-    radio button stayed on "Yes")."""
+    segmentation module restores the last sigma and method, but not
+    'segment_3D_volume': the model parameters window saves the model's
+    default (False) there, which preselected "No, segment slice-by-slice"
+    after every run. Content of the window itself (workflow card) restores
+    it."""
     import os
     from qtpy.QtWidgets import QApplication
     from cellacdc import config
@@ -493,10 +496,11 @@ def test_automatic_thresholding_restores_slice_by_slice():
 
     QApplication.instance() or QApplication([])
     settings = config.ConfigParser()
-    settings['thresholding.segment'] = {
+    content = {
         'gauss_sigma': '2.0', 'threshold_method': 'threshold_li',
         'segment_3D_volume': 'False',
     }
+    settings['thresholding.segment'] = content
     ini_path = os.path.join(
         dialogs_model_params.settings_folderpath, 'last_params_segm_models.ini'
     )
@@ -505,10 +509,66 @@ def test_automatic_thresholding_restores_slice_by_slice():
 
     win = dialogs_model_params.QDialogAutomaticThresholding()
     try:
-        assert win.segmentSliceBySliceCheckbox.isChecked()
         assert win.getContent() == {
             'gauss_sigma': 2.0, 'threshold_method': 'threshold_li',
-            'segment_3D_volume': False,
+            'segment_3D_volume': True,
         }
+        win.setContent(content)
+        assert win.segmentSliceBySliceCheckbox.isChecked()
     finally:
         win.close()
+
+
+def test_2d_runs_leave_the_zslices_filter_of_3d_runs_on():
+    """A 2D window has no z-slices filter: its parameters leave it out (they
+    saved 'None', which a 3D window restored as a disabled filter). The
+    last selection restores the 'None' of older files as on; a recipe
+    restores a filter disabled in 3D."""
+    import os
+    from qtpy.QtWidgets import QApplication
+    from cellacdc import config
+    from cellacdc.myutils import segm_models
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+
+    QApplication.instance() or QApplication([])
+    thresholding = segm_models.import_segment_module('thresholding')
+    init_params, segment_params = segm_models.getModelArgSpec(thresholding)
+
+    def window(isSegm3D, initLastParams=False):
+        position = SimpleNamespace(
+            SizeZ=5 if isSegm3D else 1, isSegm3D=isSegm3D,
+            user_ch_name='phase',
+        )
+        return dialogs_model_params.QDialogModelParams(
+            init_params, segment_params, 'thresholding', posData=position,
+            initLastParams=initLastParams,
+        )
+
+    win2D = window(isSegm3D=False)
+    try:
+        saved = win2D.getConfigPars(create_new=True)
+        assert 'min_obj_no_zslices' not in saved['thresholding.postprocess']
+    finally:
+        win2D.close()
+
+    # Last selection written by a 2D run before the fix
+    saved['thresholding.postprocess']['min_obj_no_zslices'] = 'None'
+    saved['thresholding.postprocess']['applyPostProcessing'] = 'True'
+    ini_path = os.path.join(
+        dialogs_model_params.settings_folderpath, 'last_params_segm_models.ini'
+    )
+    with open(ini_path, 'w') as file:
+        saved.write(file)
+    win3D, recipeWin = window(isSegm3D=True, initLastParams=True), window(True)
+    try:
+        assert win3D.postProcessGroupbox.kwargs()['min_obj_no_zslices'] == 3
+
+        win3D.postProcessGroupbox.minObjSizeZ_SB.checkbox.setChecked(True)
+        recipe = config.ConfigParser()
+        recipe.read_dict(win3D.entireRecipeConfigPars())
+        recipeWin.loadRecipeFromConfigPars(recipe)
+        kwargs = recipeWin.postProcessGroupbox.kwargs()
+        assert kwargs['min_obj_no_zslices'] is None
+    finally:
+        win3D.close()
+        recipeWin.close()

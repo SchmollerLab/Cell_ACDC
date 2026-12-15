@@ -332,22 +332,21 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         return self.segment_kwargs
 
     def _set3DCheckboxEnabled(self, is_input_3d):
+        """Enable the 3D choice only for 3D inputs (workflow GUI). The
+        choice is kept: a 2D input ignores it."""
         self.segment3Dcheckbox.setEnabled(is_input_3d)
-        if not is_input_3d:
-            self.segmentSliceBySliceCheckbox.setChecked(True)
+        self.segmentSliceBySliceCheckbox.setEnabled(is_input_3d)
+
+    def _setThresholdParams(self, content):
+        self.sigmaGaussSpinbox.setValue(float(content['gauss_sigma']))
+        method = content['threshold_method'].removeprefix('threshold_')
+        self.threshMethodCombobox.setCurrentText(method.capitalize())
 
     def setContent(self, content):
         """Set the parameters of `content`: `getContent()` or a
         'thresholding.segment' section of an INI file (values as text)."""
-        self.sigmaGaussSpinbox.setValue(float(content['gauss_sigma']))
-        method = content['threshold_method'].removeprefix('threshold_')
-        self.threshMethodCombobox.setCurrentText(method.capitalize())
-        # 2D, or disabled for 2D inputs (workflow GUI) with slice-by-slice
-        # checked
-        if (
-                self.segment3Dcheckbox is None
-                or not self.segment3Dcheckbox.isEnabled()
-            ):
+        self._setThresholdParams(content)
+        if self.segment3Dcheckbox is None:
             return
         # A bool, or its text (bool('False') is True)
         segment_3D = config.ConfigParser.BOOLEAN_STATES[
@@ -372,7 +371,9 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         if 'thresholding.segment' not in configPars.sections():
             return
 
-        self.setContent(configPars['thresholding.segment'])
+        # Not 'segment_3D_volume': `QDialogModelParams` saves the model's
+        # default there (False), never the choice made in this dialog
+        self._setThresholdParams(configPars['thresholding.segment'])
 
 
 class PostProcessSegmParams(QGroupBox):
@@ -1742,6 +1743,9 @@ class QDialogModelParams(QDialog):
         if isinstance(configPars, bool):
             configPars = None
 
+        # Every 2D run saved a 'None' z-slices filter to the last selection
+        # (until `getConfigPars` left it out): restored as on, as before
+        keepZslicesFilterOn = configPars is None
         if configPars is None:
             configPars = self.configPars
 
@@ -1758,7 +1762,9 @@ class QDialogModelParams(QDialog):
                 ):
                 # 'None': saved with the filter disabled
                 value = configPars.get(postProcessSection, option, fallback='')
-                if value == 'None':
+                if value == 'None' and not (
+                        keepZslicesFilterOn and name == 'min_obj_no_zslices'
+                    ):
                     kwargs[name] = None
                     continue
                 try:
@@ -1942,9 +1948,12 @@ class QDialogModelParams(QDialog):
             postProcessConfig['maxElongation'] = str(
                 postProcKwargs['max_elongation']
             )
-            postProcessConfig['min_obj_no_zslices'] = str(
-                postProcKwargs['min_obj_no_zslices']
-            )
+            # 2D data has no z-slices filter: its None is no user choice
+            minObjSizeZ_SB = self.postProcessGroupbox.minObjSizeZ_SB
+            if not isinstance(minObjSizeZ_SB, NoneWidget):
+                postProcessConfig['min_obj_no_zslices'] = str(
+                    postProcKwargs['min_obj_no_zslices']
+                )
             postProcessConfig['applyPostProcessing'] = str(
                 self.postProcessGroupbox.isChecked()
             )

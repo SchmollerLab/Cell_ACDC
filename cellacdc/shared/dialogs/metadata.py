@@ -474,7 +474,6 @@ class QDialogMetadata(QDialog):
         return msg.clickedButton == yesButton
 
     def ok_cb(self, checked=False):
-        self.cancel = False
         self.SizeT = self.SizeT_SpinBox.value()
         self.SizeZ = self.SizeZ_SpinBox.value()
 
@@ -566,6 +565,9 @@ class QDialogMetadata(QDialog):
         elif self.sender() == self.selectButton:
             pass
 
+        # Only here: a refused OK leaves the dialog open, and closing it
+        # then (X) is a cancel
+        self.cancel = False
         self.close()
 
     def checkShapeMismatchMetadata(self):
