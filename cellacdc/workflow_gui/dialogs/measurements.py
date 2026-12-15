@@ -9,6 +9,7 @@ from cellacdc.shared.dialogs import (
     set_measurements as dialogs_set_measurements,
 )
 from .. import data_types as workflow_data_types
+from . import content_files as workflow_dialogs_content_files
 
 
 def _isZstack(input_type):
@@ -75,30 +76,22 @@ class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDial
         self.setCurrentSelectionFromMapper(content['selection_mapper'])
 
     def saveContent(self, path):
-        if not path.endswith('.ini'):
-            path += '.ini'
-
         # Same format as the selections saved by SetMeasurementsDialog
         cp = config.ConfigParser()
         cp.read_dict(self.currentSelectionMapper())
-        with open(path, 'w') as f:
+        ini_path = workflow_dialogs_content_files.withExt(path, '.ini')
+        with open(ini_path, 'w') as f:
             cp.write(f)
 
     def loadContent(self, path):
-        if not path.endswith('.ini'):
-            path += '.ini'
-
         cp = config.ConfigParser()
-        cp.read(path)
-        self.show()
-        try:
-            self.setCurrentSelectionFromMapper(dict(cp))
-            # Not the base `ok_cb`: it overwrites the main GUI's last
-            # selection and closes, which emits sigCancelClicked
-            self.ok_clicked()
-        finally:
-            # Also on errors, which the window logs (e.g. a malformed file)
-            self.hide()
+        cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
+        # Not the base `ok_cb`: it overwrites the main GUI's last selection
+        # and closes, which emits sigCancelClicked
+        workflow_dialogs_content_files.applyAndAccept(
+            self, lambda: self.setCurrentSelectionFromMapper(dict(cp)),
+            self.ok_clicked,
+        )
 
     def updatedInputTypes(self):
         """Set the z-stack mode of the "Input <n>" channels from the
