@@ -314,6 +314,28 @@ def test_read_sample_checks_only_what_it_reads(tmp_path):
     assert array.shape == (4, 4, 5)
 
 
+@pytest.mark.parametrize('stage', ['open', 'read'])
+def test_read_sample_failures_are_task_errors(tmp_path, stage):
+    """A ValueError of the reader (e.g. tifffile's TiffFileError of a
+    corrupt TIFF) is not taken for sizes that do not fit the file: it
+    raises TaskError with the path, chained to it (the error dialog with
+    the traceback, not the polite settings warning)."""
+    path = fake_raw(tmp_path, 'a.czi', T=2, C=1, Z=1, Y=4, X=5,
+                    fail={'stage': stage, 'exception': 'ValueError'})
+    with pytest.raises(tasks.TaskError) as info:
+        tasks.read_sample({
+            'path': path, 'size_c': 1, 'size_t': 2, 'size_z': 1,
+            'lazy_load': True,
+        }, make_ctx(tmp_path))
+    assert info.value.context == {'path': path}
+    assert str(info.value).startswith(
+        f'Reading the sample data of "{path}" failed: '
+    )
+    assert type(info.value.__cause__) is ValueError
+    if stage == 'read':
+        assert closes_match_opens()
+
+
 # -------------------------------------------------------- check_positions
 def check(jobs, ctx) -> dict:
     params = {'jobs': [job.to_dict() for job in jobs]}

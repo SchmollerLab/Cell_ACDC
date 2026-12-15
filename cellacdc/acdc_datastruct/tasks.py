@@ -120,6 +120,29 @@ def read_metadata(params: dict, ctx: TaskContext) -> dict:
     return {'metadata': found}
 
 
+def _read_sample_planes(image_reader, size_c, size_t, size_z, series):
+    """Per channel, frames ``0..size_t-1`` of z-slices ``0..size_z-1``,
+    stacked (z inside t) and squeezed."""
+    import numpy as np
+    channels_data = []
+    for c in range(size_c):
+        frames = []
+        for t in range(size_t):
+            planes = [
+                image_reader.read(
+                    c=c, z=z, t=t, rescale=False, series=series
+                )
+                for z in range(size_z)
+            ]
+            frames.append(
+                np.squeeze(np.array(planes, dtype=planes[-1].dtype))
+            )
+        channels_data.append(
+            np.squeeze(np.array(frames, dtype=frames[-1].dtype))
+        )
+    return channels_data
+
+
 def read_sample(params: dict, ctx: TaskContext) -> dict:
     """Sample image data shown by the metadata dialog (port of the legacy
     ``_read_sample_data.py`` child).
@@ -134,7 +157,9 @@ def read_sample(params: dict, ctx: TaskContext) -> dict:
     Raises ``ValueError`` (naming the file and the size) when a size is
     below 1 or when the channels, frames or z-slices to read are more than
     the file has (sizes edited in the metadata dialog), before any plane is
-    read.
+    read. Any other failure (opening the file, reading a plane, e.g. a
+    corrupt TIFF, whose ``TiffFileError`` is a ``ValueError`` too) raises
+    ``TaskError`` with ``context={'path': path}``, chained to it.
     """
     import numpy as np
 
@@ -149,39 +174,38 @@ def read_sample(params: dict, ctx: TaskContext) -> dict:
             f'Cannot read sample data of "{path}" with SizeC={size_c}, '
             f'SizeT={params["size_t"]}, SizeZ={params["size_z"]}.'
         )
-    channels_data = []
-    with reader.ImageReader(
-            path, qparent=None, lazy_load=params['lazy_load'],
-            bioimage_factory=ctx.reader_factory) as image_reader:
-        file_size_t, file_size_c, file_size_z, _, _ = image_reader.dims(
-            series
-        )
-        for name, size, read, file_size, what in (
-                ('SizeC', size_c, size_c, file_size_c, 'channel(s)'),
-                ('SizeT', params['size_t'], sample_size_t, file_size_t,
-                 'frame(s)'),
-                ('SizeZ', params['size_z'], sample_size_z, file_size_z,
-                 'z-slice(s)')):
-            if read > file_size:
-                raise ValueError(
-                    f'{name}={size} does not fit "{path}" (series '
-                    f'{series}), which has {file_size} {what}.'
-                )
-        for c in range(size_c):
-            frames = []
-            for t in range(sample_size_t):
-                planes = [
-                    image_reader.read(
-                        c=c, z=z, t=t, rescale=False, series=series
-                    )
-                    for z in range(sample_size_z)
-                ]
-                frames.append(
-                    np.squeeze(np.array(planes, dtype=planes[-1].dtype))
-                )
-            channels_data.append(
-                np.squeeze(np.array(frames, dtype=frames[-1].dtype))
+    problem = None
+    try:
+        with reader.ImageReader(
+                path, qparent=None, lazy_load=params['lazy_load'],
+                bioimage_factory=ctx.reader_factory) as image_reader:
+            file_size_t, file_size_c, file_size_z, _, _ = image_reader.dims(
+                series
             )
+            for name, size, read, file_size, what in (
+                    ('SizeC', size_c, size_c, file_size_c, 'channel(s)'),
+                    ('SizeT', params['size_t'], sample_size_t, file_size_t,
+                     'frame(s)'),
+                    ('SizeZ', params['size_z'], sample_size_z, file_size_z,
+                     'z-slice(s)')):
+                if read > file_size:
+                    problem = (
+                        f'{name}={size} does not fit "{path}" (series '
+                        f'{series}), which has {file_size} {what}.'
+                    )
+                    break
+            else:
+                channels_data = _read_sample_planes(
+                    image_reader, size_c, sample_size_t, sample_size_z,
+                    series
+                )
+    except Exception as err:
+        raise TaskError(
+            f'Reading the sample data of "{path}" failed: {err}',
+            context={'path': path}
+        ) from err
+    if problem is not None:
+        raise ValueError(problem)
     filenames = []
     for c, channel_data in enumerate(channels_data):
         filename = f'sample_{c}.npy'
