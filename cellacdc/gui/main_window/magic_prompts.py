@@ -551,6 +551,12 @@ class MagicPromptsGuiElements:
             lab = lab[z_slice]
             if image.ndim == lab.ndim + 1:
                 image = image[z_slice]
+        if is_zoom:
+            # The results can also change objects outside of the zoom (e.g.,
+            # the old object replaced by the new masks) --> show them too
+            zoom_slice = prompt_utils.changed_area_slice(
+                lab, output, zoom_slice
+            )
         # `image` is the image the model segmented (e.g., the 2D z-slice for
         # 2D segmentation of z-stack data), which matches the labels shape
         img = image[..., zoom_slice[0], zoom_slice[1]]
@@ -608,18 +614,19 @@ class MagicPromptsGuiElements:
         
         results = (None, lab_new, lab_union, lab_interesection)
         selected_idx = promptSegmResultsWindow.selected_idx
-        zoom_out_lab = results[selected_idx][..., zoom_slice[0], zoom_slice[1]]
-        zoom_out_lab_mask = zoom_out_lab > 0
+        # Every result is the complete labels (see
+        # `prompt_utils.insert_model_output_into_labels`): write all of it,
+        # also the removed pixels (e.g., the old object replaced by the new
+        # masks with the same ID, also outside of the zoom, or the parts
+        # outside of the intersection)
+        out_lab = results[selected_idx]
 
         # Write directly into current labels (writing into the stored
         # labels and calling `get_data` would discard unsaved edits and
         # fail if the frame was never stored). `lab` is `posData.lab` or a
         # view of one of its z-slices
-        zoom_lab = lab[..., zoom_slice[0], zoom_slice[1]]
-        changed = np.any(zoom_lab[zoom_out_lab_mask] != (
-            zoom_out_lab[zoom_out_lab_mask]
-        ))
-        zoom_lab[zoom_out_lab_mask] = zoom_out_lab[zoom_out_lab_mask]
+        changed = np.any(lab != out_lab)
+        lab[...] = out_lab
 
         self.update_rp()
         self.store_data(autosave=False)
