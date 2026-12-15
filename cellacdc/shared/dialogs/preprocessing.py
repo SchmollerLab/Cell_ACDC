@@ -1727,8 +1727,6 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
     def setContent(self, content):
         """Set dialog content from an in-memory recipe mapping."""
         widget = self.combineChannelsWidget
-        self.keepInputDataTypeToggle.setChecked(content['keep_input_data_type'])
-        self.saveAsSegmCheckbox.setChecked(content['save_as_segm'])
         steps = {
             int(key): step for key, step in content.items()
             if key not in ('formula', 'keep_input_data_type', 'save_as_segm')
@@ -1755,6 +1753,11 @@ class CombineChannelsSetupDialog(PreProcessRecipeDialog):
             stepWidgets['binarize'].setCurrentText(step['binarize'])
             stepWidgets['minValueSpinbox'].setValue(float(step['min_val']))
             stepWidgets['maxValueSpinbox'].setValue(float(step['max_val']))
+
+        # After the steps: a new step starts on an image channel, which
+        # unchecks "Save as segmentation"
+        self.keepInputDataTypeToggle.setChecked(content['keep_input_data_type'])
+        self.saveAsSegmCheckbox.setChecked(content['save_as_segm'])
 
         # Remove extra steps (from the last, removing renumbers the next ones)
         extra_steps = set(range(1, len(widget.stepsWidgets) + 1)) - set(steps)

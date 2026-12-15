@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -808,6 +810,33 @@ def test_channel_formula_preserves_forbidden_inputs_and_empty_formula(app, monke
     dialog.forbiddenChannels.clear()
     assert dialog.formulaEditWidget.checkValidity()[0]
     dialog.deleteLater()
+
+
+def test_loaded_recipe_keeps_save_as_segmentation(app, monkeypatch, tmp_path):
+    """A recipe combining segmentations saved as segmentation is loaded
+    with "Save as segmentation" checked (new steps start on an image
+    channel, which unchecks it)."""
+    monkeypatch.setattr(dialogs_preprocessing.CombineChannelsSetupDialog, 'setLoadLastRecipe', lambda _: None)
+    channels = ['phase', 'segm', 'segm_cyto']
+    dialog = dialogs_preprocessing.CombineChannelsSetupDialog(channels)
+    widget = dialog.combineChannelsWidget
+    widget.stepsWidgets[1]['selector'].setCurrentText('segm')
+    widget.addStep()
+    widget.stepsWidgets[2]['selector'].setCurrentText('segm_cyto')
+    dialog.saveAsSegmCheckbox.setChecked(True)
+    recipe = dialog.getContent()
+    assert recipe['save_as_segm']
+    path = tmp_path / 'recipe.json'
+    path.write_text(json.dumps(recipe))
+    dialog.deleteLater()
+
+    loaded = dialogs_preprocessing.CombineChannelsSetupDialog(channels)
+    loaded.loadRecipe(path)
+    assert json.loads(json.dumps(loaded.getContent())) == json.loads(
+        path.read_text()
+    )
+    assert loaded.saveAsSegmCheckbox.isChecked()
+    loaded.deleteLater()
 
 
 def test_variable_replacement_preserves_literals_and_quoted_names(app):
