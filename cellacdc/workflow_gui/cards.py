@@ -2,6 +2,7 @@
 type, which sets up, previews and reads the card's dialog.
 """
 import logging
+import weakref
 
 from qtpy.QtWidgets import QApplication
 from qtpy.QtCore import Qt
@@ -382,8 +383,10 @@ class SegmentFunctions(WorkflowBaseFunctions):
     """
     card_key = 'segment'
     title = "Segment image"
-    # `(init_params, segment_params, url)` of the model chosen when dropped
-    _modelSpec = None
+    # {workflow window: {model name: (init_params, segment_params, url)}}:
+    # the cards rebuilt by undo/redo or loading reuse the parameters read in
+    # the window (no new worker, no environment question)
+    _modelSpecs = weakref.WeakKeyDictionary()
 
     def preInitWorkflowDialog(self, workflowGui=None):
         """Return the model chosen when the card is dropped (None cancels
@@ -397,9 +400,10 @@ class SegmentFunctions(WorkflowBaseFunctions):
             return selectedModel
         # Prepared here so that cancelling (e.g. the environment choice)
         # cancels the card; setupDialog reuses the parameters
-        self._modelSpec = self._prepareModel(selectedModel, workflowGui)
-        if self._modelSpec is None:
+        spec = self._prepareModel(selectedModel, workflowGui)
+        if spec is None:
             return None
+        self._modelSpecs.setdefault(workflowGui, {})[selectedModel] = spec
         return selectedModel
 
     def _prepareModel(self, model_name, workflowGui):
@@ -431,15 +435,16 @@ class SegmentFunctions(WorkflowBaseFunctions):
                 parent=workflowGui, logger=logger
             )
 
-        spec = self._modelSpec
-        if spec is None:
-            # Restored from a saved workflow: no model choice before
+        specs = self._modelSpecs.setdefault(workflowGui, {})
+        if selected_model not in specs:
+            # Loaded from a saved workflow: not prepared in this window yet
             spec = self._prepareModel(selected_model, workflowGui)
-        if spec is None:
-            raise RuntimeError(
-                f'Preparing the model "{selected_model}" was cancelled.'
-            )
-        init_params, segment_params, help_url = spec
+            if spec is None:
+                raise RuntimeError(
+                    f'Preparing the model "{selected_model}" was cancelled.'
+                )
+            specs[selected_model] = spec
+        init_params, segment_params, help_url = specs[selected_model]
 
         return workflow_dialogs_segmentation.SegmModelParamsDialogWorkflow(
             init_params,
