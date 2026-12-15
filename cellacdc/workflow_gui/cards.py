@@ -343,7 +343,6 @@ class WorkflowPostProcessSegmFunctions(WorkflowBaseFunctions):
     def initializeDialog(self, dialog):
         self.setAcceptedInputs({0: workflow_data_types.WfSegmDC(), 1: workflow_data_types.WfMetricsDC()})
         self.setOutputs({0: workflow_data_types.WfSegmDC()})
-        dialog.sigInputsChanged.connect(self.setAcceptedInputs)
 
 
 class WorkflowSetMeasurementsFunctions(WorkflowBaseFunctions):
