@@ -116,7 +116,7 @@ def buildWin(app, monkeypatch):
     windows = []
 
     def build():
-        win = workflow_main_window.WorkflowGui(app)
+        win = workflow_main_window.WorkflowGui()
         win.run()
         win.records = _Records()
         win.logger.addHandler(win.records)

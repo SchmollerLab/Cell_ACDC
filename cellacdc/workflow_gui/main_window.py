@@ -86,8 +86,7 @@ class WorkflowGui(QMainWindow):
     configured in their dialog.
 
     Args:
-        app, parent, buttonToRestore, mainWin, launcherSlot: as for the
-            other windows of the launcher (only `parent` is used).
+        parent (QWidget): Parent widget (optional).
         version (str): GUI version string (optional).
 
     Attributes:
@@ -103,10 +102,7 @@ class WorkflowGui(QMainWindow):
     """
     sigClosed = Signal(object)
 
-    def __init__(
-            self, app, parent=None, buttonToRestore=None,
-            mainWin=None, version=None, launcherSlot=None,
-        ):
+    def __init__(self, parent=None, version=None):
         super().__init__(parent)
 
         self._version = version
