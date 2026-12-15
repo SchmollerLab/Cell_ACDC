@@ -14,11 +14,12 @@ import pandas as pd
 import pytest
 import skimage.io
 from qtpy.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-from qtpy.QtGui import QMouseEvent, QPen
+from qtpy.QtGui import QColor, QMouseEvent, QPen
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QComboBox, QDialog
 
-from cellacdc.myutils import app_info, segm_models
+from cellacdc import _palettes
+from cellacdc.myutils import app_info, filesystem, segm_models
 from cellacdc.service import model_execution
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
@@ -113,8 +114,9 @@ def cardRecords():
 def buildWin(app, monkeypatch):
     """Build and `run()` real `WorkflowGui` windows: no git subprocesses
     (`_log_system_info`), `sys.stdout`/`sys.stderr` restored after the test
-    (`setupLogger` replaces them). Each window gets `.records` with every
-    message of its logger."""
+    (`setupLogger` replaces them, closing a window restores them only while
+    they are its own). Each window gets `.records` with every message of its
+    logger."""
     monkeypatch.setattr(app_info, '_log_system_info', lambda *a, **k: None)
     monkeypatch.setattr(sys, 'stdout', sys.stdout)
     monkeypatch.setattr(sys, 'stderr', sys.stderr)
@@ -131,10 +133,7 @@ def buildWin(app, monkeypatch):
     yield build
 
     for win in windows:
-        for handler in list(win.logger.handlers):
-            win.logger.removeHandler(handler)
-            handler.close()
-        # Else closeEvent asks to save
+        # Else closeEvent asks to save (closing also closes the logger)
         win.unsaved_work = False
         win.close()
         win.deleteLater()
@@ -357,6 +356,10 @@ def test_save_load_round_trip(loadedWin, buildWin, tmp_path, cardRecords):
     other = buildWin()
     assert other._loadWorkflowFromPath(save_dir)
     assert _workflowSummary(other) == saved
+    other._populateOpenRecentWorkflowsMenu()
+    assert [
+        action.text() for action in other.openRecentWorkflowMenu.actions()
+    ] == [save_dir.replace('\\', '/')]
     assert other.data_loaded and other.sidebar.isEnabled()
     assert not other.unsaved_work
     # Same issues (the inputs left unconnected)
@@ -776,15 +779,23 @@ def test_measurements_connected_to_input_0_of_uniform_cards(loadedWin):
 # --- main window fixes ---
 
 
-def _answerPrompts(monkeypatch, answer=None):
+def _answerPrompts(monkeypatch, answer=None, buttons=None):
     """Record the (title, text) of the message boxes shown and click the
-    button with the text `answer` (None: closed, i.e. cancelled)."""
+    button with the text `answer` (None: closed, i.e. cancelled). The texts
+    of their bottom buttons are appended to the list `buttons`, if given."""
     shown = []
 
     def exec_(self):
         shown.append((
             self.windowTitle(), ' '.join(label.text() for label in self.labels)
         ))
+        if buttons is not None:
+            # Parented to the box only when it is shown
+            layout = self.buttonsLayout
+            buttons.append([
+                layout.itemAt(i).widget().text().strip()
+                for i in range(layout.count())
+            ])
         if answer is not None:
             next(
                 button for button in self.buttons
@@ -848,7 +859,8 @@ def test_failed_save_keeps_the_saved_workflow(loadedWin, tmp_path, monkeypatch):
         raise OSError('No space left on device')
 
     monkeypatch.setattr(imgCard.dialog, 'saveContent', saveContent)
-    shown = _answerPrompts(monkeypatch)
+    buttons = []
+    shown = _answerPrompts(monkeypatch, buttons=buttons)
     assert win.saveWorkflow(str(save_dir)) is None
     assert win.unsaved_work
     assert _savedFiles(save_dir) == saved
@@ -857,6 +869,8 @@ def test_failed_save_keeps_the_saved_workflow(loadedWin, tmp_path, monkeypatch):
     title, text = shown[0]
     assert title == 'Workflow not saved'
     assert 'No space left on device' in text
+    # The prompt says "details in the log"
+    assert 'Show log file...' in buttons[0]
 
 
 def test_load_workflow_asks_to_save_unsaved_changes(loadedWin, monkeypatch):
@@ -1005,11 +1019,13 @@ def test_loading_warns_about_cards_that_cannot_be_restored(
     main_json_path.write_text(json.dumps(main_data))
 
     other = buildWin()
-    shown = _answerPrompts(monkeypatch)
+    buttons = []
+    shown = _answerPrompts(monkeypatch, buttons=buttons)
     assert other._loadWorkflowFromPath(str(save_dir))
     assert len(other.dropZone.cards) == 1
     assert [title for title, _ in shown] == ['Workflow cards not loaded']
     assert 'Obsolete' in shown[0][1]
+    assert 'Show log file...' in buttons[0]
 
 
 def test_validation_message_does_not_block_saving(
@@ -1049,14 +1065,81 @@ def test_recent_workflows_file_without_paths(buildWin):
     """A recent workflows file without the 'path' column counts as empty
     (it raised KeyError when the Open Recent Workflow menu opened)."""
     win = buildWin()
+    csv_path = workflow_main_window.recentWorkflowPaths_path
     df = pd.DataFrame({'opened_last_on': [pd.Timestamp('2026-01-01')]})
     df.index.name = 'index'
-    df.to_csv(workflow_main_window.recentWorkflowPaths_path)
-    assert win._readRecentWorkflowPaths() == []
+    df.to_csv(csv_path)
+    assert filesystem.get_recent_paths(csv_path=csv_path) == ([], None)
     win._populateOpenRecentWorkflowsMenu()
     assert [
         action.text() for action in win.openRecentWorkflowMenu.actions()
     ] == ['No recent workflows']
+
+
+def test_loading_a_folder_that_is_not_a_workflow_is_reported(
+        buildWin, tmp_path, monkeypatch
+    ):
+    """A folder without main.json is reported in a prompt (it was only
+    logged); the folder dialog refuses Images folders only for saving."""
+    win = buildWin()
+    shown = _answerPrompts(monkeypatch)
+    assert not win._loadWorkflowFromPath(str(tmp_path))
+    assert [title for title, _ in shown] == ['Workflow not loaded']
+    assert 'main.json' in shown[0][1]
+
+    allowImagesPath = []
+    monkeypatch.setattr(
+        dialogs_file_selection, 'get_existing_directory',
+        lambda **kwargs: allowImagesPath.append(kwargs['allow_images_path'])
+    )
+    assert win.selectSaveFolder(save=False) is None
+    assert win.selectSaveFolder(save=True) is None
+    assert allowImagesPath == [True, False]
+
+
+@pytest.mark.slow
+def test_closing_the_window_closes_its_logger(buildWin):
+    """Closing restores sys.stdout/sys.stderr and closes the log handlers
+    (prints of the whole app went on to the workflow's log file), but keeps
+    the streams of a window opened later."""
+    stdout, stderr = sys.stdout, sys.stderr
+    win = buildWin()
+    assert sys.stdout is win.logger
+    win.unsaved_work = False
+    win.close()
+    assert sys.stdout is stdout and sys.stderr is stderr
+    assert win.logger.handlers == []
+
+    first, second = buildWin(), buildWin()
+    first.unsaved_work = False
+    first.close()
+    assert sys.stdout is second.logger
+    assert sys.stderr is second.logger._stderr
+
+
+@pytest.mark.slow
+def test_window_reopens_with_its_last_geometry(buildWin):
+    win = buildWin()
+    win.setGeometry(40, 50, 400, 300)
+    win.unsaved_work = False
+    win.close()
+    assert buildWin().geometry() == win.geometry()
+
+
+def test_canvas_lines_and_untyped_ports_have_the_scheme_text_color(
+        monkeypatch, request
+    ):
+    """Black lines and ports were invisible in the dark color scheme."""
+    monkeypatch.setattr(_palettes, 'get_color_scheme', lambda: 'dark')
+    win = request.getfixturevalue('loadedWin')
+    textColor = QColor(*_palettes.getPainterColor())
+    assert textColor != QColor('black')
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+    lineKey = _connect(win, imgCard, 0, segmentCard, 0)
+    line = win.dropZone.line_to_visual_line_mapping[lineKey]
+    assert line.pen().color() == textColor
+    assert imgCard.output_circles[0]._portColor(None) == textColor
 
 
 # --- dialogs fixes ---

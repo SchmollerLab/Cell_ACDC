@@ -7,7 +7,7 @@ from qtpy.QtWidgets import (
     QSizePolicy, QPlainTextEdit, QAbstractItemView, QAction,
     QPushButton, QDockWidget,
 )
-from qtpy.QtCore import Signal, Qt, QTimer
+from qtpy.QtCore import Signal, Qt, QTimer, QSettings
 
 import os
 import re
@@ -17,7 +17,6 @@ import copy
 import tempfile
 import logging
 import traceback
-import pandas as pd
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime
@@ -421,9 +420,7 @@ class WorkflowGui(QMainWindow):
         self.infoAction.setToolTip('Show brief workflow usage help')
         self.infoAction.triggered.connect(self._onWorkflowInfoTriggered)
 
-        self.openLogFileLocationAction = QAction(
-            'Open log file location', self
-        )
+        self.openLogFileLocationAction = QAction('Show log files...', self)
         self.openLogFileLocationAction.triggered.connect(
             lambda: filesystem.showInExplorer(self.logs_path)
         )
@@ -431,11 +428,11 @@ class WorkflowGui(QMainWindow):
         self.aboutAction = QAction('About Cell-ACDC', self)
         self.aboutAction.triggered.connect(self._onAboutCellAcdcTriggered)
 
-        self.undoAction = QAction('Undo', self)
+        self.undoAction = QAction(QIcon(':undo.svg'), 'Undo', self)
         self.undoAction.setShortcut('Ctrl+Z')
         self.undoAction.triggered.connect(self._onUndoTriggered)
 
-        self.redoAction = QAction('Redo', self)
+        self.redoAction = QAction(QIcon(':redo.svg'), 'Redo', self)
         self.redoAction.setShortcut('Ctrl+Y')
         self.redoAction.triggered.connect(self._onRedoTriggered)
 
@@ -535,6 +532,10 @@ class WorkflowGui(QMainWindow):
         width = int(screen.width() * 0.8)
         height = int(screen.height() * 0.8)
         self.setGeometry((screen.width() - width) // 2, (screen.height() - height) // 2, width, height)
+        # Size and position of the last session (saved in closeEvent)
+        geometry = QSettings('schmollerlab', 'acdc_workflow').value('geometry')
+        if geometry is not None:
+            self.restoreGeometry(geometry)
 
     def run(self, module='acdc_workflow', logs_path=None):
         """Set up the logger, build the window and show it.
@@ -1019,6 +1020,11 @@ class WorkflowGui(QMainWindow):
             return
 
         self.closeGUI = True
+        QSettings('schmollerlab', 'acdc_workflow').setValue(
+            'geometry', self.saveGeometry()
+        )
+        self.logger.info('Closing workflow GUI logger...')
+        self.logger.close()
         self.sigClosed.emit(self)
 
     def _previousWorkflowFiles(self, save_dir):
@@ -1097,56 +1103,13 @@ class WorkflowGui(QMainWindow):
                 # E.g. a file of the backup open in another program
                 self.logger.info(f'Failed to remove old backup {old_backup}: {e}')
 
-    def _readRecentWorkflowPaths(self):
-        """Read recent workflow folder paths sorted by latest opened timestamp."""
-        if not os.path.exists(recentWorkflowPaths_path):
-            return []
-
-        try:
-            df = pd.read_csv(recentWorkflowPaths_path, index_col='index')
-            df = df.sort_values('opened_last_on', ascending=False)
-            paths = [str(path).strip() for path in df['path']]
-        except Exception as e:
-            # The settings file may be malformed
-            self.logger.info(f'Failed to read recent workflows list: {e}')
-            return []
-
-        return [path for path in paths if path]
-
-    def _addToRecentWorkflowPaths(self, workflow_path):
-        """Put `workflow_path` first in the recent workflows (max. 40)."""
-        workflow_path = workflow_path.replace('\\', '/')
-        recent_paths = [workflow_path]
-        opened_on = [datetime.now()]
-        if os.path.exists(recentWorkflowPaths_path):
-            try:
-                df = pd.read_csv(recentWorkflowPaths_path, index_col='index')
-                previous = [
-                    (path, opened)
-                    for path, opened in zip(df['path'], df['opened_last_on'])
-                    if path != workflow_path
-                ]
-            except Exception:
-                # A malformed settings file is replaced
-                previous = []
-            recent_paths += [path for path, _ in previous]
-            opened_on += [opened for _, opened in previous]
-
-        df = pd.DataFrame({
-            'path': recent_paths[:40],
-            'opened_last_on': pd.Series(opened_on[:40], dtype='datetime64[ns]')
-        })
-        df.index.name = 'index'
-        df.to_csv(recentWorkflowPaths_path)
-
     def _populateOpenRecentWorkflowsMenu(self):
         """Populate the Open Recent Workflow submenu from CSV history."""
         menu = self.openRecentWorkflowMenu
         menu.clear()
-        recent_paths = [
-            path for path in self._readRecentWorkflowPaths()
-            if os.path.isdir(path)
-        ]
+        recent_paths, _ = filesystem.get_recent_paths(
+            csv_path=recentWorkflowPaths_path
+        )
         for workflow_path in recent_paths:
             # Owned by the menu: menu.clear() deletes them at the next show
             action = menu.addAction(workflow_path)
@@ -1164,7 +1127,7 @@ class WorkflowGui(QMainWindow):
 
         self.loadedWorkflowPath = save_dir
         self._resetHistory()
-        self._addToRecentWorkflowPaths(save_dir)
+        filesystem.addToRecentPaths(save_dir, csv_path=recentWorkflowPaths_path)
         QTimer.singleShot(50, self._raiseGuiToFront)
         return True
 
@@ -1225,6 +1188,9 @@ class WorkflowGui(QMainWindow):
                 '(details in the log). Files of the previous save that were '
                 'already replaced are in its <code>backups</code> folder.<br><br>'
                 'Thank you for your patience!'
+            )
+            msg.addShowInFileManagerButton(
+                self.logs_path, txt='Show log file...'
             )
             msg.warning(self, 'Workflow not saved', txt, commands=(save_dir,))
             return None
@@ -1432,6 +1398,17 @@ class WorkflowGui(QMainWindow):
         is_valid, errors, main_data = self.verifyWorkflowFolderStructure(save_dir)
         if not is_valid:
             self._logErrors('Invalid workflow folder structure:', errors)
+            items = '<br>'.join(f'- {html.escape(error)}' for error in errors)
+            msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+            txt = html_utils.paragraph(
+                'The folder below is <b>not a valid saved workflow</b>:'
+                f'<br><br>{items}<br><br>'
+                'Please, select a folder saved with "Save Workflow".'
+            )
+            msg.warning(
+                self, 'Workflow not loaded', txt, commands=(save_dir,),
+                path_to_browse=save_dir
+            )
             return False
 
         if not self._setExperimentData(
@@ -1465,6 +1442,7 @@ class WorkflowGui(QMainWindow):
             'To keep them, please, do not save this workflow and load it '
             'again once the problem is solved. Thank you for your patience!'
         )
+        msg.addShowInFileManagerButton(self.logs_path, txt='Show log file...')
         msg.warning(self, 'Workflow cards not loaded', txt)
 
     def verifyWorkflowSaveFiles(self, save_dir):
@@ -1674,7 +1652,9 @@ class WorkflowGui(QMainWindow):
 
             if self.saveWorkflow(save_dir) is not None:
                 self.loadedWorkflowPath = save_dir
-                self._addToRecentWorkflowPaths(save_dir)
+                filesystem.addToRecentPaths(
+                    save_dir, csv_path=recentWorkflowPaths_path
+                )
 
     def _onSaveWorkflowTriggered(self):
         """Save to current workflow path or prompt if not yet set."""
@@ -1688,7 +1668,9 @@ class WorkflowGui(QMainWindow):
 
         with self._lockIoActions():
             if self.saveWorkflow(self.loadedWorkflowPath) is not None:
-                self._addToRecentWorkflowPaths(self.loadedWorkflowPath)
+                filesystem.addToRecentPaths(
+                    self.loadedWorkflowPath, csv_path=recentWorkflowPaths_path
+                )
 
     def _onLoadImagesTriggered(self):
         """Load or change experiment data."""
@@ -1712,7 +1694,8 @@ class WorkflowGui(QMainWindow):
                 if save else 'Select workflow folder to load'
             ),
             basedir=workflow_default_save_folderpath,
-            allow_images_path=False,
+            # Its refusal says 'You cannot save to the Images folder'
+            allow_images_path=not save,
         )
 
         if not base_dir:
