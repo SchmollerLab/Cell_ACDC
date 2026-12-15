@@ -1452,8 +1452,8 @@ class WorkflowGui(QMainWindow):
 
         for card_id in card_ids:
             card_widget = cards[card_id]
-            # Set once the card's dialog reported its selection
-            invalid_value = getattr(card_widget, '_invalid_selection_value', None)
+            # Set when the card's dialog reports its selection
+            invalid_value = card_widget._invalid_selection_value
             if invalid_value:
                 errors.append(
                     f"Card {self._formatCardLabel(card_id)} has invalid configuration: {invalid_value}."
