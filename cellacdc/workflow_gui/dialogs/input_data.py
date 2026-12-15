@@ -1,6 +1,7 @@
 """Workflow GUI dialogs of the input cards (image and segmentation
 selection, card metadata).
 """
+import html
 import logging
 import os
 import copy
@@ -12,9 +13,10 @@ from qtpy.QtGui import QColor
 from qtpy.QtCore import Signal
 from qtpy.compat import getopenfilename
 
-from cellacdc import load
+from cellacdc import html_utils, load
 from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import base as dialogs_base
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
 from . import content_files as workflow_dialogs_content_files
@@ -324,6 +326,19 @@ class WorkflowInputDataDialog(
             self.selection_widget.currentText().strip() or self.selected_value
         )
         if not selection:
+            return
+
+        if not self._isValidSelection(selection):
+            # Its sizes are not used (OK gives the unsized type)
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            msg.warning(
+                self, 'Selection not available', html_utils.paragraph(
+                    f'<b>{html.escape(selection)}</b> is not available in '
+                    'the loaded data.<br><br>'
+                    'Please, select an available channel or browse a file '
+                    'first.<br><br>Thank you for your patience!'
+                )
+            )
             return
 
         metadata_state = self._resolveSelectionState(selection)

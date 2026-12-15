@@ -3,6 +3,7 @@ window builds, the sidebar renders the preview of every card, every card
 type can be added to the canvas, connections and their validation, the
 save/load round trip, saving never touches other files of the folder, and
 "proceed without images" when selecting the experiment folders."""
+import copy
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ import skimage.io
 from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
 from qtpy.QtGui import QMouseEvent, QPen
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QDialog
+from qtpy.QtWidgets import QApplication, QComboBox, QDialog
 
 from cellacdc.myutils import app_info, segm_models
 from cellacdc.service import model_execution
@@ -2014,9 +2015,9 @@ def test_input_card_keeps_the_sizes_of_its_file_after_data_without_it(
         loadedWin, expPath, tmp_path, monkeypatch
     ):
     """Sizes cached under the channel name while the loaded data lacked
-    the channel (those of the other experiment) or had no images (edited
-    with Metadata...) do not replace the sizes of the channel's file once
-    its experiment is loaded again (Cancel gave the cached ones)."""
+    the channel (those of the other experiment) do not replace the sizes of
+    the channel's file once its experiment is loaded again (Cancel gave the
+    cached ones). Without images, Metadata... refuses the selection."""
     win = loadedWin
     imgCard = _addCard(win, 'input_image')
     dialog = imgCard.dialog
@@ -2031,17 +2032,12 @@ def test_input_card_keeps_the_sizes_of_its_file_after_data_without_it(
     dialog.cancel_button.click()
     assert imgCard.output_types[0].SizeT == 2
 
-    def exec_(self):
-        self.sizeSpinBoxes['SizeT'].setValue(7)
-        self.ok_cb()
-
-    monkeypatch.setattr(
-        workflow_dialogs_input_data.WorkflowCardMetadataDialog, 'exec_', exec_
-    )
     _selectExperimentFolders(monkeypatch, {})
     win._onLoadImagesTriggered()
     imgCard._openDialog()
+    shown = _answerPrompts(monkeypatch)
     dialog.editSelectionMetadata()
+    assert [title for title, _ in shown] == ['Selection not available']
     _clickOk(dialog)
     _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
     win._onLoadImagesTriggered()
@@ -2096,3 +2092,47 @@ def test_zstack_card_keeps_its_z_slice_when_the_input_changes(
     assert 'exceeds input SizeZ (2)' in card._invalid_selection_value
     # The window is raised after 50 ms
     QTest.qWait(100)
+
+
+# --- final dialog fixes ---
+
+
+def test_showing_a_mode_is_no_new_choice(app):
+    """Inserting or removing a mode moves the current item's index: the
+    dialogs must not take it as a new choice of the user (the crop card
+    then replaced its confirmed ROI by the first one of the source)."""
+    comboBox = QComboBox()
+    comboBox.addItem('Do not crop', 'none')
+    comboBox.addItem('Browse...', 'browse')
+    comboBox.setCurrentIndex(1)
+    changes = []
+    comboBox.currentIndexChanged.connect(changes.append)
+
+    workflow_dialogs_preprocessing._showItem(
+        comboBox, True, 1, 'Loaded', 'loaded'
+    )
+    workflow_dialogs_preprocessing._showItem(
+        comboBox, False, 1, 'Loaded', 'loaded'
+    )
+    assert changes == []
+    assert comboBox.currentData() == 'browse'
+
+
+def test_metadata_of_a_selection_missing_in_the_data_is_not_edited(
+        loadedWin, monkeypatch
+    ):
+    """The sizes of a selection that the loaded data lacks are not used:
+    the editor would show and cache the other data's sizes under its
+    name. The user is asked to select available data instead."""
+    card = _addCard(loadedWin, 'input_image')
+    dialog = card.dialog
+    dialog.selection_widget.setCurrentIndex(
+        dialog._ensureSelectionItem('GFP', color='red')
+    )
+    cached = copy.deepcopy(dialog.selection_metadata_state)
+    shown = _answerPrompts(monkeypatch)
+
+    dialog.editSelectionMetadata()
+
+    assert [title for title, _ in shown] == ['Selection not available']
+    assert dialog.selection_metadata_state == cached

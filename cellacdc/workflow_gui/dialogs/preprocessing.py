@@ -37,10 +37,13 @@ def _showItem(comboBox, show, index, text, data):
     kept: the dialog reports it invalid (a confirmed choice must not turn
     silently into another one)."""
     current = comboBox.findData(data)
+    # Moving the current item's index is no new choice of the user
+    wasBlocked = comboBox.blockSignals(True)
     if show and current == -1:
         comboBox.insertItem(index, text, data)
     elif not show and current != -1 and comboBox.currentData() != data:
         comboBox.removeItem(current)
+    comboBox.blockSignals(wasBlocked)
 
 
 def _replaceButtonsWithCancelOk(dialog):
