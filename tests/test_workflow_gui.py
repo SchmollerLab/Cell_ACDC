@@ -796,3 +796,18 @@ def test_threshold_card_keeps_slice_by_slice(loadedWin, buildWin, tmp_path):
     assert other._loadWorkflowFromPath(save_dir)
     (loadedCard,) = _cardsByKey(other, 'segment')
     assert loadedCard.dialog.segmentSliceBySliceCheckbox.isChecked()
+
+
+def test_closing_threshold_and_tracker_dialogs_cancels(loadedWin):
+    """Closing the window (X) is a Cancel: it removes a new card and
+    reverts the edits, also after an earlier OK."""
+    win = loadedWin
+    _addCard(win, 'segment', ok=False).dialog.close()
+    assert win.dropZone.cards == {}
+
+    trackCard = _addCard(win, 'track')
+    ioa_thresh = trackCard.dialog.getContent()['IoA_thresh']
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    trackCard.dialog.close()
+    assert trackCard.dialog.getContent()['IoA_thresh'] == ioa_thresh

@@ -128,6 +128,9 @@ class _BaseTrackerDialogWorkflow(
         # The base closes the window only if the parameters are valid
         if not self.isVisible():
             self.sigOkClicked.emit()
+        # The base set it False (also for invalid parameters): closing the
+        # window later (X) is a cancel
+        self.cancel = True
 
     def cancel_cb(self, checked=False):
         self.cancel = True
@@ -245,8 +248,8 @@ class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_par
             params_layout.itemAtPosition(0, col).widget().hide()
 
     def ok_cb(self, checked=False):
-        # Not the base `ok_cb`: it requires the hidden images path to exist
-        self.cancel = False
+        # Not the base `ok_cb`: it requires the hidden images path to exist.
+        # `cancel` stays True: closing the window later (X) is a cancel
         model_path = self.modelPathLineEdit.text().strip()
         self.params = {
             'original_images_path': (
@@ -298,6 +301,11 @@ class ThresholdSegmDialogWorkflow(dialogs_model_params.QDialogAutomaticThreshold
     def cancel_cb(self):
         self.sigCancelClicked.emit()
         self.hide()
+
+    def closeEvent(self, event):
+        """Treat window close (X) as cancel."""
+        self.sigCancelClicked.emit()
+        super().closeEvent(event)
 
     def updatedInputTypes(self):
         input_0 = self.curr_input_types[0]
