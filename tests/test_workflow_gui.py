@@ -1402,3 +1402,77 @@ def test_set_measurements_card_accepts_a_measurements_connection(loadedWin):
     is_valid, errors = win.validateWorkflowGraph(log_errors=False)
     assert not is_valid
     assert any(e.startswith('Type mismatch') for e in errors)
+
+
+# --- round 2 dialogs fixes ---
+
+
+def test_input_cards_follow_the_new_experiment_without_ok(
+        loadedWin, tmp_path, monkeypatch
+    ):
+    """Open New Image Folder... updates the outputs of the input cards
+    without OK (they kept the sizes of the previous experiment): unsized
+    and invalid without images, valid again with the new experiment."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 5, shape=(20, 30))
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeT == 5
+
+    _selectExperimentFolders(monkeypatch, {})
+    win._onLoadImagesTriggered()
+    assert imgCard.dialog.posData is None
+    assert imgCard.output_types[0] == workflow_data_types.WfImageDC()
+    assert imgCard._has_invalid_selection
+
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeT == 5
+    assert not imgCard._has_invalid_selection
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_unreadable_input_and_preprocess_card_files_are_reported(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """Malformed settings files of the input and pre-process cards are
+    listed in the "Workflow cards not loaded" prompt (the input card only
+    logged the error)."""
+    win = loadedWin
+    _addCard(win, 'input_image')
+    _addCard(win, 'preprocess_image', x=250)
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    card_files = [path for path in save_dir.iterdir() if path.name != 'main.json']
+    assert len(card_files) == 2
+    for path in card_files:
+        path.write_text('{{{ not valid [[[')
+
+    other = buildWin()
+    shown = _answerPrompts(monkeypatch)
+    assert other._loadWorkflowFromPath(str(save_dir))
+    (title, text), = shown
+    assert title == 'Workflow cards not loaded'
+    assert text.count('could not be read') == 2
+
+
+def test_undo_restores_the_title_and_outputs_of_input_cards(loadedWin):
+    """Undo (and redo) restore the title and the sized outputs of an input
+    card (it got the generic title and unsized outputs)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    title, outputs = imgCard.title, imgCard.output_types
+    assert title == 'image: phase'
+    assert outputs[0].SizeT == 2
+    _addCard(win, 'input_segmentation', x=250)
+    win._onUndoTriggered()
+    (restored,) = _cardsByKey(win, 'input_image')
+    assert restored is not imgCard
+    assert (restored.title, restored.output_types) == (title, outputs)
+    assert not restored._has_invalid_selection
+    win._onRedoTriggered()
+    (restored,) = _cardsByKey(win, 'input_image')
+    assert (restored.title, restored.output_types) == (title, outputs)
