@@ -144,9 +144,8 @@ class CombineChannelsSetupDialogWorkflow(
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, logger=_logger):
+    def __init__(self, parent=None):
         super().__init__(channel_names=None, parent=parent, hideOnClosing=True)
-        self.logger = logger
         qutils.hide_and_delete_layout(self.buttonsLayoutSaveGroup)
         _replaceButtonsWithCancelOk(self)
 

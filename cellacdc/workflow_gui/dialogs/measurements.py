@@ -1,6 +1,5 @@
 """Workflow GUI dialog of the set measurements card.
 """
-import logging
 import re
 
 from qtpy.QtCore import Signal
@@ -10,9 +9,6 @@ from cellacdc.shared.dialogs import (
     set_measurements as dialogs_set_measurements,
 )
 from .. import data_types as workflow_data_types
-
-# Default for dialogs created without the window's logger (card previews)
-_logger = logging.getLogger(__name__)
 
 
 def _isZstack(input_type):
@@ -27,7 +23,7 @@ class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDial
     sigCancelClicked = Signal()
     sigInputsChanged = Signal(dict)
 
-    def __init__(self, posData, parent=None, logger=_logger):
+    def __init__(self, posData, parent=None):
         super().__init__(
             loadedChNames=[None],
             notLoadedChNames=[],
@@ -35,7 +31,6 @@ class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDial
             posData=posData,
             addCustomChannels=True,
         )
-        self.logger = logger
         self.sigNumberChannelsRequested.connect(self.setInputs_cb)
         # remove save/load buttons since we'll handle that through the workflow card's save/load content functions
         self.saveCurrentSelectionButton.hide()
