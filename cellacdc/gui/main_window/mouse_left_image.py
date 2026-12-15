@@ -1196,6 +1196,8 @@ class LeftImageMouseGuiElements:
             self.isMouseDragImg1 = True
 
         elif canAddPoint:
+            if not self.canEditPointsInCurrentView():
+                return
             action = addPointsByClickingButton.action
             self.storeUndoAddPoint(action)
             x, y = event.pos().x(), event.pos().y()

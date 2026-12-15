@@ -885,14 +885,28 @@ class PointsLayersGuiElements:
         except Exception as err:
             pass
 
+    def canEditPointsInCurrentView(self):
+        """Points are added and removed by clicking only in "single z-slice"
+        mode of z-stacks (as boxes, scribbles and lassos): a projection
+        shows the points of every z-slice, and a point added there would go
+        to the z-slice of the scrollbar, which is not shown. Warns if not.
+        """
+        posData = self.data[self.pos_i]
+        if posData.SizeZ == 1:
+            return True
+        if self.zProjComboBox.currentText() == 'single z-slice':
+            return True
+        gui_dialogs_warning_boxes.warnCannotAddRemovePointsProjection(
+            qparent=self
+        )
+        return False
+
     def removeClickedPoints(self, action, points):
         posData = self.data[self.pos_i]
         framePointsData = action.pointsData[self.pos_i][posData.frame_i]
         if posData.SizeZ > 1:
-            zProjHow = self.zProjComboBox.currentText()
-            if zProjHow != 'single z-slice':
-                gui_dialogs_warning_boxes.warnCannotAddRemovePointsProjection()
-                return
+            # Only in "single z-slice" mode (`canEditPointsInCurrentView`,
+            # checked by the caller)
             zSlice = self.zSliceScrollBar.sliderPosition()
         else:
             zSlice = None
