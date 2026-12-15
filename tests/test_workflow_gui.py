@@ -1939,10 +1939,13 @@ def test_undoing_an_ok_keeps_the_changes_made_while_the_dialog_was_open(
     assert imgCard.graphics_proxy.pos() == startPos
 
 
-def test_closed_dialogs_confirm_the_content_the_workflow_changes(loadedWin):
-    """A closed dialog that adapts its content to a new input (the z-slice
-    lowered to the input's maximum) confirms it: Cancel and the undo steps
-    do not bring back the value of the previous input."""
+def test_closed_dialogs_keep_a_confirmed_choice_the_new_input_lacks(
+        loadedWin
+    ):
+    """A closed dialog whose confirmed choice does not fit a new input (a
+    z-slice above the maximum of an input that is 2D) keeps it, also after
+    Cancel (a confirmed choice never changes silently); a 2D input ignores
+    the collapse mode, so the card stays valid."""
     win = loadedWin
     imgCard = _addCard(win, 'input_image')
     win.posData.SizeZ = 5
@@ -1952,7 +1955,8 @@ def test_closed_dialogs_confirm_the_content_the_workflow_changes(loadedWin):
     _clickOk(zCard.dialog)
     _connect(win, imgCard, 0, zCard, 0)
     content = zCard.dialog.getContent()
-    assert content['single_plane_z_slice'] == 1
+    assert content['single_plane_z_slice'] == 4
+    assert not zCard._has_invalid_selection
     assert zCard._confirmed_content == content
 
     zCard._openDialog()
@@ -2010,43 +2014,47 @@ def _zSlices(win):
     ]
 
 
-def test_undoing_an_ok_restores_the_dialogs_it_changed_downstream(
-        loadedWin
-    ):
-    """Undoing the OK of a dialog whose edits changed a closed dialog
-    downstream (its z-slice lowered to the new input's maximum) restores
-    that one too (it stayed lowered)."""
+def test_undoing_an_ok_keeps_the_choices_downstream(loadedWin):
+    """The edits of an open dialog never change the confirmed choices of
+    closed dialogs downstream (z-slice 4 of an input made 2D: ignored, not
+    lowered to 1), and undoing its OK restores only its own content."""
     win = loadedWin
-    zCardA, _ = _zStackChain(win)
+    zCardA, zCardB = _zStackChain(win)
     zCardA._openDialog()
     _selectItem(zCardA.dialog.collapse3dTo2dSelector, 'max')
-    assert _zSlices(win) == [1, 1]
+    assert _zSlices(win) == [1, 4]
+    assert not zCardB._has_invalid_selection
     _clickOk(zCardA.dialog)
 
     win._onUndoTriggered()
-    zCardA, _ = _cardsByKey(win, 'zstack_manipulation')
+    zCardA, zCardB = _cardsByKey(win, 'zstack_manipulation')
     assert zCardA.dialog.getContent()['collapse_3d_to_2d'] == 'none'
     assert _zSlices(win) == [1, 4]
 
 
-def test_ok_that_only_changed_a_dialog_downstream_is_an_undo_step(
-        loadedWin
-    ):
-    """An OK whose dialog has its old content again, but whose edits changed
-    a closed dialog downstream, is an unsaved change and an undo step (it
-    was neither: closing did not ask to save)."""
+def test_ok_that_only_removed_a_connection_is_an_undo_step(loadedWin):
+    """An OK whose dialog has its old content again, but whose edits
+    removed a connection (a combine step deleted and added again), is an
+    unsaved change and an undo step that restores the connection."""
     win = loadedWin
-    zCardA, _ = _zStackChain(win)
+    imgCard = _addCard(win, 'input_image')
+    combineCard = _addCard(win, 'combine_channels', x=250, ok=False)
+    combineCard.dialog.combineChannelsWidget.addStep()
+    _clickOk(combineCard.dialog)
+    _connect(win, imgCard, 0, combineCard, 0)
+    _connect(win, imgCard, 0, combineCard, 1)
     win.setUnsavedWork(False)  # As after saving
-    zCardA._openDialog()
-    _selectItem(zCardA.dialog.collapse3dTo2dSelector, 'max')
-    _selectItem(zCardA.dialog.collapse3dTo2dSelector, 'none')
-    _clickOk(zCardA.dialog)
-    assert _zSlices(win) == [1, 1]
+    content = combineCard.dialog.getContent()
+    combineCard._openDialog()
+    combineCard.dialog.combineChannelsWidget.removeStep(step_n=2)
+    combineCard.dialog.combineChannelsWidget.addStep()
+    assert combineCard.dialog.getContent() == content
+    assert len(win.dropZone.lines) == 1
+    _clickOk(combineCard.dialog)
     assert win.unsaved_work
 
     win._onUndoTriggered()
-    assert _zSlices(win) == [1, 4]
+    assert len(win.dropZone.lines) == 2
 
 
 def test_escape_in_tracker_and_model_windows_is_a_cancel(
