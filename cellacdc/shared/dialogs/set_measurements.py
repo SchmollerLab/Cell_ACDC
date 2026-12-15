@@ -1372,6 +1372,9 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
     def _emitCustomChannelsChangedSignals(self):
         # After `_reflowCustomChannels`: the results show the input names
         self.updateMeasurementSearchRecords()
+        if not self.searchWidget.search_input.hasFocus():
+            # Shown again by the records' update, it hides only on focus out
+            self.searchWidget.popup.hide()
         self.sigNumberChannelsRequested.emit(len(self.chNameGroupboxes))
         self.sigSelectedMetricsChanged.emit()
 

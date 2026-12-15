@@ -1437,3 +1437,22 @@ def test_set_measurements_renamed_input_keeps_its_selection(
     newDialog.loadContent(path)
     assert newDialog.currentSelectionMapper() == expected
     newDialog.deleteLater()
+
+
+def test_set_measurements_add_input_does_not_reopen_the_search_popup(
+        loadedWin
+    ):
+    """Adding or removing an input while the search field holds a query
+    and has no focus leaves the search results hidden."""
+    card = _addCard(loadedWin, 'set_measurements', ok=False)
+    dialog = card.dialog
+    searchWidget = dialog.searchWidget
+    searchWidget.search_input.setText('mean')
+    searchWidget.popup.hide()
+    assert not searchWidget.search_input.hasFocus()
+
+    input1, = _addMeasurementInputs(dialog, 1)
+    assert not searchWidget.popup.isVisible()
+    input1._removeButton.click()
+    assert not searchWidget.popup.isVisible()
+    _clickOk(dialog)
