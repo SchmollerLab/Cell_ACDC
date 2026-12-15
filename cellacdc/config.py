@@ -140,6 +140,15 @@ try:
     )
 
     ap.add_argument(
+        '--cpv4ModelsDownload',
+        action='store_true',
+        help=(
+            'Set up the cellpose_v4 environment and download its model '
+            'weights'
+        ),
+    )
+
+    ap.add_argument(
         '--YeaZModelsDownload',
         action='store_true',
         help=('Set up the YeaZ_v2 environment and download its model weights'),
