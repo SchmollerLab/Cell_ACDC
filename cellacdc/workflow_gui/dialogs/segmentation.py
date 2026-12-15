@@ -5,7 +5,7 @@ import os
 import io
 
 from qtpy.QtWidgets import QVBoxLayout
-from qtpy.QtCore import Signal
+from qtpy.QtCore import Qt, Signal
 
 from cellacdc import config
 from cellacdc.myutils import filesystem
@@ -42,6 +42,13 @@ class SegmModelParamsDialogWorkflow(dialogs_model_params.QDialogModelParams):
         self.cancel = True
         self.sigCancelClicked.emit()
         super().closeEvent(event)
+
+    def keyPressEvent(self, event):
+        # QDialog hides on Escape without closing: do what Cancel does
+        if event.key() == Qt.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
 
     def _configPars(self):
         config_pars = self.getConfigPars(create_new=True)
@@ -137,6 +144,13 @@ class _BaseTrackerDialogWorkflow(
         if self.cancel:
             self.sigCancelClicked.emit()
         super().closeEvent(event)
+
+    def keyPressEvent(self, event):
+        # QDialog hides on Escape without a Cancel
+        if event.key() == Qt.Key_Escape:
+            self.cancel_cb()
+            return
+        super().keyPressEvent(event)
 
 
 class BayesianTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_params.BayesianTrackerParamsWin):

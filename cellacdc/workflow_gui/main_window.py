@@ -78,6 +78,23 @@ def _savedCardIdSortKey(card_id):
         return card_id
 
 
+def _upstreamFirst(lines_data):
+    """The connections of `lines_data` (main.json entries) with those into
+    a card before those out of it: a card outputs the sizes of its input,
+    the dialogs downstream adapt their content to it (z-slice lowered to
+    the maximum of an unconnected card). Cycles keep their order."""
+    ordered, pending = [], list(lines_data)
+    while pending:
+        targets = {str(line['to']['card_id']) for line in pending}
+        ready = [
+            line for line in pending
+            if str(line['from']['card_id']) not in targets
+        ] or pending
+        ordered.extend(ready)
+        pending = [line for line in pending if line not in ready]
+    return ordered
+
+
 class WorkflowGui(QMainWindow):
     """Main window of the workflow editor.
 
@@ -119,6 +136,8 @@ class WorkflowGui(QMainWindow):
         self._isAskingSaveBeforeClosing = False
         self._undo_stack = deque(maxlen=100)
         self._redo_stack = []
+        # Counts the undo steps (the stack is capped: its length stops)
+        self._undo_steps_registered = 0
         self._io_actions_lock_depth = 0
         self._validationErrorsMsgBox = None
         self.data_loaded = False
@@ -237,9 +256,8 @@ class WorkflowGui(QMainWindow):
 
     def addDroppedCard(self, card: str, x: int, y: int):
         """Add a card of the type titled `card` (dropped from the sidebar)
-        to the canvas at (x, y)."""
-        previous_state = self._captureWorkflowState()
-
+        to the canvas at (x, y). The first OK of its dialog is the undo
+        step that adds it."""
         sidebar_functions = next(
             functions for functions in FUNCTIONS_TO_ADD
             if functions.title == card
@@ -253,8 +271,6 @@ class WorkflowGui(QMainWindow):
             return
 
         self.dropZone.addCard(card_widget, x, y)
-        self.setUnsavedWork(True)
-        self._registerWorkflowChange(previous_state)
         self._refreshWorkflowValidationLabel()
 
     def _createToolbarIoLegend(self):
@@ -561,30 +577,23 @@ class WorkflowGui(QMainWindow):
         ]
 
     def _captureWorkflowState(self):
-        """Capture cards, dialog content and connections for undo/redo."""
+        """Capture cards, their confirmed content and connections for
+        undo/redo, without the new cards whose first dialog is still open
+        (Cancel removes them) and their connections."""
         cards = {
             str(card_id): {
                 **self._cardState(proxy),
-                'content': copy.deepcopy(proxy.widget().dialog.getContent()),
+                'content': copy.deepcopy(proxy.widget()._confirmed_content),
             }
             for card_id, proxy in self.dropZone.cards.items()
+            if not proxy.widget()._is_first_dialog_interaction_pending
         }
-        return {'cards': cards, 'lines': self._linesState()}
-
-    def _withConfirmedContent(self, state):
-        """Copy of `state` (for the undo/redo stacks) in which the cards
-        whose dialog is open have the content they had when it was opened
-        (its edits are not confirmed: Cancel reverts them)."""
-        state = copy.deepcopy(state)
-        for card_id, proxy in self.dropZone.cards.items():
-            card_widget = proxy.widget()
-            card_state = state['cards'].get(str(card_id))
-            # None: the card was added after `state` was captured
-            if card_state is not None and card_widget.dialog.isVisible():
-                card_state['content'] = copy.deepcopy(
-                    card_widget._dialog_content_snapshot
-                )
-        return state
+        lines = [
+            line for line in self._linesState()
+            if str(line['from']['card_id']) in cards
+            and str(line['to']['card_id']) in cards
+        ]
+        return {'cards': cards, 'lines': lines}
 
     def _addSavedWorkflow(self, cards_data, lines_data, save_dir=None):
         """Replace the canvas with the cards and connections of a workflow
@@ -643,10 +652,8 @@ class WorkflowGui(QMainWindow):
                 saved_to_new_id[str(saved_card_id)] = card_widget.card_id
 
                 if save_dir is None:
-                    content = card_info['content']
-                    if content is not None:
-                        card_widget.dialog.setContent(copy.deepcopy(content))
-                        card_widget.updatePreview()
+                    card_widget.dialog.setContent(copy.deepcopy(card_info['content']))
+                    card_widget.updatePreview()
                     continue
 
                 card_save_path = self._findExistingCardSavePath(
@@ -663,7 +670,7 @@ class WorkflowGui(QMainWindow):
                         f'could not be read ({e})'
                     )
 
-            for line_info in lines_data:
+            for line_info in _upstreamFirst(lines_data):
                 from_info, to_info = line_info['from'], line_info['to']
                 new_from_id = saved_to_new_id.get(str(from_info['card_id']))
                 new_to_id = saved_to_new_id.get(str(to_info['card_id']))
@@ -682,21 +689,28 @@ class WorkflowGui(QMainWindow):
                     self.dropZone.cards[new_from_id].widget(), True, from_port,
                     self.dropZone.cards[new_to_id].widget(), False, to_port,
                 )
+
+            for proxy in self.dropZone.cards.values():
+                proxy.widget()._confirmContent()
         finally:
             self._history_restoring = prev_restoring
         return problems
 
     def _registerWorkflowChange(self, previous_state):
-        """Register a committed workflow mutation into the undo history."""
-        if self._history_restoring or previous_state is None:
+        """Register a committed workflow mutation into the undo history
+        and mark the workflow as modified (nothing if `previous_state` is
+        the current state)."""
+        if self._history_restoring:
             return
 
         if previous_state == self._captureWorkflowState():
             return
 
-        self._undo_stack.append(self._withConfirmedContent(previous_state))
+        self._undo_stack.append(previous_state)
+        self._undo_steps_registered += 1
         self._redo_stack.clear()
         self._updateUndoRedoActions()
+        self.setUnsavedWork(True)
 
     def _resetHistory(self):
         """Clear undo/redo stacks."""
@@ -723,7 +737,7 @@ class WorkflowGui(QMainWindow):
         if not source:
             return
 
-        target.append(self._withConfirmedContent(self._captureWorkflowState()))
+        target.append(self._captureWorkflowState())
         state = source.pop()
         self._addSavedWorkflow(state['cards'], state['lines'])
         self._refreshWorkflowValidationLabel()
@@ -796,6 +810,8 @@ class WorkflowGui(QMainWindow):
             # Only the dialogs that depend on the data have it
             if hasattr(card_widget.dialog, 'new_image_loaded'):
                 card_widget.dialog.new_image_loaded(self.posData)
+                if not card_widget.dialog.isVisible():
+                    card_widget._confirmContent()
             card_widget.updatePreview()
 
     def _raiseGuiToFront(self):
