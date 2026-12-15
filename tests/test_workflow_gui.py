@@ -1402,3 +1402,57 @@ def test_set_measurements_card_accepts_a_measurements_connection(loadedWin):
     is_valid, errors = win.validateWorkflowGraph(log_errors=False)
     assert not is_valid
     assert any(e.startswith('Type mismatch') for e in errors)
+
+
+# --- round 2 setmeas fixes ---
+
+
+def test_set_measurements_renamed_input_keeps_its_selection(
+        loadedWin, tmp_path
+    ):
+    """Removing Input 1 renames Input 2 and its measurements to Input 1:
+    the output lists them with the new name and the selection survives a
+    save and load into a fresh dialog."""
+    win = loadedWin
+    card = _addCard(win, 'set_measurements', ok=False)
+    dialog = card.dialog
+    input1, input2 = _addMeasurementInputs(dialog, 2)
+    mean, = [c for c in input2.checkBoxes if c.text() == 'Input 2_mean']
+    mean.setChecked(True)
+    input1._removeButton.click()
+    _clickOk(dialog)
+    expected = dialog.currentSelectionMapper()
+    assert expected['Input 1'] == {'Input 1_mean': 'Yes'}
+    assert 'Input 2' not in expected
+    channelMetrics = [
+        m for m in dialog.selectedMetrics() if m.startswith('Input')
+    ]
+    assert channelMetrics == ['Input 1/Input 1_mean']
+
+    path = str(tmp_path / 'measurements')
+    dialog.saveContent(path)
+    newDialog = workflow_cards.WorkflowSetMeasurementsFunctions().setupDialog(
+        workflowGui=win, posData=card.posData
+    )
+    newDialog.loadContent(path)
+    assert newDialog.currentSelectionMapper() == expected
+    newDialog.deleteLater()
+
+
+def test_set_measurements_add_input_does_not_reopen_the_search_popup(
+        loadedWin
+    ):
+    """Adding or removing an input while the search field holds a query
+    and has no focus leaves the search results hidden."""
+    card = _addCard(loadedWin, 'set_measurements', ok=False)
+    dialog = card.dialog
+    searchWidget = dialog.searchWidget
+    searchWidget.search_input.setText('mean')
+    searchWidget.popup.hide()
+    assert not searchWidget.search_input.hasFocus()
+
+    input1, = _addMeasurementInputs(dialog, 1)
+    assert not searchWidget.popup.isVisible()
+    input1._removeButton.click()
+    assert not searchWidget.popup.isVisible()
+    _clickOk(dialog)
