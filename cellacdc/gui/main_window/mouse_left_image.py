@@ -407,6 +407,10 @@ class LeftImageMouseGuiElements:
 
             if self.labelRoiIsFreeHandRadioButton.isChecked():
                 self.freeRoiItem.closeCurve()
+                if not self.freeRoiItem.mask().any():
+                    # A click or a straight drag encloses no pixel (#1410)
+                    self.labelRoiCancelled()
+                    return
             
             proceed = self.labelRoiCheckStartStopFrame()
             if not proceed:
