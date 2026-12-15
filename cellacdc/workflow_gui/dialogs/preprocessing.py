@@ -100,11 +100,9 @@ def _zSlicesUsed(csv_path, filename):
     return None
 
 
-def _roiCoords(roi_df, roi_id=None):
-    """Bounds and size of the ROI `roi_id` (the first if None) of the
-    data prep ROI table `roi_df` (index: roi_id, description)."""
-    if roi_id is None:
-        roi_id = roi_df.index.get_level_values(0)[0]
+def _roiCoords(roi_df, roi_id):
+    """Bounds and size of the ROI `roi_id` of the data prep ROI table
+    `roi_df` (index: roi_id, description)."""
     df_roi = roi_df.xs(roi_id, level=0)
     x_left, x_right, y_top, y_bottom = (
         int(float(df_roi.at[description, 'value']))
@@ -583,6 +581,10 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
 
     def _selectionError(self):
         """Message of an invalid selection, None if it is valid."""
+        # Without a 3D input the collapse selector is disabled and its mode
+        # ignored (`_computeOutputType`): an error would be a dead end
+        if not self._isInput3D():
+            return None
         mode = self._selectedCollapseMode()
         if mode == 'single_plane_data_prep_browse':
             if not os.path.isfile(self._browse_source_file):
@@ -629,8 +631,11 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
     def updatedInputTypes(self):
         self._refreshFromLoadedFolderOption()
         self._updateSelectorStates()
-        # Also lowers the value above the maximum
-        self.singlePlaneZSliceSpinbox.setMaximum(self._maxZFromInput())
+        # Not below the z-slice: a confirmed z-slice above the input's SizeZ
+        # (also while the sizes are unknown) is kept and reported invalid
+        self.singlePlaneZSliceSpinbox.setMaximum(max(
+            self._maxZFromInput(), self.singlePlaneZSliceSpinbox.value()
+        ))
         self._emitSelectionValidity()
         self._emitOutputType()
 
@@ -714,6 +719,9 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self._crop_browse_source_file = ''
         self._crop_browse_source_df = None
         self.current_roi_coords = None
+        # The selected ROI id, kept while the source lacks it (e.g. no
+        # images): a confirmed choice must not turn into ROI 0
+        self._roi_id = None
 
         layout = QVBoxLayout(self)
 
@@ -757,11 +765,11 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self.cropImagesSelector.currentIndexChanged.connect(
             self._updateBrowseControlsVisibility
         )
-        # Not connected directly: the signal's index is not a ROI id. It
-        # also emits the output type, once a ROI of the new source is
-        # selected (the selected id may not exist there)
+        # Not connected directly: the signal's index would be `keepMissing`.
+        # A source chosen by the user selects its first ROI if it lacks the
+        # selected one; the output type is emitted once a ROI is selected
         self.cropImagesSelector.currentIndexChanged.connect(
-            lambda: self._updateRoiSelectorOptions()
+            lambda: self._updateRoiSelectorOptions(keepMissing=False)
         )
 
         self._refreshCropFromLoadedFolderOption()
@@ -803,8 +811,11 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
 
     def _updateCurrentRoiCoords(self):
         roi_df = self._roiSourceDf()
+        # No item while the source lacks the selected ROI
+        roi_id = self.roiSelector.currentData()
         self.current_roi_coords = (
-            None if roi_df is None else _roiCoords(roi_df, self._selectedRoiId())
+            None if roi_df is None or roi_id is None
+            else _roiCoords(roi_df, roi_id)
         )
         return self.current_roi_coords
 
@@ -821,31 +832,28 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         )
         self.roiInfoLabel.setVisible(True)
 
-    def _selectedRoiId(self):
-        # None without ROIs (also while the dialog is hidden: saves, undo
-        # snapshots, reopening)
-        return self.roiSelector.currentData()
-
-    def _updateRoiSelectorOptions(self, roi_id=None):
-        """List the ROIs of the crop source, select `roi_id`, else the
-        selected one, else the first, and emit its validity and the output
-        type."""
-        if roi_id is None:
-            roi_id = self._selectedRoiId()
+    def _updateRoiSelectorOptions(self, keepMissing=True):
+        """List the ROIs of the crop source, select `_roi_id` (the first if
+        None, or if the source lacks it and not `keepMissing`; else none,
+        reported invalid) and emit its validity and the output type."""
         roi_df = self._roiSourceDf()
         roi_ids = (
             [] if roi_df is None
             else roi_df.index.get_level_values(0).unique().tolist()
         )
+        if roi_ids and (
+                self._roi_id is None
+                or (self._roi_id not in roi_ids and not keepMissing)
+            ):
+            self._roi_id = roi_ids[0]
 
         self.roiSelector.blockSignals(True)
         self.roiSelector.clear()
         for _id in roi_ids:
             self.roiSelector.addItem(str(_id), _id)
-        if roi_ids:
-            self.roiSelector.setCurrentIndex(
-                roi_ids.index(roi_id) if roi_id in roi_ids else 0
-            )
+        self.roiSelector.setCurrentIndex(
+            roi_ids.index(self._roi_id) if self._roi_id in roi_ids else -1
+        )
         self.roiSelector.setEnabled(bool(roi_ids))
         self.roiSelector.blockSignals(False)
         self._updateRoiInfoLabel()
@@ -889,6 +897,13 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
             )
             return False
 
+        if self.roiSelector.count() and self.roiSelector.currentIndex() == -1:
+            self.sigSelectionInvalid.emit(
+                f'The crop source has no ROI {self._roi_id}. Please, select '
+                'another ROI or crop source. Thank you for your patience!'
+            )
+            return False
+
         if self._isSelectedRoiCropWithinInput():
             self.sigSelectionValid.emit()
             return True
@@ -906,6 +921,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         return False
 
     def _onRoiSelectionChanged(self):
+        self._roi_id = self.roiSelector.currentData()
         self._updateRoiInfoLabel()
         self._emitCropValidity()
         self._emitOutputType()
@@ -920,7 +936,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self._crop_browse_source_file = filepath
         self._updateCropBrowsePathLabel()
         self._readCropBrowseSource()
-        self._updateRoiSelectorOptions()
+        self._updateRoiSelectorOptions(keepMissing=False)
 
     def _readCropBrowseSource(self):
         """Read the ROI table of the browsed crop source (None if it cannot
@@ -972,7 +988,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
             self._accept()
 
     def getContent(self):
-        selected_roi_id = self._selectedRoiId()
+        selected_roi_id = self._roi_id
         if selected_roi_id is not None:
             try:
                 selected_roi_id = int(selected_roi_id)
@@ -1002,4 +1018,5 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self._refreshCropFromLoadedFolderOption()
         self._updateCropBrowsePathLabel()
         self._updateBrowseControlsVisibility()
-        self._updateRoiSelectorOptions(content.get('selected_roi_id'))
+        self._roi_id = content.get('selected_roi_id')
+        self._updateRoiSelectorOptions()

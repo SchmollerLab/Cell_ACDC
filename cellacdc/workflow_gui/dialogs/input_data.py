@@ -356,9 +356,15 @@ class WorkflowInputDataDialog(
         self.sigUpdateTitle.emit(
             f'{self.type}: {self._getSelectionLabel(new_selection)}'
         )
+        DataClass = _OUTPUT_DATA_CLASSES[self.type]
+        if not self._isValidSelection(new_selection):
+            # Unsized, as OK gives (e.g. re-added in red by
+            # `new_image_loaded`): sizes of 1 or of data without the
+            # channel reached the cards downstream (z-slice lowered to 1)
+            self.sigSetOutputs.emit({0: DataClass()})
+            return
         metadata_state = self._resolveSelectionState(new_selection)
         sizes = {key: metadata_state[key] for key in _SIZE_KEYS}
-        DataClass = _OUTPUT_DATA_CLASSES[self.type]
         self.sigSetOutputs.emit({0: DataClass(**sizes)})
 
     def _isValidSelection(self, selection):
@@ -398,9 +404,15 @@ class WorkflowInputDataDialog(
     def setContent(self, content):
         """Restore the selection and the metadata of `getContent()` and
         confirm the selection as OK does (Cancel, undo, loading)."""
+        # File paths last: a name re-keyed to its file (sizes cached while
+        # the data lacked it, or edited without images) must not replace
+        # the file's own entry
         self.selection_metadata_state = {
             self._selectionMetadataKey(key): self._normalizeMetadataState(value)
-            for key, value in content['metadata_state'].items()
+            for key, value in sorted(
+                content['metadata_state'].items(),
+                key=lambda item: os.path.isfile(item[0])
+            )
         }
         value = content['selected_value']
         # Empty without options (no images)
