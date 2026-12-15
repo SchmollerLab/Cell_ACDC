@@ -1501,6 +1501,9 @@ class WorkflowGui(QMainWindow):
     def _onLoadWorkflowTriggered(self):
         """Prompt for a workflow folder and load it."""
         with self._lockIoActions():
+            if self.unsaved_work and not self._askSaveBeforeClosing():
+                return
+
             save_dir = self.selectSaveFolder(save=False)
             if save_dir is None:
                 return

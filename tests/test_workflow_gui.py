@@ -602,3 +602,18 @@ def test_failed_save_keeps_the_saved_workflow(loadedWin, tmp_path, monkeypatch):
     title, text = shown[0]
     assert title == 'Workflow not saved'
     assert 'No space left on device' in text
+
+
+def test_load_workflow_asks_to_save_unsaved_changes(loadedWin, monkeypatch):
+    win = loadedWin
+    _addCard(win, 'input_image')
+    assert win.unsaved_work
+    folderPrompts = []
+    monkeypatch.setattr(
+        win, 'selectSaveFolder', lambda save=True: folderPrompts.append(save)
+    )
+    shown = _answerPrompts(monkeypatch, 'Cancel')
+    win._onLoadWorkflowTriggered()
+    assert [title for title, _ in shown] == ['Unsaved workflow changes']
+    assert folderPrompts == []
+    assert len(win.dropZone.cards) == 1
