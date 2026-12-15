@@ -871,6 +871,7 @@ def test_load_workflow_asks_to_save_unsaved_changes(loadedWin, monkeypatch):
     assert len(win.dropZone.cards) == 1
 
 
+@pytest.mark.slow
 def test_open_new_image_folder_keeps_unsaved_changes(
         loadedWin, expPath, tmp_path, monkeypatch
     ):
