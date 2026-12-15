@@ -1161,6 +1161,11 @@ class MaskPromptsGuiElements:
 
         item.setImage(rgba, autoLevels=False, levels=(0, 255))
         item.setVisible(True)
+        # The prompts may have changed under the still mouse (undo, frame
+        # or z-slice changed with the keyboard)
+        textItem = getattr(self, 'maskPromptHoverTextItem', None)
+        if textItem is not None and textItem.isVisible():
+            self.updateMaskPromptHoverID(textItem.pos().x(), textItem.pos().y())
 
 
 class BrushStrokesPromptsGuiElements:

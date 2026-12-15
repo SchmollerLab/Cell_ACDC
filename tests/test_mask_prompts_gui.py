@@ -5,9 +5,10 @@ fill is also the one of the free-hand ROIs, `PlotCurveItem.mask`), the
 erasing and undoing them (`MaskPromptsGuiElements` methods on a fake
 `self`), and the masks the worker sends to the model.
 """
+import collections
 import os
 from types import MethodType, SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, call
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from qtpy.QtWidgets import QApplication
 
+from cellacdc.gui.main_window import hover_cursors as gui_main_hover_cursors
 from cellacdc.gui.main_window import prompt_annotations
 from cellacdc.gui.main_window import window as gui_window
 from cellacdc.gui.widgets import (
@@ -712,11 +714,52 @@ def test_hovered_scribble_shows_its_id(app):
     window.zProjComboBox.currentText.return_value = 'max z-projection'
     assert window.updateMaskPromptHoverID(5, 3) is not None
 
+    # Updated when the prompts change under the still mouse (e.g., undo)
+    window.zProjComboBox.currentText.return_value = 'single z-slice'
+    window.zSliceScrollBar.sliderPosition.return_value = 1
+    window.updateMaskPromptHoverID(5, 3)
+    del window.getMagicPromptsMaskPrompts()[0]
+    window.drawMagicPromptsMaskPrompts()
+    assert not textItem.isVisible()
+
     # Hidden with the prompts (e.g., Magic prompts turned off)
+    window.updateMaskPromptHoverID(5, 9)
+    assert textItem.isVisible()
     window.magicPromptsToolButton.isChecked.return_value = False
     window.drawMagicPromptsMaskPrompts()
     assert not textItem.isVisible()
     assert window.updateMaskPromptHoverID(5, 3) is None
+
+
+@pytest.mark.parametrize('isHoverImg1, isExit', [
+    (True, False), (False, False), (True, True)
+])
+def test_hover_event_shows_the_hovered_prompt_id(isHoverImg1, isExit):
+    """The status bar names the scribble or lasso under the mouse on the
+    left image; the label next to the cursor is hidden elsewhere."""
+    host = MagicMock()
+    host.img1.image = np.zeros((10, 10))
+    host.currentLab2D = np.zeros((10, 10), np.uint32)
+    host.gui_setCursor.return_value = collections.defaultdict(bool)
+    host.hoverValuesFormatted.return_value = 'x=3, y=4'
+    host.updateMaskPromptHoverID.return_value = '<b>Scribble</b>: ID 5'
+    event = MagicMock(isExit=MagicMock(return_value=isExit))
+    event.pos.return_value = (3, 4)
+
+    gui_main_hover_cursors.HoverEventsGuiElements.gui_hoverEventImg1(
+        host, event, isHoverImg1=isHoverImg1
+    )
+
+    calls = host.updateMaskPromptHoverID.call_args_list
+    if isHoverImg1 and not isExit:
+        assert calls == [call(3, 4)]
+        host.wcLabel.setText.assert_called_with(
+            'x=3, y=4 | <b>Scribble</b>: ID 5'
+        )
+        return
+    assert calls == [call(None, None)]
+    if not isExit:
+        host.wcLabel.setText.assert_called_with('x=3, y=4')
 
 
 def test_mask_prompts_hidden_without_magic_prompts_or_other_types():
