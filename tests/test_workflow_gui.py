@@ -571,6 +571,25 @@ def _answerPrompts(monkeypatch, answer=None):
     return shown
 
 
+def _writeExperiment(exp_path, SizeT, shape=(10, 10)):
+    """Experiment folder like `expPath` with `SizeT` frames of `shape`."""
+    images_path = os.path.join(exp_path, 'Position_1', 'Images')
+    os.makedirs(images_path)
+    skimage.io.imsave(
+        os.path.join(images_path, f'{BASENAME}phase.tif'),
+        np.zeros((SizeT, *shape), dtype=np.uint16), check_contrast=False
+    )
+    np.savez_compressed(
+        os.path.join(images_path, f'{BASENAME}segm.npz'),
+        np.zeros((SizeT, *shape), dtype=np.uint32)
+    )
+    pd.DataFrame({
+        'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
+        'values': [SizeT, 1, BASENAME, 'phase'],
+    }).to_csv(os.path.join(images_path, f'{BASENAME}metadata.csv'), index=False)
+    return exp_path
+
+
 def _selectExperimentFolders(monkeypatch, selectedExpPaths):
     """The folder selection of New/Open New Image Folder... answered."""
     def exec_(self):
@@ -684,3 +703,22 @@ def test_workflow_with_missing_experiment_folder(
     (proxy,) = win.dropZone.cards.values()
     assert proxy.widget() is not imgCard
     assert proxy.widget().functions.card_key == 'input_image'
+
+
+def test_input_cards_get_the_new_experiment_data(
+        loadedWin, tmp_path, monkeypatch
+    ):
+    """After Open New Image Folder... the input cards use the new
+    experiment (they kept the sizes of the previous one)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    assert imgCard.output_types[0].SizeT == 2
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 5, shape=(20, 30))
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert win.posData.SizeT == 5
+    assert imgCard.dialog.posData is win.posData
+    _clickOk(imgCard.dialog)
+    assert imgCard.output_types[0].SizeT == 5
+    # The window is raised after 50 ms
+    QTest.qWait(100)

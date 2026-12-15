@@ -770,7 +770,7 @@ class WorkflowGui(QMainWindow):
             card_widget = proxy.widget()
             # Only the dialogs that depend on the data have it
             if hasattr(card_widget.dialog, 'new_image_loaded'):
-                card_widget.dialog.new_image_loaded()
+                card_widget.dialog.new_image_loaded(self.posData)
             card_widget.updatePreview()
 
     def _raiseGuiToFront(self):
