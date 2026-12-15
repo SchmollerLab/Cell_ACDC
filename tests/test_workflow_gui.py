@@ -2045,3 +2045,27 @@ def test_ok_that_only_changed_a_dialog_downstream_is_an_undo_step(
 
     win._onUndoTriggered()
     assert _zSlices(win) == [1, 4]
+
+
+def test_escape_in_tracker_and_model_windows_is_a_cancel(
+        loadedWin, monkeypatch
+    ):
+    """Escape in the tracker and model parameter windows is a Cancel: it
+    removes a new card and reverts the edits (it hid the window without
+    Cancel: a new card stayed out of the undo states and the unsaved
+    changes, the edits stayed until an undo reverted them)."""
+    win = loadedWin
+    _fakeSegmentModel(monkeypatch)
+    for card_key in ('track', 'segment'):
+        card = _addCard(win, card_key, ok=False)
+        QTest.keyClick(card.dialog, Qt.Key_Escape)
+        assert not card.dialog.isVisible()
+        assert win.dropZone.cards == {}
+
+    trackCard = _addCard(win, 'track')
+    ioa_thresh = trackCard.dialog.getContent()['IoA_thresh']
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    QTest.keyClick(trackCard.dialog, Qt.Key_Escape)
+    assert not trackCard.dialog.isVisible()
+    assert _ioaThresholds(win) == [ioa_thresh]
