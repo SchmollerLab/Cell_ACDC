@@ -144,9 +144,8 @@ class CombineChannelsSetupDialogWorkflow(
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, logger=_logger):
+    def __init__(self, parent=None):
         super().__init__(channel_names=None, parent=parent, hideOnClosing=True)
-        self.logger = logger
         qutils.hide_and_delete_layout(self.buttonsLayoutSaveGroup)
         _replaceButtonsWithCancelOk(self)
 
@@ -232,9 +231,16 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
                 fallback=True,
             ),
         }
-        # OK emits sigOkClicked: the card updates its preview
+        # OK emits sigOkClicked: the card updates its preview. A card saved
+        # without steps (e.g. restored by undo before its step was set):
+        # OK would ask to set the default step, which the user never picked
+        if recipe:
+            accept = self.ok_cb
+        else:
+            self.logger.info(f'Pre-processing card without steps: "{path}"')
+            accept = self.sigOkClicked.emit
         workflow_dialogs_content_files.applyAndAccept(
-            self, lambda: self.setContent(content), self.ok_cb
+            self, lambda: self.setContent(content), accept
         )
 
     def setContent(self, content):
@@ -554,11 +560,10 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
 
     def _refreshFromLoadedFolderOption(self):
         """Add or remove the 'from loaded folder' item depending on loaded data."""
-        # segmInfo_df_csv_path is set only by `loadData.buildPaths`
-        has_segm_info = (
-            getattr(self.parent().posData, 'segmInfo_df_csv_path', None)
-            is not None
-        )
+        # The window loads the segmInfo.csv of its first Position (no
+        # posData without images)
+        posData = self.parent().posData
+        has_segm_info = posData is not None and posData.segmInfo_df is not None
         _showItem(
             self.collapse3dTo2dSelector, has_segm_info,
             # After 'median'
@@ -798,7 +803,8 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
 
     def _updateRoiSelectorOptions(self, roi_id=None):
         """List the ROIs of the crop source, select `roi_id`, else the
-        selected one, else the first, and emit the output type."""
+        selected one, else the first, and emit its validity and the output
+        type."""
         if roi_id is None:
             roi_id = self._selectedRoiId()
         roi_df = self._roiSourceDf()
@@ -818,6 +824,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self.roiSelector.setEnabled(bool(roi_ids))
         self.roiSelector.blockSignals(False)
         self._updateRoiInfoLabel()
+        self._emitCropValidity()
         self._emitOutputType()
 
     def _inputSpatialShape(self):
@@ -917,15 +924,12 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
             posData = self._currentPosData()
         if posData is not None:
             self._default_pos_data = posData
-            if self._selectedCropMode() != 'crop_data_browse':
-                self._crop_browse_source_df = None
         self.updatedInputTypes()
 
     def updatedInputTypes(self):
         self._refreshCropFromLoadedFolderOption()
         self._updateBrowseControlsVisibility()
         self._updateRoiSelectorOptions()
-        self._emitCropValidity()
 
     def ok_clicked(self):
         if self._emitCropValidity():

@@ -1,7 +1,6 @@
 """Workflow GUI dialogs of the segmentation, tracking and post-processing
 cards (subclasses of the shared model and tracker parameter dialogs).
 """
-import logging
 import os
 import io
 
@@ -18,19 +17,15 @@ from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
 from . import content_files as workflow_dialogs_content_files
 
-# Default for dialogs created without the window's logger (card previews)
-_logger = logging.getLogger(__name__)
-
 
 class SegmModelParamsDialogWorkflow(dialogs_model_params.QDialogModelParams):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
     sigInputsChanged = Signal(dict)
 
-    def __init__(self, *args, logger=_logger, **kwargs):
+    def __init__(self, *args, **kwargs):
         kwargs.setdefault('hideOnClosing', True)
         super().__init__(*args, **kwargs)
-        self.logger = logger
 
     def ok_cb(self, checked=False):
         super().ok_cb(checked)
@@ -148,8 +143,7 @@ class BayesianTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, posData=None, logger=_logger):
-        self.logger = logger
+    def __init__(self, parent=None, posData=None):
         self.requiresInputImage = True
         self.optional_inputs_n = {1: True}
 
@@ -222,8 +216,7 @@ class CellACDCTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, logger=_logger):
-        self.logger = logger
+    def __init__(self, parent=None):
         self.requiresInputImage = False
         super().__init__(parent=parent)
 
@@ -238,8 +231,7 @@ class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_par
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, posData=None, logger=_logger):
-        self.logger = logger
+    def __init__(self, parent=None, posData=None):
         self.requiresInputImage = True
         super().__init__(posData=posData, parent=parent)
         # The original images are the card's input
@@ -288,9 +280,8 @@ class ThresholdSegmDialogWorkflow(dialogs_model_params.QDialogAutomaticThreshold
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
 
-    def __init__(self, parent=None, logger=_logger):
+    def __init__(self, parent=None):
         super().__init__(parent=parent, hide_on_close=True)
-        self.logger = logger
         self.cancelButton.clicked.disconnect()
         self.cancelButton.clicked.connect(self.cancel_cb)
 
@@ -359,16 +350,14 @@ class PostProcessSegmDialogWorkflow(
     ):
     sigOkClicked = Signal()
     sigCancelClicked = Signal()
-    sigInputsChanged = Signal(dict)  # never emitted (connected by the card)
 
-    def __init__(self, posData, parent=None, logger=_logger):
+    def __init__(self, parent=None):
         super().__init__(parent=parent)
         self.cancel = True
-        self.logger = logger
         self.optional_inputs_n = {1: True}  # metrics input is optional
 
-        # Not `posData`: the sizes come from the card's input
-        # (updatedInputTypes). 3D so that the z-slices filter exists.
+        # The sizes come from the card's input (updatedInputTypes). 3D so
+        # that the z-slices filter exists.
         inputPosData = filesystem.utilClass()
         inputPosData.SizeZ = 1
         inputPosData.isSegm3D = True

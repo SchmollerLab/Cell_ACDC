@@ -211,6 +211,7 @@ def _connect(win, outCard, outIdx, inCard, inIdx, outputFirst=True):
     return ((outCard.card_id, outIdx), (inCard.card_id, inIdx))
 
 
+@pytest.mark.slow
 def test_window_renders_every_card_preview(buildWin, expPath, cardRecords):
     win = buildWin()
     # Disabled until experiment data is loaded
@@ -1538,6 +1539,35 @@ def test_saving_without_images_keeps_the_experiment_folders(
     win.saveWorkflow(str(save_dir))
     main_data = json.loads(main_json_path.read_text())
     assert main_data['selectedExpPaths'] == {expPath: ['Position_1']}
+
+
+# --- round 2 dialogs fixes ---
+
+
+@pytest.mark.slow
+def test_input_cards_follow_the_new_experiment_without_ok(
+        loadedWin, tmp_path, monkeypatch
+    ):
+    """Open New Image Folder... updates the outputs of the input cards
+    without OK (they kept the sizes of the previous experiment): unsized
+    and invalid without images, valid again with the new experiment."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 5, shape=(20, 30))
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeT == 5
+
+    _selectExperimentFolders(monkeypatch, {})
+    win._onLoadImagesTriggered()
+    assert imgCard.dialog.posData is None
+    assert imgCard.output_types[0] == workflow_data_types.WfImageDC()
+    assert imgCard._has_invalid_selection
+
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeT == 5
+    assert not imgCard._has_invalid_selection
     # The window is raised after 50 ms
     QTest.qWait(100)
 
@@ -1590,3 +1620,150 @@ def test_cancelling_a_new_card_without_other_changes_keeps_it_saved(
     newCard = _addCard(win, 'input_segmentation', x=250, ok=False)
     newCard.dialog.cancel_button.click()
     assert not win.unsaved_work
+
+
+@pytest.mark.slow
+def test_unreadable_input_and_preprocess_card_files_are_reported(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """Malformed settings files of the input and pre-process cards are
+    listed in the "Workflow cards not loaded" prompt (the input card only
+    logged the error)."""
+    win = loadedWin
+    _addCard(win, 'input_image')
+    _addCard(win, 'preprocess_image', x=250)
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    card_files = [path for path in save_dir.iterdir() if path.name != 'main.json']
+    assert len(card_files) == 2
+    for path in card_files:
+        path.write_text('{{{ not valid [[[')
+
+    other = buildWin()
+    shown = _answerPrompts(monkeypatch)
+    assert other._loadWorkflowFromPath(str(save_dir))
+    (title, text), = shown
+    assert title == 'Workflow cards not loaded'
+    assert text.count('could not be read') == 2
+
+
+def test_undo_restores_the_title_and_outputs_of_input_cards(loadedWin):
+    """Undo (and redo) restore the title and the sized outputs of an input
+    card (it got the generic title and unsized outputs)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    title, outputs = imgCard.title, imgCard.output_types
+    assert title == 'image: phase'
+    assert outputs[0].SizeT == 2
+    _addCard(win, 'input_segmentation', x=250)
+    win._onUndoTriggered()
+    (restored,) = _cardsByKey(win, 'input_image')
+    assert restored is not imgCard
+    assert (restored.title, restored.output_types) == (title, outputs)
+    assert not restored._has_invalid_selection
+    win._onRedoTriggered()
+    (restored,) = _cardsByKey(win, 'input_image')
+    assert (restored.title, restored.output_types) == (title, outputs)
+
+
+@pytest.mark.slow
+def test_preprocess_card_without_steps_loads_without_prompts(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """A pre-process card saved without steps (e.g. restored by undo
+    before its step was set) loads without asking to set the default step,
+    which the user never picked."""
+    win = loadedWin
+    _addCard(win, 'preprocess_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    (ini_path,) = save_dir.glob('*.ini')
+    ini_path.write_text(
+        '[acdc.preprocess.metadata]\nkeep_input_data_type = True\n'
+    )
+
+    other = buildWin()
+    shown = _answerPrompts(monkeypatch)
+    assert other._loadWorkflowFromPath(str(save_dir))
+    assert shown == []
+    (card,) = _cardsByKey(other, 'preprocess_image')
+    assert card.dialog.getContent()['recipe'] == []
+    assert not other.unsaved_work
+
+
+def test_crop_card_lists_the_browsed_rois_after_new_images(
+        loadedWin, expPath, browsedRois, monkeypatch
+    ):
+    """The browsed ROI table survives Open New Image Folder... while
+    another crop mode is selected (switching back to it listed no ROIs)."""
+    win = loadedWin
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    dialog.browseCropSourceButton.click()
+    _selectItem(dialog.cropImagesSelector, 'none')
+    _clickOk(dialog)
+
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    cropCard._openDialog()
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    assert dialog.roiSelector.count() == 2
+    _clickOk(dialog)
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+def test_crop_card_is_valid_again_after_cancel_and_mode_change(
+        loadedWin, browsedRois
+    ):
+    """A card turned red by a ROI outside the input is valid again when
+    Cancel restores a ROI within it, or when another mode is selected (it
+    stayed red)."""
+    win = loadedWin
+    # ROI 0 (x: 0-5, y: 0-5) is within the image, ROI 1 (x: 2-10) is not
+    win.posData.SizeY = win.posData.SizeX = 6
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    dialog.browseCropSourceButton.click()
+    _selectItem(dialog.roiSelector, 0)
+    _clickOk(dialog)
+    assert not cropCard._has_invalid_selection
+
+    cropCard._openDialog()
+    _selectItem(dialog.roiSelector, 1)
+    assert cropCard._has_invalid_selection
+    dialog.cancel_clicked()
+    assert dialog.roiSelector.currentData() == 0
+    assert not cropCard._has_invalid_selection
+
+    cropCard._openDialog()
+    _selectItem(dialog.roiSelector, 1)
+    assert cropCard._has_invalid_selection
+    _selectItem(dialog.cropImagesSelector, 'none')
+    assert not cropCard._has_invalid_selection
+    _clickOk(dialog)
+
+
+def test_zstack_card_offers_the_z_slices_of_the_loaded_data_prep(
+        loadedWin, expPath
+    ):
+    """The option "Single plane (data prep) from loaded folder" is offered
+    when the loaded Position has a segmInfo.csv (it never was)."""
+    win = loadedWin
+    card = _addCard(win, 'zstack_manipulation')
+    selector = card.dialog.collapse3dTo2dSelector
+    assert selector.findData('single_plane_data_prep_loaded') == -1
+
+    pd.DataFrame({
+        'filename': [f'{BASENAME}phase'], 'frame_i': [0],
+        'z_slice_used_dataPrep': [0], 'which_z_proj': ['single z-slice'],
+    }).to_csv(
+        os.path.join(expPath, 'Position_1', 'Images', f'{BASENAME}segmInfo.csv'),
+        index=False
+    )
+    win.initData()
+    card._openDialog()
+    assert selector.findData('single_plane_data_prep_loaded') >= 0
+    _clickOk(card.dialog)

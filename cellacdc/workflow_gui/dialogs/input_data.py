@@ -3,7 +3,6 @@ selection, card metadata).
 """
 import logging
 import os
-import traceback
 import copy
 
 from qtpy.QtWidgets import (
@@ -96,9 +95,8 @@ class WorkflowInputDataDialog(
     The metadata of a selection is resolved once and cached in
     `selection_metadata_state` (key: the selection's file path, if found):
     from `posData`, else from the selected file's Position, else from the
-    file's shape. Segmentations of a z-projection (segmInfo.csv) get
-    SizeZ 1. The metadata editor replaces the cached sizes, which are saved
-    with the selection.
+    file's shape. The metadata editor replaces the cached sizes, which are
+    saved with the selection.
 
     Args:
         selection_options (set or list): Available options.
@@ -215,7 +213,6 @@ class WorkflowInputDataDialog(
                 load_metadata=True,
                 load_customCombineMetrics=True,
                 load_customAnnot=True,
-                loadSegmInfo=self.type == 'segmentation',
                 loadBkgrROIs=True,
                 load_dataPrep_ROIcoords=True,
                 load_dataprep_free_roi=True,
@@ -249,29 +246,6 @@ class WorkflowInputDataDialog(
             'img_data_shape': metadata_state.get('img_data_shape'),
         }
 
-    def _applySegmInfoAdjustmentsToMetadata(
-            self, metadata_state, selection, source_pos_data
-        ):
-        """Set SizeZ to 1 for a segmentation of a z-projection
-        (`which_z_proj` of segmInfo.csv)."""
-        if self.type != 'segmentation':
-            return
-        # No posData without images, no segmInfo_df when loading the
-        # selected file's Position failed
-        segm_info_df = getattr(source_pos_data, 'segmInfo_df', None)
-        if segm_info_df is None:
-            return
-
-        segm_info_key = selection
-        if os.path.isfile(selection):
-            filename = os.path.splitext(os.path.basename(selection))[0]
-            segm_info_key = filename.removeprefix(source_pos_data.basename)
-        if segm_info_key not in segm_info_df.index:
-            return
-        proj_method = segm_info_df.loc[segm_info_key]['which_z_proj']
-        if proj_method != 'single z-slice':
-            metadata_state['SizeZ'] = 1
-
     def _resolveSelectionState(self, selection):
         """Metadata of `selection` (cached): from `posData`, else from the
         selected file's Position, else from the file's shape, else sizes
@@ -280,10 +254,9 @@ class WorkflowInputDataDialog(
         if key in self.selection_metadata_state:
             return self.selection_metadata_state[key]
 
-        source_pos_data = self.posData
         metadata_state = {}
-        if source_pos_data is not None:
-            metadata_state = self._metadataFromPosData(source_pos_data)
+        if self.posData is not None:
+            metadata_state = self._metadataFromPosData(self.posData)
         elif os.path.isfile(selection):
             # The selected file or its Position's metadata may be
             # unreadable (e.g. an empty SizeT is NaN)
@@ -308,9 +281,6 @@ class WorkflowInputDataDialog(
                     )
 
         metadata_state = self._normalizeMetadataState(metadata_state)
-        self._applySegmInfoAdjustmentsToMetadata(
-            metadata_state, selection, source_pos_data
-        )
         self.selection_metadata_state[key] = metadata_state
         return metadata_state
 
@@ -387,19 +357,24 @@ class WorkflowInputDataDialog(
         DataClass = _OUTPUT_DATA_CLASSES[self.type]
         self.sigSetOutputs.emit({0: DataClass(**sizes)})
 
-    def ok_clicked(self):
-        """Keep the current selection and report whether it is valid (an
-        option or an existing file)."""
-        self.selected_value = self.selection_widget.currentText()
-        is_valid = (
-            self.selected_value in self.selection_options
-            or os.path.isfile(self.selected_value)
-        )
-        if is_valid:
+    def _isValidSelection(self, selection):
+        """Whether `selection` is an option or an existing file."""
+        return selection in self.selection_options or os.path.isfile(selection)
+
+    def _confirmSelection(self):
+        """Report whether `selected_value` is valid and emit the card's
+        title and outputs (unsized if it is invalid)."""
+        if self._isValidSelection(self.selected_value):
             self.sigSelectionValid.emit()
             self.selectionChanged(self.selected_value)
         else:
             self.sigSelectionInvalid.emit(self.selected_value)
+            self.sigSetOutputs.emit({0: _OUTPUT_DATA_CLASSES[self.type]()})
+
+    def ok_clicked(self):
+        """Keep the current selection and confirm it."""
+        self.selected_value = self.selection_widget.currentText()
+        self._confirmSelection()
         self.hide()
 
     def cancel_clicked(self):
@@ -417,19 +392,20 @@ class WorkflowInputDataDialog(
         return self.selection_widget.currentText()
 
     def setContent(self, content):
-        """Restore the selection and the metadata of `getContent()`."""
+        """Restore the selection and the metadata of `getContent()` and
+        confirm the selection as OK does (Cancel, undo, loading)."""
         self.selection_metadata_state = {
             self._selectionMetadataKey(key): self._normalizeMetadataState(value)
             for key, value in content['metadata_state'].items()
         }
         value = content['selected_value']
-        if not value:
-            return
-
-        self.selection_widget.setCurrentIndex(
-            self._ensureSelectionItem(value)
-        )
+        # Empty without options (no images)
+        if value:
+            self.selection_widget.setCurrentIndex(
+                self._ensureSelectionItem(value)
+            )
         self.selected_value = value
+        self._confirmSelection()
 
     def getContent(self):
         """The selection and the metadata of every selection seen
@@ -439,17 +415,17 @@ class WorkflowInputDataDialog(
             'metadata_state': copy.deepcopy(self.selection_metadata_state),
         }
 
-    def new_image_loaded(self, posData=None):
+    def new_image_loaded(self, posData):
         """Refill the dropdown with the channels of the WorkflowGui
         (parent).
 
-        The previous selection stays selected: if it is neither an option
-        nor a file anymore it is added back in red and
-        `sigSelectionInvalid` is emitted. The metadata of the options and
-        files is kept (also the one restored from a saved workflow).
+        The previous selection stays selected and is confirmed again with
+        the sizes of `posData` (the window's, None without images): if it is
+        neither an option nor a file anymore it is added back in red. The
+        metadata of the options and files is kept (also the one restored
+        from a saved workflow).
         """
-        if posData is not None:
-            self.posData = posData
+        self.posData = posData
 
         workflowGui = self.parent()
         if self.type == 'image':
@@ -468,30 +444,17 @@ class WorkflowInputDataDialog(
         }
 
         prev_selection = self.selected_value
+        # None while the card's first dialog is open
         if prev_selection is None:
             return
-        if prev_selection in self.selection_options:
-            self.selection_widget.setCurrentIndex(
-                self.selection_options.index(prev_selection)
-            )
-        elif os.path.isfile(prev_selection):
-            self.selection_widget.setCurrentIndex(
-                self._ensureSelectionItem(prev_selection)
-            )
-        else:
-            self.selection_widget.setCurrentIndex(
-                self._ensureSelectionItem(prev_selection, color='red')
-            )
-            self.sigSelectionInvalid.emit(prev_selection)
+        color = None if self._isValidSelection(prev_selection) else 'red'
+        self.selection_widget.setCurrentIndex(
+            self._ensureSelectionItem(prev_selection, color=color)
+        )
+        self._confirmSelection()
 
     def loadContent(self, path):
         """Restore the content saved by `saveContent` (.json appended if
-        missing), then confirm it as OK does (signals, card outputs)."""
-        self.show()
-        # The card settings file may be missing (path None) or malformed
-        try:
-            self.setContent(workflow_dialogs_content_files.readJson(path))
-        except Exception as e:
-            self.logger.info(f"Failed to load content from {path}: {e}")
-            traceback.print_exc()
-        self.ok_clicked()
+        missing). Errors (e.g. a malformed file) are raised: the window
+        reports them."""
+        self.setContent(workflow_dialogs_content_files.readJson(path))

@@ -84,22 +84,18 @@ class WorkflowBaseFunctions():
         )
 
     def setupDialog_cb(
-            self, parent=None, workflowGui=None, posData=None,
-            logger=_logger, preInitWorkflow_res=None
+            self, workflowGui=None, posData=None, logger=_logger,
+            preInitWorkflow_res=None
         ):
-        """Return the card's dialog (`setupDialog`; `parent`, the card
-        widget, is not used)."""
+        """Return the card's dialog (`setupDialog`)."""
         return self.setupDialog(
             workflowGui=workflowGui, posData=posData, logger=logger,
             preInitWorkflow_res=preInitWorkflow_res
         )
 
-    def initializeDialog_cb(
-            self, dialog, parent=None, workflowGui=None, posData=None,
-            preInitWorkflow_res=None, logger=_logger
-        ):
+    def initializeDialog_cb(self, dialog):
         """`initializeDialog`, then connect the signals that several
-        dialogs share (only `dialog` is used)."""
+        dialogs share."""
         self.initializeDialog(dialog)
         dialog.sigOkClicked.connect(self.updatePreview)
         # Only the dialogs whose selection changes the output type or can be
@@ -110,9 +106,8 @@ class WorkflowBaseFunctions():
             dialog.sigSelectionInvalid.connect(self.notifySelectionInvalid)
             dialog.sigSelectionValid.connect(self.notifySelectionValid)
 
-    def renderDialogPreview(self, parent=None, workflowGui=None, posData=None):
-        """Return the sidebar preview: `dryrunDialog` rendered off screen
-        (`parent` is not used)."""
+    def renderDialogPreview(self, workflowGui=None, posData=None):
+        """Return the sidebar preview: `dryrunDialog` rendered off screen."""
         dialog = self.dryrunDialog(workflowGui=workflowGui, posData=posData)
         dialog.setAttribute(Qt.WA_DontShowOnScreen, True)
         dialog.show()
@@ -178,7 +173,7 @@ class WorkflowCombineChannelsFunctions(WorkflowBaseFunctions):
             preInitWorkflow_res=None
         ):
         return workflow_dialogs_preprocessing.CombineChannelsSetupDialogWorkflow(
-            parent=workflowGui, logger=logger
+            parent=workflowGui
         )
 
     def initializeDialog(self, dialog):
@@ -329,7 +324,7 @@ class WorkflowPostProcessSegmFunctions(WorkflowBaseFunctions):
 
     def dryrunDialog(self, workflowGui=None, posData=None):
         return workflow_dialogs_segmentation.PostProcessSegmDialogWorkflow(
-            posData=posData, parent=workflowGui
+            parent=workflowGui
         )
 
     def setupDialog(
@@ -337,7 +332,7 @@ class WorkflowPostProcessSegmFunctions(WorkflowBaseFunctions):
             preInitWorkflow_res=None
         ):
         return workflow_dialogs_segmentation.PostProcessSegmDialogWorkflow(
-            posData=posData, parent=workflowGui, logger=logger
+            parent=workflowGui
         )
 
     def initializeDialog(self, dialog):
@@ -360,7 +355,7 @@ class WorkflowSetMeasurementsFunctions(WorkflowBaseFunctions):
             preInitWorkflow_res=None
         ):
         return workflow_dialogs_measurements.SetMeasurementsDialogWorkflow(
-            posData=posData, parent=workflowGui, logger=logger
+            posData=posData, parent=workflowGui
         )
 
     def initializeDialog(self, dialog):
@@ -434,7 +429,7 @@ class SegmentFunctions(WorkflowBaseFunctions):
         # None: card restored without its model choice (not in main.json)
         if selected_model in (None, 'Automatic thresholding', 'thresholding'):
             return workflow_dialogs_segmentation.ThresholdSegmDialogWorkflow(
-                parent=workflowGui, logger=logger
+                parent=workflowGui
             )
 
         specs = self._modelSpecs.setdefault(workflowGui, {})
@@ -460,7 +455,6 @@ class SegmentFunctions(WorkflowBaseFunctions):
             addPostProcessParams=False,
             hideOnClosing=True,
             useInput2AsSecondChannelToggle=True,
-            logger=logger,
         )
 
     def initializeDialog(self, dialog):
@@ -516,15 +510,15 @@ class TrackingFunctions(WorkflowBaseFunctions):
 
         if selected_tracker == 'BayesianTracker':
             return workflow_dialogs_segmentation.BayesianTrackerDialogWorkflow(
-                parent=workflowGui, posData=posData, logger=logger
+                parent=workflowGui, posData=posData
             )
         if selected_tracker == 'CellACDC':
             return workflow_dialogs_segmentation.CellACDCTrackerDialogWorkflow(
-                parent=workflowGui, logger=logger
+                parent=workflowGui
             )
         if selected_tracker == 'delta':
             return workflow_dialogs_segmentation.DeltaTrackerDialogWorkflow(
-                parent=workflowGui, posData=posData, logger=logger
+                parent=workflowGui, posData=posData
             )
 
         tracker_module = segm_models.import_tracker_module(selected_tracker)
@@ -546,7 +540,6 @@ class TrackingFunctions(WorkflowBaseFunctions):
             addPreProcessParams=False,
             addPostProcessParams=False,
             hideOnClosing=True,
-            logger=logger,
             requiresInputImage=segm_models.isIntensityImgRequiredForTracker(
                 tracker_module
             ),
