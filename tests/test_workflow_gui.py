@@ -22,6 +22,7 @@ from cellacdc.myutils import app_info, segm_models
 from cellacdc.service import model_execution
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.shared.dialogs import tracker_params as dialogs_tracker_params
 from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from cellacdc.workflow_gui import cards as workflow_cards
@@ -2603,3 +2604,159 @@ def test_saved_workflow_on_other_experiment_data(
     )
     # The windows are raised after 50 ms
     QTest.qWait(100)
+
+
+# --- segmentation card dialogs ---
+
+
+def _segmentCard(win):
+    (card,) = _cardsByKey(win, 'segment')
+    return card
+
+
+@pytest.mark.slow
+def test_segment_card_keeps_its_input_2_and_model_options(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """"Pass input 2 as second channel" and "Reduce memory usage" of the
+    Segment card survive undo/redo and save/load: the card gets back its
+    input 2 and its connection is drawn (the toggle was not saved: the
+    card came back with input 1 only and the connection was not drawn)."""
+    win = loadedWin
+    QDialogSelectModel = dialogs_model_selection.QDialogSelectModel
+    _fakeSegmentModel(monkeypatch)
+    imgCard = _addCard(win, 'input_image')
+    card = _addCard(win, 'segment', x=250, ok=False)
+    # Model parameters named like metadata keys start from the metadata
+    assert card.dialog.df_metadata is win.posData.metadata_df
+    card.dialog.passInput2AsSecondChannelToggle.setChecked(True)
+    card.dialog.reduceMemUsageToggle.setChecked(True)
+    _clickOk(card.dialog)
+    assert len(card.input_circles) == 2
+    _connect(win, imgCard, 0, card, 0)
+    _connect(win, imgCard, 0, card, 1)
+
+    win._onUndoTriggered()
+    win._onRedoTriggered()
+    assert len(_segmentCard(win).input_circles) == 2
+    assert len(win.dropZone.lines) == len(win.dropZone.connection_lines) == 2
+
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    # For the sidebar previews (the saved model is not asked again)
+    monkeypatch.setattr(
+        dialogs_model_selection, 'QDialogSelectModel', QDialogSelectModel
+    )
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    loadedCard = _segmentCard(other)
+    assert loadedCard.dialog.passInput2AsSecondChannelToggle.isChecked()
+    assert loadedCard.dialog.reduceMemUsageToggle.isChecked()
+    assert len(loadedCard.input_circles) == 2
+    assert (
+        len(other.dropZone.lines) == len(other.dropZone.connection_lines) == 2
+    )
+    assert other.records.errors() == []
+
+
+@pytest.mark.slow
+def test_tracker_card_keeps_its_parameters_named_like_metadata(
+        loadedWin, expPath, monkeypatch
+    ):
+    """A tracker parameter named like a metadata key (PhysicalSizeX) starts
+    from the metadata, then keeps the card's value on Cancel and undo (the
+    restores skipped it: Cancel kept the cancelled value, undo the
+    metadata value)."""
+    _setMetadata(expPath, PhysicalSizeX=0.5)
+    win = loadedWin
+    win.initData()
+    monkeypatch.setattr(
+        workflow_cards.TrackingFunctions, 'preInitWorkflowDialog',
+        lambda self, workflowGui=None: 'CellACDC_2steps'
+    )
+
+    def physicalSizeX():
+        (card,) = _cardsByKey(win, 'track')
+        (argWidget,) = [
+            argWidget for argWidget in card.dialog.init_argsWidgets
+            if argWidget.name == 'PhysicalSizeX'
+        ]
+        return argWidget.widget
+
+    card = _addCard(win, 'track', ok=False)
+    assert physicalSizeX().value() == 0.5
+    physicalSizeX().setValue(0.25)
+    _clickOk(card.dialog)
+    card._openDialog()
+    physicalSizeX().setValue(2.0)
+    card.dialog.close()
+    assert physicalSizeX().value() == 0.25
+
+    win._onUndoTriggered()
+    win._onRedoTriggered()
+    assert physicalSizeX().value() == 0.25
+
+
+@pytest.mark.slow
+def test_post_process_card_keeps_disabled_filters_and_features(
+        loadedWin, buildWin, tmp_path
+    ):
+    """A disabled post-processing filter ("Disable" checked, saved as None)
+    survives Cancel and save/load (restoring it raised TypeError: the card
+    file could not be loaded), and the custom features come back with their
+    limits."""
+    win = loadedWin
+    card = _addCard(win, 'postprocess_segmentation', ok=False)
+    groupbox = card.dialog.postProcessGroupbox
+    groupbox.minSize_SB.checkbox.setChecked(True)
+    _clickOk(card.dialog)
+    card._openDialog()
+    groupbox.minSize_SB.checkbox.setChecked(False)
+    card.dialog.cancel_cb()
+    assert groupbox.kwargs()['min_area'] is None
+
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    assert other.records.errors() == []
+    (loadedCard,) = _cardsByKey(other, 'postprocess_segmentation')
+    loadedGroupbox = loadedCard.dialog.postProcessGroupbox
+    assert loadedGroupbox.minSize_SB.checkbox.isChecked()
+    assert loadedGroupbox.kwargs() == groupbox.kwargs()
+
+    # A metrics input the card does not have yet stays shown (in red)
+    loadedCard.dialog.setContent({
+        **loadedCard.dialog.getContent(),
+        'selected_features_range': {'cell_area_pxl': (10.0, None)},
+        'selected_features_group': {'cell_area_pxl': 'external_metrics'},
+    })
+    features = loadedGroupbox.selectedFeaturesDialog.groupbox
+    (selector,) = features.selectors
+    assert selector.text() == 'cell_area_pxl'
+    assert selector.lowRangeWidgets.value() == 10.0
+    assert selector.highRangeWidgets.value() is None
+
+
+def test_delta_tracker_ok_without_the_original_images(loadedWin, monkeypatch):
+    """The Delta card's OK needs no original images path (the card's
+    input), the Delta parameters window warns about a missing one (it
+    raised AttributeError: its warning did not exist)."""
+    win = loadedWin
+    monkeypatch.setattr(
+        workflow_cards.TrackingFunctions, 'preInitWorkflowDialog',
+        lambda self, workflowGui=None: 'delta'
+    )
+    card = _addCard(win, 'track')
+    assert not card._is_first_dialog_interaction_pending
+
+    warnings = []
+    monkeypatch.setattr(
+        widgets_message_box.myMessageBox, 'critical',
+        lambda self, parent, title, txt, **kwargs: warnings.append(title)
+    )
+    window = dialogs_tracker_params.DeltaTrackerParamsWin()
+    window.modelPathLineEdit.setText(str(win.posData.images_path) + '_gone')
+    window.ok_cb()
+    assert warnings == ['Invalid path']
+    window.deleteLater()

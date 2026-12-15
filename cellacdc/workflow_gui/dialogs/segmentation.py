@@ -1,7 +1,6 @@
 """Workflow GUI dialogs of the segmentation, tracking and post-processing
 cards (subclasses of the shared model and tracker parameter dialogs).
 """
-import os
 import io
 
 from qtpy.QtWidgets import QVBoxLayout
@@ -26,6 +25,13 @@ class SegmModelParamsDialogWorkflow(dialogs_model_params.QDialogModelParams):
     def __init__(self, *args, **kwargs):
         kwargs.setdefault('hideOnClosing', True)
         super().__init__(*args, **kwargs)
+        # Metadata only pre-fills new cards (the constructor's last
+        # parameters skipped these widgets): restores apply the card's values
+        for argWidget in (
+                *self.init_argsWidgets, *self.argsWidgets,
+                *(self.extraArgsWidgets or []),
+            ):
+            vars(argWidget.widget).pop('isMetadataValue', None)
 
     def ok_cb(self, checked=False):
         super().ok_cb(checked)
@@ -50,59 +56,26 @@ class SegmModelParamsDialogWorkflow(dialogs_model_params.QDialogModelParams):
             return
         super().keyPressEvent(event)
 
-    def _configPars(self):
-        config_pars = self.getConfigPars(create_new=True)
-        # Only the Segment card's dialog has it (not the trackers' ones)
-        if hasattr(self, 'reduceMemUsageToggle'):
-            config_pars[f'{self.model_name}.additional_segm_params'] = {
-                self.reduceMemUsageToggle.label:
-                    str(self.reduceMemUsageToggle.isChecked())
-            }
-        return config_pars
-
-    def _loadConfigPars(self, cp):
-        self.loadPreprocRecipe(configPars=cp)
-        self.loadLastSelection(
-            f'{self.model_name}.init', self.init_argsWidgets, configPars=cp
-        )
-        self.loadLastSelection(
-            f'{self.model_name}.segment', self.argsWidgets, configPars=cp
-        )
-        if self.extraArgsWidgets:
-            self.loadLastSelection(
-                f'{self.model_name}.extra', self.extraArgsWidgets,
-                configPars=cp,
-            )
-        self.loadLastSelectionPostProcess(configPars=cp)
-
-        if hasattr(self, 'reduceMemUsageToggle'):
-            section = f'{self.model_name}.additional_segm_params'
-            option = self.reduceMemUsageToggle.label
-            if cp.has_option(section, option):
-                self.reduceMemUsageToggle.setChecked(
-                    cp.getboolean(section, option)
-                )
-
     def getContent(self):
         ini_buffer = io.StringIO()
-        self._configPars().write(ini_buffer)
+        self.entireRecipeConfigPars().write(ini_buffer)
         return {'config_ini': ini_buffer.getvalue()}
 
     def setContent(self, content):
         cp = config.ConfigParser()
         cp.read_string(content['config_ini'])
-        self._loadConfigPars(cp)
+        self.loadRecipeFromConfigPars(cp)
 
     def saveContent(self, path):
         ini_path = workflow_dialogs_content_files.withExt(path, '.ini')
         with open(ini_path, 'w') as f:
-            self._configPars().write(f)
+            self.entireRecipeConfigPars().write(f)
 
     def loadContent(self, path):
         cp = config.ConfigParser()
         cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
         workflow_dialogs_content_files.applyAndAccept(
-            self, lambda: self._loadConfigPars(cp), self.ok_cb
+            self, lambda: self.loadRecipeFromConfigPars(cp), self.ok_cb
         )
 
     def passInput2AsSecondChannelToggled_cb(self, checked):
@@ -256,18 +229,6 @@ class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_par
     def ok_cb(self, checked=False):
         # Not the base `ok_cb`: it requires the hidden images path to exist.
         # `cancel` stays True: closing the window later (X) is a cancel
-        model_path = self.modelPathLineEdit.text().strip()
-        self.params = {
-            'original_images_path': (
-                os.path.normpath(model_path) if model_path else ''
-            ),
-            'verbose': self.verboseToggle.isChecked(),
-            'legacy': self.legacyToggle.isChecked(),
-            'pickle': self.pickleToggle.isChecked(),
-            'movie': self.movieToggle.isChecked(),
-            'model_type': self.updateMethodCombobox.currentText(),
-            'single mothermachine chamber': self.chamberToggle.isChecked(),
-        }
         self.hide()
         self.sigOkClicked.emit()
 
@@ -320,25 +281,6 @@ class ThresholdSegmDialogWorkflow(dialogs_model_params.QDialogAutomaticThreshold
         # getattr: a metrics output has no sizes (reported by the validation)
         size_z = getattr(input_0, 'SizeZ', None)
         self._set3DCheckboxEnabled(size_z is not None and size_z > 1)
-
-    def setContent(self, content):
-        """`content` is `getContent()` or the section of the card file
-        (values as text)."""
-        self.sigmaGaussSpinbox.setValue(float(content['gauss_sigma']))
-        method = content['threshold_method'].removeprefix('threshold_')
-        self.threshMethodCombobox.setCurrentText(method.capitalize())
-        # A bool, or its text (bool('False') is True)
-        segment_3D = config.ConfigParser.BOOLEAN_STATES[
-            str(content['segment_3D_volume']).lower()
-        ]
-        # Disabled for 2D inputs, with slice-by-slice checked
-        if self.segment3Dcheckbox.isEnabled():
-            # Radio buttons: unchecking the checked one is ignored
-            if segment_3D:
-                self.segment3Dcheckbox.setChecked(True)
-            else:
-                self.segmentSliceBySliceCheckbox.setChecked(True)
-        self.getContent()
 
     def saveContent(self, path):
         cp = config.ConfigParser()
@@ -431,11 +373,6 @@ class PostProcessSegmDialogWorkflow(
             self._externalMetricsFromInputs()
         )
 
-    def _setCheckableRangeValue(self, range_widgets, value):
-        range_widgets.checkbox.setChecked(value is not None)
-        if value is not None:
-            range_widgets.spinbox.setValue(value)
-
     def hasInvalidContent(self):
         groupbox = self.postProcessGroupbox.selectedFeaturesDialog.groupbox
         return groupbox.hasInvalidExternalMetrics(blink_on_invalid=True)
@@ -461,20 +398,11 @@ class PostProcessSegmDialogWorkflow(
 
     def setContent(self, content):
         self.postProcessGroupbox.restoreFromKwargs(content['kwargs'])
-
         groupbox = self.postProcessGroupbox.selectedFeaturesDialog.groupbox
-        groupbox.resetFields()  # leaves one empty selector
-        features_range = content['selected_features_range']
-        while len(groupbox.selectors) < len(features_range):
-            groupbox.addFeatureField()
-
-        for selector, (feature_name, (low_val, high_val)) in zip(
-                groupbox.selectors, features_range.items()
-            ):
-            selector.setText(feature_name)
-            selector.featureGroup = content['selected_features_group'][feature_name]
-            self._setCheckableRangeValue(selector.lowRangeWidgets, low_val)
-            self._setCheckableRangeValue(selector.highRangeWidgets, high_val)
+        groupbox.setSelectedFeaturesRange(
+            content['selected_features_range'],
+            content['selected_features_group'],
+        )
 
     def ok_cb(self):
         self.cancel = False

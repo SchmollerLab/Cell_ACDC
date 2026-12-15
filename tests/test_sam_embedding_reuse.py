@@ -432,3 +432,83 @@ def test_segmentation_parameters_have_pre_and_post_processing(
         assert selector.selectButton.text() == prompt
     finally:
         win.close()
+
+
+def test_entire_recipe_restores_disabled_filters_features_and_options(
+        tmp_path
+    ):
+    """A recipe (`entireRecipeConfigPars`, "Save all parameters to recipe
+    file...") loads back a disabled post-processing filter (it came back
+    enabled with the default value), the custom features with their
+    limits and "Reduce memory usage" (not restored)."""
+    from qtpy.QtWidgets import QApplication
+    from cellacdc import measurements
+    from cellacdc.myutils import segm_models
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+
+    QApplication.instance() or QApplication([])
+    thresholding = segm_models.import_segment_module('thresholding')
+    init_params, segment_params = segm_models.getModelArgSpec(thresholding)
+    position = SimpleNamespace(SizeZ=1, isSegm3D=False, user_ch_name='phase')
+
+    def window():
+        return dialogs_model_params.QDialogModelParams(
+            init_params, segment_params, 'thresholding', posData=position,
+            initLastParams=False, add_additional_segm_params=True,
+        )
+
+    saved, loaded = window(), window()
+    try:
+        saved.postProcessGroupbox.minSize_SB.checkbox.setChecked(True)
+        selector, = (
+            saved.postProcessGroupbox.selectedFeaturesDialog.groupbox.selectors
+        )
+        selector.setText('cell_area_pxl')
+        selector.lowRangeWidgets.checkbox.setChecked(True)
+        selector.lowRangeWidgets.spinbox.setValue(10)
+        saved.reduceMemUsageToggle.setChecked(True)
+
+        loaded.loadRecipeFromConfigPars(saved.entireRecipeConfigPars())
+        groupbox = loaded.postProcessGroupbox
+        assert groupbox.kwargs() == saved.postProcessGroupbox.kwargs()
+        assert groupbox.kwargs()['min_area'] is None
+        assert groupbox.selectedFeaturesRange() == {'cell_area_pxl': (10, None)}
+        assert groupbox.selectedFeaturesDialog.groupbox.selectedFeaturesGroup() == {
+            'cell_area_pxl': measurements.get_metric_group_name('cell_area_pxl')
+        }
+        assert loaded.reduceMemUsageToggle.isChecked()
+    finally:
+        saved.close()
+        loaded.close()
+
+
+def test_automatic_thresholding_restores_slice_by_slice():
+    """The automatic thresholding window of the main GUI and the
+    segmentation module restores a saved "No, segment slice-by-slice" (its
+    radio button stayed on "Yes")."""
+    import os
+    from qtpy.QtWidgets import QApplication
+    from cellacdc import config
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+
+    QApplication.instance() or QApplication([])
+    settings = config.ConfigParser()
+    settings['thresholding.segment'] = {
+        'gauss_sigma': '2.0', 'threshold_method': 'threshold_li',
+        'segment_3D_volume': 'False',
+    }
+    ini_path = os.path.join(
+        dialogs_model_params.settings_folderpath, 'last_params_segm_models.ini'
+    )
+    with open(ini_path, 'w') as file:
+        settings.write(file)
+
+    win = dialogs_model_params.QDialogAutomaticThresholding()
+    try:
+        assert win.segmentSliceBySliceCheckbox.isChecked()
+        assert win.getContent() == {
+            'gauss_sigma': 2.0, 'threshold_method': 'threshold_li',
+            'segment_3D_volume': False,
+        }
+    finally:
+        win.close()
