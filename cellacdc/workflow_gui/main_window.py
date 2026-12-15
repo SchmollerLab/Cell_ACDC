@@ -7,7 +7,7 @@ from qtpy.QtWidgets import (
     QSizePolicy, QPlainTextEdit, QAbstractItemView, QAction,
     QPushButton, QDockWidget, QApplication,
 )
-from qtpy.QtCore import Signal, Qt, QTimer, QThread
+from qtpy.QtCore import Signal, Qt, QTimer, QThread, QSettings
 
 import os
 import re
@@ -17,7 +17,6 @@ import copy
 import tempfile
 import logging
 import traceback
-import pandas as pd
 from collections import deque
 from contextlib import contextmanager
 from datetime import datetime
@@ -37,6 +36,7 @@ from . import cards as workflow_cards
 from . import data_types as workflow_data_types
 from . import widgets as workflow_widgets
 from . import workers as workflow_workers
+from .execution import data as workflow_execution_data
 from .execution import engine as workflow_execution_engine
 
 
@@ -114,10 +114,13 @@ class WorkflowGui(QMainWindow):
         version (str): GUI version string (optional).
 
     Attributes:
-        data (list): Loaded position data, one per Position.
-        posData: The first Position's data (defaults of the dialogs).
-        img_channels (set): Image channels that every Position has.
-        segm_channels (set): Segmentation files that every Position has.
+        data (list): Images folder of each loaded Position.
+        posData: The first Position's data (sizes and defaults of the
+            dialogs).
+        img_channels (list): Image channels that every Position has, in
+            the order of the first Position.
+        segm_channels (list): Segmentation end names that every Position
+            has, in the order of the first Position.
         sidebar (WorkflowSidebar): The available cards.
         dropZone (WorkflowZone): The canvas.
 
@@ -158,48 +161,70 @@ class WorkflowGui(QMainWindow):
 
     def initData(self):
         """Load the Positions of `self.selectedExpPaths` and the channels
-        and segmentation files that all of them have (the data loaded
-        before is replaced only once every Position is loaded)."""
-        data = []
-        # The first Position gives the defaults of the dialogs, the others
-        # are only needed to run the workflow
+        and segmentation files that all of them have, in the order of the
+        first Position (the data loaded before is replaced only once every
+        Position is loaded).
+
+        Only the first Position is loaded (`_loadFirstPosition`): it gives
+        the sizes and defaults of the dialogs, the others are only needed
+        to run the workflow."""
+        images_paths = [
+            os.path.join(path, pos, 'Images')
+            for path, positions in self.selectedExpPaths.items()
+            for pos in positions
+        ]
         firstPosData = None
-        img_channels = set()
-        segm_channels = set()
+        img_channels, segm_channels = [], []
+        for images_path in images_paths:
+            self.logger.info(f'Loading data from {images_path}')
+            basename, chNames = filesystem.getBasenameAndChNames(images_path)
+            segm_endnames = load.get_endnames(
+                basename, load.get_segm_files(images_path)
+            )
+            if firstPosData is None:
+                firstPosData = self._loadFirstPosition(images_path)
+                img_channels = list(chNames)
+                # dict: an old segm.npy next to its .npz has the same end name
+                segm_channels = list(dict.fromkeys(segm_endnames))
+                continue
 
-        for path, positions in self.selectedExpPaths.items():
-            for pos in positions:
-                images_path = os.path.join(path, pos, 'Images')
-                self.logger.info(f'Loading data from {images_path}')
-                posData = load.loadData(images_path)
-                data.append(posData)
-                basename, chNames = filesystem.getBasenameAndChNames(
-                    images_path
-                )
-                segm_endnames = set(load.get_endnames(
-                    basename, load.get_segm_files(images_path)
-                ))
-                if firstPosData is not None:
-                    img_channels &= set(chNames)
-                    segm_channels &= segm_endnames
-                    continue
+            img_channels = [ch for ch in img_channels if ch in chNames]
+            segm_channels = [
+                endname for endname in segm_channels
+                if endname in segm_endnames
+            ]
 
-                firstPosData = posData
-                posData.loadOtherFiles(
-                    load_metadata=True,
-                    load_customCombineMetrics=True,
-                    load_customAnnot=True,
-                    loadSegmInfo=True,
-                    loadBkgrROIs=True,
-                    load_segm_data=False,
-                    load_dataPrep_ROIcoords=True,
-                    load_dataprep_free_roi=True,
-                )
-                img_channels = set(chNames)
-                segm_channels = segm_endnames
-
-        self.data, self.posData = data, firstPosData
+        self.data, self.posData = images_paths, firstPosData
         self.img_channels, self.segm_channels = img_channels, segm_channels
+
+    def _loadFirstPosition(self, images_path):
+        """posData of the Position in `images_path`, loaded as the
+        segmentation module loads its first Position: its first channel
+        file (`execution.data.first_channel_file`), the image (its shape
+        gives SizeY/SizeX and, without metadata.csv, SizeT/SizeZ), the
+        metadata and the data prep files.
+
+        Raises:
+            FileNotFoundError: The Position has no channel file.
+        """
+        filePath, chName = workflow_execution_data.first_channel_file(images_path)
+        # No QParent: loading errors are raised (`_setExperimentData` reports
+        # them) instead of shown in a prompt that loading would ignore
+        posData = load.loadData(filePath, chName)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        posData.loadImgData()
+        posData.loadOtherFiles(
+            load_metadata=True,
+            load_customCombineMetrics=True,
+            load_customAnnot=True,
+            loadSegmInfo=True,
+            loadBkgrROIs=True,
+            load_segm_data=False,
+            load_dataPrep_ROIcoords=True,
+            load_dataprep_free_roi=True,
+        )
+        return posData
 
     def _rebuildSidebarCards(self, build_widgets):
         """Fill the sidebar with the cards of `FUNCTIONS_TO_ADD` by group
@@ -414,9 +439,7 @@ class WorkflowGui(QMainWindow):
         self.infoAction.setToolTip('Show brief workflow usage help')
         self.infoAction.triggered.connect(self._onWorkflowInfoTriggered)
 
-        self.openLogFileLocationAction = QAction(
-            'Open log file location', self
-        )
+        self.openLogFileLocationAction = QAction('Show log files...', self)
         self.openLogFileLocationAction.triggered.connect(
             lambda: filesystem.showInExplorer(self.logs_path)
         )
@@ -424,11 +447,11 @@ class WorkflowGui(QMainWindow):
         self.aboutAction = QAction('About Cell-ACDC', self)
         self.aboutAction.triggered.connect(self._onAboutCellAcdcTriggered)
 
-        self.undoAction = QAction('Undo', self)
+        self.undoAction = QAction(QIcon(':undo.svg'), 'Undo', self)
         self.undoAction.setShortcut('Ctrl+Z')
         self.undoAction.triggered.connect(self._onUndoTriggered)
 
-        self.redoAction = QAction('Redo', self)
+        self.redoAction = QAction(QIcon(':redo.svg'), 'Redo', self)
         self.redoAction.setShortcut('Ctrl+Y')
         self.redoAction.triggered.connect(self._onRedoTriggered)
 
@@ -530,6 +553,10 @@ class WorkflowGui(QMainWindow):
         width = int(screen.width() * 0.8)
         height = int(screen.height() * 0.8)
         self.setGeometry((screen.width() - width) // 2, (screen.height() - height) // 2, width, height)
+        # Size and position of the last session (saved in closeEvent)
+        geometry = QSettings('schmollerlab', 'acdc_workflow').value('geometry')
+        if geometry is not None:
+            self.restoreGeometry(geometry)
 
     def run(self, module='acdc_workflow', logs_path=None):
         """Set up the logger, build the window and show it.
@@ -1022,6 +1049,11 @@ class WorkflowGui(QMainWindow):
             return
 
         self.closeGUI = True
+        QSettings('schmollerlab', 'acdc_workflow').setValue(
+            'geometry', self.saveGeometry()
+        )
+        self.logger.info('Closing workflow GUI logger...')
+        self.logger.close()
         self.sigClosed.emit(self)
 
     def _previousWorkflowFiles(self, save_dir):
@@ -1109,56 +1141,13 @@ class WorkflowGui(QMainWindow):
                 # E.g. a file of the backup open in another program
                 self.logger.info(f'Failed to remove old backup {old_backup}: {e}')
 
-    def _readRecentWorkflowPaths(self):
-        """Read recent workflow folder paths sorted by latest opened timestamp."""
-        if not os.path.exists(recentWorkflowPaths_path):
-            return []
-
-        try:
-            df = pd.read_csv(recentWorkflowPaths_path, index_col='index')
-            df = df.sort_values('opened_last_on', ascending=False)
-            paths = [str(path).strip() for path in df['path']]
-        except Exception as e:
-            # The settings file may be malformed
-            self.logger.info(f'Failed to read recent workflows list: {e}')
-            return []
-
-        return [path for path in paths if path]
-
-    def _addToRecentWorkflowPaths(self, workflow_path):
-        """Put `workflow_path` first in the recent workflows (max. 40)."""
-        workflow_path = workflow_path.replace('\\', '/')
-        recent_paths = [workflow_path]
-        opened_on = [datetime.now()]
-        if os.path.exists(recentWorkflowPaths_path):
-            try:
-                df = pd.read_csv(recentWorkflowPaths_path, index_col='index')
-                previous = [
-                    (path, opened)
-                    for path, opened in zip(df['path'], df['opened_last_on'])
-                    if path != workflow_path
-                ]
-            except Exception:
-                # A malformed settings file is replaced
-                previous = []
-            recent_paths += [path for path, _ in previous]
-            opened_on += [opened for _, opened in previous]
-
-        df = pd.DataFrame({
-            'path': recent_paths[:40],
-            'opened_last_on': pd.Series(opened_on[:40], dtype='datetime64[ns]')
-        })
-        df.index.name = 'index'
-        df.to_csv(recentWorkflowPaths_path)
-
     def _populateOpenRecentWorkflowsMenu(self):
         """Populate the Open Recent Workflow submenu from CSV history."""
         menu = self.openRecentWorkflowMenu
         menu.clear()
-        recent_paths = [
-            path for path in self._readRecentWorkflowPaths()
-            if os.path.isdir(path)
-        ]
+        recent_paths, _ = filesystem.get_recent_paths(
+            csv_path=recentWorkflowPaths_path
+        )
         for workflow_path in recent_paths:
             # Owned by the menu: menu.clear() deletes them at the next show
             action = menu.addAction(workflow_path)
@@ -1176,7 +1165,7 @@ class WorkflowGui(QMainWindow):
 
         self.loadedWorkflowPath = save_dir
         self._resetHistory()
-        self._addToRecentWorkflowPaths(save_dir)
+        filesystem.addToRecentPaths(save_dir, csv_path=recentWorkflowPaths_path)
         QTimer.singleShot(50, self._raiseGuiToFront)
         return True
 
@@ -1237,6 +1226,9 @@ class WorkflowGui(QMainWindow):
                 '(details in the log). Files of the previous save that were '
                 'already replaced are in its <code>backups</code> folder.<br><br>'
                 'Thank you for your patience!'
+            )
+            msg.addShowInFileManagerButton(
+                self.logs_path, txt='Show log file...'
             )
             msg.warning(self, 'Workflow not saved', txt, commands=(save_dir,))
             return None
@@ -1434,6 +1426,17 @@ class WorkflowGui(QMainWindow):
         is_valid, errors, main_data = self.verifyWorkflowFolderStructure(save_dir)
         if not is_valid:
             self._logErrors('Invalid workflow folder structure:', errors)
+            items = '<br>'.join(f'- {html.escape(error)}' for error in errors)
+            msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+            txt = html_utils.paragraph(
+                'The folder below is <b>not a valid saved workflow</b>:'
+                f'<br><br>{items}<br><br>'
+                'Please, select a folder saved with "Save Workflow".'
+            )
+            msg.warning(
+                self, 'Workflow not loaded', txt, commands=(save_dir,),
+                path_to_browse=save_dir
+            )
             return False
 
         if not self._setExperimentData(
@@ -1467,6 +1470,7 @@ class WorkflowGui(QMainWindow):
             'To keep them, please, do not save this workflow and load it '
             'again once the problem is solved. Thank you for your patience!'
         )
+        msg.addShowInFileManagerButton(self.logs_path, txt='Show log file...')
         msg.warning(self, 'Workflow cards not loaded', txt)
 
     def verifyWorkflowSaveFiles(self, save_dir):
@@ -1695,7 +1699,9 @@ class WorkflowGui(QMainWindow):
 
             if self.saveWorkflow(save_dir) is not None:
                 self.loadedWorkflowPath = save_dir
-                self._addToRecentWorkflowPaths(save_dir)
+                filesystem.addToRecentPaths(
+                    save_dir, csv_path=recentWorkflowPaths_path
+                )
 
     def _onSaveWorkflowTriggered(self):
         """Save to current workflow path or prompt if not yet set."""
@@ -1709,7 +1715,9 @@ class WorkflowGui(QMainWindow):
 
         with self._lockIoActions():
             if self.saveWorkflow(self.loadedWorkflowPath) is not None:
-                self._addToRecentWorkflowPaths(self.loadedWorkflowPath)
+                filesystem.addToRecentPaths(
+                    self.loadedWorkflowPath, csv_path=recentWorkflowPaths_path
+                )
 
     def _onRunWorkflowTriggered(self):
         """Run the workflow on its Positions: refused while it has issues,
@@ -1895,7 +1903,8 @@ class WorkflowGui(QMainWindow):
                 if save else 'Select workflow folder to load'
             ),
             basedir=workflow_default_save_folderpath,
-            allow_images_path=False,
+            # Its refusal says 'You cannot save to the Images folder'
+            allow_images_path=not save,
         )
 
         if not base_dir:

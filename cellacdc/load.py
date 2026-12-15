@@ -441,6 +441,46 @@ def load_metadata_df(images_path):
         parse_metadata_csv_file(filepath)
         return pd.read_csv(filepath).set_index('Description')
 
+def read_segm_info_csv(csv_path, default_filename=None):
+    """Read a segmInfo.csv table indexed by (filename, frame_i), sorted,
+    without broken or duplicated rows. The file is not changed.
+
+    Tables of old versions without a 'filename' column get
+    `default_filename` (KeyError if None).
+    """
+    df = pd.read_csv(csv_path)
+    # In some old versions, there was a bug that removed the
+    # 'filename', and the 'frame_i' column names, so
+    # we check if they are not present and rename the
+    # 'Unnamed: 0' and 'Unnamed: 1' to filename and frame_i
+    if 'Unnamed: 0' in df.columns and 'Unnamed: 1' in df.columns:
+        df = df.rename(
+            columns={
+                'Unnamed: 0': 'filename',
+                'Unnamed: 1': 'frame_i'
+            }
+        )
+    if 'filename' not in df.columns and default_filename is not None:
+        df['filename'] = default_filename
+    # Drop broken rows only: other columns may be empty, e.g.
+    # when they were written for some channels only
+    df = df.dropna(subset=['filename', 'frame_i'])
+    df = df.set_index(['filename', 'frame_i']).sort_index()
+    return df[~df.index.duplicated()]
+
+def read_dataprep_roi_coords_csv(csv_path):
+    """Read a dataPrepROIs_coords.csv table (or a copy) indexed by (roi_id,
+    description) (tables without 'roi_id' have ROI 0), with 'value' the
+    x_left, x_right, y_top, y_bottom (right and bottom exclusive) and
+    cropped (1 if the data prep cropped the images to it) of each ROI; None
+    if it has no 'description' and 'value' columns."""
+    df = pd.read_csv(csv_path)
+    if 'roi_id' not in df.columns:
+        df['roi_id'] = 0
+    if 'description' not in df.columns or 'value' not in df.columns:
+        return None
+    return df.set_index(['roi_id', 'description'])
+
 def _add_will_divide_column(acdc_df):
     if 'cell_cycle_stage' not in acdc_df.columns:
         return acdc_df
@@ -981,24 +1021,9 @@ def get_files_with(
 
     return found_files
 
-def read_dataprep_roi_coords(csv_path):
-    """The ROI table of the data prep (`<basename>dataPrepROIs_coords.csv`
-    or a copy) indexed by (roi_id, description), with 'value' the
-    x_left, x_right, y_top, y_bottom (right and bottom exclusive) and
-    cropped (1 if the data prep cropped the images to it) of each ROI;
-    roi_id 0 in tables without it. None without 'description' and 'value'
-    columns."""
-    df = pd.read_csv(csv_path)
-    if 'roi_id' not in df.columns:
-        df['roi_id'] = 0
-    if 'description' not in df.columns or 'value' not in df.columns:
-        return None
-    return df.set_index(['roi_id', 'description'])
-
-
 def dataprep_roi_coords(roi_df, roi_id):
     """Bounds (right and bottom exclusive) and size of the ROI `roi_id` of
-    the data prep ROI table `roi_df` (`read_dataprep_roi_coords`)."""
+    the data prep ROI table `roi_df` (`read_dataprep_roi_coords_csv`)."""
     df_roi = roi_df.xs(roi_id, level=0)
     x_left, x_right, y_top, y_bottom = (
         int(float(df_roi.at[description, 'value']))
@@ -1509,7 +1534,7 @@ def is_bkgrROIs_present(images_path):
 
 class loadData:
     def __init__(
-            self, imgPath, user_ch_name=None, 
+            self, imgPath, user_ch_name, 
             relPathDepth=3, QParent=None, log_func=None
         ):
         self.fluo_data_dict = {}
@@ -1521,12 +1546,7 @@ class loadData:
         # when the imgPath is the symlink.ini file
         self.imgPath = imgPath.split(';;')[0]
         self.user_ch_name = user_ch_name
-        if os.path.basename(imgPath) == 'Images' and os.path.isdir(imgPath):
-            # A Position without a channel file (e.g., the workflow GUI)
-            self.images_path = imgPath
-            self.imgPath = None
-        else:
-            self.images_path = os.path.dirname(imgPath)
+        self.images_path = os.path.dirname(imgPath)
         self.images_folder_files = os.listdir(self.images_path)
         self.pos_path = os.path.dirname(self.images_path)
         self.spotmax_out_path = os.path.join(self.pos_path, 'spotMAX_output')
@@ -2298,26 +2318,7 @@ class loadData:
                 except Exception as err:
                     printl(filePath)
                     printl(traceback.format_exc())
-                df = pd.read_csv(filePath)
-                # In some old versions, there was a bug that removed the 
-                # 'filename', and the 'frame_i' column names, so 
-                # we check if they are not present and rename the 
-                # 'Unnamed: 0' and 'Unnamed: 1' to filename and frame_i
-                if 'Unnamed: 0' in df.columns and 'Unnamed: 1' in df.columns:
-                    df = df.rename(
-                        columns={
-                            'Unnamed: 0': 'filename', 
-                            'Unnamed: 1': 'frame_i'
-                        }
-                    )
-                if 'filename' not in df.columns:
-                    df['filename'] = self.filename
-                # Drop broken rows only: other columns may be empty, e.g.
-                # when they were written for some channels only
-                df = df.dropna(subset=['filename', 'frame_i'])
-                df = df.set_index(['filename', 'frame_i']).sort_index()
-                df = df[~df.index.duplicated()]
-                self.segmInfo_df = df.sort_index()
+                self.segmInfo_df = read_segm_info_csv(filePath, self.filename)
                 self.segmInfo_df.to_csv(filePath)
             elif load_delROIsInfo and file.endswith('delROIsInfo.npz'):
                 self.delROIsInfoFound = True
@@ -2347,7 +2348,7 @@ class loadData:
                         roi.setState(roi_state)
                         self.bkgrROIs.append(roi)
             elif load_dataPrep_ROIcoords and file.endswith('dataPrepROIs_coords.csv'):
-                df = read_dataprep_roi_coords(filePath)
+                df = read_dataprep_roi_coords_csv(filePath)
                 if df is not None:
                     self.dataPrep_ROIcoordsFound = True
                     self.dataPrep_ROIcoords = df
@@ -3355,10 +3356,7 @@ class loadData:
         base_path = os.path.join(self.images_path, basename)
         self.slice_used_align_path = f'{base_path}slice_used_alignment.csv'
         self.slice_used_segm_path = f'{base_path}slice_segm.csv'
-        if self.user_ch_name:
-            self.align_npz_path = f'{base_path}{self.user_ch_name}_aligned.npz'
-        else:
-            self.align_npz_path = None
+        self.align_npz_path = f'{base_path}{self.user_ch_name}_aligned.npz'
         self.align_old_path = f'{base_path}phc_aligned.npy'
         self.align_shifts_path = f'{base_path}align_shift.npy'
         self.segm_npz_path = f'{base_path}{segm_endname}'

@@ -30,8 +30,10 @@ class QDialogMetadata(QDialog):
             parent=None, font=None, imgDataShape=None, posData=None,
             singlePos=False, askSegm3D=True, additionalValues=None,
             forceEnableAskSegm3D=False, SizeT_metadata=None, 
-            SizeZ_metadata=None, basename=''
+            SizeZ_metadata=None, basename='', askAdditionalFields=True
         ):
+        # askAdditionalFields=False: no "Add custom field" (the workflow GUI
+        # only edits the sizes)
         self.cancel = True
         self.ask_TimeIncrement = ask_TimeIncrement
         self.ask_PhysicalSizes = ask_PhysicalSizes
@@ -211,6 +213,9 @@ class QDialogMetadata(QDialog):
         addFieldLayout.addWidget(addFieldButton)
         addFieldLayout.addWidget(addFieldInfoButton)
         addFieldLayout.addStretch(1)
+        if not askAdditionalFields:
+            addFieldButton.hide()
+            addFieldInfoButton.hide()
 
         if singlePos:
             okTxt = 'Apply only to this Position'

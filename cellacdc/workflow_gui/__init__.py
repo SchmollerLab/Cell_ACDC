@@ -65,7 +65,9 @@ written to a temporary folder first: a card that cannot be saved leaves the
 previous save as it is (the user is warned).
 
 Loading a workflow reports in a prompt the cards it cannot restore (unknown
-type, unreadable settings file). If its experiment folders cannot be loaded
+type, unreadable settings file), and a folder that is not a saved workflow
+(no or malformed `main.json`, missing card file) is not loaded and reported
+in a prompt too. If its experiment folders cannot be loaded
 (e.g. moved), the user can continue without images: the workflow keeps saving
 those folders until others are selected. New Workflow, Load Workflow and the
 recent workflows ask to save unsaved changes first; Open New Image Folder

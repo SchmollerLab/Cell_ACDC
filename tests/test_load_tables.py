@@ -92,6 +92,38 @@ def test_segm_info_keeps_rows_with_empty_cells(tmp_path):
     assert len(pd.read_csv(segm_info_path)) == 2
 
 
+def test_segm_info_reader_repairs_old_tables_without_writing(tmp_path):
+    """`load.read_segm_info_csv` (also for files browsed in the workflow
+    GUI) reads the unnamed index columns of old versions and drops
+    duplicated rows, but never rewrites the file."""
+    csv_path = tmp_path / 'segmInfo.csv'
+    text = (
+        ',,z_slice_used_dataPrep\n'
+        'exp_s01_phase,1,4\n'
+        'exp_s01_phase,0,3\n'
+        'exp_s01_phase,0,2\n'
+    )
+    csv_path.write_text(text)
+    df = load.read_segm_info_csv(csv_path)
+    assert df['z_slice_used_dataPrep'].to_dict() == {
+        ('exp_s01_phase', 0): 3, ('exp_s01_phase', 1): 4
+    }
+    assert csv_path.read_text() == text
+
+
+def test_dataprep_roi_reader(tmp_path):
+    """`load.read_dataprep_roi_coords_csv`: ROI 0 for tables without
+    roi_id, None without description/value columns."""
+    csv_path = tmp_path / 'dataPrepROIs_coords.csv'
+    pd.DataFrame({
+        'description': ['x_left', 'cropped'], 'value': [2, 0]
+    }).to_csv(csv_path, index=False)
+    df = load.read_dataprep_roi_coords_csv(csv_path)
+    assert df['value'].to_dict() == {(0, 'x_left'): 2, (0, 'cropped'): 0}
+    pd.DataFrame({'x_left': [2]}).to_csv(csv_path, index=False)
+    assert load.read_dataprep_roi_coords_csv(csv_path) is None
+
+
 def test_cell_ids_of_the_table_are_never_evaluated(tmp_path):
     marker = tmp_path / 'marker'
     payload = f"@os.makedirs('{marker.as_posix()}')"

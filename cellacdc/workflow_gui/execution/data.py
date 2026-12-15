@@ -3,6 +3,7 @@ Positions they run on (`Position`)."""
 import dataclasses
 
 from cellacdc import load
+from cellacdc.myutils import filesystem
 
 
 class WorkflowError(Exception):
@@ -78,21 +79,46 @@ def squeeze_tzyx(arr):
     return arr
 
 
+def first_channel_file(images_path):
+    """(file path, channel name) of the first channel of the Position in
+    `images_path` that has a file, in the order of `getBasenameAndChNames`
+    (the file of the channel as every module finds it).
+
+    Raises:
+        FileNotFoundError: The Position has no channel file.
+    """
+    basename, chNames = filesystem.getBasenameAndChNames(images_path)
+    for chName in chNames:
+        # basename: the channel `GFP` must not find `mGFP.tif`
+        filePath = load.get_filename_from_channel(
+            images_path, chName, basename=basename
+        )
+        if filePath:
+            return filePath, chName
+    raise FileNotFoundError(
+        f'None of the channels "{chNames}" were found in the path '
+        f'"{images_path}".'
+    )
+
+
 class Position:
-    """A Position of the workflow's experiment folders, loaded with the
-    shared loader like the segmentation module does (`cli.SegmKernel.run`):
-    basename, file paths (`buildPaths`), metadata (SizeT, SizeZ, physical
-    sizes), segmInfo.csv and the data prep ROIs. Its images are read by the
-    input cards.
+    """A Position of the workflow's experiment folders, loaded as the
+    segmentation module and the workflow window load a Position: its first
+    channel file (`first_channel_file`; the image gives SizeY/SizeX and,
+    without metadata.csv, SizeT/SizeZ), basename, file paths
+    (`buildPaths`), metadata (SizeT, SizeZ, physical sizes), segmInfo.csv
+    and the data prep ROIs. The input cards read its images.
 
     Args:
         images_path (str): The Position's Images folder.
     """
     def __init__(self, images_path):
         self.images_path = images_path
-        posData = load.loadData(images_path)
+        filePath, chName = first_channel_file(images_path)
+        posData = load.loadData(filePath, chName)
         posData.getBasenameAndChNames()
         posData.buildPaths()
+        posData.loadImgData()
         posData.loadOtherFiles(
             load_segm_data=False,
             load_metadata=True,

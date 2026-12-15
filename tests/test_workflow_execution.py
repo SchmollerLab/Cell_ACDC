@@ -15,7 +15,7 @@ import skimage.filters
 import skimage.io
 
 from cellacdc import _run, config, load
-from cellacdc.myutils import app_info
+from cellacdc.myutils import app_info, filesystem
 from cellacdc.myutils import segm_models
 from cellacdc.workflow_gui.execution import data as execution_data
 from cellacdc.workflow_gui.execution import engine as execution_engine
@@ -163,9 +163,7 @@ def test_inputs_saved_as_new_files(tmp_path):
     segm = np.load(os.path.join(images_path, f'{BASENAME}segm.npz'))['arr_0']
     segm_copy = np.load(os.path.join(images_path, f'{BASENAME}segm_copy.npz'))['arr_0']
     assert np.array_equal(segm, segm_copy) and segm_copy.dtype == np.uint32
-    posData = load.loadData(images_path)
-    posData.getBasenameAndChNames()
-    assert 'copy' in posData.chNames
+    assert 'copy' in filesystem.getBasenameAndChNames(images_path)[1]
     metadata = pd.read_csv(
         os.path.join(images_path, f'{BASENAME}metadata.csv'), index_col=0
     )

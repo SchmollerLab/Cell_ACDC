@@ -4,6 +4,8 @@ a workflow).
 """
 import json
 
+from cellacdc import load
+
 
 def withExt(path, ext):
     """`path` with the extension `ext` (appended if missing)."""
@@ -35,8 +37,7 @@ class JsonContentFile:
     `ok_cb`."""
 
     def saveContent(self, path):
-        with open(withExt(path, '.json'), 'w') as f:
-            json.dump(self.getContent(), f, indent=2)
+        load.write_json(self.getContent(), withExt(path, '.json'))
 
     def loadContent(self, path):
         content = readJson(path)

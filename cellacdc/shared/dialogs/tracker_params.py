@@ -499,6 +499,16 @@ class DeltaTrackerParamsWin(QDialog):
     def onPathSelected(self, path):
         self.modelPathLineEdit.setText(path)
 
+    def warnNotValidPath(self):
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        txt = html_utils.paragraph(
+            'The original images path<br><br>'
+            f'{self.modelPathLineEdit.text()}<br><br> '
+            'does <b>not exist.</b><br><br>'
+            'Please, select an existing file.'
+        )
+        msg.critical(self, 'Invalid path', txt)
+
     def ok_cb(self, checked=False):
         self.cancel = False
 

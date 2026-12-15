@@ -6,10 +6,9 @@ import os
 
 import pandas as pd
 from qtpy.QtWidgets import (
-    QVBoxLayout, QLabel, QComboBox, QHBoxLayout, QPushButton, QSpinBox,
+    QVBoxLayout, QLabel, QComboBox, QHBoxLayout, QSpinBox,
 )
 from qtpy.QtCore import Signal
-from qtpy.compat import getopenfilename
 
 from cellacdc import qutils, config, load
 from cellacdc.core import preprocessing as core_preprocessing
@@ -61,35 +60,44 @@ def _replaceButtonsWithCancelOk(dialog):
     dialog.mainLayout.addLayout(dialog.buttonsLayout)
 
 
-def _zSlicesUsed(csv_path, filename):
+def _segmInfoRows(csv_path, filename):
+    """Rows of `filename` (every row if empty) of the segmInfo table
+    `csv_path` (the file is not changed)."""
+    df = load.read_segm_info_csv(csv_path)
+    return df.loc[filename] if filename else df
+
+
+def _zSlicesUsed(rows):
     """z-slices (0-based) that the data prep (else the GUI) used for the
-    rows of `filename` (every row if empty) of the segmInfo table
-    `csv_path`, or None."""
-    df = pd.read_csv(csv_path)
-    if filename:
-        df = df[df['filename'] == filename]
+    segmInfo `rows`, or None."""
     for col in ('z_slice_used_dataPrep', 'z_slice_used_gui'):
-        if col not in df.columns:
+        if col not in rows.columns:
             continue
-        z_slices = pd.to_numeric(df[col], errors='coerce').dropna().astype(int)
+        z_slices = pd.to_numeric(rows[col], errors='coerce').dropna().astype(int)
         if not z_slices.empty:
             return z_slices.tolist()
     return None
 
 
-def _hasDataPrepCrop(posData):
-    if posData is None:
+def _isZProjected(rows):
+    """Whether the data prep projected the z-stack of any of the segmInfo
+    `rows` instead of taking a z-slice (`which_z_proj`, as the
+    segmentation module reads it)."""
+    if 'which_z_proj' not in rows.columns:
         return False
+    how = rows['which_z_proj'].dropna()
+    return bool((how != 'single z-slice').any())
+
+
+def _loadedRois(posData):
+    """The data prep ROI table of `posData` that is still to be applied,
+    None if there is none (also when the data prep already cropped the
+    images: the coordinates are of the uncropped image, as in the data
+    prep and segmentation modules)."""
+    if posData is None or posData.isCropped():
+        return None
     roi_df = posData.dataPrep_ROIcoords
-    roi_path = os.path.join(
-        posData.images_path, f'{posData.basename}dataPrepROIs_coords.csv'
-    )
-    return (
-        (roi_df is not None and not roi_df.empty)
-        or os.path.exists(roi_path)
-        or len(posData.dataPrepFreeRoiPoints) > 0
-        or os.path.exists(posData.dataPrepFreeRoiPath())
-    )
+    return None if roi_df is None or roi_df.empty else roi_df
 
 
 class CombineChannelsSetupDialogWorkflow(
@@ -273,18 +281,19 @@ class _InputSizesDialogWorkflow(
         self.sigOkClicked.emit()
         self.hide()
 
-    def _getOpenCsvPath(self, caption, posData):
-        """Path of the CSV file selected by the user, '' if cancelled."""
-        if posData is None:
-            basedir = filesystem.getMostRecentPath()
-        else:
-            basedir = posData.images_path
-        return getopenfilename(
-            parent=self,
-            caption=caption,
-            basedir=basedir,
-            filters='CSV files (*.csv);;All Files (*)'
-        )[0]
+    def _browseCsvButton(self, text, title, getPosData):
+        """Browse button of a CSV file whose dialog opens in the images
+        folder of `getPosData()` (else in the most recent folder)."""
+        def startDir():
+            posData = getPosData()
+            if posData is None:
+                return filesystem.getMostRecentPath()
+            return posData.images_path
+
+        return widgets_push_buttons.browseFileButton(
+            text, title=title, ext={'CSV files': '.csv'},
+            get_start_dir_func=startDir,
+        )
 
     def cancel_clicked(self):
         self.sigCancelClicked.emit()
@@ -344,8 +353,13 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
         self.singlePlaneZSliceSpinbox.setRange(1, 1)
         single_plane_layout.addWidget(self.singlePlaneZSliceSpinbox)
 
-        self.browseDataPrepSourceButton = QPushButton('Browse source...')
-        self.browseDataPrepSourceButton.clicked.connect(self._browseDataPrepSource)
+        self.browseDataPrepSourceButton = self._browseCsvButton(
+            'Browse source...', 'Select data prep source file',
+            lambda: self.pos_data,
+        )
+        self.browseDataPrepSourceButton.sigPathSelected.connect(
+            self._browseDataPrepSource
+        )
         single_plane_layout.addWidget(self.browseDataPrepSourceButton)
 
         # The file of the browsed table whose z-slices are used
@@ -420,17 +434,23 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
             f'Selected source: {self._browse_source_file or "(none)"}'
         )
 
-    def _browsedZSlices(self):
-        """z-slices of the selected file of the browsed source, None if
-        there are none or the source is missing or unreadable."""
+    def _browsedRows(self):
+        """segmInfo rows of the selected file of the browsed source, None
+        if the source is missing or unreadable."""
         if not os.path.isfile(self._browse_source_file):
             return None
         try:
-            return _zSlicesUsed(
+            return _segmInfoRows(
                 self._browse_source_file, self.filename_selector.currentText()
             )
         except Exception:  # The user's CSV may be malformed
             return None
+
+    def _browsedZSlices(self):
+        """z-slices of the selected file of the browsed source, None if
+        there are none or the source is missing or unreadable."""
+        rows = self._browsedRows()
+        return None if rows is None else _zSlicesUsed(rows)
 
     def _updateSelectedZSliceLabel(self):
         mode = self._selectedCollapseMode()
@@ -447,12 +467,13 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
             z_slices = self._browsedZSlices()
             if z_slices:
                 max_z = self._maxZFromInput()
+                # Shown 1-based, as the z-slice spin box and the GUI
                 if len(z_slices) == 1:
                     selected = z_slices[0]
-                    text = f'Z-slice from source: {selected} / {max_z}'
+                    text = f'Z-slice from source: {selected + 1} / {max_z}'
                 else:
                     selected = z_slices
-                    text = f'Z-slices from source: {z_slices[0]}–{z_slices[-1]} ({len(z_slices)} frames) / {max_z}'
+                    text = f'Z-slices from source: {z_slices[0] + 1}–{z_slices[-1] + 1} ({len(z_slices)} frames) / {max_z}'
         self.selectedZSliceInfoLabel.setText(text)
         self.selectedZSliceInfoLabel.setVisible(bool(text))
         self.z_stack_currently_selected = selected
@@ -468,15 +489,12 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
         size_z = self._inputSizes()['SizeZ']
         return size_z is not None and size_z > 1
 
-    def _browseDataPrepSource(self):
-        filepath = self._getOpenCsvPath(
-            'Select data prep source file', self.pos_data
-        )
-        if not filepath:
-            return
-
+    def _browseDataPrepSource(self, filepath):
         try:  # The user may select any file
-            filenames = pd.read_csv(filepath)['filename'].unique()
+            filenames = (
+                load.read_segm_info_csv(filepath)
+                .index.get_level_values(0).unique().tolist()
+            )
             self.filename_selector.clear()
             self.filename_selector.addItems(filenames)
         except Exception as err:
@@ -535,12 +553,20 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
                     'Browse mode is selected but no valid source file has been set. '
                     'Please, click "Browse source..." to select a data prep CSV file.'
                 )
+            rows = self._browsedRows()
+            if rows is not None and _isZProjected(rows):
+                return (
+                    'The data prep module used a z-projection instead of a '
+                    'z-slice for frames of the selected file. Please, select '
+                    'a projection mode or another source file. '
+                    'Thank you for your patience!'
+                )
             z_slices = self._browsedZSlices()
             max_z = self._maxZFromInput()
             # z-slices are 0-based: valid range is 0 to SizeZ-1
             if z_slices and max(z_slices) >= max_z:
                 return (
-                    f'Z-slice index {max(z_slices)} (0-indexed) in the source file '
+                    f'Z-slice {max(z_slices) + 1} in the source file '
                     f'exceeds the input SizeZ ({max_z}). '
                     'Please, select a compatible source file or fix the input.'
                 )
@@ -642,7 +668,10 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
         # Repopulate filename_selector from the stored CSV (its signals
         # update the selected z-slices)
         try:  # The user's CSV may have changed
-            filenames = pd.read_csv(browse_source)['filename'].unique()
+            filenames = (
+                load.read_segm_info_csv(browse_source)
+                .index.get_level_values(0).unique().tolist()
+            )
             self.filename_selector.clear()
             self.filename_selector.addItems(filenames)
             self.filename_selector.setCurrentText(
@@ -678,8 +707,13 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         )
 
         crop_controls_layout = QHBoxLayout()
-        self.browseCropSourceButton = QPushButton('Browse crop source...')
-        self.browseCropSourceButton.clicked.connect(self._browseCropDataPrepSource)
+        self.browseCropSourceButton = self._browseCsvButton(
+            'Browse crop source...', 'Select crop source file',
+            self._currentPosData,
+        )
+        self.browseCropSourceButton.sigPathSelected.connect(
+            self._browseCropDataPrepSource
+        )
         crop_controls_layout.addWidget(self.browseCropSourceButton)
         crop_controls_layout.addStretch(1)
 
@@ -744,12 +778,12 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         mode = self._selectedCropMode()
         if mode == 'crop_data_prep_loaded':
             # The mode stays selected without data (reported invalid)
-            posData = self._currentPosData()
-            roi_df = None if posData is None else posData.dataPrep_ROIcoords
-        elif mode == 'crop_data_browse':
-            roi_df = self._crop_browse_source_df
-        else:
+            return _loadedRois(self._currentPosData())
+        if mode != 'crop_data_browse':
             return None
+        # Any ROI of a browsed table, also of data that the data prep
+        # cropped: the user applies it to this input
+        roi_df = self._crop_browse_source_df
         return None if roi_df is None or roi_df.empty else roi_df
 
     def _updateCurrentRoiCoords(self):
@@ -831,12 +865,14 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         is within the input, return True if so."""
         if (
                 self._selectedCropMode() == 'crop_data_prep_loaded'
-                and not _hasDataPrepCrop(self._currentPosData())
+                and _loadedRois(self._currentPosData()) is None
             ):
             self.sigSelectionInvalid.emit(
-                'The loaded data has no crop of the data prep module. '
-                'Please, load data cropped in the data prep module or '
-                'select another crop source. Thank you for your patience!'
+                'The loaded data has no ROI of the data prep module to crop '
+                'with (data that the data prep module already cropped need '
+                'no crop). Please, load data with a ROI of the data prep '
+                'module or select another crop source. '
+                'Thank you for your patience!'
             )
             return False
 
@@ -869,13 +905,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self._emitCropValidity()
         self._emitOutputType()
 
-    def _browseCropDataPrepSource(self):
-        filepath = self._getOpenCsvPath(
-            'Select crop source file', self._currentPosData()
-        )
-        if not filepath:
-            return
-
+    def _browseCropDataPrepSource(self, filepath):
         self._crop_browse_source_file = filepath
         self._updateCropBrowsePathLabel()
         self._readCropBrowseSource()
@@ -886,7 +916,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         be read)."""
         filepath = self._crop_browse_source_file
         try:  # The user may select any file, or move it later
-            df = load.read_dataprep_roi_coords(filepath)
+            df = load.read_dataprep_roi_coords_csv(filepath)
             if df is None:
                 raise ValueError(
                     'CSV must contain at least "description" and "value" columns.'
@@ -907,7 +937,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         """Add or remove the crop item that pulls settings from loaded data
         (`show`: add it anyway)."""
         if show is None:
-            show = _hasDataPrepCrop(self._currentPosData())
+            show = _loadedRois(self._currentPosData()) is not None
         _showItem(
             self.cropImagesSelector, show,
             1, 'Use crop from loaded image', 'crop_data_prep_loaded',

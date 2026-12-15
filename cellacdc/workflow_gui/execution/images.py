@@ -269,7 +269,7 @@ class CropImagesRunner(engine.CardRunner):
     """Crop to the rectangular ROI `selected_roi_id` of the data prep:
     each Position's own ROI table ('crop_data_prep_loaded') or the table
     `crop_browse_source` ('crop_data_browse', the same for every Position;
-    read by `load.read_dataprep_roi_coords`). Images already cropped to
+    read by `load.read_dataprep_roi_coords_csv`). Images already cropped to
     the ROI by the data prep (Y, X sizes equal to the ROI's) are passed
     through. Segmentations keep their IDs and table.
     """
@@ -282,7 +282,7 @@ class CropImagesRunner(engine.CardRunner):
                 raise WorkflowError(
                     f'The crop source "{csv_path}" of {card.label} is missing.'
                 )
-            roi_df = load.read_dataprep_roi_coords(csv_path)
+            roi_df = load.read_dataprep_roi_coords_csv(csv_path)
             if roi_df is None:
                 raise WorkflowError(
                     f'The crop source "{csv_path}" of {card.label} has no '

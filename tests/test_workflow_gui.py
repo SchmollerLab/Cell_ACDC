@@ -10,20 +10,25 @@ import logging
 import os
 import sys
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
 from qtpy.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-from qtpy.QtGui import QMouseEvent, QPen
+from qtpy.QtGui import QColor, QMouseEvent, QPen
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QComboBox, QDialog
 
-from cellacdc.myutils import app_info, segm_models
+from cellacdc import _palettes
+from cellacdc.myutils import app_info, filesystem, segm_models
 from cellacdc.service import model_execution
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.shared.dialogs import metadata as dialogs_metadata
+from cellacdc.shared.dialogs import tracker_params as dialogs_tracker_params
+from cellacdc.shared.dialogs import preprocessing as dialogs_preprocessing
 from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from cellacdc.workflow_gui import cards as workflow_cards
@@ -114,8 +119,9 @@ def cardRecords():
 def buildWin(app, monkeypatch):
     """Build and `run()` real `WorkflowGui` windows: no git subprocesses
     (`_log_system_info`), `sys.stdout`/`sys.stderr` restored after the test
-    (`setupLogger` replaces them). Each window gets `.records` with every
-    message of its logger."""
+    (`setupLogger` replaces them, closing a window restores them only while
+    they are its own). Each window gets `.records` with every message of its
+    logger."""
     monkeypatch.setattr(app_info, '_log_system_info', lambda *a, **k: None)
     monkeypatch.setattr(sys, 'stdout', sys.stdout)
     monkeypatch.setattr(sys, 'stderr', sys.stderr)
@@ -132,10 +138,7 @@ def buildWin(app, monkeypatch):
     yield build
 
     for win in windows:
-        for handler in list(win.logger.handlers):
-            win.logger.removeHandler(handler)
-            handler.close()
-        # Else closeEvent asks to save
+        # Else closeEvent asks to save (closing also closes the logger)
         win.unsaved_work = False
         win.close()
         win.deleteLater()
@@ -223,9 +226,11 @@ def test_window_renders_every_card_preview(buildWin, expPath, cardRecords):
 
     win.selectedExpPaths = {expPath: ['Position_1']}
     win.initData()
-    assert win.img_channels == {'phase'}
-    assert win.segm_channels == {'segm'}
+    assert win.img_channels == ['phase']
+    assert win.segm_channels == ['segm']
     assert win.posData.SizeT == 2
+    # From the image: the metadata has no SizeY/SizeX
+    assert (win.posData.SizeY, win.posData.SizeX) == (10, 10)
 
     win._rebuildSidebarCards(build_widgets=True)
     previews = [
@@ -361,6 +366,10 @@ def test_save_load_round_trip(loadedWin, buildWin, tmp_path, cardRecords):
     other = buildWin()
     assert other._loadWorkflowFromPath(save_dir)
     assert _workflowSummary(other) == saved
+    other._populateOpenRecentWorkflowsMenu()
+    assert [
+        action.text() for action in other.openRecentWorkflowMenu.actions()
+    ] == [save_dir.replace('\\', '/')]
     assert other.data_loaded and other.sidebar.isEnabled()
     assert not other.unsaved_work
     # Same issues (the inputs left unconnected)
@@ -448,7 +457,7 @@ def test_new_workflow_without_images(
     assert selectWindows[0].allowEmptySelection
     assert win.data_loaded
     assert win.selectedExpPaths == {}
-    assert win.img_channels == set() and win.segm_channels == set()
+    assert win.img_channels == [] and win.segm_channels == []
     assert win.sidebar.isEnabled() and win.dropZone.isEnabled()
     assert win.saveAction.isEnabled()
     assert cardRecords.messages == []
@@ -784,15 +793,23 @@ def test_measurements_connected_to_input_0_of_uniform_cards(loadedWin):
 # --- main window fixes ---
 
 
-def _answerPrompts(monkeypatch, answer=None):
+def _answerPrompts(monkeypatch, answer=None, buttons=None):
     """Record the (title, text) of the message boxes shown and click the
-    button with the text `answer` (None: closed, i.e. cancelled)."""
+    button with the text `answer` (None: closed, i.e. cancelled). The texts
+    of their bottom buttons are appended to the list `buttons`, if given."""
     shown = []
 
     def exec_(self):
         shown.append((
             self.windowTitle(), ' '.join(label.text() for label in self.labels)
         ))
+        if buttons is not None:
+            # Parented to the box only when it is shown
+            layout = self.buttonsLayout
+            buttons.append([
+                layout.itemAt(i).widget().text().strip()
+                for i in range(layout.count())
+            ])
         if answer is not None:
             next(
                 button for button in self.buttons
@@ -805,7 +822,7 @@ def _answerPrompts(monkeypatch, answer=None):
 
 def _writeExperiment(exp_path, SizeT, shape=(10, 10), SizeZ=1, channel='phase'):
     """Experiment folder like `expPath` with `SizeT` frames of `shape`
-    (the window loads no images: `SizeZ` is only in the metadata)."""
+    (`SizeZ` is only in the metadata)."""
     images_path = os.path.join(exp_path, 'Position_1', 'Images')
     os.makedirs(images_path)
     skimage.io.imsave(
@@ -856,7 +873,8 @@ def test_failed_save_keeps_the_saved_workflow(loadedWin, tmp_path, monkeypatch):
         raise OSError('No space left on device')
 
     monkeypatch.setattr(imgCard.dialog, 'saveContent', saveContent)
-    shown = _answerPrompts(monkeypatch)
+    buttons = []
+    shown = _answerPrompts(monkeypatch, buttons=buttons)
     assert win.saveWorkflow(str(save_dir)) is None
     assert win.unsaved_work
     assert _savedFiles(save_dir) == saved
@@ -865,6 +883,8 @@ def test_failed_save_keeps_the_saved_workflow(loadedWin, tmp_path, monkeypatch):
     title, text = shown[0]
     assert title == 'Workflow not saved'
     assert 'No space left on device' in text
+    # The prompt says "details in the log"
+    assert 'Show log file...' in buttons[0]
 
 
 def test_load_workflow_asks_to_save_unsaved_changes(loadedWin, monkeypatch):
@@ -954,8 +974,43 @@ def test_input_cards_get_the_new_experiment_data(
     assert imgCard.dialog.posData is win.posData
     _clickOk(imgCard.dialog)
     assert imgCard.output_types[0].SizeT == 5
+    # From the image: the metadata has no SizeY/SizeX
+    assert _outputSize(imgCard) == (20, 30)
     # The window is raised after 50 ms
     QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_channels_keep_the_order_of_the_first_position(buildWin, tmp_path):
+    """The options are the channels of the first Position in the order
+    Cell-ACDC lists them (`getBasenameAndChNames`), without those another
+    Position lacks (they were sets: their order changed from session to
+    session)."""
+    exp_path = tmp_path / 'exp'
+    positions = {
+        'Position_1': ('phase', 'GFP', 'mCherry'),
+        'Position_2': ('mCherry', 'phase'),
+    }
+    for pos, channels in positions.items():
+        images_path = exp_path / pos / 'Images'
+        os.makedirs(images_path)
+        for channel in channels:
+            skimage.io.imsave(
+                images_path / f'{BASENAME}{channel}.tif',
+                np.zeros((10, 10), dtype=np.uint16), check_contrast=False
+            )
+        pd.DataFrame({
+            'Description': [
+                'basename',
+                *(f'channel_{i}_name' for i in range(len(channels)))
+            ],
+            'values': [BASENAME, *channels],
+        }).to_csv(images_path / f'{BASENAME}metadata.csv', index=False)
+    win = buildWin()
+    win.selectedExpPaths = {str(exp_path): list(positions)}
+    win.initData()
+    assert win.img_channels == ['mCherry', 'phase']
+    assert win.segm_channels == []
 
 
 @pytest.mark.slow
@@ -978,11 +1033,13 @@ def test_loading_warns_about_cards_that_cannot_be_restored(
     main_json_path.write_text(json.dumps(main_data))
 
     other = buildWin()
-    shown = _answerPrompts(monkeypatch)
+    buttons = []
+    shown = _answerPrompts(monkeypatch, buttons=buttons)
     assert other._loadWorkflowFromPath(str(save_dir))
     assert len(other.dropZone.cards) == 1
     assert [title for title, _ in shown] == ['Workflow cards not loaded']
     assert 'Obsolete' in shown[0][1]
+    assert 'Show log file...' in buttons[0]
 
 
 def test_validation_message_does_not_block_saving(
@@ -1022,14 +1079,81 @@ def test_recent_workflows_file_without_paths(buildWin):
     """A recent workflows file without the 'path' column counts as empty
     (it raised KeyError when the Open Recent Workflow menu opened)."""
     win = buildWin()
+    csv_path = workflow_main_window.recentWorkflowPaths_path
     df = pd.DataFrame({'opened_last_on': [pd.Timestamp('2026-01-01')]})
     df.index.name = 'index'
-    df.to_csv(workflow_main_window.recentWorkflowPaths_path)
-    assert win._readRecentWorkflowPaths() == []
+    df.to_csv(csv_path)
+    assert filesystem.get_recent_paths(csv_path=csv_path) == ([], None)
     win._populateOpenRecentWorkflowsMenu()
     assert [
         action.text() for action in win.openRecentWorkflowMenu.actions()
     ] == ['No recent workflows']
+
+
+def test_loading_a_folder_that_is_not_a_workflow_is_reported(
+        buildWin, tmp_path, monkeypatch
+    ):
+    """A folder without main.json is reported in a prompt (it was only
+    logged); the folder dialog refuses Images folders only for saving."""
+    win = buildWin()
+    shown = _answerPrompts(monkeypatch)
+    assert not win._loadWorkflowFromPath(str(tmp_path))
+    assert [title for title, _ in shown] == ['Workflow not loaded']
+    assert 'main.json' in shown[0][1]
+
+    allowImagesPath = []
+    monkeypatch.setattr(
+        dialogs_file_selection, 'get_existing_directory',
+        lambda **kwargs: allowImagesPath.append(kwargs['allow_images_path'])
+    )
+    assert win.selectSaveFolder(save=False) is None
+    assert win.selectSaveFolder(save=True) is None
+    assert allowImagesPath == [True, False]
+
+
+@pytest.mark.slow
+def test_closing_the_window_closes_its_logger(buildWin):
+    """Closing restores sys.stdout/sys.stderr and closes the log handlers
+    (prints of the whole app went on to the workflow's log file), but keeps
+    the streams of a window opened later."""
+    stdout, stderr = sys.stdout, sys.stderr
+    win = buildWin()
+    assert sys.stdout is win.logger
+    win.unsaved_work = False
+    win.close()
+    assert sys.stdout is stdout and sys.stderr is stderr
+    assert win.logger.handlers == []
+
+    first, second = buildWin(), buildWin()
+    first.unsaved_work = False
+    first.close()
+    assert sys.stdout is second.logger
+    assert sys.stderr is second.logger._stderr
+
+
+@pytest.mark.slow
+def test_window_reopens_with_its_last_geometry(buildWin):
+    win = buildWin()
+    win.setGeometry(40, 50, 400, 300)
+    win.unsaved_work = False
+    win.close()
+    assert buildWin().geometry() == win.geometry()
+
+
+def test_canvas_lines_and_untyped_ports_have_the_scheme_text_color(
+        monkeypatch, request
+    ):
+    """Black lines and ports were invisible in the dark color scheme."""
+    monkeypatch.setattr(_palettes, 'get_color_scheme', lambda: 'dark')
+    win = request.getfixturevalue('loadedWin')
+    textColor = QColor(*_palettes.getPainterColor())
+    assert textColor != QColor('black')
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+    lineKey = _connect(win, imgCard, 0, segmentCard, 0)
+    line = win.dropZone.line_to_visual_line_mapping[lineKey]
+    assert line.pen().color() == textColor
+    assert imgCard.output_circles[0]._portColor(None) == textColor
 
 
 # --- dialogs fixes ---
@@ -1076,6 +1200,32 @@ def test_preprocess_snapshot_keeps_the_steps_with_parameters(
     assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
 
 
+def test_preprocess_card_keeps_its_false_parameters_after_cancel(
+        loadedWin, monkeypatch
+    ):
+    """A step's parameters dialog opened after Cancel (the card's content
+    is set again) shows the saved False (it showed True and kept it)."""
+    card = _addCard(loadedWin, 'preprocess_image')
+    card._openDialog()
+    card.dialog.buttonsLayout.cancelButton.click()
+    card._openDialog()
+    shown = {}
+
+    def readAndCancel(dialog):
+        for control in dialog.argsWidgets:
+            shown[control.name] = control.valueGetter(control.widget)
+        dialog.buttonsLayout.cancelButton.click()
+
+    monkeypatch.setattr(
+        dialogs_preprocessing.FunctionParamsDialog, 'exec_', readAndCancel
+    )
+    stepWidgets = card.dialog.preProcessParamsWidget.stepsWidgets[1]
+    stepWidgets['selector'].askSetParams()
+    assert shown['use_gpu'] is False
+    assert stepWidgets['step_kwargs'] == {'sigma': 2.0, 'use_gpu': False}
+    card.dialog.buttonsLayout.cancelButton.click()
+
+
 @pytest.mark.slow
 def test_preprocess_card_file_with_an_unknown_step_is_reported(
         loadedWin, buildWin, tmp_path, monkeypatch
@@ -1106,14 +1256,36 @@ def test_preprocess_card_file_with_an_unknown_step_is_reported(
     assert other.saveWorkflow(str(tmp_path / 'other')) is not None
 
 
-def _writeRoiCsv(path, rois):
-    """Data prep ROI table: roi_id -> (x_left, x_right, y_top, y_bottom)."""
-    descriptions = ('x_left', 'x_right', 'y_top', 'y_bottom')
+def _writeRoiCsv(path, rois, cropped=0):
+    """Data prep ROI table: roi_id -> (x_left, x_right, y_top, y_bottom),
+    `cropped` 1 if the data prep cropped the images with them."""
+    descriptions = ('x_left', 'x_right', 'y_top', 'y_bottom', 'cropped')
     pd.DataFrame([
         {'roi_id': roi_id, 'description': description, 'value': value}
         for roi_id, bounds in rois.items()
-        for description, value in zip(descriptions, bounds)
+        for description, value in zip(descriptions, (*bounds, cropped))
     ]).to_csv(path, index=False)
+
+
+def _patchBrowse(monkeypatch, path):
+    """The file dialogs of Browse buttons select `path`."""
+    monkeypatch.setattr(
+        widgets_push_buttons, 'QFileDialog',
+        SimpleNamespace(getOpenFileName=lambda *args: (str(path), ''))
+    )
+
+
+def test_browse_button_opens_in_its_start_folder_without_a_recent_one(
+        app, tmp_path
+    ):
+    """The folder function of a Browse button gives a missing folder
+    (`getMostRecentPath()` is '' without recent paths): the dialog opens
+    in the start folder (it got None)."""
+    button = widgets_push_buttons.browseFileButton(
+        start_dir=str(tmp_path), get_start_dir_func=lambda: ''
+    )
+    assert button.getStartPath() == str(tmp_path)
+    button.deleteLater()
 
 
 @pytest.fixture
@@ -1122,10 +1294,7 @@ def browsedRois(tmp_path, monkeypatch):
     and ROI 1 (8 x 7 px)."""
     roi_csv = tmp_path / 'rois.csv'
     _writeRoiCsv(roi_csv, {0: (0, 5, 0, 5), 1: (2, 10, 1, 8)})
-    monkeypatch.setattr(
-        workflow_dialogs_preprocessing, 'getopenfilename',
-        lambda **kwargs: (str(roi_csv), '')
-    )
+    _patchBrowse(monkeypatch, roi_csv)
     return roi_csv
 
 
@@ -1142,21 +1311,13 @@ def _outputSize(card):
 
 @pytest.mark.slow
 def test_crop_card_keeps_the_selected_roi(
-        loadedWin, buildWin, expPath, browsedRois, tmp_path
+        loadedWin, buildWin, browsedRois, tmp_path
     ):
     """The selected ROI is kept while the dialog is hidden (saves, undo
     snapshots, reopening), restored by Cancel with the card's output, and
-    a loaded card in browse mode reads the browsed table again."""
-    # The window loads no images: the image size is read from the metadata
-    metadata_path = os.path.join(
-        expPath, 'Position_1', 'Images', f'{BASENAME}metadata.csv'
-    )
-    pd.concat([
-        pd.read_csv(metadata_path),
-        pd.DataFrame({'Description': ['SizeY', 'SizeX'], 'values': [10, 10]}),
-    ]).to_csv(metadata_path, index=False)
+    a loaded card in browse mode reads the browsed table again (the image
+    size, 10 x 10, comes from the image: the metadata has none)."""
     win = loadedWin
-    win.initData()
     imgCard = _addCard(win, 'input_image')
     cropCard = _addCard(win, 'crop_images', x=250, ok=False)
     _connect(win, imgCard, 0, cropCard, 0)
@@ -1203,7 +1364,6 @@ def test_crop_mode_change_lists_the_rois_of_the_new_source(
     # Exceptions raised in Qt slots only reach sys.excepthook
     monkeypatch.setattr(sys, 'excepthook', lambda *args: errors.append(args))
     win = loadedWin
-    win.posData.SizeY = win.posData.SizeX = 10
     _writeRoiCsv(
         browsedRois.with_name('loaded_rois.csv'), {0: (0, 4, 0, 6)}
     )
@@ -1221,11 +1381,54 @@ def test_crop_mode_change_lists_the_rois_of_the_new_source(
     assert dialog.getContent()['ROI_coords']['size_x'] == 4
 
 
+@pytest.mark.slow
+def test_crop_card_does_not_crop_data_that_the_data_prep_cropped(
+        loadedWin, expPath, monkeypatch
+    ):
+    """"Use crop from loaded image" is not offered for a Position that the
+    data prep cropped (its ROI is of the uncropped image, it was applied
+    again), and a confirmed choice turns the card red; browsing the same
+    table lists its ROI."""
+    roi_csv = os.path.join(
+        expPath, 'Position_1', 'Images', f'{BASENAME}dataPrepROIs_coords.csv'
+    )
+    _writeRoiCsv(roi_csv, {0: (1, 4, 2, 9)})
+    _setMetadata(expPath, SizeY=10, SizeX=10)
+    win = loadedWin
+    win.initData()
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_prep_loaded')
+    _clickOk(dialog)
+
+    _writeRoiCsv(roi_csv, {0: (1, 4, 2, 9)}, cropped=1)
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert dialog.getContent()['crop_images_mode'] == 'crop_data_prep_loaded'
+    assert dialog.roiSelector.count() == 0
+    assert cropCard._has_invalid_selection
+    assert 'already cropped' in cropCard._invalid_selection_value
+
+    newCard = _addCard(win, 'crop_images', x=250, ok=False)
+    newDialog = newCard.dialog
+    assert newDialog.cropImagesSelector.findData('crop_data_prep_loaded') == -1
+    _patchBrowse(monkeypatch, roi_csv)
+    _selectItem(newDialog.cropImagesSelector, 'crop_data_browse')
+    newDialog.browseCropSourceButton.click()
+    assert newDialog.roiSelector.count() == 1
+    _clickOk(newDialog)
+    assert not newCard._has_invalid_selection
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+@pytest.mark.parametrize('SizeT, SizeZ', [(None, 1), (1, 'abc')])
 def test_input_selection_with_malformed_metadata_uses_the_image_shape(
-        app, tmp_path
+        app, tmp_path, SizeT, SizeZ
     ):
     """Without loaded experiment folders, a selected file whose Position
-    metadata cannot be read gets the sizes of the image."""
+    metadata cannot be read gets the sizes of the image (a malformed SizeZ
+    gave sizes of 1: SizeT was already read)."""
     images_path = tmp_path / 'Position_1' / 'Images'
     os.makedirs(images_path)
     tif_path = images_path / f'{BASENAME}phase.tif'
@@ -1234,7 +1437,7 @@ def test_input_selection_with_malformed_metadata_uses_the_image_shape(
     )
     pd.DataFrame({
         'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
-        'values': [None, 1, BASENAME, 'phase'],
+        'values': [SizeT, SizeZ, BASENAME, 'phase'],
     }).to_csv(images_path / f'{BASENAME}metadata.csv', index=False)
     records = _Records()
     logger = logging.getLogger(f'{__name__}.inputData')
@@ -1254,7 +1457,45 @@ def test_input_selection_with_malformed_metadata_uses_the_image_shape(
     assert (output.SizeT, output.SizeZ, output.SizeY, output.SizeX) == (
         1, 1, 10, 12
     )
-    assert any('Falling back to direct file shape' in m for m in records.messages)
+    assert any(
+        'Using the sizes of the image' in message
+        for message in records.messages
+    )
+
+
+def test_file_of_another_experiment_gets_its_own_sizes(loadedWin, tmp_path):
+    """A file of another experiment selected while data is loaded gets the
+    sizes of its own folder and image (it got those of the loaded data)."""
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 5, shape=(20, 30))
+    tif_path = os.path.join(
+        exp_path, 'Position_1', 'Images', f'{BASENAME}phase.tif'
+    )
+    imgCard = _addCard(loadedWin, 'input_image', ok=False)
+    dialog = imgCard.dialog
+    dialog.selection_widget.setCurrentIndex(
+        dialog._ensureSelectionItem(tif_path)
+    )
+    _clickOk(dialog)
+    output = imgCard.output_types[0]
+    assert (output.SizeT, output.SizeZ, output.SizeY, output.SizeX) == (
+        5, 1, 20, 30
+    )
+
+
+@pytest.mark.parametrize('isSegm3D, SizeZ', [(False, 1), (True, 3)])
+def test_segmentation_input_follows_the_saved_isSegm3D(
+        loadedWin, expPath, isSegm3D, SizeZ
+    ):
+    """A segmentation of z-stack data saved as 2D (metadata row
+    `segm_isSegm3D`, e.g. segmented on a projection) has SizeZ 1: it had
+    the SizeZ of the images and the cards downstream took it for 3D."""
+    _setMetadata(expPath, SizeZ=3, segm_isSegm3D=isSegm3D)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    segmCard = _addCard(win, 'input_segmentation', x=250)
+    assert imgCard.output_types[0].SizeZ == 3
+    assert segmCard.output_types[0].SizeZ == SizeZ
 
 
 def test_zstack_and_crop_cards_take_the_sizes_of_their_input(loadedWin):
@@ -1313,10 +1554,7 @@ def test_zstack_card_restores_its_z_slices(loadedWin, tmp_path, monkeypatch):
         'filename': ['a', 'a'], 'frame_i': [0, 1],
         'z_slice_used_dataPrep': [3, 3],
     }).to_csv(segm_info_path, index=False)
-    monkeypatch.setattr(
-        workflow_dialogs_preprocessing, 'getopenfilename',
-        lambda **kwargs: (str(segm_info_path), '')
-    )
+    _patchBrowse(monkeypatch, segm_info_path)
     card = _addCard(win, 'zstack_manipulation', ok=False)
     dialog = card.dialog
     _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_z_slice')
@@ -1337,6 +1575,38 @@ def test_zstack_card_restores_its_z_slices(loadedWin, tmp_path, monkeypatch):
     os.remove(segm_info_path)
     _addCard(win, 'input_image', x=500)
     assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
+
+
+@pytest.mark.slow
+def test_zstack_card_refuses_the_frames_that_the_data_prep_projected(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """The browsed data prep z-slices are shown 1-based (as the z-slice
+    spin box), and a file whose frames the data prep projected instead of
+    taking a z-slice is refused by the single-plane mode."""
+    _setMetadata(expPath, SizeZ=5)
+    win = loadedWin
+    win.initData()
+    segm_info_path = tmp_path / 'segmInfo.csv'
+    pd.DataFrame({
+        'filename': ['a', 'b'], 'frame_i': [0, 0],
+        'z_slice_used_dataPrep': [3, 2],
+        'which_z_proj': ['single z-slice', 'max z-projection'],
+    }).to_csv(segm_info_path, index=False)
+    _patchBrowse(monkeypatch, segm_info_path)
+    imgCard = _addCard(win, 'input_image')
+    card = _addCard(win, 'zstack_manipulation', x=250, ok=False)
+    _connect(win, imgCard, 0, card, 0)
+    dialog = card.dialog
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_data_prep_browse')
+    dialog.browseDataPrepSourceButton.click()
+    assert dialog.filename_selector.currentText() == 'a'
+    assert dialog.selectedZSliceInfoLabel.text() == 'Z-slice from source: 4 / 5'
+    assert dialog._selectionError() is None
+
+    dialog.filename_selector.setCurrentText('b')
+    assert 'z-projection' in dialog._selectionError()
+    dialog.cancel_clicked()
 
 
 # --- shared fixes ---
@@ -2247,8 +2517,7 @@ def test_crop_card_forgets_the_loaded_rois_without_images(
 
 
 def _setMetadata(exp_path, **values):
-    """Set the metadata `values` of Position_1 of `exp_path` (the window
-    loads no images: the sizes come from the metadata)."""
+    """Set the metadata `values` of Position_1 of `exp_path`."""
     metadata_path = os.path.join(
         exp_path, 'Position_1', 'Images', f'{BASENAME}metadata.csv'
     )
@@ -2321,7 +2590,6 @@ def test_crop_card_keeps_its_roi_without_images(
         expPath, 'Position_1', 'Images', f'{BASENAME}dataPrepROIs_coords.csv'
     )
     _writeRoiCsv(roi_csv, {0: (1, 4, 2, 9), 1: (0, 6, 0, 5)})
-    _setMetadata(expPath, SizeY=10, SizeX=10)
     win = loadedWin
     win.initData()
     imgCard = _addCard(win, 'input_image')
@@ -2493,6 +2761,47 @@ def test_metadata_of_a_selection_missing_in_the_data_is_not_edited(
 
     assert [title for title, _ in shown] == ['Selection not available']
     assert dialog.selection_metadata_state == cached
+
+
+def test_input_card_reads_its_sizes_again_unless_edited(
+        loadedWin, expPath, monkeypatch
+    ):
+    """Metadata... opens the metadata editor of Cell-ACDC (SizeT and SizeZ;
+    SizeY and SizeX come from the image): the edited sizes are kept when
+    the folder is loaded again, while an option not edited reads its
+    changed metadata.csv (the first sizes were kept for good)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    segmCard = _addCard(win, 'input_segmentation', x=250)
+    editors = []
+
+    def exec_(self):
+        editors.append([
+            button.isHidden() for button in
+            self.findChildren(widgets_push_buttons.addPushButton)
+        ])
+        # The 2 frames of the image read as z-slices
+        self.SizeT_SpinBox.setValue(1)
+        self.SizeZ_SpinBox.setValue(2)
+        self.okButton.click()
+
+    monkeypatch.setattr(dialogs_metadata.QDialogMetadata, 'exec_', exec_)
+    imgCard._openDialog()
+    imgCard.dialog.editSelectionMetadata()
+    _clickOk(imgCard.dialog)
+    # No "Add custom field": the workflow saves no metadata
+    assert editors == [[True]]
+    sizes = ('SizeT', 'SizeZ', 'SizeY', 'SizeX')
+    output = imgCard.output_types[0]
+    assert [getattr(output, size) for size in sizes] == [1, 2, 10, 10]
+
+    _setMetadata(expPath, SizeZ=3)
+    win.initData()
+    win._notifyDialogsNewImageLoaded()
+    output = imgCard.output_types[0]
+    assert [getattr(output, size) for size in sizes] == [1, 2, 10, 10]
+    output = segmCard.output_types[0]
+    assert [getattr(output, size) for size in sizes] == [2, 3, 10, 10]
 
 
 # --- review suggestions of PR #1067 ---
@@ -2782,3 +3091,159 @@ def test_run_workflow_saves_the_image(loadedWin, expPath, tmp_path, monkeypatch)
     ((title, text),) = shown
     assert title == 'Workflow run failed'
     assert '"phase"' in text and f'card {imgCard.card_id}' in text
+
+
+# --- segmentation card dialogs ---
+
+
+def _segmentCard(win):
+    (card,) = _cardsByKey(win, 'segment')
+    return card
+
+
+@pytest.mark.slow
+def test_segment_card_keeps_its_input_2_and_model_options(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """"Pass input 2 as second channel" and "Reduce memory usage" of the
+    Segment card survive undo/redo and save/load: the card gets back its
+    input 2 and its connection is drawn (the toggle was not saved: the
+    card came back with input 1 only and the connection was not drawn)."""
+    win = loadedWin
+    QDialogSelectModel = dialogs_model_selection.QDialogSelectModel
+    _fakeSegmentModel(monkeypatch)
+    imgCard = _addCard(win, 'input_image')
+    card = _addCard(win, 'segment', x=250, ok=False)
+    # Model parameters named like metadata keys start from the metadata
+    assert card.dialog.df_metadata is win.posData.metadata_df
+    card.dialog.passInput2AsSecondChannelToggle.setChecked(True)
+    card.dialog.reduceMemUsageToggle.setChecked(True)
+    _clickOk(card.dialog)
+    assert len(card.input_circles) == 2
+    _connect(win, imgCard, 0, card, 0)
+    _connect(win, imgCard, 0, card, 1)
+
+    win._onUndoTriggered()
+    win._onRedoTriggered()
+    assert len(_segmentCard(win).input_circles) == 2
+    assert len(win.dropZone.lines) == len(win.dropZone.connection_lines) == 2
+
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    # For the sidebar previews (the saved model is not asked again)
+    monkeypatch.setattr(
+        dialogs_model_selection, 'QDialogSelectModel', QDialogSelectModel
+    )
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    loadedCard = _segmentCard(other)
+    assert loadedCard.dialog.passInput2AsSecondChannelToggle.isChecked()
+    assert loadedCard.dialog.reduceMemUsageToggle.isChecked()
+    assert len(loadedCard.input_circles) == 2
+    assert (
+        len(other.dropZone.lines) == len(other.dropZone.connection_lines) == 2
+    )
+    assert other.records.errors() == []
+
+
+@pytest.mark.slow
+def test_tracker_card_keeps_its_parameters_named_like_metadata(
+        loadedWin, expPath, monkeypatch
+    ):
+    """A tracker parameter named like a metadata key (PhysicalSizeX) starts
+    from the metadata, then keeps the card's value on Cancel and undo (the
+    restores skipped it: Cancel kept the cancelled value, undo the
+    metadata value)."""
+    _setMetadata(expPath, PhysicalSizeX=0.5)
+    win = loadedWin
+    win.initData()
+    monkeypatch.setattr(
+        workflow_cards.TrackingFunctions, 'preInitWorkflowDialog',
+        lambda self, workflowGui=None: 'CellACDC_2steps'
+    )
+
+    def physicalSizeX():
+        (card,) = _cardsByKey(win, 'track')
+        (argWidget,) = [
+            argWidget for argWidget in card.dialog.init_argsWidgets
+            if argWidget.name == 'PhysicalSizeX'
+        ]
+        return argWidget.widget
+
+    card = _addCard(win, 'track', ok=False)
+    assert physicalSizeX().value() == 0.5
+    physicalSizeX().setValue(0.25)
+    _clickOk(card.dialog)
+    card._openDialog()
+    physicalSizeX().setValue(2.0)
+    card.dialog.close()
+    assert physicalSizeX().value() == 0.25
+
+    win._onUndoTriggered()
+    win._onRedoTriggered()
+    assert physicalSizeX().value() == 0.25
+
+
+@pytest.mark.slow
+def test_post_process_card_keeps_disabled_filters_and_features(
+        loadedWin, buildWin, tmp_path
+    ):
+    """A disabled post-processing filter ("Disable" checked, saved as None)
+    survives Cancel and save/load (restoring it raised TypeError: the card
+    file could not be loaded), and the custom features come back with their
+    limits."""
+    win = loadedWin
+    card = _addCard(win, 'postprocess_segmentation', ok=False)
+    groupbox = card.dialog.postProcessGroupbox
+    groupbox.minSize_SB.checkbox.setChecked(True)
+    _clickOk(card.dialog)
+    card._openDialog()
+    groupbox.minSize_SB.checkbox.setChecked(False)
+    card.dialog.cancel_cb()
+    assert groupbox.kwargs()['min_area'] is None
+
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    assert other.records.errors() == []
+    (loadedCard,) = _cardsByKey(other, 'postprocess_segmentation')
+    loadedGroupbox = loadedCard.dialog.postProcessGroupbox
+    assert loadedGroupbox.minSize_SB.checkbox.isChecked()
+    assert loadedGroupbox.kwargs() == groupbox.kwargs()
+
+    # A metrics input the card does not have yet stays shown (in red)
+    loadedCard.dialog.setContent({
+        **loadedCard.dialog.getContent(),
+        'selected_features_range': {'cell_area_pxl': (10.0, None)},
+        'selected_features_group': {'cell_area_pxl': 'external_metrics'},
+    })
+    features = loadedGroupbox.selectedFeaturesDialog.groupbox
+    (selector,) = features.selectors
+    assert selector.text() == 'cell_area_pxl'
+    assert selector.lowRangeWidgets.value() == 10.0
+    assert selector.highRangeWidgets.value() is None
+
+
+def test_delta_tracker_ok_without_the_original_images(loadedWin, monkeypatch):
+    """The Delta card's OK needs no original images path (the card's
+    input), the Delta parameters window warns about a missing one (it
+    raised AttributeError: its warning did not exist)."""
+    win = loadedWin
+    monkeypatch.setattr(
+        workflow_cards.TrackingFunctions, 'preInitWorkflowDialog',
+        lambda self, workflowGui=None: 'delta'
+    )
+    card = _addCard(win, 'track')
+    assert not card._is_first_dialog_interaction_pending
+
+    warnings = []
+    monkeypatch.setattr(
+        widgets_message_box.myMessageBox, 'critical',
+        lambda self, parent, title, txt, **kwargs: warnings.append(title)
+    )
+    window = dialogs_tracker_params.DeltaTrackerParamsWin()
+    window.modelPathLineEdit.setText(str(win.posData.images_path) + '_gone')
+    window.ok_cb()
+    assert warnings == ['Invalid path']
+    window.deleteLater()

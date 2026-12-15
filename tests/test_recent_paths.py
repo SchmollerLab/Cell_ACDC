@@ -69,3 +69,24 @@ def test_recent_paths_without_file(tmp_path, monkeypatch):
     )
 
     assert filesystem.get_recent_paths(None, only_existing=False) == ([], None)
+
+
+@pytest.mark.parametrize('content', [
+    'index,opened_last_on\n0,2026-01-01\n',  # No 'path' column
+    'path\nC:/data/first\n',  # No 'index' column
+])
+def test_recent_paths_of_another_malformed_file(tmp_path, content):
+    """`csv_path` reads and writes another file (e.g. the workflow GUI's
+    recent workflows); a malformed one counts as empty (KeyError/ValueError
+    when the Open Recent menu opened) and is replaced."""
+    csv_path = str(tmp_path / 'recentWorkflowsPaths.csv')
+    with open(csv_path, 'w') as file:
+        file.write(content)
+    assert filesystem.get_recent_paths(csv_path=csv_path) == ([], None)
+
+    filesystem.addToRecentPaths(str(tmp_path), csv_path=csv_path)
+    paths, dates = filesystem.get_recent_paths(csv_path=csv_path)
+    assert paths == [str(tmp_path).replace('\\', '/')]
+    assert len(dates) == 1
+    # The default file is untouched
+    assert filesystem.get_recent_paths() == ([], None)
