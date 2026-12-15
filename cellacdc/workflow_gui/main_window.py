@@ -5,9 +5,9 @@ from qtpy.QtGui import QIcon, QGuiApplication
 from qtpy.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QListWidgetItem, QLabel, QVBoxLayout,
     QSizePolicy, QPlainTextEdit, QAbstractItemView, QAction,
-    QPushButton, QDockWidget,
+    QPushButton, QDockWidget, QApplication,
 )
-from qtpy.QtCore import Signal, Qt, QTimer
+from qtpy.QtCore import Signal, Qt, QTimer, QThread
 
 import os
 import re
@@ -25,7 +25,10 @@ from datetime import datetime
 from cellacdc import load, qutils, html_utils, acdc_regex
 from cellacdc import workflow_default_save_folderpath, recentWorkflowPaths_path
 from cellacdc.myutils import app_info, filesystem
-from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.service import model_execution
+from cellacdc.shared.dialogs import (
+    file_selection as dialogs_file_selection, generic as dialogs_generic,
+)
 from cellacdc.shared.widgets import (
     message_box as widgets_message_box,
     toolbars as widgets_toolbars,
@@ -33,9 +36,8 @@ from cellacdc.shared.widgets import (
 from . import cards as workflow_cards
 from . import data_types as workflow_data_types
 from . import widgets as workflow_widgets
-
-
-SUPPORTED_EXTENSIONS_CARD_SETTINGS = ('.json', '.txt', '.ini')
+from . import workers as workflow_workers
+from .execution import engine as workflow_execution_engine
 
 
 FUNCTIONS_TO_ADD = [
@@ -52,6 +54,9 @@ FUNCTIONS_TO_ADD = [
     workflow_cards.WorkflowPostProcessSegmFunctions(),
 
     workflow_cards.WorkflowSetMeasurementsFunctions(),
+
+    workflow_cards.SaveImageFunctions(),
+    workflow_cards.SaveSegmentationFunctions(),
 ]
 
 # Sidebar group of each card (`card_key`), other cards go to 'Other'
@@ -66,6 +71,8 @@ _SIDEBAR_GROUPS = {
     'track': 'Segmentation',
     'postprocess_segmentation': 'Segmentation',
     'set_measurements': 'Measurements',
+    'save_image': 'Save',
+    'save_segmentation': 'Save',
 }
 
 
@@ -141,6 +148,11 @@ class WorkflowGui(QMainWindow):
         self._io_actions_lock_depth = 0
         self._validationErrorsMsgBox = None
         self.data_loaded = False
+        # The running workflow (`_startWorkflowRun`), else None
+        self._runExecution = None
+        self._runThread = None
+        self._runWorker = None
+        self._runAborted = False
 
         self.setAcceptDrops(True)
 
@@ -232,6 +244,9 @@ class WorkflowGui(QMainWindow):
             '- Make connections by clicking an output circle, then an input circle.',
             '- Open the settings of a card by double-clicking it, right-click it for more actions.',
             '- Remove a connection by right-clicking its arrow.',
+            '- Connect every output: the results are saved by the "Save" cards.',
+            '- Run the workflow on its Positions with "Run workflow..." (Ctrl+R),',
+            '  or without the GUI with acdc -p <workflow folder>/workflow.ini.',
             '',
             'Cards',
         ]
@@ -316,12 +331,18 @@ class WorkflowGui(QMainWindow):
 
     def _onValidationStatusLabelClicked(self):
         """Re-run validation and show current issues when toolbar label is clicked."""
+        self._checkWorkflowIssues()
+
+    def _checkWorkflowIssues(self):
+        """Validate the workflow; show and highlight its issues. Return
+        True if it has none."""
         is_valid, errors = self.validateWorkflowGraph(log_errors=True)
         self._refreshWorkflowValidationLabel()
         if not is_valid:
             _errors, issue_card_ids, issue_line_keys = self._analyzeWorkflowGraphIssues()
             self._highlightWorkflowIssues(issue_card_ids, issue_line_keys)
             self._showWorkflowValidationErrors(errors)
+        return is_valid
 
     def _highlightWorkflowIssues(self, issue_card_ids, issue_line_keys):
         """Blink cards, settings buttons and invalid connections after validation."""
@@ -378,6 +399,15 @@ class WorkflowGui(QMainWindow):
         )
         self.openImagesAction.triggered.connect(self._onLoadImagesTriggered)
 
+        self.runAction = QAction(
+            QIcon(":cog_play.svg"), "&Run workflow...", self
+        )
+        self.runAction.setShortcut('Ctrl+R')
+        self.runAction.setToolTip(
+            'Run the saved workflow on its Positions (Ctrl+R)'
+        )
+        self.runAction.triggered.connect(self._onRunWorkflowTriggered)
+
         self.infoAction = QAction(
             QIcon(":info.svg"), "Workflow &Info", self
         )
@@ -414,6 +444,8 @@ class WorkflowGui(QMainWindow):
         fileMenu.addAction(self.saveNewAction)
         fileMenu.addSeparator()
         fileMenu.addAction(self.openImagesAction)
+        fileMenu.addSeparator()
+        fileMenu.addAction(self.runAction)
 
         helpMenu = menuBar.addMenu('&Help')
         helpMenu.addAction(self.infoAction)
@@ -428,8 +460,8 @@ class WorkflowGui(QMainWindow):
 
         folder_toolbar.addActions([
             self.newAction, self.loadWorkflowAction, self.saveAction,
-            self.saveNewAction, self.openImagesAction, self.infoAction,
-            self.undoAction, self.redoAction,
+            self.saveNewAction, self.openImagesAction, self.runAction,
+            self.infoAction, self.undoAction, self.redoAction,
         ])
         folder_toolbar.addSeparator()
         # Text and color set by _refreshWorkflowValidationLabel
@@ -539,11 +571,15 @@ class WorkflowGui(QMainWindow):
 
     def _updateIoActionsEnabledState(self):
         """Enable New/Load when no I/O action runs, Save/Save As/Load
-        images also only once data is loaded."""
+        images/Run also only once data is loaded."""
         unlocked = self._io_actions_lock_depth == 0
         for action in (self.newAction, self.loadWorkflowAction):
             action.setEnabled(unlocked)
-        for action in (self.saveAction, self.saveNewAction, self.openImagesAction):
+        data_actions = (
+            self.saveAction, self.saveNewAction, self.openImagesAction,
+            self.runAction,
+        )
+        for action in data_actions:
             action.setEnabled(unlocked and self.data_loaded)
 
     @contextmanager
@@ -658,7 +694,7 @@ class WorkflowGui(QMainWindow):
                     card_widget.updatePreview()
                     continue
 
-                card_save_path = self._findExistingCardSavePath(
+                card_save_path = workflow_execution_engine.find_card_file(
                     save_dir, card_info['save_path']
                 )
                 try:
@@ -876,7 +912,7 @@ class WorkflowGui(QMainWindow):
         Return True if the user chose to proceed without images."""
         txt = (
             'The <b>experiment data could not be loaded</b>:<br><br>'
-            f'<code>{html.escape(str(error))}</code><br><br>'
+            f'<code>{html.escape(str(error), quote=False)}</code><br><br>'
             'Please, check that the experiment folders below exist and '
             'contain the Position folders'
         )
@@ -973,7 +1009,11 @@ class WorkflowGui(QMainWindow):
 
     def closeEvent(self, event):
         """Ask to save unsaved changes, then emit `sigClosed`."""
-        if self._isAskingSaveBeforeClosing or self.closeGUI:
+        # A run ends first (its models are released when it finishes)
+        if (
+                self._isAskingSaveBeforeClosing or self.closeGUI
+                or self._runExecution is not None
+            ):
             event.ignore()
             return
 
@@ -987,15 +1027,20 @@ class WorkflowGui(QMainWindow):
     def _previousWorkflowFiles(self, save_dir):
         """Return the existing files of the workflow saved in `save_dir`.
 
-        These are its ``main.json`` and the card settings files that it
-        lists, only those directly in `save_dir` (where `saveWorkflow`
-        writes them). Other files of the folder are never included.
+        These are its ``main.json``, its ``workflow.ini`` and the card
+        settings files that it lists, only those directly in `save_dir`
+        (where `saveWorkflow` writes them). Other files of the folder are
+        never included.
         """
         main_json_path = os.path.join(save_dir, 'main.json')
         if not os.path.isfile(main_json_path):
             return []
 
         files = [main_json_path]
+        ini_path = os.path.join(save_dir, workflow_execution_engine.INI_FILENAME)
+        # Saved before workflow.ini existed
+        if os.path.isfile(ini_path):
+            files.append(ini_path)
         main_data = load.read_json(
             main_json_path, logger_func=self.logger.info, desc='workflow data'
         )
@@ -1011,8 +1056,12 @@ class WorkflowGui(QMainWindow):
                 continue
             files.extend(
                 candidate
-                for candidate in self._getCardSavePathCandidates(save_dir, save_path)
-                if candidate.lower().endswith(SUPPORTED_EXTENSIONS_CARD_SETTINGS)
+                for candidate in workflow_execution_engine.card_file_candidates(
+                    save_dir, save_path
+                )
+                if candidate.lower().endswith(
+                    workflow_execution_engine.CARD_FILE_EXTENSIONS
+                )
                 and os.path.normcase(os.path.dirname(os.path.abspath(candidate))) == save_dir_key
                 and os.path.isfile(candidate)
             )
@@ -1193,6 +1242,11 @@ class WorkflowGui(QMainWindow):
             return None
 
         self.setUnsavedWork(False)
+        ini_path = os.path.join(save_dir, workflow_execution_engine.INI_FILENAME)
+        self.logger.info(
+            'Workflow saved. To run it without the GUI, run the command '
+            f'acdc -p "{ini_path}"'
+        )
         return main_json_path
 
     def _writeWorkflowFiles(self, save_dir):
@@ -1228,6 +1282,7 @@ class WorkflowGui(QMainWindow):
         main_json_path = os.path.join(save_dir, 'main.json')
         load.write_json(main_data, main_json_path, indent=2)
         written_files.append(main_json_path)
+        written_files.append(workflow_execution_engine.write_ini(save_dir))
 
         # Else the cards removed since the previous save leave orphan files
         for file_path in previous_files:
@@ -1237,24 +1292,6 @@ class WorkflowGui(QMainWindow):
                 os.remove(file_path)
 
         return main_json_path
-
-    def _getCardSavePathCandidates(self, save_dir, save_path):
-        """Return candidate filesystem paths for a card settings save path."""
-        # An absolute `save_path` is kept by os.path.join
-        base_path = os.path.join(save_dir, save_path)
-        if base_path.lower().endswith(SUPPORTED_EXTENSIONS_CARD_SETTINGS):
-            return [base_path]
-        return [base_path] + [
-            f'{base_path}{ext}' for ext in SUPPORTED_EXTENSIONS_CARD_SETTINGS
-        ]
-
-    def _findExistingCardSavePath(self, save_dir, save_path):
-        """Return the first existing card settings path, if any."""
-        return next((
-            candidate
-            for candidate in self._getCardSavePathCandidates(save_dir, save_path)
-            if os.path.exists(candidate)
-        ), None)
 
     def verifyWorkflowFolderStructure(self, save_dir):
         """Verify a workflow save folder: `main.json`, its schema and the
@@ -1310,8 +1347,10 @@ class WorkflowGui(QMainWindow):
             save_path = card_info.get('save_path')
             if not isinstance(save_path, str) or not save_path.strip():
                 errors.append(f"Card '{card_id}' has invalid or missing 'save_path'.")
-            elif self._findExistingCardSavePath(save_dir, save_path) is None:
-                candidates = self._getCardSavePathCandidates(save_dir, save_path)
+            elif workflow_execution_engine.find_card_file(save_dir, save_path) is None:
+                candidates = workflow_execution_engine.card_file_candidates(
+                    save_dir, save_path
+                )
                 errors.append(
                     f"Card '{card_id}' save file not found. "
                     f"Tried: {', '.join(candidates)}"
@@ -1447,7 +1486,8 @@ class WorkflowGui(QMainWindow):
         """Analyze workflow graph and return errors plus issue targets.
 
         Issues: invalid selections reported by the dialogs, required inputs
-        not connected, connections between incompatible types, stale
+        not connected, outputs not connected (open ends: only the save
+        cards save results), connections between incompatible types, stale
         feature selections and loops.
 
         Returns:
@@ -1463,10 +1503,28 @@ class WorkflowGui(QMainWindow):
         }
         card_ids = set(cards)
         incoming_by_card = {card_id: set() for card_id in card_ids}
+        outgoing_by_card = {card_id: set() for card_id in card_ids}
         adjacency = {card_id: set() for card_id in card_ids}
-        for (from_card_id, _from_port), (to_card_id, to_port) in self.dropZone.lines:
+        for (from_card_id, from_port), (to_card_id, to_port) in self.dropZone.lines:
             incoming_by_card[to_card_id].add(to_port)
+            outgoing_by_card[from_card_id].add(from_port)
             adjacency[from_card_id].add(to_card_id)
+
+        for card_id in card_ids:
+            open_ports = [
+                idx for idx in range(len(cards[card_id].output_circles))
+                if idx not in outgoing_by_card[card_id]
+            ]
+            if not open_ports:
+                continue
+
+            ports = ', '.join(str(idx + 1) for idx in open_ports)
+            errors.append(
+                f"Card {self._formatCardLabel(card_id)} has unconnected "
+                f"output port(s): {ports}. Connect them to a Save card "
+                "(only the Save cards save results) or to another card."
+            )
+            issue_card_ids.add(card_id)
 
         for card_id in card_ids:
             card_widget = cards[card_id]
@@ -1652,6 +1710,168 @@ class WorkflowGui(QMainWindow):
         with self._lockIoActions():
             if self.saveWorkflow(self.loadedWorkflowPath) is not None:
                 self._addToRecentWorkflowPaths(self.loadedWorkflowPath)
+
+    def _onRunWorkflowTriggered(self):
+        """Run the workflow on its Positions: refused while it has issues,
+        saved first (the run reads the saved folder, as `acdc -p` does),
+        then `_startWorkflowRun`."""
+        # Qt5 triggers disabled actions too (disabled until data is loaded
+        # and while a run disables the window)
+        if not self.data_loaded or self._runExecution is not None:
+            return
+
+        with self._lockIoActions():
+            if not self._checkWorkflowIssues():
+                self.logger.info(
+                    'The workflow cannot run before its issues are fixed.'
+                )
+                return
+
+            if not self._saveBeforeRun():
+                self.logger.info('Workflow run cancelled.')
+                return
+
+        self._startWorkflowRun(self.loadedWorkflowPath)
+
+    def _saveBeforeRun(self):
+        """Return True once the workflow is saved with its current changes
+        (if never saved or changed, ask to save it first)."""
+        if self.loadedWorkflowPath is not None and not self.unsaved_work:
+            return True
+
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        txt = html_utils.paragraph(
+            'The workflow runs from its <b>saved files</b> (the files that '
+            '<code>acdc -p</code> runs without the GUI), so it needs to be '
+            '<b>saved</b> with its current changes first.<br><br>'
+            'Do you want to <b>save</b> the workflow and run it?'
+        )
+        msg.question(
+            self, 'Save the workflow first', txt,
+            buttonsTexts=('Cancel', 'Save and run')
+        )
+        if msg.cancel:
+            return False
+
+        self._onSaveWorkflowTriggered()
+        return self.loadedWorkflowPath is not None and not self.unsaved_work
+
+    def _startWorkflowRun(self, save_dir):
+        """Run the workflow saved in `save_dir` (`execution` package):
+        prepare its cards on the GUI thread (models may ask questions), run
+        them in a worker thread with a progress window (Ctrl+Alt+C stops the
+        run after the current card), release them in
+        `_finishWorkflowRun`."""
+        self.logger.info(f'Running the workflow saved in "{save_dir}"...')
+        # A second run would replace the running QThread (crash):
+        # re-enabled in `_finishWorkflowRun`. Disabled first, so that the
+        # model prompts and the progress window stay enabled
+        self.setDisabled(True)
+        self._runAborted = False
+        context = workflow_execution_engine.RunContext(
+            logger_func=self.logger.info,
+            model_execution_factory=lambda model_name: (
+                model_execution.ModelExecution.for_qt(
+                    model_name, self, log_func=self.logger.info
+                )
+            ),
+            is_aborted=lambda: self._runAborted,
+        )
+        try:
+            self._runExecution = workflow_execution_engine.WorkflowExecution(
+                workflow_execution_engine.Workflow(save_dir), context=context
+            )
+            if not self._runExecution.prepare():
+                raise workflow_execution_engine.WorkflowAborted(
+                    'Workflow run cancelled.'
+                )
+        except Exception as err:
+            self._finishWorkflowRun(err)
+            return
+
+        self.progressWin = dialogs_generic.QDialogWorkerProgress(
+            title='Running workflow', parent=self,
+            pbarDesc=f'Running the workflow saved in "{save_dir}"...'
+        )
+        self.progressWin.sigClosed.connect(self._workflowRunProgressClosed)
+        self.progressWin.show(QApplication.instance())
+
+        self._runThread = QThread()
+        # macOS gives a QThread 512 KiB of stack, too little for OpenBLAS
+        # in numpy < 2 (`np.linalg.inv`): bus error
+        self._runThread.setStackSize(16 * 1024 * 1024)
+        self._runWorker = workflow_workers.WorkflowRunWorker(self._runExecution)
+        self._runWorker.moveToThread(self._runThread)
+        self._runWorker.sigProgress.connect(self._workflowRunProgress)
+        self._runWorker.sigFinished.connect(self._workflowRunFinished)
+        self._runThread.started.connect(self._runWorker.run)
+        self._runThread.start()
+
+    def _workflowRunProgress(self, done, total):
+        self.progressWin.mainPbar.setMaximum(total)
+        self.progressWin.mainPbar.update(1)
+
+    def _workflowRunProgressClosed(self, aborted):
+        """Stop the run after the current card if the user aborted it."""
+        if aborted:
+            self.logger.info('Stopping the workflow run after the current card...')
+            self._runAborted = True
+
+    def _workflowRunFinished(self, error):
+        """Stop the worker thread, close the progress window and finish
+        the run (`error`: None if the run completed)."""
+        # The worker emitted its last signal: the thread ends now
+        self._runThread.quit()
+        self._runThread.wait()
+        self._runThread = self._runWorker = None
+        self.progressWin.workerFinished = True
+        self.progressWin.close()
+        self._finishWorkflowRun(error)
+
+    def _finishWorkflowRun(self, error):
+        """Release the cards prepared for the run (e.g. stop models),
+        enable the window and report the run's end (`error`: None if it
+        completed, `WorkflowAborted` if the user stopped it)."""
+        try:
+            if self._runExecution is not None:
+                self._runExecution.release()
+        finally:
+            self._runExecution = None
+            self.setDisabled(False)
+
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        if error is None:
+            msg.information(
+                self, 'Workflow run completed', html_utils.paragraph(
+                    'The workflow <b>ran on every Position</b>.<br><br>'
+                    'The Save cards saved their files into the Images '
+                    'folder of each Position.'
+                )
+            )
+            return
+
+        if isinstance(error, workflow_execution_engine.WorkflowAborted):
+            self.logger.info(str(error))
+            return
+
+        if isinstance(error, workflow_execution_engine.WorkflowError):
+            self.logger.info(f'[ERROR]: The workflow cannot run: {error}')
+            txt = (
+                'The workflow <b>cannot run</b>:<br><br>'
+                f'{html.escape(str(error), quote=False)}<br><br>'
+                'Please, correct the workflow or its data and run it again.'
+            )
+        else:
+            self.logger.info(''.join(traceback.format_exception(error)))
+            txt = (
+                'The workflow run <b>failed</b> with this error:<br><br>'
+                f'<code>{html.escape(str(error), quote=False)}</code><br><br>'
+                'More details are in the log.'
+            )
+        msg.warning(
+            self, 'Workflow run failed',
+            html_utils.paragraph(f'{txt}<br><br>Thank you for your patience!')
+        )
 
     def _onLoadImagesTriggered(self):
         """Load or change experiment data."""

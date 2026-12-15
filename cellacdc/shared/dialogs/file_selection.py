@@ -137,7 +137,8 @@ class filenameDialog(QDialog):
 
         hintLabel = QLabel(hintText)
 
-        basenameLabel = QLabel(basename)
+        # Kept: the workflow GUI's save cards show the basename of new data
+        self.basenameLabel = QLabel(basename)
 
         self.lineEdit = widgets_line_edits.alphaNumericLineEdit(onlyWarn=True)
         self.lineEdit.setAlignment(Qt.AlignCenter)
@@ -149,7 +150,7 @@ class filenameDialog(QDialog):
         self.filenameLabel = QLabel()
         self.filenameLabel.setText(f'{basename}{ext}')
 
-        entryLayout.addWidget(basenameLabel, 0, 1)
+        entryLayout.addWidget(self.basenameLabel, 0, 1)
         entryLayout.addWidget(self.lineEdit, 0, 2)
         entryLayout.addWidget(extLabel, 0, 3)
         entryLayout.addWidget(

@@ -16,6 +16,7 @@ from .dialogs import input_data as workflow_dialogs_input_data
 from .dialogs import segmentation as workflow_dialogs_segmentation
 from .dialogs import preprocessing as workflow_dialogs_preprocessing
 from .dialogs import measurements as workflow_dialogs_measurements
+from .dialogs import saving as workflow_dialogs_saving
 
 # Default for dialogs created without the window's logger (card previews)
 _logger = logging.getLogger(__name__)
@@ -551,3 +552,45 @@ class TrackingFunctions(WorkflowBaseFunctions):
             inputs[1] = workflow_data_types.WfImageDC()
         self.setAcceptedInputs(inputs)
         self.setOutputs({0: workflow_data_types.WfSegmDC()})
+
+
+class _WorkflowSaveFunctions(WorkflowBaseFunctions):
+    """Base of the save cards (no outputs): the subclass sets
+    `dialog_class` and implements `acceptedInputs`."""
+
+    def dryrunDialog(self, workflowGui=None, posData=None):
+        return self.dialog_class(workflowGui, posData=posData)
+
+    def setupDialog(
+            self, workflowGui=None, posData=None, logger=_logger,
+            preInitWorkflow_res=None
+        ):
+        return self.dialog_class(workflowGui, posData=posData)
+
+    def initializeDialog(self, dialog):
+        self.setAcceptedInputs(self.acceptedInputs())
+        self.setOutputs()
+
+
+class SaveImageFunctions(_WorkflowSaveFunctions):
+    """Save the image as a new channel (.tif file) into each Position."""
+    card_key = 'save_image'
+    title = 'Save image'
+    dialog_class = workflow_dialogs_saving.SaveImageDialogWorkflow
+
+    def acceptedInputs(self):
+        return {0: workflow_data_types.WfImageDC()}
+
+
+class SaveSegmentationFunctions(_WorkflowSaveFunctions):
+    """Save the segmentation (.npz file) into each Position, with its
+    measurements (optional input 2) in its acdc_output table."""
+    card_key = 'save_segmentation'
+    title = 'Save segmentation'
+    dialog_class = workflow_dialogs_saving.SaveSegmDialogWorkflow
+
+    def acceptedInputs(self):
+        return {
+            0: workflow_data_types.WfSegmDC(),
+            1: workflow_data_types.WfMetricsDC(),
+        }
