@@ -985,6 +985,36 @@ def get_files_with(
 
     return found_files
 
+def read_dataprep_roi_coords(csv_path):
+    """The ROI table of the data prep (`<basename>dataPrepROIs_coords.csv`
+    or a copy) indexed by (roi_id, description), with 'value' the
+    x_left, x_right, y_top, y_bottom (right and bottom exclusive) and
+    cropped (1 if the data prep cropped the images to it) of each ROI;
+    roi_id 0 in tables without it. None without 'description' and 'value'
+    columns."""
+    df = pd.read_csv(csv_path)
+    if 'roi_id' not in df.columns:
+        df['roi_id'] = 0
+    if 'description' not in df.columns or 'value' not in df.columns:
+        return None
+    return df.set_index(['roi_id', 'description'])
+
+
+def dataprep_roi_coords(roi_df, roi_id):
+    """Bounds (right and bottom exclusive) and size of the ROI `roi_id` of
+    the data prep ROI table `roi_df` (`read_dataprep_roi_coords`)."""
+    df_roi = roi_df.xs(roi_id, level=0)
+    x_left, x_right, y_top, y_bottom = (
+        int(float(df_roi.at[description, 'value']))
+        for description in ('x_left', 'x_right', 'y_top', 'y_bottom')
+    )
+    return {
+        'x_left': x_left, 'x_right': x_right,
+        'y_top': y_top, 'y_bottom': y_bottom,
+        'size_x': max(1, x_right - x_left),
+        'size_y': max(1, y_bottom - y_top),
+    }
+
 # Unused (#1350 item 25): commented out, delete later
 # def load_segmInfo_df(pos_path):
 #     images_path = os.path.join(pos_path, 'Images')
@@ -2321,11 +2351,8 @@ class loadData:
                         roi.setState(roi_state)
                         self.bkgrROIs.append(roi)
             elif load_dataPrep_ROIcoords and file.endswith('dataPrepROIs_coords.csv'):
-                df = pd.read_csv(filePath)
-                if 'roi_id' not in df.columns:
-                    df['roi_id'] = 0
-                if 'description' in df.columns and 'value' in df.columns:
-                    df = df.set_index(['roi_id', 'description'])
+                df = read_dataprep_roi_coords(filePath)
+                if df is not None:
                     self.dataPrep_ROIcoordsFound = True
                     self.dataPrep_ROIcoords = df
             elif loadMetadata:

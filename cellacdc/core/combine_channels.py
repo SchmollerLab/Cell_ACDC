@@ -1,5 +1,7 @@
 """Combining channels: weighted sums and sympy equations of the channel
-images of Positions, per frame and in threads.
+images of Positions, per frame and in threads. `combine_arrays` combines
+arrays already loaded (used by the loaders here and by the workflow GUI),
+`parse_formula` checks and parses the formulas.
 """
 from typing import List, Dict, Any, Tuple, Callable, Union
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +15,7 @@ import skimage.registration
 import skimage.color
 import skimage.filters
 import skimage.segmentation
+import ast
 import pathlib
 import sympy as sp
 from copy import deepcopy
@@ -20,7 +23,7 @@ from tqdm import tqdm
 from cellacdc import load
 from cellacdc.myutils import filesystem, image_utils
 from cellacdc import printl
-from cellacdc import io
+from cellacdc import io, _equations
 
 
 def combine_channels_multithread(
@@ -287,188 +290,111 @@ def _update_target_shape_target_dims(target_dims, target_shape, img_data):
     return target_dims, target_shape
 
 
-def combine_channels_func(
-        inputs_info: Dict[str, Dict[str, Any]],
-        keep_input_data_type: bool,
-        save_filepath: str=None,
-        return_img: bool=False,
-        logger_func: Callable=None,
-        images_path: str = None,
-        key: str = None,
-        data = None,
-        output_as_segm: bool = False,
-        formula: str = None,
-    ):# -> tuple[Any | ndarray, str, str | Any] | None:
-    if not save_filepath and not return_img:
-        raise ValueError('Either save_filepath must be provided or return_img must be true')
-    
-    provided = sum(x is not None for x in (data, key))
-    provided += return_img
-    if provided not in (0, 3):
-        raise ValueError('return_img, data, and key must all be provided together or not at all')
-    
-    fluo_ch_data_list = dict()
-    segm_ch_data_list = dict()
-    
-    channel_names = [step['channel'] for step in inputs_info.values()]
-    channel_keys = inputs_info.keys()
-    segm_channels, fluo_channel_names, current_segm = (
-        filesystem.separate_fluo_segment_channels(channel_names)
+def parse_formula(formula, names):
+    """The sympy expression of the combine channels `formula` over the step
+    variable `names`.
+
+    `sympy.sympify` evaluates the text with Python's `eval`, so formulas
+    read from files (recipes, workflows) could run programs: the formula
+    must pass `_equations.check_equation` (no attributes, indexing, calls
+    outside its safe functions, names starting with "__") and may use only
+    the step names and numbers (no text: sympy functions sympify text
+    arguments, e.g. `exp('...')`).
+
+    Raises:
+        ValueError: If the formula is not allowed, invalid, or uses names
+            other than `names`.
+    """
+    _equations.check_equation(formula)
+    try:
+        tree = ast.parse(formula.strip(), mode='eval')
+    except SyntaxError as err:
+        raise ValueError(f'The formula "{formula}" is invalid: {err.msg}.')
+    nodes = list(ast.walk(tree))
+    is_text = any(
+        isinstance(node, ast.Constant)
+        and not isinstance(node.value, (int, float, complex))
+        for node in nodes
     )
-    original_dtype = None
-    
-    target_dims = 0
-    target_shape = [0, 0, 0, 0]
+    if is_text:
+        raise ValueError(
+            f'The formula "{formula}" is not allowed: only numbers are '
+            'allowed as constants.'
+        )
+    called = {node.func.id for node in nodes if isinstance(node, ast.Call)}
+    missing = {
+        node.id for node in nodes if isinstance(node, ast.Name)
+    } - set(names) - called
+    if missing:
+        raise ValueError(f'Missing variables: {missing}')
+    symbols = {name: sp.Symbol(name) for name in names}
+    return sp.sympify(formula, locals=symbols)
 
-    if data is None:
-        for channel in fluo_channel_names:
-            ch_filepath = load.get_filepath_from_endname(
-                images_path, channel
-            )
-            ch_image_data = load.load_image_file(ch_filepath)
-            if original_dtype is None:
-                original_dtype = ch_image_data.dtype
-            
-            ch_image_data = image_utils.img_to_float(ch_image_data)
-            target_dims, target_shape = _update_target_shape_target_dims(
-                 target_dims, target_shape, ch_image_data
-            )
-            fluo_ch_data_list[channel] = ch_image_data
-            
-        for segm_channel in segm_channels:
-            ch_filepath = load.get_filepath_from_endname(
-                images_path, segm_channel
-            )
-            ch_image_data = load.load_image_file(ch_filepath)
-            if original_dtype is None:
-                original_dtype = ch_image_data.dtype
 
-            ch_image_data = ch_image_data.astype(np.uint32)
-            target_dims, target_shape = _update_target_shape_target_dims(
-                 target_dims, target_shape, ch_image_data
-            )
-            segm_ch_data_list[segm_channel] = ch_image_data
-    else:
-        posData = data[key[0]]
-        n_dim = 4
-        if posData.SizeZ == 1:
-            n_dim -= 1
-        # if posData.SizeT == 1: # actually t is always there, we only need to subtract for curr. segm
-        #     n_dim -= 1
-        is_2D_segm_on_3D = posData.SizeZ != 1 and posData.allData_li[0]['labels'].ndim == 2
-        fluo_data_dict = posData.fluo_data_dict
-        segm_data_dict = posData.ol_labels_data
-        imgs_path = posData.images_path
+def combine_arrays(
+        steps: Dict[Any, Dict[str, Any]],
+        arrays: Dict[Any, np.ndarray],
+        is_segm: Dict[Any, bool],
+        formula: str,
+        keep_input_data_type: bool,
+        output_as_segm: bool = False,
+    ):
+    """Combine the arrays of the steps of a combine channels recipe.
 
-        for channel in fluo_channel_names:
-            channel_path = load.get_filename_from_channel(
-                imgs_path, channel, basename=posData.basename
-            )
-            channel_full_name = pathlib.Path(channel_path).stem
-            # remove the file extension
-            
-            channel_img_data = _get_img_from_data_key(
-                fluo_data_dict[channel_full_name], key, n_dim)
-            if original_dtype is None:
-                original_dtype = channel_img_data.dtype
-            channel_img_data_float = image_utils.img_to_float(channel_img_data)
-            target_dims, target_shape = _update_target_shape_target_dims(
-                target_dims, target_shape, channel_img_data_float
-            )
-            fluo_ch_data_list[channel] = channel_img_data_float
-        for channel in segm_channels:
-            channel_img_data = _get_img_from_data_key(segm_data_dict[channel], key, n_dim, seg=True)
-            if original_dtype is None:
-                original_dtype = channel_img_data.dtype
-            channel_img_data_int = channel_img_data.astype(np.uint32)
-            target_dims, target_shape = _update_target_shape_target_dims(
-                target_dims, target_shape, channel_img_data_int
-            )
-            segm_ch_data_list[channel] = channel_img_data_int
-        if current_segm: # here we dont need to get/appply target dim, as we already ignore z slice key if segm is 2D and image 3D (time is always treated differently!)
-            if posData.SizeT == 1: # actually t is always there, we only need to subtract for curr. segm
-                n_dim -= 1
-            if posData.frame_i != key[1]:
-                if n_dim == 4 and not is_2D_segm_on_3D:
-                    channel_img_data = posData.allData_li[key[1]]['labels'][key[2]]
-                elif n_dim == 4 and is_2D_segm_on_3D:
-                    channel_img_data = posData.allData_li[key[1]]['labels']
-                elif n_dim == 3 and posData.SizeZ == 1:
-                    channel_img_data = posData.allData_li[key[1]]['labels']
-                elif n_dim == 3 and posData.SizeT == 1 and not is_2D_segm_on_3D:
-                    channel_img_data = posData.allData_li[0]['labels'][key[2]]
-                elif n_dim == 3 and posData.SizeT == 1 and is_2D_segm_on_3D:
-                    channel_img_data = posData.allData_li[0]['labels']
-                else:
-                    channel_img_data = posData.allData_li[0]['labels']
-            else:
-                if n_dim == 4 and not is_2D_segm_on_3D:
-                    channel_img_data = posData.lab[key[2]]
-                elif n_dim == 4 and is_2D_segm_on_3D:
-                    channel_img_data = posData.lab
-                elif n_dim == 3 and posData.SizeZ != 1 and not is_2D_segm_on_3D:
-                    channel_img_data = posData.lab[key[2]]
-                else:
-                    channel_img_data = posData.lab
-            if original_dtype is None:
-                original_dtype = channel_img_data.dtype
-            channel_img_data_int = channel_img_data.astype(np.uint32)
-            target_dims, target_shape = _update_target_shape_target_dims(
-                target_dims, target_shape, channel_img_data_int
-            )
-            segm_ch_data_list['current segm.'] = channel_img_data_int
-    
-    target_shape_new = []
-    for dim in target_shape:
-        if dim == 0:
-            continue
-        target_shape_new.append(dim)
-        
-    target_shape = tuple(target_shape_new)
-    # _log_printl_fallback(f'target shape: {target_shape}', logger_func)
-    for i, ch in zip(channel_keys, channel_names):
-        if ch in fluo_ch_data_list:
-            ch_image_data = fluo_ch_data_list[ch]
-            _verify_shape_ndim(
-                ch_image_data, target_dims, target_shape, is_segm=False)
+    Images are converted to floats (`image_utils.img_to_float`),
+    segmentations to uint32; then each step is binarized (`binarize`:
+    'No', 'binarize' or 'inverse binarize') and rescaled to its
+    (`min_val`, `max_val`) over the whole array passed, unless that is
+    (0, 1). The formula (`parse_formula`; empty: the first step) is
+    evaluated on them; an image result is rescaled to (0, 1) and, if
+    `keep_input_data_type`, converted to the dtype of the first image (else
+    of the first segmentation); a segmentation result is cast to uint32
+    (negatives set to 0).
 
-        elif ch in segm_ch_data_list:
-            ch_image_data = segm_ch_data_list[ch]
-            ch_image_data, text = _add_missing_dims(ch_image_data, target_shape)
-            if text:
-                _log_printl_fallback(text, logger_func)
-            _verify_shape_ndim(
-                ch_image_data, target_dims, target_shape, is_segm=False) # false since we already expanded
-            segm_ch_data_list[ch] = ch_image_data
+    Args:
+        steps (dict): {step key: {'name', 'binarize', 'min_val',
+            'max_val'}} in step order (other keys are ignored).
+        arrays (dict): {step key: array} (same shapes, or broadcastable).
+        is_segm (dict): {step key: True for a segmentation}.
+        formula (str): Formula over the steps' `name`s ('' for the first
+            step).
+        keep_input_data_type (bool): See above.
+        output_as_segm (bool): Return a segmentation.
+
+    Returns:
+        tuple: (output array, text describing the dtype conversion, '' if
+        none).
+    """
+    image_keys = [key for key in steps if not is_segm[key]]
+    original_dtype = arrays[(image_keys or list(steps))[0]].dtype
+    data = {}
+    for key, step_info in steps.items():
+        if is_segm[key]:
+            channel_data = arrays[key].astype(np.uint32)
         else:
-            raise ValueError(f'Channel "{ch}" not found.')
-        if inputs_info[i]['channel'] != ch:
-            raise ValueError(f'Channel "{ch}" not found.')        
-        inputs_info[i]['channel_data'] = ch_image_data
-    
-    for i, step_info in inputs_info.items():
-        binarize = step_info['binarize']
-        inputs_info[i]['channel_data'] = _combine_channels_multiplier_apply(
-            binarize, step_info['channel_data']
+            channel_data = image_utils.img_to_float(arrays[key])
+        channel_data = _combine_channels_multiplier_apply(
+            step_info['binarize'], channel_data
         )
         norm_min, norm_max = step_info['min_val'], step_info['max_val']
         # use rescale_intensity to normalize
-        if norm_min == 0 and norm_max == 1:
-            continue # cases where either the fields where disabled/reset or default, where we already normalized
-        inputs_info[i]['channel_data'] = skimage.exposure.rescale_intensity(
-            inputs_info[i]['channel_data'], 
-            out_range=(norm_min, norm_max)
-        )
-    
+        if not (norm_min == 0 and norm_max == 1):
+            # Not the defaults (or fields disabled/reset), where the data
+            # is already normalized
+            channel_data = skimage.exposure.rescale_intensity(
+                channel_data, out_range=(norm_min, norm_max)
+            )
+        data[key] = channel_data
+
     if formula != '':
-        input_img_data = {step['name']: step['channel_data'] for step in inputs_info.values()}
-        
-        symbols = {name: sp.Symbol(name) for name in input_img_data}
-        expr = sp.sympify(formula, locals=symbols)
+        input_img_data = {
+            step['name']: data[key] for key, step in steps.items()
+        }
+        expr = parse_formula(formula, list(input_img_data))
 
         used_vars = sorted(str(s) for s in expr.free_symbols)
         func = sp.lambdify(
-            [symbols[v] for v in used_vars],  # fixed order!
+            [sp.Symbol(v) for v in used_vars],  # fixed order!
             expr,
             modules="numpy"
         )
@@ -476,14 +402,13 @@ def combine_channels_func(
         args = [input_img_data[v] for v in used_vars]
         output_img = func(*args)
     else:
-        key0 = list(inputs_info.keys())[0]
-        output_img = inputs_info[key0]['channel_data']
+        output_img = data[list(steps)[0]]
 
     if not output_as_segm:
         output_img = skimage.exposure.rescale_intensity(
             output_img, out_range=(0, 1)
         )
-    
+
     txt = ''
     if keep_input_data_type and not output_as_segm:
         try:
@@ -522,12 +447,161 @@ def combine_channels_func(
             f'{prefix}Converted output image to {original_dtype} '
             f'using {method}, which is {warning}'
         )
-
-        if not return_img:
-            _log_printl_fallback(txt, logger_func)
     elif output_as_segm:
         output_img[output_img<0] = 0
         output_img = output_img.astype(np.uint32)
+    return output_img, txt
+
+
+def combine_channels_func(
+        inputs_info: Dict[str, Dict[str, Any]],
+        keep_input_data_type: bool,
+        save_filepath: str=None,
+        return_img: bool=False,
+        logger_func: Callable=None,
+        images_path: str = None,
+        key: str = None,
+        data = None,
+        output_as_segm: bool = False,
+        formula: str = None,
+    ):# -> tuple[Any | ndarray, str, str | Any] | None:
+    if not save_filepath and not return_img:
+        raise ValueError('Either save_filepath must be provided or return_img must be true')
+    
+    provided = sum(x is not None for x in (data, key))
+    provided += return_img
+    if provided not in (0, 3):
+        raise ValueError('return_img, data, and key must all be provided together or not at all')
+    
+    fluo_ch_data_list = dict()
+    segm_ch_data_list = dict()
+    
+    channel_names = [step['channel'] for step in inputs_info.values()]
+    channel_keys = inputs_info.keys()
+    segm_channels, fluo_channel_names, current_segm = (
+        filesystem.separate_fluo_segment_channels(channel_names)
+    )
+    
+    target_dims = 0
+    target_shape = [0, 0, 0, 0]
+
+    if data is None:
+        for channel in fluo_channel_names:
+            ch_filepath = load.get_filepath_from_endname(
+                images_path, channel
+            )
+            ch_image_data = load.load_image_file(ch_filepath)
+            target_dims, target_shape = _update_target_shape_target_dims(
+                 target_dims, target_shape, ch_image_data
+            )
+            fluo_ch_data_list[channel] = ch_image_data
+            
+        for segm_channel in segm_channels:
+            ch_filepath = load.get_filepath_from_endname(
+                images_path, segm_channel
+            )
+            ch_image_data = load.load_image_file(ch_filepath)
+            target_dims, target_shape = _update_target_shape_target_dims(
+                 target_dims, target_shape, ch_image_data
+            )
+            segm_ch_data_list[segm_channel] = ch_image_data
+    else:
+        posData = data[key[0]]
+        n_dim = 4
+        if posData.SizeZ == 1:
+            n_dim -= 1
+        # if posData.SizeT == 1: # actually t is always there, we only need to subtract for curr. segm
+        #     n_dim -= 1
+        is_2D_segm_on_3D = posData.SizeZ != 1 and posData.allData_li[0]['labels'].ndim == 2
+        fluo_data_dict = posData.fluo_data_dict
+        segm_data_dict = posData.ol_labels_data
+        imgs_path = posData.images_path
+
+        for channel in fluo_channel_names:
+            channel_path = load.get_filename_from_channel(
+                imgs_path, channel, basename=posData.basename
+            )
+            channel_full_name = pathlib.Path(channel_path).stem
+            # remove the file extension
+            
+            channel_img_data = _get_img_from_data_key(
+                fluo_data_dict[channel_full_name], key, n_dim)
+            target_dims, target_shape = _update_target_shape_target_dims(
+                target_dims, target_shape, channel_img_data
+            )
+            fluo_ch_data_list[channel] = channel_img_data
+        for channel in segm_channels:
+            channel_img_data = _get_img_from_data_key(segm_data_dict[channel], key, n_dim, seg=True)
+            target_dims, target_shape = _update_target_shape_target_dims(
+                target_dims, target_shape, channel_img_data
+            )
+            segm_ch_data_list[channel] = channel_img_data
+        if current_segm: # here we dont need to get/appply target dim, as we already ignore z slice key if segm is 2D and image 3D (time is always treated differently!)
+            if posData.SizeT == 1: # actually t is always there, we only need to subtract for curr. segm
+                n_dim -= 1
+            if posData.frame_i != key[1]:
+                if n_dim == 4 and not is_2D_segm_on_3D:
+                    channel_img_data = posData.allData_li[key[1]]['labels'][key[2]]
+                elif n_dim == 4 and is_2D_segm_on_3D:
+                    channel_img_data = posData.allData_li[key[1]]['labels']
+                elif n_dim == 3 and posData.SizeZ == 1:
+                    channel_img_data = posData.allData_li[key[1]]['labels']
+                elif n_dim == 3 and posData.SizeT == 1 and not is_2D_segm_on_3D:
+                    channel_img_data = posData.allData_li[0]['labels'][key[2]]
+                elif n_dim == 3 and posData.SizeT == 1 and is_2D_segm_on_3D:
+                    channel_img_data = posData.allData_li[0]['labels']
+                else:
+                    channel_img_data = posData.allData_li[0]['labels']
+            else:
+                if n_dim == 4 and not is_2D_segm_on_3D:
+                    channel_img_data = posData.lab[key[2]]
+                elif n_dim == 4 and is_2D_segm_on_3D:
+                    channel_img_data = posData.lab
+                elif n_dim == 3 and posData.SizeZ != 1 and not is_2D_segm_on_3D:
+                    channel_img_data = posData.lab[key[2]]
+                else:
+                    channel_img_data = posData.lab
+            target_dims, target_shape = _update_target_shape_target_dims(
+                target_dims, target_shape, channel_img_data
+            )
+            segm_ch_data_list['current segm.'] = channel_img_data
+    
+    target_shape_new = []
+    for dim in target_shape:
+        if dim == 0:
+            continue
+        target_shape_new.append(dim)
+        
+    target_shape = tuple(target_shape_new)
+    # _log_printl_fallback(f'target shape: {target_shape}', logger_func)
+    arrays, is_segm = {}, {}
+    for i, ch in zip(channel_keys, channel_names):
+        if ch in fluo_ch_data_list:
+            ch_image_data = fluo_ch_data_list[ch]
+            _verify_shape_ndim(
+                ch_image_data, target_dims, target_shape, is_segm=False)
+
+        elif ch in segm_ch_data_list:
+            ch_image_data = segm_ch_data_list[ch]
+            ch_image_data, text = _add_missing_dims(ch_image_data, target_shape)
+            if text:
+                _log_printl_fallback(text, logger_func)
+            _verify_shape_ndim(
+                ch_image_data, target_dims, target_shape, is_segm=False) # false since we already expanded
+            segm_ch_data_list[ch] = ch_image_data
+        else:
+            raise ValueError(f'Channel "{ch}" not found.')
+        if inputs_info[i]['channel'] != ch:
+            raise ValueError(f'Channel "{ch}" not found.')        
+        arrays[i] = ch_image_data
+        is_segm[i] = ch not in fluo_ch_data_list
+
+    output_img, txt = combine_arrays(
+        inputs_info, arrays, is_segm, formula, keep_input_data_type,
+        output_as_segm
+    )
+    if txt and not return_img:
+        _log_printl_fallback(txt, logger_func)
     
     if return_img:
         return output_img, key, txt
