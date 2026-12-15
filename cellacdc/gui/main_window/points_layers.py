@@ -885,25 +885,21 @@ class PointsLayersGuiElements:
         except Exception as err:
             pass
 
-    def canEditPointsInCurrentView(self, toolButton=None):
+    def canEditPointsInCurrentView(self, toolButton):
         """Points are added and removed by clicking only in "single z-slice"
         mode of z-stacks (as boxes, scribbles and lassos): a projection
         shows the points of every z-slice, and a point added there would go
         to the z-slice of the scrollbar, which is not shown. Except the
-        point prompts of the promptable models (`toolButton` of the prompts
-        points layer) with 2D masks of a z-stack: the model segments the
-        displayed z-slice or projection and ignores the z of the points.
-        Warns if not."""
+        point prompts of the promptable models (`toolButton`, the button
+        adding the points, is one of the prompts points layer) with 2D
+        masks of a z-stack: the model segments the displayed z-slice or
+        projection and ignores the z of the points. Warns if not."""
         posData = self.data[self.pos_i]
         if posData.SizeZ == 1:
             return True
         if self.zProjComboBox.currentText() == 'single z-slice':
             return True
-        isPromptsLayer = (
-            toolButton is not None
-            and getattr(toolButton, 'toolbar', None)
-                is self.promptSegmentPointsLayerToolbar
-        )
+        isPromptsLayer = toolButton in self.promptPointsLayerClickButtons()
         if isPromptsLayer and self.isMagicPrompts2DmasksOfZstack():
             return True
         gui_dialogs_warning_boxes.warnCannotAddRemovePointsProjection(

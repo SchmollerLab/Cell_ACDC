@@ -149,14 +149,11 @@ class _Host:
             zRadius=0, snapToMax=False,
             scatterItem=SimpleNamespace(pointsAt=lambda pos: hoveredPoints),
         )
-        self.promptSegmentPointsLayerToolbar = object()
-        self.pointsLayersToolbar = object()
         self.button = SimpleNamespace(
             action=self.action, pointIdSpinbox=Mock(),
-            toolbar=(
-                self.promptSegmentPointsLayerToolbar if prompts
-                else self.pointsLayersToolbar
-            ),
+        )
+        self.promptPointsLayerClickButtons = (
+            lambda: [self.button] if prompts else []
         )
         self.buttonAddPointsByClickingActive = lambda: self.button
         for name in (
