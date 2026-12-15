@@ -723,11 +723,12 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
 
         self._addCancelOkButtons(layout)
 
-        self.cropImagesSelector.currentIndexChanged.connect(self._emitOutputType)
         self.cropImagesSelector.currentIndexChanged.connect(
             self._updateBrowseControlsVisibility
         )
-        # Not connected directly: the signal's index is not a ROI id
+        # Not connected directly: the signal's index is not a ROI id. It
+        # also emits the output type, once a ROI of the new source is
+        # selected (the selected id may not exist there)
         self.cropImagesSelector.currentIndexChanged.connect(
             lambda: self._updateRoiSelectorOptions()
         )
@@ -795,7 +796,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
 
     def _updateRoiSelectorOptions(self, roi_id=None):
         """List the ROIs of the crop source, select `roi_id`, else the
-        selected one, else the first."""
+        selected one, else the first, and emit the output type."""
         if roi_id is None:
             roi_id = self._selectedRoiId()
         roi_df = self._roiSourceDf()
@@ -815,6 +816,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self.roiSelector.setEnabled(bool(roi_ids))
         self.roiSelector.blockSignals(False)
         self._updateRoiInfoLabel()
+        self._emitOutputType()
 
     def _inputSpatialShape(self):
         sizes = self._inputSizes()
@@ -888,7 +890,6 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
             self.logger.info(f'Failed loading crop source "{filepath}": {err}')
 
         self._updateRoiSelectorOptions()
-        self._emitOutputType()
 
     def _computeOutputType(self):
         coords = self._updateCurrentRoiCoords()
@@ -918,7 +919,6 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self._updateBrowseControlsVisibility()
         self._updateRoiSelectorOptions()
         self._emitCropValidity()
-        self._emitOutputType()
 
     def ok_clicked(self):
         if self._emitCropValidity():

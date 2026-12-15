@@ -652,6 +652,34 @@ def _outputSize(card):
     return output.SizeY, output.SizeX
 
 
+def test_crop_mode_change_lists_the_rois_of_the_new_source(
+        loadedWin, browsedRois, monkeypatch
+    ):
+    """Changing the crop source selects a ROI of the new source before the
+    output type is computed (ROI 1 of the browsed table is not in the
+    loaded data prep table)."""
+    errors = []
+    # Exceptions raised in Qt slots only reach sys.excepthook
+    monkeypatch.setattr(sys, 'excepthook', lambda *args: errors.append(args))
+    win = loadedWin
+    win.posData.SizeY = win.posData.SizeX = 10
+    _writeRoiCsv(
+        browsedRois.with_name('loaded_rois.csv'), {0: (0, 4, 0, 6)}
+    )
+    win.posData.dataPrep_ROIcoords = pd.read_csv(
+        browsedRois.with_name('loaded_rois.csv')
+    ).set_index(['roi_id', 'description'])
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    dialog.browseCropSourceButton.click()
+    _selectItem(dialog.roiSelector, 1)
+    _selectItem(dialog.cropImagesSelector, 'crop_data_prep_loaded')
+    assert errors == []
+    assert dialog.roiSelector.currentData() == 0
+    assert dialog.getContent()['ROI_coords']['size_x'] == 4
+
+
 def test_zstack_and_crop_cards_take_the_sizes_of_their_input(loadedWin):
     win = loadedWin
     imgCard = _addCard(win, 'input_image')
