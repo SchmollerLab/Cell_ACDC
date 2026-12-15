@@ -561,11 +561,10 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
 
     def _refreshFromLoadedFolderOption(self):
         """Add or remove the 'from loaded folder' item depending on loaded data."""
-        # segmInfo_df_csv_path is set only by `loadData.buildPaths`
-        has_segm_info = (
-            getattr(self.parent().posData, 'segmInfo_df_csv_path', None)
-            is not None
-        )
+        # The window loads the segmInfo.csv of its first Position (no
+        # posData without images)
+        posData = self.parent().posData
+        has_segm_info = posData is not None and posData.segmInfo_df is not None
         _showItem(
             self.collapse3dTo2dSelector, has_segm_info,
             # After 'median'

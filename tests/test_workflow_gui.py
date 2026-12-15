@@ -1556,3 +1556,26 @@ def test_crop_card_is_valid_again_after_cancel_and_mode_change(
     _selectItem(dialog.cropImagesSelector, 'none')
     assert not cropCard._has_invalid_selection
     _clickOk(dialog)
+
+
+def test_zstack_card_offers_the_z_slices_of_the_loaded_data_prep(
+        loadedWin, expPath
+    ):
+    """The option "Single plane (data prep) from loaded folder" is offered
+    when the loaded Position has a segmInfo.csv (it never was)."""
+    win = loadedWin
+    card = _addCard(win, 'zstack_manipulation')
+    selector = card.dialog.collapse3dTo2dSelector
+    assert selector.findData('single_plane_data_prep_loaded') == -1
+
+    pd.DataFrame({
+        'filename': [f'{BASENAME}phase'], 'frame_i': [0],
+        'z_slice_used_dataPrep': [0], 'which_z_proj': ['single z-slice'],
+    }).to_csv(
+        os.path.join(expPath, 'Position_1', 'Images', f'{BASENAME}segmInfo.csv'),
+        index=False
+    )
+    win.initData()
+    card._openDialog()
+    assert selector.findData('single_plane_data_prep_loaded') >= 0
+    _clickOk(card.dialog)
