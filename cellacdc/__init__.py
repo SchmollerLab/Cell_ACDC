@@ -1,3 +1,7 @@
+# acdc-data: Ctrl+C while the package imports (seconds) exits with 130
+from . import _entry_points
+_entry_points.exit_on_ctrl_c_during_data_cli_startup()
+
 import filecmp
 import os
 import shutil
