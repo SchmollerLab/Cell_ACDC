@@ -11,9 +11,8 @@ from qtpy.QtWidgets import (
 )
 from qtpy.QtGui import QColor
 from qtpy.QtCore import Signal
-from qtpy.compat import getopenfilename
 
-from cellacdc import html_utils, load
+from cellacdc import ACDC_IMAGE_EXTENSIONS, html_utils, load
 from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import base as dialogs_base
 from cellacdc.shared.dialogs import metadata as dialogs_metadata
@@ -92,8 +91,15 @@ class WorkflowInputDataDialog(
         self.selection_widget.addItems(self.selection_options)
         selection_layout.addWidget(self.selection_widget)
 
-        browse_button = QPushButton('Browse...')
-        browse_button.clicked.connect(self.browseSelectionFile)
+        if type == 'image':
+            ext = {'Image files': ACDC_IMAGE_EXTENSIONS}
+        else:
+            ext = {'Segmentation files': ('.npz', '.npy')}
+        browse_button = widgets_push_buttons.browseFileButton(
+            'Browse...', title=f'Select {type} file', ext=ext,
+            get_start_dir_func=self._browseStartDir,
+        )
+        browse_button.sigPathSelected.connect(self.browseSelectionFile)
         selection_layout.addWidget(browse_button)
 
         metadata_button = QPushButton('Metadata...')
@@ -240,29 +246,17 @@ class WorkflowInputDataDialog(
         self.selection_metadata_state[key] = metadata_state
         return metadata_state
 
-    def browseSelectionFile(self):
-        """Select a file chosen in a file dialog (added to the dropdown)."""
+    def _browseStartDir(self):
+        """Folder where the file dialog of Browse... opens."""
         current_text = self.selection_widget.currentText().strip()
         if os.path.isfile(current_text):
-            start_dir = os.path.dirname(current_text)
-        elif self.posData is not None:
-            start_dir = self.posData.images_path
-        else:
-            start_dir = filesystem.getMostRecentPath()
+            return os.path.dirname(current_text)
+        if self.posData is not None:
+            return self.posData.images_path
+        return filesystem.getMostRecentPath()
 
-        if self.type == 'image':
-            filters = 'Image files (*.tif *.tiff *.npz *.npy);;All Files (*)'
-        else:
-            filters = 'Segmentation files (*.npz *.npy);;All Files (*)'
-        filepath = getopenfilename(
-            parent=self,
-            caption=f'Select {self.type} file',
-            basedir=start_dir,
-            filters=filters
-        )[0]
-        if not filepath:
-            return
-
+    def browseSelectionFile(self, filepath):
+        """Select the file chosen with Browse... (added to the dropdown)."""
         self.selection_widget.setCurrentIndex(
             self._ensureSelectionItem(filepath)
         )

@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -25,6 +26,7 @@ from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
 from cellacdc.shared.dialogs import metadata as dialogs_metadata
 from cellacdc.shared.dialogs import tracker_params as dialogs_tracker_params
+from cellacdc.shared.dialogs import preprocessing as dialogs_preprocessing
 from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from cellacdc.workflow_gui import cards as workflow_cards
@@ -1187,6 +1189,32 @@ def test_preprocess_snapshot_keeps_the_steps_with_parameters(
     assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
 
 
+def test_preprocess_card_keeps_its_false_parameters_after_cancel(
+        loadedWin, monkeypatch
+    ):
+    """A step's parameters dialog opened after Cancel (the card's content
+    is set again) shows the saved False (it showed True and kept it)."""
+    card = _addCard(loadedWin, 'preprocess_image')
+    card._openDialog()
+    card.dialog.buttonsLayout.cancelButton.click()
+    card._openDialog()
+    shown = {}
+
+    def readAndCancel(dialog):
+        for control in dialog.argsWidgets:
+            shown[control.name] = control.valueGetter(control.widget)
+        dialog.buttonsLayout.cancelButton.click()
+
+    monkeypatch.setattr(
+        dialogs_preprocessing.FunctionParamsDialog, 'exec_', readAndCancel
+    )
+    stepWidgets = card.dialog.preProcessParamsWidget.stepsWidgets[1]
+    stepWidgets['selector'].askSetParams()
+    assert shown['use_gpu'] is False
+    assert stepWidgets['step_kwargs'] == {'sigma': 2.0, 'use_gpu': False}
+    card.dialog.buttonsLayout.cancelButton.click()
+
+
 @pytest.mark.slow
 def test_preprocess_card_file_with_an_unknown_step_is_reported(
         loadedWin, buildWin, tmp_path, monkeypatch
@@ -1217,14 +1245,36 @@ def test_preprocess_card_file_with_an_unknown_step_is_reported(
     assert other.saveWorkflow(str(tmp_path / 'other')) is not None
 
 
-def _writeRoiCsv(path, rois):
-    """Data prep ROI table: roi_id -> (x_left, x_right, y_top, y_bottom)."""
-    descriptions = ('x_left', 'x_right', 'y_top', 'y_bottom')
+def _writeRoiCsv(path, rois, cropped=0):
+    """Data prep ROI table: roi_id -> (x_left, x_right, y_top, y_bottom),
+    `cropped` 1 if the data prep cropped the images with them."""
+    descriptions = ('x_left', 'x_right', 'y_top', 'y_bottom', 'cropped')
     pd.DataFrame([
         {'roi_id': roi_id, 'description': description, 'value': value}
         for roi_id, bounds in rois.items()
-        for description, value in zip(descriptions, bounds)
+        for description, value in zip(descriptions, (*bounds, cropped))
     ]).to_csv(path, index=False)
+
+
+def _patchBrowse(monkeypatch, path):
+    """The file dialogs of Browse buttons select `path`."""
+    monkeypatch.setattr(
+        widgets_push_buttons, 'QFileDialog',
+        SimpleNamespace(getOpenFileName=lambda *args: (str(path), ''))
+    )
+
+
+def test_browse_button_opens_in_its_start_folder_without_a_recent_one(
+        app, tmp_path
+    ):
+    """The folder function of a Browse button gives a missing folder
+    (`getMostRecentPath()` is '' without recent paths): the dialog opens
+    in the start folder (it got None)."""
+    button = widgets_push_buttons.browseFileButton(
+        start_dir=str(tmp_path), get_start_dir_func=lambda: ''
+    )
+    assert button.getStartPath() == str(tmp_path)
+    button.deleteLater()
 
 
 @pytest.fixture
@@ -1233,10 +1283,7 @@ def browsedRois(tmp_path, monkeypatch):
     and ROI 1 (8 x 7 px)."""
     roi_csv = tmp_path / 'rois.csv'
     _writeRoiCsv(roi_csv, {0: (0, 5, 0, 5), 1: (2, 10, 1, 8)})
-    monkeypatch.setattr(
-        workflow_dialogs_preprocessing, 'getopenfilename',
-        lambda **kwargs: (str(roi_csv), '')
-    )
+    _patchBrowse(monkeypatch, roi_csv)
     return roi_csv
 
 
@@ -1321,6 +1368,47 @@ def test_crop_mode_change_lists_the_rois_of_the_new_source(
     assert errors == []
     assert dialog.roiSelector.currentData() == 0
     assert dialog.getContent()['ROI_coords']['size_x'] == 4
+
+
+@pytest.mark.slow
+def test_crop_card_does_not_crop_data_that_the_data_prep_cropped(
+        loadedWin, expPath, monkeypatch
+    ):
+    """"Use crop from loaded image" is not offered for a Position that the
+    data prep cropped (its ROI is of the uncropped image, it was applied
+    again), and a confirmed choice turns the card red; browsing the same
+    table lists its ROI."""
+    roi_csv = os.path.join(
+        expPath, 'Position_1', 'Images', f'{BASENAME}dataPrepROIs_coords.csv'
+    )
+    _writeRoiCsv(roi_csv, {0: (1, 4, 2, 9)})
+    _setMetadata(expPath, SizeY=10, SizeX=10)
+    win = loadedWin
+    win.initData()
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_prep_loaded')
+    _clickOk(dialog)
+
+    _writeRoiCsv(roi_csv, {0: (1, 4, 2, 9)}, cropped=1)
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert dialog.getContent()['crop_images_mode'] == 'crop_data_prep_loaded'
+    assert dialog.roiSelector.count() == 0
+    assert cropCard._has_invalid_selection
+    assert 'already cropped' in cropCard._invalid_selection_value
+
+    newCard = _addCard(win, 'crop_images', x=250, ok=False)
+    newDialog = newCard.dialog
+    assert newDialog.cropImagesSelector.findData('crop_data_prep_loaded') == -1
+    _patchBrowse(monkeypatch, roi_csv)
+    _selectItem(newDialog.cropImagesSelector, 'crop_data_browse')
+    newDialog.browseCropSourceButton.click()
+    assert newDialog.roiSelector.count() == 1
+    _clickOk(newDialog)
+    assert not newCard._has_invalid_selection
+    # The window is raised after 50 ms
+    QTest.qWait(100)
 
 
 @pytest.mark.parametrize('SizeT, SizeZ', [(None, 1), (1, 'abc')])
@@ -1455,10 +1543,7 @@ def test_zstack_card_restores_its_z_slices(loadedWin, tmp_path, monkeypatch):
         'filename': ['a', 'a'], 'frame_i': [0, 1],
         'z_slice_used_dataPrep': [3, 3],
     }).to_csv(segm_info_path, index=False)
-    monkeypatch.setattr(
-        workflow_dialogs_preprocessing, 'getopenfilename',
-        lambda **kwargs: (str(segm_info_path), '')
-    )
+    _patchBrowse(monkeypatch, segm_info_path)
     card = _addCard(win, 'zstack_manipulation', ok=False)
     dialog = card.dialog
     _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_z_slice')
@@ -1479,6 +1564,38 @@ def test_zstack_card_restores_its_z_slices(loadedWin, tmp_path, monkeypatch):
     os.remove(segm_info_path)
     _addCard(win, 'input_image', x=500)
     assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
+
+
+@pytest.mark.slow
+def test_zstack_card_refuses_the_frames_that_the_data_prep_projected(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """The browsed data prep z-slices are shown 1-based (as the z-slice
+    spin box), and a file whose frames the data prep projected instead of
+    taking a z-slice is refused by the single-plane mode."""
+    _setMetadata(expPath, SizeZ=5)
+    win = loadedWin
+    win.initData()
+    segm_info_path = tmp_path / 'segmInfo.csv'
+    pd.DataFrame({
+        'filename': ['a', 'b'], 'frame_i': [0, 0],
+        'z_slice_used_dataPrep': [3, 2],
+        'which_z_proj': ['single z-slice', 'max z-projection'],
+    }).to_csv(segm_info_path, index=False)
+    _patchBrowse(monkeypatch, segm_info_path)
+    imgCard = _addCard(win, 'input_image')
+    card = _addCard(win, 'zstack_manipulation', x=250, ok=False)
+    _connect(win, imgCard, 0, card, 0)
+    dialog = card.dialog
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_data_prep_browse')
+    dialog.browseDataPrepSourceButton.click()
+    assert dialog.filename_selector.currentText() == 'a'
+    assert dialog.selectedZSliceInfoLabel.text() == 'Z-slice from source: 4 / 5'
+    assert dialog._selectionError() is None
+
+    dialog.filename_selector.setCurrentText('b')
+    assert 'z-projection' in dialog._selectionError()
+    dialog.cancel_clicked()
 
 
 # --- shared fixes ---

@@ -3,12 +3,11 @@ processing in the measurements viewer (plugins:
 measurement_processing/).
 """
 from cellacdc.shared.widgets import combo_boxes as widgets_combo_boxes
-import configparser
 import html
 import os
 import pandas as pd
 from qtpy.QtWidgets import QAbstractItemView, QLabel, QLineEdit
-from cellacdc import html_utils
+from cellacdc import config, html_utils
 from cellacdc.myutils import segm_models
 from cellacdc import settings_folderpath
 from cellacdc.shared.widgets import (
@@ -38,26 +37,13 @@ class MeasurementProcessingParamsWidget(PreProcessParamsWidget):
     @staticmethod
     def castRecipeValue(param, value):
         """Convert a recipe value (e.g. a string read from a saved INI
-        recipe) to the type of the ``run()`` parameter ``param``.
-
-        Booleans are parsed with ``configparser.ConfigParser.BOOLEAN_STATES``
-        because ``bool('False')`` is True. Raises ``ValueError`` for values
+        recipe, with `config.cast_recipe_value`) to the type of the
+        ``run()`` parameter ``param``. Raises ``ValueError`` for values
         that cannot be converted.
         """
         if not isinstance(value, str):
             return param.type(value)
-        if param.type is bool:
-            try:
-                return configparser.ConfigParser.BOOLEAN_STATES[
-                    value.strip().lower()
-                ]
-            except KeyError:
-                raise ValueError(
-                    f'Invalid boolean value {value!r} for "{param.name}".'
-                ) from None
-        if hasattr(param.type, 'cast_dtype'):
-            return param.type.cast_dtype(value)
-        return param.type(value)
+        return config.cast_recipe_value(param, value)
 
     def recipe(self, warn=True):
         recipe = []

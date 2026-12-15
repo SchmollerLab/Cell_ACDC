@@ -600,7 +600,8 @@ class PreProcessParamsWidget(QWidget):
         cp.read(filepath)
         preprocConfigPars = {
             s: cp[s] for s in cp.sections() 
-            if s.startswith('acdc.preprocess')
+            # Not the options of a workflow card's recipe file
+            if s.startswith('acdc.preprocess.step')
         }
         if not preprocConfigPars:
             return
