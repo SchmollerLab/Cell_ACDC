@@ -1402,3 +1402,56 @@ def test_set_measurements_card_accepts_a_measurements_connection(loadedWin):
     is_valid, errors = win.validateWorkflowGraph(log_errors=False)
     assert not is_valid
     assert any(e.startswith('Type mismatch') for e in errors)
+
+
+# --- round 2 main fixes ---
+
+
+def test_undo_does_not_restore_unconfirmed_dialog_edits(loadedWin):
+    """Changes made while a card's dialog is open are undone and redone
+    with the content confirmed in that dialog (Undo brought back the edits
+    that Cancel reverted, Redo the edits of a dialog closed by Undo)."""
+    win = loadedWin
+    _addCard(win, 'track')
+    imgCard = _addCard(win, 'input_image', x=250)
+    segmentCard = _addCard(win, 'segment', x=500)
+    (trackCard,) = _cardsByKey(win, 'track')
+    ioa_thresh = trackCard.dialog.getContent()['IoA_thresh']
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    _connect(win, imgCard, 0, segmentCard, 0)
+    trackCard.dialog.cancel_cb()
+
+    win._onUndoTriggered()
+    assert win.dropZone.lines == []
+    (trackCard,) = _cardsByKey(win, 'track')
+    assert trackCard.dialog.getContent()['IoA_thresh'] == ioa_thresh
+
+    # Undo with the dialog open: its edits are not confirmed
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    win._onUndoTriggered()
+    win._onRedoTriggered()
+    (trackCard,) = _cardsByKey(win, 'track')
+    assert trackCard.dialog.getContent()['IoA_thresh'] == ioa_thresh
+
+
+def test_ok_in_a_dialog_still_open_is_an_undo_step(loadedWin):
+    """The pre-process dialog confirms (OK) before it hides: its edits are
+    still an undo step."""
+    win = loadedWin
+    card = _addCard(win, 'preprocess_image')
+    content = card.dialog.getContent()
+    card._openDialog()
+    card.dialog.setContent({
+        **content,
+        'recipe': [{
+            'method': 'Gaussian Filter',
+            'kwargs': {'sigma': 3.0, 'use_gpu': False},
+        }],
+    })
+    _clickOk(card.dialog)
+    win._onUndoTriggered()
+    (card,) = _cardsByKey(win, 'preprocess_image')
+    assert card.dialog.getContent() == content
+

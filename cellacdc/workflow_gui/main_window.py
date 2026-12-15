@@ -568,6 +568,21 @@ class WorkflowGui(QMainWindow):
         }
         return {'cards': cards, 'lines': self._linesState()}
 
+    def _withConfirmedContent(self, state):
+        """Copy of `state` (for the undo/redo stacks) in which the cards
+        whose dialog is open have the content they had when it was opened
+        (its edits are not confirmed: Cancel reverts them)."""
+        state = copy.deepcopy(state)
+        for card_id, proxy in self.dropZone.cards.items():
+            card_widget = proxy.widget()
+            card_state = state['cards'].get(str(card_id))
+            # None: the card was added after `state` was captured
+            if card_state is not None and card_widget.dialog.isVisible():
+                card_state['content'] = copy.deepcopy(
+                    card_widget._dialog_content_snapshot
+                )
+        return state
+
     def _addSavedWorkflow(self, cards_data, lines_data, save_dir=None):
         """Replace the canvas with the cards and connections of a workflow
         state: an undo snapshot (the dialogs get its `content`) or, with
@@ -676,7 +691,7 @@ class WorkflowGui(QMainWindow):
         if previous_state == self._captureWorkflowState():
             return
 
-        self._undo_stack.append(copy.deepcopy(previous_state))
+        self._undo_stack.append(self._withConfirmedContent(previous_state))
         self._redo_stack.clear()
         self._updateUndoRedoActions()
 
@@ -705,7 +720,7 @@ class WorkflowGui(QMainWindow):
         if not source:
             return
 
-        target.append(self._captureWorkflowState())
+        target.append(self._withConfirmedContent(self._captureWorkflowState()))
         state = source.pop()
         self._addSavedWorkflow(state['cards'], state['lines'])
         self._refreshWorkflowValidationLabel()
