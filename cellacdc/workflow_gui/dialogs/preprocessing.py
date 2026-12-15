@@ -625,17 +625,16 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
 
     def getContent(self):
         selected_filename = self.filename_selector.currentText()
-        single_plane_browse_values = None
-        if selected_filename:
-            single_plane_browse_values = _zSlicesUsed(
-                self._browse_source_file, selected_filename
-            )
         return {
             'expand_2d_to_3d': self._selectedExpandMode(),
             'collapse_3d_to_2d': self._selectedCollapseMode(),
             'single_plane_z_slice': self.singlePlaneZSliceSpinbox.value(),
             'single_plane_browse_source': self._browse_source_file,
-            'single_plane_browse_values': single_plane_browse_values,
+            # None if the browsed table is gone or malformed (read at every
+            # undo snapshot of the workflow)
+            'single_plane_browse_values': (
+                self._browsedZSlices() if selected_filename else None
+            ),
             'num_expand_slices': self.numExpandSlicesSpinbox.value(),
             'single_plane_browse_selected_filename': selected_filename,
             'z_stack_currently_selected': self.z_stack_currently_selected,
@@ -648,9 +647,13 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
         _selectData(
             self.collapse3dTo2dSelector, content.get('collapse_3d_to_2d', 'none')
         )
-        self.singlePlaneZSliceSpinbox.setValue(
-            content.get('single_plane_z_slice', 1)
+        z_slice = content.get('single_plane_z_slice', 1)
+        # The maximum follows the input (`updatedInputTypes`): a new dialog
+        # (loaded workflow, undo) would clamp the z-slice to 1
+        self.singlePlaneZSliceSpinbox.setMaximum(
+            max(self.singlePlaneZSliceSpinbox.maximum(), z_slice)
         )
+        self.singlePlaneZSliceSpinbox.setValue(z_slice)
         self.numExpandSlicesSpinbox.setValue(content.get('num_expand_slices', 2))
         browse_source = content.get('single_plane_browse_source', '')
         self._browse_source_file = browse_source
@@ -660,13 +663,12 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
 
         if not os.path.isfile(browse_source):
             return
-        # Repopulate filename_selector from the stored CSV
+        # Repopulate filename_selector from the stored CSV (its signals
+        # update the selected z-slices)
         try:  # The user's CSV may have changed
             filenames = pd.read_csv(browse_source)['filename'].unique()
-            self.filename_selector.blockSignals(True)
             self.filename_selector.clear()
             self.filename_selector.addItems(filenames)
-            self.filename_selector.blockSignals(False)
             self.filename_selector.setCurrentText(
                 content.get('single_plane_browse_selected_filename', '')
             )

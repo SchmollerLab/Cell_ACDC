@@ -811,3 +811,40 @@ def test_closing_threshold_and_tracker_dialogs_cancels(loadedWin):
     trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
     trackCard.dialog.close()
     assert trackCard.dialog.getContent()['IoA_thresh'] == ioa_thresh
+
+
+def test_zstack_card_restores_its_z_slices(loadedWin, tmp_path, monkeypatch):
+    """Undo restores the z-slice (into a new dialog, whose maximum does not
+    follow an input yet) and the z-slices of the browsed table; a deleted
+    table breaks neither undo snapshots nor saving."""
+    win = loadedWin
+    win.posData.SizeZ = 5
+    segm_info_path = tmp_path / 'segmInfo.csv'
+    pd.DataFrame({
+        'filename': ['a', 'a'], 'frame_i': [0, 1],
+        'z_slice_used_dataPrep': [3, 3],
+    }).to_csv(segm_info_path, index=False)
+    monkeypatch.setattr(
+        workflow_dialogs_preprocessing, 'getopenfilename',
+        lambda **kwargs: (str(segm_info_path), '')
+    )
+    card = _addCard(win, 'zstack_manipulation', ok=False)
+    dialog = card.dialog
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_z_slice')
+    dialog.singlePlaneZSliceSpinbox.setValue(4)
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_data_prep_browse')
+    dialog.browseDataPrepSourceButton.click()
+    _clickOk(dialog)
+    content = dialog.getContent()
+    assert content['single_plane_z_slice'] == 4
+    assert content['single_plane_browse_values'] == [3, 3]
+    assert content['z_stack_currently_selected'] == [3, 3]
+
+    _addCard(win, 'input_image', x=250)
+    win._onUndoTriggered()
+    (restored,) = _cardsByKey(win, 'zstack_manipulation')
+    assert restored.dialog.getContent() == content
+
+    os.remove(segm_info_path)
+    _addCard(win, 'input_image', x=500)
+    assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
