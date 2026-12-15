@@ -1501,3 +1501,58 @@ def test_preprocess_card_without_steps_loads_without_prompts(
     (card,) = _cardsByKey(other, 'preprocess_image')
     assert card.dialog.getContent()['recipe'] == []
     assert not other.unsaved_work
+
+
+def test_crop_card_lists_the_browsed_rois_after_new_images(
+        loadedWin, expPath, browsedRois, monkeypatch
+    ):
+    """The browsed ROI table survives Open New Image Folder... while
+    another crop mode is selected (switching back to it listed no ROIs)."""
+    win = loadedWin
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    dialog.browseCropSourceButton.click()
+    _selectItem(dialog.cropImagesSelector, 'none')
+    _clickOk(dialog)
+
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    cropCard._openDialog()
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    assert dialog.roiSelector.count() == 2
+    _clickOk(dialog)
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+def test_crop_card_is_valid_again_after_cancel_and_mode_change(
+        loadedWin, browsedRois
+    ):
+    """A card turned red by a ROI outside the input is valid again when
+    Cancel restores a ROI within it, or when another mode is selected (it
+    stayed red)."""
+    win = loadedWin
+    # ROI 0 (x: 0-5, y: 0-5) is within the image, ROI 1 (x: 2-10) is not
+    win.posData.SizeY = win.posData.SizeX = 6
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    dialog.browseCropSourceButton.click()
+    _selectItem(dialog.roiSelector, 0)
+    _clickOk(dialog)
+    assert not cropCard._has_invalid_selection
+
+    cropCard._openDialog()
+    _selectItem(dialog.roiSelector, 1)
+    assert cropCard._has_invalid_selection
+    dialog.cancel_clicked()
+    assert dialog.roiSelector.currentData() == 0
+    assert not cropCard._has_invalid_selection
+
+    cropCard._openDialog()
+    _selectItem(dialog.roiSelector, 1)
+    assert cropCard._has_invalid_selection
+    _selectItem(dialog.cropImagesSelector, 'none')
+    assert not cropCard._has_invalid_selection
+    _clickOk(dialog)

@@ -805,7 +805,8 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
 
     def _updateRoiSelectorOptions(self, roi_id=None):
         """List the ROIs of the crop source, select `roi_id`, else the
-        selected one, else the first, and emit the output type."""
+        selected one, else the first, and emit its validity and the output
+        type."""
         if roi_id is None:
             roi_id = self._selectedRoiId()
         roi_df = self._roiSourceDf()
@@ -825,6 +826,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self.roiSelector.setEnabled(bool(roi_ids))
         self.roiSelector.blockSignals(False)
         self._updateRoiInfoLabel()
+        self._emitCropValidity()
         self._emitOutputType()
 
     def _inputSpatialShape(self):
@@ -924,15 +926,12 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
             posData = self._currentPosData()
         if posData is not None:
             self._default_pos_data = posData
-            if self._selectedCropMode() != 'crop_data_browse':
-                self._crop_browse_source_df = None
         self.updatedInputTypes()
 
     def updatedInputTypes(self):
         self._refreshCropFromLoadedFolderOption()
         self._updateBrowseControlsVisibility()
         self._updateRoiSelectorOptions()
-        self._emitCropValidity()
 
     def ok_clicked(self):
         if self._emitCropValidity():
