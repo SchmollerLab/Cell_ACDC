@@ -397,26 +397,21 @@ class ModesGuiElements:
                 pass
 
     def uncheckLeftClickButtons(self, sender):
-        for button in self.leftClickButtons:
-            if button != sender:
-                button.setChecked(False)
-
-        isDrawingPromptsON = (
-            self.magicPromptsToolButton.isChecked()
-            and self.magicPromptsToolbar.promptType() in (
-                'brush_stroke', 'box', 'scribble', 'lasso'
-            )
-        )
         isOtherTool = (
             sender is not None
             and sender is not self.magicPromptsToolButton
             and sender not in self.promptPointsLayerClickButtons()
         )
-        if isDrawingPromptsON and isOtherTool:
-            # Activating another left-click tool (e.g., brush) deactivates
-            # painting brush strokes or drawing box, scribble and lasso
-            # prompts (W is not a left-click button)
+        if self.magicPromptsToolButton.isChecked() and isOtherTool:
+            # Activating another left-click tool (e.g., brush) turns Magic
+            # prompts off (W is not a left-click button). Before unchecking
+            # the buttons, so that it records the checked prompt points
+            # buttons, checked again when Magic prompts is turned on
             self.magicPromptsToolButton.setChecked(False)
+
+        for button in self.leftClickButtons:
+            if button != sender:
+                button.setChecked(False)
 
         if button != self.labelRoiButton:
             # self.labelRoiButton is disconnected so we manually call uncheck

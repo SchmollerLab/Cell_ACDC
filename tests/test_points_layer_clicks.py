@@ -350,7 +350,9 @@ class _PromptsHost:
         action.button.action = action
         self.promptSegmentPointsLayerToolbar.addAction(action)
         self.pointsButton = action.button
-        self.leftClickButtons = [self.pointsButton]
+        self.brushButton = QToolButton()
+        self.brushButton.setCheckable(True)
+        self.leftClickButtons = [self.pointsButton, self.brushButton]
         self.controlToolBars = []
         self.promptPointsButtonsToRecheck = []
         self.undoAddPointQueueMapper = {}
@@ -381,3 +383,28 @@ def test_turning_magic_prompts_off_and_on_keeps_adding_points(app):
     host.magicPromptsToolButton.setChecked(True)
 
     assert host.pointsButton.isChecked()
+
+
+@pytest.mark.parametrize('prompt_type', ['point', 'box'])
+def test_other_tool_and_magic_prompts_again_keep_adding_points(
+        app, prompt_type
+    ):
+    """Picking another left-click tool (e.g., brush) unchecked the
+    click-to-add button of the prompts points layer for good: turning Magic
+    prompts on again did not check it (no add-points cursor). The tool now
+    turns Magic prompts off, which records the button."""
+    host = _PromptsHost()
+    host.magicPromptsToolbar.promptType.return_value = prompt_type
+    host.magicPromptsToolButton.setChecked(True)
+    host.pointsButton.setChecked(True)
+
+    # As `Brush_cb` does when the brush is checked
+    host.brushButton.setChecked(True)
+    host.uncheckLeftClickButtons(host.brushButton)
+    assert not host.magicPromptsToolButton.isChecked()
+    assert not host.pointsButton.isChecked()
+
+    host.magicPromptsToolButton.setChecked(True)
+
+    assert host.pointsButton.isChecked()
+    assert not host.brushButton.isChecked()
