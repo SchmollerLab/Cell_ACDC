@@ -20,6 +20,7 @@ from cellacdc.myutils import app_info, segm_models
 from cellacdc.service import model_execution
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from cellacdc.workflow_gui import cards as workflow_cards
 from cellacdc.workflow_gui import data_types as workflow_data_types
@@ -546,3 +547,58 @@ def test_segment_card_reads_the_model_parameters_in_its_environment(
         workflow_cards.SegmentFunctions().setupDialog(
             workflowGui=win, preInitWorkflow_res='cellpose_v3'
         )
+
+
+# --- main window fixes ---
+
+
+def _answerPrompts(monkeypatch, answer=None):
+    """Record the (title, text) of the message boxes shown and click the
+    button with the text `answer` (None: closed, i.e. cancelled)."""
+    shown = []
+
+    def exec_(self):
+        shown.append((
+            self.windowTitle(), ' '.join(label.text() for label in self.labels)
+        ))
+        if answer is not None:
+            next(
+                button for button in self.buttons
+                if button.text().strip() == answer
+            ).click()
+
+    monkeypatch.setattr(widgets_message_box.myMessageBox, 'exec_', exec_)
+    return shown
+
+
+def _savedFiles(save_dir):
+    return {
+        name: (save_dir / name).read_bytes()
+        for name in os.listdir(save_dir) if (save_dir / name).is_file()
+    }
+
+
+def test_failed_save_keeps_the_saved_workflow(loadedWin, tmp_path, monkeypatch):
+    """A card that cannot be saved (disk full, dialog error) leaves the
+    previous save untouched and is reported (it removed main.json first and
+    the exception escaped the Save slot)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    saved = _savedFiles(save_dir)
+    _addCard(win, 'segment', x=250)
+
+    def saveContent(path):
+        raise OSError('No space left on device')
+
+    monkeypatch.setattr(imgCard.dialog, 'saveContent', saveContent)
+    shown = _answerPrompts(monkeypatch)
+    assert win.saveWorkflow(str(save_dir)) is None
+    assert win.unsaved_work
+    assert _savedFiles(save_dir) == saved
+    assert win.verifyWorkflowSaveFiles(str(save_dir))
+    assert len(shown) == 1
+    title, text = shown[0]
+    assert title == 'Workflow not saved'
+    assert 'No space left on device' in text

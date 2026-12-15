@@ -14,6 +14,7 @@ import re
 import html
 import shutil
 import copy
+import tempfile
 import logging
 import traceback
 import pandas as pd
@@ -1065,47 +1066,87 @@ class WorkflowGui(QMainWindow):
     def saveWorkflow(self, save_dir):
         """Save the current workflow to disk.
 
-        Creates `save_dir` and writes a `main.json` manifest containing cards
-        metadata and connection lines. Each card also saves its own dialog
-        content through `dialog.saveContent(path)`.
+        Each card saves its dialog content through `dialog.saveContent(path)`
+        into a temporary folder first. Then the previous save is copied to
+        `<save_dir>/backups`, the card files and a `main.json` manifest
+        (cards metadata and connection lines) are written to `save_dir`,
+        and the files of the previous save that were not rewritten are
+        removed (never other files of the folder). If saving fails, the
+        user is warned.
 
         Args:
             save_dir (str): Destination folder for workflow files.
 
         Returns:
             str or None: Path to the written `main.json` file, None if a
-            dialog is open.
+            card dialog is open or saving failed.
         """
         if not self._canSaveWorkflow():
             return None
 
-        os.makedirs(save_dir, exist_ok=True)
-        # Remove the files of the previous save (else the cards removed
-        # since stay as orphans), never other files of the folder
-        previous_files = self._previousWorkflowFiles(save_dir)
-        self._backupExistingWorkflow(save_dir, previous_files)
-        for file_path in previous_files:
-            os.remove(file_path)
         self.logger.info(f"Saving workflow to: {save_dir}")
+        try:
+            main_json_path = self._writeWorkflowFiles(save_dir)
+        except Exception as e:
+            # E.g. disk full, folder not writable or a dialog that cannot
+            # save its content
+            self.logger.info(traceback.format_exc())
+            msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+            txt = html_utils.paragraph(
+                'The workflow <b>could not be saved</b> to the folder below:'
+                f'<br><br><code>{html.escape(str(e))}</code><br><br>'
+                'Please, check the settings of the cards, that the folder is '
+                'writable and that the disk has space, then save again '
+                '(details in the log). Files of the previous save that were '
+                'already replaced are in its <code>backups</code> folder.<br><br>'
+                'Thank you for your patience!'
+            )
+            msg.warning(self, 'Workflow not saved', txt, commands=(save_dir,))
+            return None
+
+        self.setUnsavedWork(False)
+        return main_json_path
+
+    def _writeWorkflowFiles(self, save_dir):
+        """Write the files of `saveWorkflow`, return the path of main.json."""
         cards_data = {}
-        for card_id, proxy in self.dropZone.cards.items():
-            card_widget = proxy.widget()
-            safe_title = acdc_regex.to_alphanumeric(card_widget.title).strip('_').lower()
-            save_filename = f'{card_id}_{safe_title or "card"}'
-            card_widget.dialog.saveContent(os.path.join(save_dir, save_filename))
-            cards_data[str(card_id)] = {
-                **self._cardState(proxy), 'save_path': save_filename
-            }
+        with tempfile.TemporaryDirectory() as staging_dir:
+            # A card that cannot be saved leaves the previous save as it is
+            for card_id, proxy in self.dropZone.cards.items():
+                card_widget = proxy.widget()
+                safe_title = acdc_regex.to_alphanumeric(card_widget.title).strip('_').lower()
+                save_filename = f'{card_id}_{safe_title or "card"}'
+                card_widget.dialog.saveContent(
+                    os.path.join(staging_dir, save_filename)
+                )
+                cards_data[str(card_id)] = {
+                    **self._cardState(proxy), 'save_path': save_filename
+                }
+
+            os.makedirs(save_dir, exist_ok=True)
+            previous_files = self._previousWorkflowFiles(save_dir)
+            self._backupExistingWorkflow(save_dir, previous_files)
+            written_files = []
+            for filename in os.listdir(staging_dir):
+                file_path = os.path.join(save_dir, filename)
+                shutil.move(os.path.join(staging_dir, filename), file_path)
+                written_files.append(file_path)
 
         main_data = {
             'cards': cards_data,
             'lines': self._linesState(),
             'selectedExpPaths': self.selectedExpPaths or {},
         }
-
         main_json_path = os.path.join(save_dir, 'main.json')
         load.write_json(main_data, main_json_path, indent=2)
-        self.setUnsavedWork(False)
+        written_files.append(main_json_path)
+
+        # Else the cards removed since the previous save leave orphan files
+        for file_path in previous_files:
+            if not any(
+                os.path.samefile(file_path, path) for path in written_files
+            ):
+                os.remove(file_path)
 
         return main_json_path
 
