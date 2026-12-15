@@ -1432,7 +1432,7 @@ def test_set_measurements_renamed_input_keeps_its_selection(
     path = str(tmp_path / 'measurements')
     dialog.saveContent(path)
     newDialog = workflow_cards.WorkflowSetMeasurementsFunctions().setupDialog(
-        workflowGui=win, posData=card.posData
+        workflowGui=win, posData=win.posData
     )
     newDialog.loadContent(path)
     assert newDialog.currentSelectionMapper() == expected
