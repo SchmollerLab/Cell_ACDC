@@ -475,8 +475,12 @@ class TrackingFunctions(WorkflowBaseFunctions):
     card_key = 'track'
     title = 'Track segmentation'
 
-    def _selectTrackerDialog(self, workflowGui):
-        return widgets_item_views.QDialogListbox(
+    def preInitWorkflowDialog(self, workflowGui=None):
+        """Return the tracker chosen when the card is dropped (None cancels
+        the card)."""
+        # Built here, where it is read by index, so that
+        # test_single_choices_read_by_index_require_a_selection sees it
+        dialog = widgets_item_views.QDialogListbox(
             'Select tracker',
             'Select one of the following trackers:',
             segm_models.get_list_of_trackers(),
@@ -484,18 +488,19 @@ class TrackingFunctions(WorkflowBaseFunctions):
             parent=workflowGui,
             allowEmptySelection=False,
         )
-
-    def preInitWorkflowDialog(self, workflowGui=None):
-        """Return the tracker chosen when the card is dropped (None cancels
-        the card)."""
-        dialog = self._selectTrackerDialog(workflowGui)
         dialog.exec_()
         if dialog.cancel:
             return None
         return dialog.selectedItemsText[0]
 
     def dryrunDialog(self, workflowGui=None, posData=None):
-        return self._selectTrackerDialog(workflowGui)
+        return widgets_item_views.QDialogListbox(
+            'Select tracker',
+            'Select one of the following trackers:',
+            segm_models.get_list_of_trackers(),
+            multiSelection=False,
+            parent=workflowGui,
+        )
 
     def setupDialog(
             self, workflowGui=None, posData=None, logger=_logger,

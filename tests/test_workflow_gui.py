@@ -618,3 +618,21 @@ def test_undo_and_redo_do_not_prepare_the_segment_model_again(
     ]
     assert segmentCard.dialog.model_name == 'cellpose_v3'
     assert win.records.errors() == []
+
+
+def test_the_selection_scan_sees_the_tracker_list_of_the_track_card():
+    """`test_single_choices_read_by_index_require_a_selection` only sees
+    lists built and indexed in the same function: it must see the tracker
+    list (else removing its `allowEmptySelection=False` goes unnoticed and
+    OK on an emptied list raises IndexError)."""
+    import ast
+    import inspect
+    import textwrap
+    from tests import test_list_selection_required
+
+    source = textwrap.dedent(inspect.getsource(
+        workflow_cards.TrackingFunctions.preInitWorkflowDialog
+    ))
+    scope = ast.parse(source).body[0]
+    found = test_list_selection_required._unchecked_single_choices(scope)
+    assert [row[1:] for row in found] == [('dialog', False)]
