@@ -1,6 +1,12 @@
 """Loading the tables of a Position: the acdc_output table
 (`load._load_acdc_df_file`, also used for the recovery snapshots) and
-segmInfo.csv (`loadData.loadOtherFiles(loadSegmInfo=True)`)."""
+segmInfo.csv (`loadData.loadOtherFiles(loadSegmInfo=True)`); writing
+metadata.csv and the tracked lost centroids when the file is open in
+another program."""
+import os
+from types import SimpleNamespace
+from unittest import mock
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -8,6 +14,7 @@ import skimage.io
 
 from cellacdc import cca_functions
 from cellacdc import load
+from cellacdc.shared.widgets import message_box as widgets_message_box
 
 pytestmark = pytest.mark.core
 
@@ -133,3 +140,46 @@ def test_cell_ids_of_the_table_are_never_evaluated(tmp_path):
     except Exception:
         pass  # an error for the text ID is fine
     assert not marker.exists()
+
+
+def test_files_open_elsewhere_raise_without_a_window(tmp_path, monkeypatch):
+    """Without a parent window (worker threads, `acdc -p`, the workflow
+    GUI's runs) a PermissionError is raised instead of creating a message
+    box; with one, the box gets the window as parent."""
+    msg = mock.Mock(cancel=False)
+    monkeypatch.setattr(widgets_message_box, 'myMessageBox', lambda *args, **kwargs: msg)
+    metadata_df = mock.Mock()
+    metadata_df.to_csv.side_effect = PermissionError('open in Excel')
+    posData = SimpleNamespace(
+        parent=None, metadata_df=metadata_df,
+        metadata_csv_path=str(tmp_path / 'metadata.csv'),
+        tracked_lost_centroids=None,
+        tracked_lost_centroids_json_path=str(tmp_path / 'missing' / 'x.json'),
+    )
+    with pytest.raises(PermissionError):
+        load.loadData.metadataToCsv(posData)
+    monkeypatch.setattr(
+        load, 'open', mock.Mock(side_effect=PermissionError('open')),
+        raising=False
+    )
+    with pytest.raises(PermissionError):
+        load.loadData.saveTrackedLostCentroids(posData, {0: [[1.0, 2.0]]})
+    msg.warning.assert_not_called()
+
+    window = object()
+    posData.parent = window
+    metadata_df.to_csv.side_effect = [PermissionError('open in Excel'), None]
+    load.loadData.metadataToCsv(posData)
+    assert msg.warning.call_args.args[0] is window
+
+
+def test_tracked_lost_centroids_path_keeps_the_folders(tmp_path):
+    """Only the file name changes: folders may contain "segm"."""
+    images_path = os.path.join(str(tmp_path), 'segm_data', 'Images')
+    posData = SimpleNamespace(
+        segm_npz_path=os.path.join(images_path, 'exp_s01_segm_out.npz')
+    )
+    load.loadData.trackedLostCentroidsPath(posData)
+    assert posData.tracked_lost_centroids_json_path == os.path.join(
+        images_path, 'exp_s01_tracked_lost_centroids_out.json'
+    )

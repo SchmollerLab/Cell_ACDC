@@ -142,6 +142,15 @@ class CardRunner:
         """
         return True
 
+    def preparePosition(self, card, position):
+        """Called for every card on each Position before its cards run
+        (e.g. the input cards set the sizes the Position is read with).
+
+        Args:
+            card (CardSpec): The card.
+            position (data.Position): The Position.
+        """
+
     def run(self, card, inputs, position, context):
         """Run the card on one Position.
 
@@ -237,6 +246,27 @@ class Workflow:
             )
         self.selectedExpPaths = main_data.get('selectedExpPaths') or {}
         self.order = self._upstreamFirst()
+        self._checkSaveNames()
+
+    def _checkSaveNames(self):
+        """Raise `WorkflowError` if two save cards of the same type write
+        the same files (`duplicateSaveNames`)."""
+        groups = duplicateSaveNames([
+            (card_id, card.card_key, card.content['end_name'])
+            for card_id, card in self.cards.items()
+            if card.card_key in SAVE_CARD_FILENAMES
+        ])
+        for card_ids in groups:
+            cards = [
+                f'{self.cards[card_id].label} '
+                f'("{self.cards[card_id].content["end_name"]}")'
+                for card_id in card_ids
+            ]
+            raise WorkflowError(
+                f'{" and ".join(cards)} save their files with the same '
+                'name (the later card would overwrite the files of the '
+                'earlier one): give each card its own name.'
+            )
 
     def _upstreamFirst(self):
         """Card IDs with every card after the cards connected to its
@@ -393,6 +423,9 @@ class WorkflowExecution:
     def runPosition(self, position):
         """Run the cards on `position`, upstream cards first; yield after
         each card."""
+        for card_id in self.workflow.order:
+            card = self.workflow.cards[card_id]
+            self._runner(card).preparePosition(card, position)
         outputs = {}
         for card_id in self.workflow.order:
             if self.context.is_aborted():

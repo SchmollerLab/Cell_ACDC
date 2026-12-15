@@ -16,7 +16,41 @@ def _selection(card):
     return selection
 
 
-class InputImageRunner(engine.CardRunner):
+class _InputRunner(engine.CardRunner):
+    def preparePosition(self, card, position):
+        """Read the Position with the SizeT and SizeZ edited in the card
+        (`edited_sizes`: {'SizeT', 'SizeZ'}, None if not edited), which
+        must agree with its metadata.csv and with the other input cards."""
+        # Missing in the files of older versions
+        edited = card.content.get('edited_sizes')
+        if edited is None:
+            return
+        sizes = (int(edited['SizeT']), int(edited['SizeZ']))
+        posData = position.posData
+        current = (posData.SizeT, posData.SizeZ)
+        if posData.metadataFound:
+            if sizes != current:
+                raise WorkflowError(
+                    f'{card.label} reads the data with SizeT = {sizes[0]} '
+                    f'and SizeZ = {sizes[1]}, but the metadata.csv of '
+                    f'{position.relPath} has SizeT = {current[0]} and SizeZ '
+                    f'= {current[1]}: correct the sizes in the card '
+                    '(Metadata...) or in the metadata.csv file.'
+                )
+            return
+        if position.sizesSetBy is not None and sizes != current:
+            raise WorkflowError(
+                f'{card.label} reads the data of {position.relPath} (no '
+                f'metadata.csv) with SizeT = {sizes[0]} and SizeZ = '
+                f'{sizes[1]}, but {position.sizesSetBy} with SizeT = '
+                f'{current[0]} and SizeZ = {current[1]}: set the same sizes '
+                'in both cards (Metadata...).'
+            )
+        posData.SizeT, posData.SizeZ = sizes
+        position.sizesSetBy = card.label
+
+
+class InputImageRunner(_InputRunner):
     """Channel image (`selected_value`: channel name, as the data structure
     names the files, or the path of a browsed file)."""
     card_key = 'input_image'
@@ -49,20 +83,42 @@ class InputImageRunner(engine.CardRunner):
         return {0: execution_data.WorkflowData('img', img, filename=filename)}
 
 
-class InputSegmRunner(engine.CardRunner):
+def _existingTable(position, selection):
+    """The acdc_output table of the Position's segmentation `selection`
+    (e.g. 'segm_cp' -> `<basename>acdc_output_cp.csv`), read raw, indexed by
+    (frame_i, Cell_ID); None without the file."""
+    # One replacement: the name `loadData.setFilePaths` gives the table
+    endname = selection.replace('segm', 'acdc_output', 1)
+    csv_path = os.path.join(
+        position.images_path, f'{position.basename}{endname}.csv'
+    )
+    if not os.path.isfile(csv_path):
+        return None
+    return load.read_acdc_df_csv(csv_path, index_col=['frame_i', 'Cell_ID'])
+
+
+class InputSegmRunner(_InputRunner):
     """Segmentation file (`selected_value`: end name after the basename,
     e.g. 'segm' or 'segm_cp', as `load.get_endnames` lists them, or the
-    path of a browsed file)."""
+    path of a browsed file), with the existing acdc_output table of a
+    segmentation of the Position (annotations, measurements)."""
     card_key = 'input_segmentation'
 
     def run(self, card, inputs, position, context):
         selection = _selection(card)
+        table = None
         if os.path.isabs(selection):
             filepath = selection
         else:
+            # The .npz first: an old `_segm.npy` next to it is stale, as
+            # `loadData.loadOtherFiles` reads them
+            segm_files = sorted(
+                load.get_segm_files(position.images_path),
+                key=lambda file: not file.endswith('.npz')
+            )
             filepath = next((
                 os.path.join(position.images_path, file)
-                for file in load.get_segm_files(position.images_path)
+                for file in segm_files
                 if os.path.splitext(file)[0] == f'{position.basename}{selection}'
             ), None)
             if filepath is None:
@@ -70,9 +126,12 @@ class InputSegmRunner(engine.CardRunner):
                     f'The segmentation file "{selection}" of {card.label} is '
                     f'missing in {position.relPath}.'
                 )
+            table = _existingTable(position, selection)
         posData = position.posData
         segm = execution_data.segm_to_tzyx(
             load.load_image_file(filepath), posData.SizeT, posData.SizeZ,
             name=f'"{os.path.basename(filepath)}"'
         )
-        return {0: execution_data.WorkflowData('segm', segm.astype('uint32'))}
+        return {0: execution_data.WorkflowData(
+            'segm', segm.astype('uint32'), table=table
+        )}

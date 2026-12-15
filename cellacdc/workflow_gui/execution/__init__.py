@@ -25,6 +25,22 @@ Conventions of the runners:
 - Images and segmentations are (T, Z, Y, X) arrays (`data.to_tzyx` reads
   files with the Position's SizeT and SizeZ), measurements are DataFrames
   indexed by (frame_i, Cell_ID).
+- The Position's SizeT and SizeZ are those of its metadata.csv. Sizes edited
+  in an input card (`edited_sizes`, set with Metadata... in its dialog)
+  replace the guesses of a Position without metadata.csv (every input card
+  must give the same) and must agree with an existing metadata.csv.
+- An input segmentation of the Position (`segm_<name>`) comes with its
+  existing table (`acdc_output_<name>.csv`, read raw), so measuring and
+  saving it keeps its annotations; a browsed file has none.
+- Save cards write files that fit the Position: data that a Crop card cut
+  (`WorkflowData.crop`) is put back into the whole frame (zeros outside; the
+  centroids of the table and the tracked lost centroids moved by the crop
+  offset), and data whose frames, z-slices (images: SizeZ, segmentations:
+  1 or SizeZ) or Y, X size differ from the Position's is refused. Save
+  segmentation refuses Positions without metadata.csv (it would save
+  guessed sizes) and end names with "segm"; both save cards refuse end
+  names with other characters than the dialog allows, and two save cards
+  of the same type with the same end name (also up to case).
 - A runner never changes its inputs in place (the same output can feed
   several cards): copy before calling functions that do.
 - Files are read and written with the shared code of the other modules

@@ -3588,10 +3588,13 @@ class loadData:
                 f'{self.metadata_csv_path}<br><br>'
                 'Close file and then press "Ok".'
             )
+            if signals is None and self.parent is None:
+                # No window to ask from (worker thread or headless run)
+                raise
             if signals is None:
                 msg = widgets_message_box.myMessageBox(self.parent)
                 msg.warning(
-                    self, 'Permission denied', permissionErrorTxt
+                    self.parent, 'Permission denied', permissionErrorTxt
                 )
                 self.metadata_df.to_csv(self.metadata_csv_path)
             else:
@@ -3837,7 +3840,12 @@ class loadData:
         return ROI_key_frame_lookup
 
     def trackedLostCentroidsPath(self):
-        self.tracked_lost_centroids_json_path = self.segm_npz_path.replace('segm', 'tracked_lost_centroids').replace('.npz', '.json')
+        # Only the file name: folders may contain "segm"
+        folder, filename = os.path.split(self.segm_npz_path)
+        filename = filename.replace('segm', 'tracked_lost_centroids')
+        self.tracked_lost_centroids_json_path = os.path.join(
+            folder, filename.replace('.npz', '.json')
+        )
         
     def saveTrackedLostCentroids(self, tracked_lost_centroids_list=None, _tracked_lost_centroids_list=None):
 
@@ -3861,6 +3869,9 @@ class loadData:
             print('='*20)
             traceback.print_exc()
             print('='*20)
+            if self.parent is None:
+                # No window to ask from (worker thread or headless run)
+                raise
             permissionErrorTxt = html_utils.paragraph(
                 f'The below file is open in another app (Excel maybe?).<br><br>'
                 f'{self.tracked_lost_centroids_json_path}<br><br>'
@@ -3868,7 +3879,8 @@ class loadData:
             )
             msg = widgets_message_box.myMessageBox(self.parent)
             msg.warning(
-                self, 'Permission denied', permissionErrorTxt, buttonsTexts=('Cancel', 'Ok')
+                self.parent, 'Permission denied', permissionErrorTxt,
+                buttonsTexts=('Cancel', 'Ok')
             )
             if msg.cancel:
                 return
