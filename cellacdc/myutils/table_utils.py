@@ -894,7 +894,7 @@ def getBaseAcdcDf(rp):
     
     for i, obj in enumerate(rp):
         centroid = obj.centroid
-        xc, yc = centroid[-2:]
+        yc, xc = centroid[-2:]
         IDs[i] = obj.label
         xx_centroid[i] = xc
         yy_centroid[i] = yc

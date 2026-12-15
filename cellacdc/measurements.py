@@ -44,6 +44,14 @@ metrics_path = os.path.join(cellacdc_path, 'metrics')
 
 HOW_3D_TO_2D_REGEX_PATTERN = r'zSlice|3D|maxProj|meanProj'
 
+# Titles of the groups of measurements of `SetMeasurementsDialog`
+# (`shared/dialogs/set_measurements.py`), also the sections of its saved
+# selections (`currentSelectionMapper`) besides one section per channel
+SIZE_METRICS_GROUP = 'Physical measurements'
+REGIONPROPS_GROUP = 'Morphological properties'
+CH_INDIPEND_CUSTOM_METRICS_GROUP = 'Channel indipendent custom measurements'
+MIXED_CHANNELS_COMBINE_METRICS_GROUP = 'Mixed channels combined measurements'
+
 # Copy metrics to acdc-metrics user path
 for file in os.listdir(metrics_path):
     if not file.endswith('.py'):

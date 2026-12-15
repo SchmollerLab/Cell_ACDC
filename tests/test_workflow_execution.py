@@ -541,3 +541,144 @@ def test_btrack_volume_text():
     )
     with pytest.raises(ValueError, match='x and y'):
         segm_models.btrack_volume('(0, 512)')
+
+
+# --- Set measurements card (`execution/measurements.py`) ---
+
+MEASUREMENTS_INI = """\
+[Input 1]
+Input 1_mean = Yes
+Input 1_sum = Yes
+
+[Physical measurements]
+cell_area_pxl = Yes
+
+[Morphological properties]
+solidity = Yes
+"""
+
+
+def files_content(folder):
+    """{relative path: bytes} of every file in `folder`."""
+    content = {}
+    for root, _, files in os.walk(folder):
+        for file in files:
+            path = os.path.join(root, file)
+            with open(path, 'rb') as f:
+                content[os.path.relpath(path, folder)] = f.read()
+    return content
+
+
+def measurements_workflow(save_dir, exp_path, image_selection='GFP', save=True):
+    """Input image (card 0) and segmentation (card 1) -> Set measurements
+    (card 2) -> Save segmentation (card 3, input 2 the measurements)."""
+    cards = {
+        0: ('input_image', {'selected_value': image_selection, 'metadata_state': {}}),
+        1: ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}}),
+        2: ('set_measurements', MEASUREMENTS_INI),
+    }
+    lines = [((1, 0), (2, 0)), ((0, 0), (2, 1))]
+    if save:
+        cards[3] = ('save_segmentation', {'end_name': 'measured'})
+        lines += [((1, 0), (3, 0)), ((2, 0), (3, 1))]
+    return write_workflow(save_dir, cards, lines, {exp_path: ['Position_1']})
+
+
+def test_set_measurements_saved_with_the_segmentation(tmp_path):
+    """The Save segmentation card writes the selected measurements of the
+    workflow's image and segmentation, with their values; the Set
+    measurements card itself writes no file."""
+    exp_path = str(tmp_path / 'exp')
+    rng = np.random.default_rng(0)
+    gfp = rng.integers(0, 1000, (2, 12, 14), dtype=np.uint16)
+    images_path = write_position(exp_path, channels={'GFP': gfp})
+    segm = np.load(os.path.join(images_path, f'{BASENAME}segm.npz'))['arr_0']
+
+    before = files_content(images_path)
+    run_workflow(measurements_workflow(
+        str(tmp_path / 'no_save'), exp_path, save=False
+    ))
+    assert files_content(images_path) == before
+
+    run_workflow(measurements_workflow(str(tmp_path / 'workflow'), exp_path))
+    csv_path = os.path.join(images_path, f'{BASENAME}acdc_output_measured.csv')
+    df = pd.read_csv(csv_path).set_index(['frame_i', 'Cell_ID'])
+    for frame_i in range(2):
+        for ID in (1, 2):
+            mask = segm[frame_i] == ID
+            row = df.loc[(frame_i, ID)]
+            assert row['Input 1_mean'] == pytest.approx(gfp[frame_i][mask].mean())
+            assert row['Input 1_sum'] == pytest.approx(gfp[frame_i][mask].sum())
+            assert row['cell_area_pxl'] == mask.sum()
+            yc, xc = np.argwhere(mask).mean(axis=0)
+            assert (row['y_centroid'], row['x_centroid']) == (yc, xc)
+    assert 'solidity' in df.columns
+    # Not selected
+    for col in ('Input 1_median', 'cell_vol_fl', 'area', 'Input 1_autoBkgr_bkgrVal_median'):
+        assert col not in df.columns
+    saved_segm = np.load(
+        os.path.join(images_path, f'{BASENAME}segm_measured.npz')
+    )['arr_0']
+    assert np.array_equal(saved_segm, segm)
+
+
+def test_set_measurements_keeps_the_tracker_table(tmp_path):
+    """The table of a tracker (here a lineage column) is the base of the
+    measurements and is not changed."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path, channels={'GFP': None})
+    position = execution_data.Position(images_path)
+    segm = execution_data.segm_to_tzyx(
+        np.load(os.path.join(images_path, f'{BASENAME}segm.npz'))['arr_0'], 2, 1
+    )
+    table = pd.DataFrame(
+        {'generation_num_tree': [1, 2, 1, 2]},
+        index=pd.MultiIndex.from_product(
+            [[0, 1], [1, 2]], names=['frame_i', 'Cell_ID']
+        )
+    )
+    table_copy = table.copy()
+    image = execution_data.WorkflowData(
+        'img', execution_data.to_tzyx(
+            load.load_image_file(os.path.join(images_path, f'{BASENAME}GFP.tif')),
+            2, 1
+        )
+    )
+    segm_data = execution_data.WorkflowData('segm', segm, table=table)
+    card = execution_engine.CardSpec(
+        '2', 'set_measurements', 'Set measurements',
+        {'selection_mapper': {'Input 1': {'Input 1_mean': 'Yes'}}}, None, {}
+    )
+    runner = execution_engine.card_runners()['set_measurements']
+    outputs = runner.run(
+        card, {0: segm_data, 1: image}, position,
+        execution_engine.RunContext(logger_func=lambda text: None)
+    )
+    metrics = outputs[0]
+    assert metrics.kind == 'metrics' and metrics.measured is segm_data
+    assert metrics.data.index.names == ['frame_i', 'Cell_ID']
+    assert metrics.data['generation_num_tree'].tolist() == [1, 2, 1, 2]
+    assert metrics.data['Input 1_mean'].notna().all()
+    pd.testing.assert_frame_equal(table, table_copy)
+
+
+def test_set_measurements_refuses_other_sizes_and_zstacks(tmp_path):
+    """Images of another size than the segmentation and z-stacks stop the
+    run with a message naming the card."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path, channels={'GFP': None})
+    other_path = str(tmp_path / 'other.tif')
+    skimage.io.imsave(other_path, np.zeros((2, 10, 14), np.uint16), check_contrast=False)
+    save_dir = measurements_workflow(
+        str(tmp_path / 'size'), exp_path, image_selection=other_path, save=False
+    )
+    with pytest.raises(execution_data.WorkflowError, match='card 2.*different sizes'):
+        run_workflow(save_dir)
+
+    zstack_exp_path = str(tmp_path / 'zstack_exp')
+    write_position(zstack_exp_path, SizeZ=3, channels={'GFP': None})
+    save_dir = measurements_workflow(
+        str(tmp_path / 'zstack'), zstack_exp_path, save=False
+    )
+    with pytest.raises(execution_data.WorkflowError, match='Input 2 of card 2.*z-stack'):
+        run_workflow(save_dir)

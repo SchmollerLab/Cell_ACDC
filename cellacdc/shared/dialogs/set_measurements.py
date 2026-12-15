@@ -1114,7 +1114,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         
         row = 0
         sizeMetricsQGBox = _metricsQGBox(
-            size_metrics_desc, 'Physical measurements',
+            size_metrics_desc, measurements.SIZE_METRICS_GROUP,
             favourite_funcs=favourite_funcs, isZstack=isZstack,
             addCalcForEachZsliceToggle=isSegm3D,
             doesWarnOnUncheck=True
@@ -1133,7 +1133,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         )
         rp_desc = props_info_txt_mapper
         regionPropsQGBox = _metricsQGBox(
-            rp_desc, 'Morphological properties',
+            rp_desc, measurements.REGIONPROPS_GROUP,
             favourite_funcs=favourite_funcs, isZstack=isZstack
         )
         self.regionPropsQGBox = regionPropsQGBox
@@ -1153,7 +1153,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         if ch_indipend_custom_metrics_desc:
             self.chIndipendCustomeMetricsQGBox = _metricsQGBox(
                 ch_indipend_custom_metrics_desc, 
-                'Channel indipendent custom measurements',
+                measurements.CH_INDIPEND_CUSTOM_METRICS_GROUP,
                 favourite_funcs=favourite_funcs, isZstack=isZstack,
                 parent=self
             )
@@ -1169,7 +1169,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         self.mixedChannelsCombineMetricsQGBox = None
         if desc:
             self.mixedChannelsCombineMetricsQGBox = _metricsQGBox(
-                desc, 'Mixed channels combined measurements',
+                desc, measurements.MIXED_CHANNELS_COMBINE_METRICS_GROUP,
                 favourite_funcs=favourite_funcs, isZstack=isZstack,
                 equations=equations, addDelButton=True
             )
