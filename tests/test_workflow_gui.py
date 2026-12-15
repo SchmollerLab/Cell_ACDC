@@ -12,9 +12,10 @@ import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
-from qtpy.QtCore import QPointF
+from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
+from qtpy.QtGui import QMouseEvent, QPen
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication, QDialog
 
 from cellacdc.myutils import app_info, segm_models
 from cellacdc.service import model_execution
@@ -546,3 +547,114 @@ def test_segment_card_reads_the_model_parameters_in_its_environment(
         workflow_cards.SegmentFunctions().setupDialog(
             workflowGui=win, preInitWorkflow_res='cellpose_v3'
         )
+
+
+# --- widgets fixes ---
+
+
+def _mouseEvent(kind, button, buttons, globalPos):
+    """Mouse event at `globalPos` (the cards move by global deltas)."""
+    return QMouseEvent(
+        kind, QPointF(0, 0), QPointF(*globalPos), button, buttons,
+        Qt.NoModifier
+    )
+
+
+def test_replaced_cards_delete_their_dialogs(loadedWin):
+    """Undo/redo, load and New replace the cards (`removeCard`): their
+    dialogs go with them (an open one stayed visible, did nothing and
+    blocked saving; every restore leaked one dialog per card)."""
+    win = loadedWin
+    card = _addCard(win, 'input_image')
+    _addCard(win, 'input_segmentation', x=250)
+    card._openDialog()
+    openDialog = card.dialog
+    numDialogs = len(win.findChildren(QDialog))
+
+    win._onUndoTriggered()
+    win._onRedoTriggered()
+    flushDeferredDeletes()
+
+    with pytest.raises(RuntimeError, match='deleted'):
+        openDialog.isVisible()
+    assert len(win.findChildren(QDialog)) == numDialogs
+
+
+def test_removing_the_start_card_cancels_the_connection(loadedWin):
+    """A connection started on a card that is then deleted (or replaced by
+    undo) is cancelled: the next click on an input connected a card that no
+    longer existed (RuntimeError, a dangling connection saved)."""
+    win = loadedWin
+    zone = win.dropZone
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+
+    zone.handleCircleClick(imgCard, True, 0, QPointF())
+    imgCard._deleteCard()
+    flushDeferredDeletes()
+    zone.handleCircleClick(segmentCard, False, 0, QPointF())
+    assert zone.lines == []
+    # The click started a new connection
+    assert zone.connection_start[0] is segmentCard
+
+    zone.cancelConnection()
+    zone.handleCircleClick(segmentCard, False, 0, QPointF())
+    win._onUndoTriggered()
+    assert zone.connection_start is None
+
+
+def test_moving_a_card_is_an_undoable_unsaved_change(loadedWin):
+    """main.json saves the card positions: moving a card is a change to
+    save (closing asks) and to undo."""
+    win = loadedWin
+    card = _addCard(win, 'input_image')
+    proxy = card.graphics_proxy
+    startPos = proxy.pos()
+    win.setUnsavedWork(False)  # As after saving
+    left, noButton = Qt.LeftButton, Qt.NoButton
+
+    # A click is no move
+    card.mousePressEvent(
+        _mouseEvent(QEvent.MouseButtonPress, left, left, (100, 100))
+    )
+    card.mouseReleaseEvent(
+        _mouseEvent(QEvent.MouseButtonRelease, left, noButton, (100, 100))
+    )
+    assert not win.unsaved_work
+
+    card.mousePressEvent(
+        _mouseEvent(QEvent.MouseButtonPress, left, left, (100, 100))
+    )
+    card.mouseMoveEvent(
+        _mouseEvent(QEvent.MouseMove, noButton, left, (130, 140))
+    )
+    card.mouseReleaseEvent(
+        _mouseEvent(QEvent.MouseButtonRelease, left, noButton, (130, 140))
+    )
+    assert proxy.pos() == startPos + QPointF(30, 40)
+    assert win.unsaved_work
+
+    win._onUndoTriggered()
+    (restoredProxy,) = win.dropZone.cards.values()
+    assert restoredProxy.pos() == startPos
+
+
+def test_highlighting_a_blinking_line_again_restores_its_pen(loadedWin):
+    """A line highlighted again while it blinks red gets its own pen back
+    (it stayed red), and the blink timers are deleted."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+    lineKey = _connect(win, imgCard, 0, segmentCard, 0)
+    line = win.dropZone.line_to_visual_line_mapping[lineKey]
+    originalPen = QPen(line.pen())
+    numTimers = len(win.dropZone.findChildren(QTimer))
+
+    line.highlightError()
+    line._toggleErrorHighlightPen()  # Red
+    line.highlightError()
+    line.clearErrorHighlight()
+    flushDeferredDeletes()
+
+    assert line.pen() == originalPen
+    assert len(win.dropZone.findChildren(QTimer)) == numTimers

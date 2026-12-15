@@ -122,7 +122,7 @@ class WorkflowCardListWidget(QWidget):
         self.thumbnail = QLabel(parent=self)
         self.thumbnail.setAlignment(Qt.AlignCenter)
         self.thumbnail.setPixmap(functions.renderDialogPreview(
-            parent=self, workflowGui=parent, posData=posData
+            workflowGui=parent, posData=posData
         ))
 
         self.titleLabel = QLabel(functions.title, parent=self)
@@ -273,7 +273,8 @@ class _ConnectionLine(QGraphicsLineItem):
 
     def highlightError(self, duration_ms=2200):
         """Blink the line in red to draw attention to an invalid connection."""
-        self.clearErrorHighlight(reset_pen=False)
+        # Restore the pen of a blink still running (it may be red)
+        self.clearErrorHighlight()
         self._original_pen_for_highlight = QPen(self.pen())
 
         self._blink_timer = QTimer(self.workflowZone)
@@ -298,6 +299,7 @@ class _ConnectionLine(QGraphicsLineItem):
         for timer in (self._blink_timer, self._blink_stop_timer):
             if timer is not None:
                 timer.stop()
+                timer.deleteLater()  # Parented to the canvas
         self._blink_timer = self._blink_stop_timer = None
         self._error_highlight_on = False
         if reset_pen and self._original_pen_for_highlight is not None:
@@ -478,6 +480,9 @@ class WorkflowCardZoneWidget(QWidget):
         self.input_circles = []
         self.output_circles = []
         self.output_types = {}
+        # Set by the window when the dialog reports its selection
+        self._has_invalid_selection = False
+        self._invalid_selection_value = None
         self._dialog_content_snapshot = None
         self._dialog_workflow_snapshot_before_open = None
         self._creation_aborted = False
@@ -571,17 +576,11 @@ class WorkflowCardZoneWidget(QWidget):
         self.outputs_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.addWidget(self.outputs_container)
 
-        self.dialog = self.functions.setupDialog_cb(parent=self,
-                                                    workflowGui=workflowGui,
-                                                    posData=self.posData,
-                                                    logger=self.logger,
-                                                    preInitWorkflow_res=preInitWorkflow_res)
-        self.functions.initializeDialog_cb(self.dialog,
-                                           parent=self,
-                                           workflowGui=workflowGui,
-                                           posData=self.posData,
-                                           preInitWorkflow_res=preInitWorkflow_res,
-                                           logger=self.logger)
+        self.dialog = self.functions.setupDialog_cb(
+            workflowGui=workflowGui, posData=self.posData, logger=self.logger,
+            preInitWorkflow_res=preInitWorkflow_res
+        )
+        self.functions.initializeDialog_cb(self.dialog)
 
         self.dialog.sigCancelClicked.connect(self._onDialogCancelled)
         self.dialog.sigOkClicked.connect(self._onDialogAccepted)
@@ -791,6 +790,9 @@ class WorkflowCardZoneWidget(QWidget):
         button opens its menu."""
         if event.button() == Qt.LeftButton:
             self._drag_start_pos = event.globalPos()
+            # main.json saves the positions: a move is a change to undo
+            self._proxy_pos_before_drag = self.graphics_proxy.pos()
+            self._state_before_drag = self.workflowGui._captureWorkflowState()
             event.accept()
         elif event.button() == Qt.MiddleButton:
             self._deleteCard()
@@ -844,6 +846,12 @@ class WorkflowCardZoneWidget(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
+            if (
+                self._drag_start_pos is not None
+                and self.graphics_proxy.pos() != self._proxy_pos_before_drag
+            ):
+                self.workflowGui.setUnsavedWork(True)
+                self.workflowGui._registerWorkflowChange(self._state_before_drag)
             self._drag_start_pos = None
             self.workflowZone.updateConnectionLines()
         super().mouseReleaseEvent(event)
@@ -857,13 +865,10 @@ class WorkflowCardZoneWidget(QWidget):
         """Delete this card and its dialog from the workflow zone."""
         self.workflowGui.setUnsavedWork(True)
         self.workflowZone.removeCard(self)
-        self.dialog.deleteLater()
 
     def updatePreview(self):
         """Update the preview image by capturing the current dialog state."""
-        preview = self.functions.getDialogPreview(self.dialog)
-        if preview is not None:  # None if the capture failed
-            self.thumbnail.setPixmap(preview)
+        self.thumbnail.setPixmap(self.functions.getDialogPreview(self.dialog))
 
 
 class WorkflowSidebar(QListWidget):
@@ -1086,12 +1091,16 @@ class WorkflowZone(QGraphicsView):
         if card_id not in self.cards:
             return  # Not added (first dialog cancelled early) or removed already
 
+        if self.connection_start is not None and self.connection_start[0] is card_widget:
+            self.cancelConnection()
         with self._undoableChange():
             self.scene.removeItem(self.cards.pop(card_id))
             self.removeLineKeys([
                 line_key for line_key in self.lines
                 if line_key[0][0] == card_id or line_key[1][0] == card_id
             ])
+            # The dialog is parented to the window, not to the card
+            card_widget.dialog.deleteLater()
             card_widget.deleteLater()
             if not self.cards:
                 self.placeholder_proxy.show()
