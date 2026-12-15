@@ -66,6 +66,17 @@ def _squeezeZ(arr):
     return arr[:, 0] if arr.shape[1] == 1 else arr
 
 
+def _checkSameCrop(card, first, second, names, position):
+    """Raise `WorkflowError` unless the two inputs lie at the same place of
+    the Position's frame (`WorkflowData.crop`); `names` names them."""
+    if first.crop != second.crop:
+        raise WorkflowError(
+            f'{card.label}: {names[1]} and {names[0]} are not cropped the '
+            f'same way on {position.relPath} ({second.crop} and '
+            f'{first.crop}): connect inputs cropped by the same ROI.'
+        )
+
+
 @dataclasses.dataclass
 class _SegmModel:
     execution: model_execution.ModelExecution
@@ -76,8 +87,11 @@ class _SegmModel:
 
 class SegmentRunner(engine.CardRunner):
     """Segment input 0 (image) with the model of `card.choice` (with input 1
-    as second channel when it is connected) or with automatic
-    thresholding."""
+    as second channel when it is connected, cropped as input 0) or with
+    automatic thresholding ("Segment 3D volume" only for z-stacks: the card
+    keeps the choice for 2D inputs). The segmentation keeps the input's
+    `crop`; models running in this process get a copy of the image (they
+    may write into it)."""
     card_key = 'segment'
 
     def read_content(self, path):
@@ -141,20 +155,33 @@ class SegmentRunner(engine.CardRunner):
                     f'{second.data.shape}, the image (input 1) '
                     f'{image.data.shape} on {position.relPath}.'
                 )
+            _checkSameCrop(
+                card, image, second,
+                ('the image (input 1)', 'the second channel (input 2)'),
+                position
+            )
         resource = context.resources[card.card_id]
         model = resource.model
+        segment_kwargs = dict(resource.segment_kwargs)
+        # The card keeps a confirmed "Segment 3D volume" for 2D inputs
+        if card.choice in THRESHOLDING_CHOICES and image.SizeZ == 1:
+            segment_kwargs['segment_3D_volume'] = False
         # Frames (Y, X) or (Z, Y, X): models read 3D frames as z-stacks
         video = _squeezeZ(image.data)
         second_video = None if second is None else _squeezeZ(second.data)
+        if resource.execution.backend_type == 'in_process':
+            # Views of the input's array: models may write into their image
+            video = video.copy()
+            if second_video is not None:
+                second_video = second_video.copy()
         # posData=None: SAM embeddings belong to the channel files, while
         # the workflow image may be processed
         if image.SizeT > 1 and image.SizeZ == 1 and resource.segment3DT:
             if second_video is not None:
                 video = model.second_ch_img_to_stack(video, second_video)
-            segment_kwargs = {
-                **resource.segment_kwargs,
-                'signals': (cli.KernelCliSignals(context.logger_func), False),
-            }
+            segment_kwargs['signals'] = (
+                cli.KernelCliSignals(context.logger_func), False
+            )
             frames = list(core_segmentation.segm_model_segment(
                 model, video, segment_kwargs, is_timelapse_model_and_data=True
             ))
@@ -166,10 +193,11 @@ class SegmentRunner(engine.CardRunner):
                 if second_video is not None:
                     img = model.second_ch_img_to_stack(img, second_video[frame_i])
                 frames.append(core_segmentation.segm_model_segment(
-                    model, img, dict(resource.segment_kwargs), frame_i=frame_i
+                    model, img, dict(segment_kwargs), frame_i=frame_i
                 ))
         return {0: execution_data.WorkflowData(
-            'segm', frames_tzyx(frames, image, card, position)
+            'segm', frames_tzyx(frames, image, card, position),
+            crop=image.crop
         )}
 
     def release(self, card, context):
@@ -185,7 +213,10 @@ class SegmentRunner(engine.CardRunner):
 class PostProcessSegmentationRunner(engine.CardRunner):
     """Remove the objects of input 0 (segmentation) that the filters of
     `kwargs` (None = filter disabled) or the ranges of the measurements of
-    input 1 reject, per frame as the segmentation module does."""
+    input 1 reject, per frame as the segmentation module does. The output
+    keeps the input's fields (`crop`, ...); its annotation table and
+    tracked lost centroids only if no object was removed (else they would
+    list removed cells: a log line tells that they are not passed on)."""
     card_key = 'postprocess_segmentation'
 
     def run(self, card, inputs, position, context):
@@ -209,7 +240,20 @@ class PostProcessSegmentationRunner(engine.CardRunner):
                     kept_index.get_level_values('frame_i') == frame_i
                 ]
                 lab[~np.isin(lab, kept_IDs)] = 0
-        return {0: execution_data.WorkflowData('segm', labels)}
+        output = dataclasses.replace(segm, data=labels)
+        has_annotations = (
+            segm.table is not None or segm.tracked_lost_centroids is not None
+        )
+        if has_annotations and not np.array_equal(labels, segm.data):
+            context.logger_func(
+                f'    {card.label}: the annotations of the segmentation of '
+                f'{position.relPath} (table, tracked lost centroids) are not '
+                'passed on, because the card removed objects (post-process '
+                'before the Track card to keep those of a tracker).'
+            )
+            output.table = None
+            output.tracked_lost_centroids = None
+        return {0: output}
 
     def _columnsRange(self, card, inputs, segm):
         """{column: (low, high)} of the selected measurement ranges, named
@@ -250,8 +294,11 @@ class _Tracker:
 
 class TrackRunner(engine.CardRunner):
     """Track input 0 (segmentation) with the tracker `card.choice` (input 1:
-    its intensity image) and attach its annotation table (lineage, cell
-    cycle) to the output."""
+    its intensity image, cropped as input 0) and attach its annotation table
+    (lineage, cell cycle) and tracked lost centroids (normal division
+    tracker) to the output, in place of those of the input (a log line
+    tells when the input had a table). The output keeps the input's
+    `crop`."""
     card_key = 'track'
 
     def read_content(self, path):
@@ -319,6 +366,11 @@ class TrackRunner(engine.CardRunner):
         if 1 in card.inputs:
             image = self.input(card, inputs, 1, 'img')
             execution_data.same_shape_yx(segm.data, image.data, card.label)
+            _checkSameCrop(
+                card, segm, image,
+                ('the segmentation (input 1)', 'the image (input 2)'),
+                position
+            )
             image = _squeezeZ(image.data)
         elif self._trackerName(card) == 'BayesianTracker':
             # Its image is optional, but `track` has no default for it
@@ -347,8 +399,18 @@ class TrackRunner(engine.CardRunner):
             )
         table = core_tracking.tracker_acdc_df(tracker, tracked)
         tracked = np.asarray(tracked).reshape(segm.data.shape)
-        return {0: execution_data.WorkflowData(
-            'segm', tracked.astype(np.uint32), table=table
+        if segm.table is not None:
+            context.logger_func(
+                f'    {card.label}: the annotation table of the segmentation '
+                f'of {position.relPath} is not passed on, because tracking '
+                'changes the IDs.'
+            )
+        # Only the normal division tracker has it: {frame_i: [centroid]},
+        # as `loadData.saveTrackedLostCentroids` saves it
+        tracked_lost_centroids = getattr(tracker, 'tracked_lost_centroids', None)
+        return {0: dataclasses.replace(
+            segm, data=tracked.astype(np.uint32), table=table,
+            tracked_lost_centroids=tracked_lost_centroids
         )}
 
     def release(self, card, context):
