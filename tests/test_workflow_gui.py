@@ -12,8 +12,8 @@ import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
-from qtpy.QtCore import QEvent, QPointF, Qt
-from qtpy.QtGui import QMouseEvent
+from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
+from qtpy.QtGui import QMouseEvent, QPen
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QDialog
 
@@ -637,3 +637,24 @@ def test_moving_a_card_is_an_undoable_unsaved_change(loadedWin):
     win._onUndoTriggered()
     (restoredProxy,) = win.dropZone.cards.values()
     assert restoredProxy.pos() == startPos
+
+
+def test_highlighting_a_blinking_line_again_restores_its_pen(loadedWin):
+    """A line highlighted again while it blinks red gets its own pen back
+    (it stayed red), and the blink timers are deleted."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+    lineKey = _connect(win, imgCard, 0, segmentCard, 0)
+    line = win.dropZone.line_to_visual_line_mapping[lineKey]
+    originalPen = QPen(line.pen())
+    numTimers = len(win.dropZone.findChildren(QTimer))
+
+    line.highlightError()
+    line._toggleErrorHighlightPen()  # Red
+    line.highlightError()
+    line.clearErrorHighlight()
+    flushDeferredDeletes()
+
+    assert line.pen() == originalPen
+    assert len(win.dropZone.findChildren(QTimer)) == numTimers

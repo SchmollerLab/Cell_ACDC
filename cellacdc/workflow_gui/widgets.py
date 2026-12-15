@@ -273,7 +273,8 @@ class _ConnectionLine(QGraphicsLineItem):
 
     def highlightError(self, duration_ms=2200):
         """Blink the line in red to draw attention to an invalid connection."""
-        self.clearErrorHighlight(reset_pen=False)
+        # Restore the pen of a blink still running (it may be red)
+        self.clearErrorHighlight()
         self._original_pen_for_highlight = QPen(self.pen())
 
         self._blink_timer = QTimer(self.workflowZone)
@@ -298,6 +299,7 @@ class _ConnectionLine(QGraphicsLineItem):
         for timer in (self._blink_timer, self._blink_stop_timer):
             if timer is not None:
                 timer.stop()
+                timer.deleteLater()  # Parented to the canvas
         self._blink_timer = self._blink_stop_timer = None
         self._error_highlight_on = False
         if reset_pen and self._original_pen_for_highlight is not None:
