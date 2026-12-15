@@ -1035,27 +1035,30 @@ def _cardsByKey(win, card_key):
 def test_preprocess_snapshot_keeps_the_steps_with_parameters(
         loadedWin, tmp_path
     ):
-    """Undo snapshots taken while a pre-process dialog has a step without
-    parameters keep the other steps, and saving such a card neither runs
-    nor warns about its steps."""
+    """The content of a pre-process dialog read while a step has no
+    parameters (added, or the default step of a new card, whose content is
+    read when it is created) keeps the other steps, and undo and saving
+    afterwards neither run nor warn about its steps."""
+    gauss_recipe = CARD_CONTENTS['preprocess_image']['recipe']
     win = loadedWin
     gaussCard = _addCard(win, 'preprocess_image')
     gaussCard._openDialog()
     gaussCard.dialog.preProcessParamsWidget.stepsWidgets[1]['addButton'].click()
+    assert gaussCard.dialog.getContent()['recipe'] == gauss_recipe
     # A card whose first dialog is open: its step has no parameters yet
     win.addDroppedCard(_functionsByKey('preprocess_image').title, 250, 0)
-    # Its undo snapshots hold both dialogs as they are
+    newCard = _cardsByKey(win, 'preprocess_image')[1]
+    assert newCard._confirmed_content['recipe'] == []
     _addCard(win, 'input_image', x=500)
     gaussCard.dialog.buttonsLayout.cancelButton.click()
+    newCard.dialog.buttonsLayout.cancelButton.click()
 
-    # Before the new card's dialog is cancelled (it removes the card from
-    # the snapshots)
     win._onUndoTriggered()
     recipes = [
         card.dialog.getContent()['recipe']
         for card in _cardsByKey(win, 'preprocess_image')
     ]
-    assert recipes == [CARD_CONTENTS['preprocess_image']['recipe'], []]
+    assert recipes == [gauss_recipe]
     assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
 
 
@@ -1767,3 +1770,189 @@ def test_zstack_card_offers_the_z_slices_of_the_loaded_data_prep(
     card._openDialog()
     assert selector.findData('single_plane_data_prep_loaded') >= 0
     _clickOk(card.dialog)
+
+
+# --- undo fixes ---
+
+
+def _cardKeys(win):
+    """Card keys of the canvas, from left to right."""
+    proxies = sorted(
+        win.dropZone.cards.values(), key=lambda proxy: proxy.pos().x()
+    )
+    return [proxy.widget().functions.card_key for proxy in proxies]
+
+
+def _ioaThresholds(win):
+    return [
+        card.dialog.getContent()['IoA_thresh']
+        for card in _cardsByKey(win, 'track')
+    ]
+
+
+def test_adding_a_card_is_one_undo_step(loadedWin):
+    """A new card is one undo step, its first OK (the drop and the OK were
+    two identical steps: the second Ctrl+Z did nothing visible)."""
+    win = loadedWin
+    _addCard(win, 'input_image')
+    assert len(win._undo_stack) == 1
+    win._onUndoTriggered()
+    assert win.dropZone.cards == {}
+    assert not win.undoAction.isEnabled()
+
+
+def test_ok_in_another_dialog_does_not_bring_back_a_cancelled_card(
+        loadedWin
+    ):
+    """The OK of a dialog opened while a new card's first dialog was open
+    is no undo step that holds the new card, once cancelled (Ctrl+Z
+    brought it back as a card with default settings)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    win.setUnsavedWork(False)  # As after saving
+    newCard = _addCard(win, 'input_segmentation', x=250, ok=False)
+    imgCard._openDialog()
+    newCard.dialog.cancel_button.click()
+    _clickOk(imgCard.dialog)
+    assert not win.unsaved_work
+
+    win._onUndoTriggered()
+    assert win.dropZone.cards == {}
+
+
+def test_first_ok_of_a_new_card_does_not_bring_back_a_cancelled_one(
+        loadedWin
+    ):
+    """Two new cards with their first dialog open: cancelling the first and
+    OK in the second adds only the second (Ctrl+Z replaced it with the
+    cancelled one)."""
+    win = loadedWin
+    _addCard(win, 'input_image')
+    cancelled = _addCard(win, 'input_segmentation', x=250, ok=False)
+    added = _addCard(win, 'input_segmentation', x=500, ok=False)
+    cancelled.dialog.cancel_button.click()
+    _clickOk(added.dialog)
+    assert _cardKeys(win) == ['input_image', 'input_segmentation']
+    assert len(win._undo_stack) == 2
+
+    win._onUndoTriggered()
+    assert _cardKeys(win) == ['input_image']
+
+
+def test_undo_with_the_first_dialog_open_drops_the_new_card(loadedWin):
+    """Ctrl+Z while a new card's first dialog is open removes the card with
+    the undone step (it turned it into a card with default settings)."""
+    win = loadedWin
+    _addCard(win, 'input_image')
+    _addCard(win, 'input_segmentation', x=250, ok=False)
+    win._onUndoTriggered()
+    assert win.dropZone.cards == {}
+    win._onRedoTriggered()
+    assert _cardKeys(win) == ['input_image']
+
+
+def test_ok_in_one_dialog_keeps_the_edits_cancelled_in_another(loadedWin):
+    """The undo step of an OK holds the other cards with their confirmed
+    content, also when their dialog was cancelled after this one opened
+    (Ctrl+Z restored the cancelled edits)."""
+    win = loadedWin
+    trackA = _addCard(win, 'track')
+    trackB = _addCard(win, 'track', x=250)
+    ioa_thresh = trackA.dialog.getContent()['IoA_thresh']
+    trackA._openDialog()
+    trackA.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    trackB._openDialog()
+    trackA.dialog.cancel_cb()
+    trackB.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    _clickOk(trackB.dialog)
+    assert _ioaThresholds(win) == [ioa_thresh, ioa_thresh / 2]
+
+    win._onUndoTriggered()
+    assert _ioaThresholds(win) == [ioa_thresh, ioa_thresh]
+
+
+def test_deleting_a_card_with_its_dialog_open_keeps_its_confirmed_content(
+        loadedWin
+    ):
+    """Undoing the deletion of a card whose dialog had unconfirmed edits
+    restores the confirmed content (it restored the edits)."""
+    win = loadedWin
+    trackCard = _addCard(win, 'track')
+    ioa_thresh = trackCard.dialog.getContent()['IoA_thresh']
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    trackCard.deleteButton.click()
+    assert win.dropZone.cards == {}
+
+    win._onUndoTriggered()
+    assert _ioaThresholds(win) == [ioa_thresh]
+
+
+def test_reopening_an_open_dialog_keeps_its_confirmed_content(loadedWin):
+    """Opening a dialog that is already open (double-click, cog button)
+    does not confirm its edits: Cancel reverts them and undo steps do not
+    hold them."""
+    win = loadedWin
+    trackCard = _addCard(win, 'track')
+    ioa_thresh = trackCard.dialog.getContent()['IoA_thresh']
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    trackCard._openDialog()
+    trackCard.dialog.cancel_cb()
+    assert _ioaThresholds(win) == [ioa_thresh]
+
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    trackCard._openDialog()
+    _addCard(win, 'input_image', x=250)
+    win._onUndoTriggered()
+    assert _ioaThresholds(win) == [ioa_thresh]
+
+
+def test_undoing_an_ok_keeps_the_changes_made_while_the_dialog_was_open(
+        loadedWin
+    ):
+    """Undoing a dialog's OK reverts only that card's content: a card moved
+    while the dialog was open stays moved until the next Ctrl+Z (the undo
+    reverted both and the next Ctrl+Z did nothing visible)."""
+    win = loadedWin
+    trackCard = _addCard(win, 'track')
+    imgCard = _addCard(win, 'input_image', x=250)
+    startPos = imgCard.graphics_proxy.pos()
+    movedPos = startPos + QPointF(30, 40)
+    ioa_thresh = trackCard.dialog.getContent()['IoA_thresh']
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    _dragCard(imgCard, (100, 100), (130, 140))
+    _clickOk(trackCard.dialog)
+
+    win._onUndoTriggered()
+    assert _ioaThresholds(win) == [ioa_thresh]
+    (imgCard,) = _cardsByKey(win, 'input_image')
+    assert imgCard.graphics_proxy.pos() == movedPos
+
+    win._onUndoTriggered()
+    assert _ioaThresholds(win) == [ioa_thresh]
+    (imgCard,) = _cardsByKey(win, 'input_image')
+    assert imgCard.graphics_proxy.pos() == startPos
+
+
+def test_closed_dialogs_confirm_the_content_the_workflow_changes(loadedWin):
+    """A closed dialog that adapts its content to a new input (the z-slice
+    lowered to the input's maximum) confirms it: Cancel and the undo steps
+    do not bring back the value of the previous input."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    win.posData.SizeZ = 5
+    zCard = _addCard(win, 'zstack_manipulation', x=250, ok=False)
+    _selectItem(zCard.dialog.collapse3dTo2dSelector, 'single_plane_z_slice')
+    zCard.dialog.singlePlaneZSliceSpinbox.setValue(4)
+    _clickOk(zCard.dialog)
+    _connect(win, imgCard, 0, zCard, 0)
+    content = zCard.dialog.getContent()
+    assert content['single_plane_z_slice'] == 1
+    assert zCard._confirmed_content == content
+
+    zCard._openDialog()
+    zCard.dialog.cancel_clicked()
+    assert zCard.dialog.getContent() == content

@@ -442,6 +442,14 @@ class WorkflowCardZoneWidget(QWidget):
     The card type (`functions`) gets the card's callbacks (`setAcceptedInputs`,
     `setOutputs`, `updatePreview`, ...) as attributes.
 
+    The card's settings in the workflow are its confirmed content: the dialog
+    content when the card was created or restored, at each OK, and after the
+    workflow changed a closed dialog (input types, new experiment data). The
+    undo states hold only confirmed content, and Cancel restores it in the
+    dialog. A new card is unconfirmed until the first OK of its dialog: the
+    undo states leave it out, so that OK is the undo step that adds it, and
+    Cancel removes it.
+
     Args:
         functions (WorkflowBaseFunctions): The card type.
         posData: Position data of the loaded experiment, for the dialog.
@@ -482,12 +490,9 @@ class WorkflowCardZoneWidget(QWidget):
         # Set by the window when the dialog reports its selection
         self._has_invalid_selection = False
         self._invalid_selection_value = None
-        self._dialog_content_snapshot = None
-        self._dialog_workflow_snapshot_before_open = None
         self._creation_aborted = False
         # When restoring state the card is already configured — no initial dialog.
         self._is_first_dialog_interaction_pending = show_initial_dialog
-        self._unsaved_work_before_first_dialog = bool(self.workflowGui.unsaved_work)
 
         self.functions.setAcceptedInputs = self.setAcceptedInputs
         self.functions.setOutputs = self.setOutputs
@@ -580,6 +585,7 @@ class WorkflowCardZoneWidget(QWidget):
             preInitWorkflow_res=preInitWorkflow_res
         )
         self.functions.initializeDialog_cb(self.dialog)
+        self._confirmContent()
 
         self.dialog.sigCancelClicked.connect(self._onDialogCancelled)
         self.dialog.sigOkClicked.connect(self._onDialogAccepted)
@@ -587,54 +593,30 @@ class WorkflowCardZoneWidget(QWidget):
         if show_initial_dialog:
             self._openDialog()
 
-    def _captureDialogContentSnapshot(self):
-        """Capture the workflow and the dialog content before opening the
-        dialog (restored on cancel, recorded for undo on OK)."""
-        self._dialog_workflow_snapshot_before_open = self.workflowGui._captureWorkflowState()
-        self._dialog_content_snapshot = copy.deepcopy(self.dialog.getContent())
+    def _confirmContent(self):
+        """Make the dialog content the card's confirmed content (its
+        settings in the undo states, restored by Cancel)."""
+        self._confirmed_content = copy.deepcopy(self.dialog.getContent())
 
     def _onDialogCancelled(self):
-        """Revert unsaved dialog edits when cancel is clicked; cancelling the
-        first dialog removes the card."""
+        """Restore the confirmed content in the dialog; cancelling the first
+        dialog removes the card (it is in no undo state: no undo step, and
+        the workflow stays saved if nothing else changed)."""
         if self._is_first_dialog_interaction_pending:
-            self._is_first_dialog_interaction_pending = False
-            # The workflow before the drop (the dialog opened before addCard)
-            state_before_drop = self._dialog_workflow_snapshot_before_open
-            self._dialog_workflow_snapshot_before_open = None
-            prev_restoring = self.workflowGui._history_restoring
-            self.workflowGui._history_restoring = True
-            try:
-                self.workflowZone.removeCard(self)
-            finally:
-                self.workflowGui._history_restoring = prev_restoring
-            # The undo entries of the changes made while the dialog was open
-            # hold the card: an undo must not bring it back
-            for state in self.workflowGui._undo_stack:
-                state['cards'].pop(str(self.card_id), None)
-                state['lines'] = [
-                    line for line in state['lines']
-                    if self.card_id not in (
-                        line['from']['card_id'], line['to']['card_id']
-                    )
-                ]
-            # Changes made while the dialog was open stay unsaved changes
-            if self.workflowGui._captureWorkflowState() == state_before_drop:
-                self.workflowGui.setUnsavedWork(self._unsaved_work_before_first_dialog)
-            self.workflowGui._refreshWorkflowValidationLabel()
+            self.workflowZone.removeCard(self)
             return
 
-        # None if the dialog was closed (= cancel) without being opened here
-        if self._dialog_content_snapshot is not None:
-            self.dialog.setContent(copy.deepcopy(self._dialog_content_snapshot))
-        self._dialog_workflow_snapshot_before_open = None
+        self.dialog.setContent(copy.deepcopy(self._confirmed_content))
         self.updatePreview()
 
     def _onDialogAccepted(self):
-        """Mark workflow as modified only when dialog changes are accepted."""
+        """Confirm the dialog content: the undo step reverts only this
+        card's content (or, at the first OK, removes the card)."""
+        # The workflow with the previous content (without the card if new)
+        previous_state = self.workflowGui._captureWorkflowState()
         self._is_first_dialog_interaction_pending = False
-        self.workflowGui._registerWorkflowChange(self._dialog_workflow_snapshot_before_open)
-        self.workflowGui.setUnsavedWork(True)
-        self._dialog_workflow_snapshot_before_open = None
+        self._confirmContent()
+        self.workflowGui._registerWorkflowChange(previous_state)
 
     def _getDialogInputTypesAccepted(self):
         """Return dialog accepted input types."""
@@ -797,6 +779,10 @@ class WorkflowCardZoneWidget(QWidget):
             input_types (dict): Maps input index to the type of data currently connected.
         """
         self.functions.updateInputTypes(self.dialog, input_types)
+        # The dialog may adapt its content (e.g. the z-slice maximum);
+        # an open dialog keeps the confirmed content until OK
+        if not self.dialog.isVisible():
+            self._confirmContent()
 
     def mousePressEvent(self, event):
         """Left button drags the card, middle button deletes it, right
@@ -863,7 +849,6 @@ class WorkflowCardZoneWidget(QWidget):
                 self._drag_start_pos is not None
                 and self.graphics_proxy.pos() != self._proxy_pos_before_drag
             ):
-                self.workflowGui.setUnsavedWork(True)
                 self.workflowGui._registerWorkflowChange(self._state_before_drag)
             self._drag_start_pos = None
             self.workflowZone.updateConnectionLines()
@@ -871,12 +856,10 @@ class WorkflowCardZoneWidget(QWidget):
 
     def _openDialog(self):
         """Open the configuration dialog for this card."""
-        self._captureDialogContentSnapshot()
         self.functions.runDialog_cb(self.dialog)
 
     def _deleteCard(self):
         """Delete this card and its dialog from the workflow zone."""
-        self.workflowGui.setUnsavedWork(True)
         self.workflowZone.removeCard(self)
 
     def updatePreview(self):
@@ -1034,7 +1017,6 @@ class WorkflowZone(QGraphicsView):
             return
         previous_state = self.workflowGui._captureWorkflowState()
         yield
-        self.workflowGui.setUnsavedWork(True)
         self.workflowGui._refreshWorkflowValidationLabel()
         self.workflowGui._registerWorkflowChange(previous_state)
 
