@@ -263,13 +263,16 @@ def test_eye_reread_beyond_the_file_ends_the_run(
 
 
 @pytest.mark.parametrize('error, box', [
-    ('settings', 'warning'), ('other', 'error dialog'),
+    ('settings', 'warning'), ('settings with flag hint', 'warning'),
+    ('plan', 'error dialog'), ('other', 'error dialog'),
 ])
 def test_worker_critical_shows_the_error_and_closes_the_window(
         qt, monkeypatch, error, box):
     """The window does not stay open with "Stop process" disabled after
-    the worker stopped: invalid settings get a polite warning, other errors
-    the error dialog, then the window closes."""
+    the worker stopped: invalid settings get a polite warning (problems on
+    their own lines, with the hint unless it names a command line flag),
+    other errors (also other UsageErrors, e.g. raw files that cannot be
+    moved) the error dialog, then the window closes."""
     import cellacdc
     from cellacdc.acdc_datastruct import errors
     from cellacdc.data_structure import data_struct
@@ -303,7 +306,20 @@ def test_worker_critical_shows_the_error_and_closes_the_window(
             shown.append(('closed',))
 
     if error == 'settings':
-        exc = errors.SettingsError('SizeT=2 does not fit "a <b>.czi"')
+        exc = errors.SettingsError(
+            'SizeT=2 does not fit "a <b>.czi"\n  - SizeZ=0',
+            hint='Use START:END (e.g. 5:20).'
+        )
+    elif error == 'settings with flag hint':
+        exc = errors.SettingsError(
+            'SizeT=2 does not fit "a <b>.czi"',
+            hint='Choose frames with --time-range.'
+        )
+    elif error == 'plan':
+        exc = errors.PlanError(
+            'The raw files cannot be renamed or moved:\n  - a.czi',
+            hint='Move or rename the existing files first.'
+        )
     else:
         exc = RuntimeError('disk full')
     Host().workerCritical(exc)
@@ -312,6 +328,10 @@ def test_worker_critical_shows_the_error_and_closes_the_window(
         _, title, text = shown[0]
         assert title == 'Invalid settings or metadata'
         assert 'SizeT=2 does not fit "a &lt;b&gt;.czi"' in text
+        if error == 'settings':
+            assert '.czi"<br>  - SizeZ=0<br><br>Use START:END' in text
+        else:
+            assert '--time-range' not in text
         assert 'Please, ' in text and 'Thank you for your patience!' in text
     else:
         assert shown[0] == ('error dialog', 'showWorkerError')

@@ -1821,10 +1821,11 @@ class createDataStructWin(QMainWindow):
         """Show the error that stopped the worker, then close the window
         (the worker ends after `critical`, so nothing is left to do: the
         window used to stay open with "Stop process" disabled). Invalid
-        settings or metadata (`errors.UsageError`, e.g. SizeT edited in the
-        metadata dialog beyond the frames of the file) get a polite
-        warning, other errors the error dialog."""
-        if isinstance(error, errors.UsageError):
+        settings or metadata (`errors.SettingsError`, e.g. SizeT edited in
+        the metadata dialog beyond the frames of the file) get a polite
+        warning, other errors (also other `UsageError`s, e.g. raw files
+        that cannot be moved) the error dialog."""
+        if isinstance(error, errors.SettingsError):
             self.warnInvalidSettings(error)
         else:
             self.showWorkerError(error)
@@ -1835,10 +1836,15 @@ class createDataStructWin(QMainWindow):
         raise error
 
     def warnInvalidSettings(self, error):
+        message = html.escape(error.message, quote=False)
+        if error.hint and '--' not in error.hint:
+            # Hints naming command line flags are for acdc-data only
+            message = f'{message}\n\n{html.escape(error.hint, quote=False)}'
+        message = message.replace('\n', '<br>')
         txt = html_utils.paragraph(f"""
             <b>The conversion was stopped</b> because the settings or the
             metadata do not fit the raw files:<br><br>
-            {html.escape(error.message, quote=False)}<br><br>
+            {message}<br><br>
             Please, check the metadata (e.g., the number of frames,
             z-slices and channels) and try again.<br><br>
             Thank you for your patience!
