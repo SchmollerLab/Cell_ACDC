@@ -543,9 +543,10 @@ def test_segment_card_reads_the_model_parameters_in_its_environment(
     assert calls == [('prepare', 'cellpose_v3'), ('stop worker', 'cellpose_v3')]
     assert len(win.dropZone.cards) == 1
 
+    # A model not prepared in this window yet (cellpose_v3 is reused)
     with pytest.raises(RuntimeError, match='cancelled'):
         workflow_cards.SegmentFunctions().setupDialog(
-            workflowGui=win, preInitWorkflow_res='cellpose_v3'
+            workflowGui=win, preInitWorkflow_res='cellpose_v4'
         )
 
 
@@ -658,3 +659,107 @@ def test_highlighting_a_blinking_line_again_restores_its_pen(loadedWin):
 
     assert line.pen() == originalPen
     assert len(win.dropZone.findChildren(QTimer)) == numTimers
+
+
+# --- cards fixes ---
+
+
+def _fakeSegmentModel(monkeypatch):
+    """The Segment card's model choice answered 'cellpose_v3', its
+    preparation (`ModelExecution.prepare`) answered with the thresholding
+    parameters; returns the list of the prepared model names."""
+    thresholding = segm_models.import_segment_module('thresholding')
+    spec = (*segm_models.getModelArgSpec(thresholding), None)
+    prepared = []
+
+    class FakeExecution:
+        def __init__(self, model_name):
+            self.model_name = model_name
+
+        def prepare(self):
+            prepared.append(self.model_name)
+            return spec
+
+        def cancel_preparation(self):
+            pass
+
+    class FakeSelectModel:
+        def __init__(self, *args, **kwargs):
+            self.selectedModel = 'cellpose_v3'
+
+        def exec_(self):
+            pass
+
+        def deleteLater(self):
+            pass
+
+    monkeypatch.setattr(
+        model_execution.ModelExecution, 'for_qt',
+        classmethod(lambda cls, model_name, parent, log_func=None:
+                    FakeExecution(model_name))
+    )
+    monkeypatch.setattr(
+        dialogs_model_selection, 'QDialogSelectModel', FakeSelectModel
+    )
+    monkeypatch.setattr(
+        workflow_cards.SegmentFunctions, 'preInitWorkflowDialog',
+        SEGMENT_PRE_INIT
+    )
+    return prepared
+
+
+def test_undo_and_redo_do_not_prepare_the_segment_model_again(
+        loadedWin, monkeypatch
+    ):
+    """Undo and redo rebuild every card: the Segment card reuses the model
+    parameters read in this window (else each Ctrl+Z/Ctrl+Y started a model
+    worker, could ask the environment again and, if cancelled, dropped the
+    card)."""
+    win = loadedWin
+    prepared = _fakeSegmentModel(monkeypatch)
+    _addCard(win, 'segment')
+    _addCard(win, 'input_image', x=250)
+    win._onUndoTriggered()
+    assert len(win.dropZone.cards) == 1
+    win._onRedoTriggered()
+    assert prepared == ['cellpose_v3']
+    assert len(win.dropZone.cards) == 2
+    segmentCard, = [
+        proxy.widget() for proxy in win.dropZone.cards.values()
+        if proxy.widget().functions.card_key == 'segment'
+    ]
+    assert segmentCard.dialog.model_name == 'cellpose_v3'
+    assert win.records.errors() == []
+
+
+@pytest.mark.slow
+def test_the_selection_scan_sees_the_tracker_list_of_the_track_card():
+    """`test_single_choices_read_by_index_require_a_selection` only sees
+    lists built and indexed in the same function: it must see the tracker
+    list (else removing its `allowEmptySelection=False` goes unnoticed and
+    OK on an emptied list raises IndexError)."""
+    import ast
+    import inspect
+    import textwrap
+    from tests import test_list_selection_required
+
+    source = textwrap.dedent(inspect.getsource(
+        workflow_cards.TrackingFunctions.preInitWorkflowDialog
+    ))
+    scope = ast.parse(source).body[0]
+    found = test_list_selection_required._unchecked_single_choices(scope)
+    assert [row[1:] for row in found] == [('dialog', False)]
+
+
+def test_measurements_connected_to_input_0_of_uniform_cards(loadedWin):
+    """Cards whose inputs take the sizes of input 0 (combine channels,
+    post-processing) accept a measurements output on input 0 (it has no
+    sizes): the validation reports the wrong type."""
+    win = loadedWin
+    measCard = _addCard(win, 'set_measurements')
+    for x, card_key in ((250, 'combine_channels'), (500, 'postprocess_segmentation')):
+        card = _addCard(win, card_key, x=x)
+        line = _connect(win, measCard, 0, card, 0)
+        assert line in win.dropZone.lines
+    _is_valid, errors = win.validateWorkflowGraph(log_errors=False)
+    assert sum(error.startswith('Type mismatch') for error in errors) == 2

@@ -2,6 +2,7 @@
 type, which sets up, previews and reads the card's dialog.
 """
 import logging
+import weakref
 
 from qtpy.QtWidgets import QApplication
 from qtpy.QtCore import Qt
@@ -138,7 +139,10 @@ class WorkflowBaseFunctions():
 
     def _applyInputUniformityRules(self, dialog, input_types):
         first_input = input_types.get(0)
-        if not self.all_inputs_uniform or first_input is None:
+        # Unconnected, or measurements (no sizes): a wrong type that the
+        # workflow validation reports
+        sized_types = (workflow_data_types.WfImageDC, workflow_data_types.WfSegmDC)
+        if not self.all_inputs_uniform or not isinstance(first_input, sized_types):
             return
 
         accepted = dialog.curr_input_types_accepted
@@ -339,7 +343,6 @@ class WorkflowPostProcessSegmFunctions(WorkflowBaseFunctions):
     def initializeDialog(self, dialog):
         self.setAcceptedInputs({0: workflow_data_types.WfSegmDC(), 1: workflow_data_types.WfMetricsDC()})
         self.setOutputs({0: workflow_data_types.WfSegmDC()})
-        dialog.sigInputsChanged.connect(self.setAcceptedInputs)
 
 
 class WorkflowSetMeasurementsFunctions(WorkflowBaseFunctions):
@@ -382,8 +385,10 @@ class SegmentFunctions(WorkflowBaseFunctions):
     """
     card_key = 'segment'
     title = "Segment image"
-    # `(init_params, segment_params, url)` of the model chosen when dropped
-    _modelSpec = None
+    # {workflow window: {model name: (init_params, segment_params, url)}}:
+    # the cards rebuilt by undo/redo or loading reuse the parameters read in
+    # the window (no new worker, no environment question)
+    _modelSpecs = weakref.WeakKeyDictionary()
 
     def preInitWorkflowDialog(self, workflowGui=None):
         """Return the model chosen when the card is dropped (None cancels
@@ -397,9 +402,10 @@ class SegmentFunctions(WorkflowBaseFunctions):
             return selectedModel
         # Prepared here so that cancelling (e.g. the environment choice)
         # cancels the card; setupDialog reuses the parameters
-        self._modelSpec = self._prepareModel(selectedModel, workflowGui)
-        if self._modelSpec is None:
+        spec = self._prepareModel(selectedModel, workflowGui)
+        if spec is None:
             return None
+        self._modelSpecs.setdefault(workflowGui, {})[selectedModel] = spec
         return selectedModel
 
     def _prepareModel(self, model_name, workflowGui):
@@ -431,15 +437,16 @@ class SegmentFunctions(WorkflowBaseFunctions):
                 parent=workflowGui, logger=logger
             )
 
-        spec = self._modelSpec
-        if spec is None:
-            # Restored from a saved workflow: no model choice before
+        specs = self._modelSpecs.setdefault(workflowGui, {})
+        if selected_model not in specs:
+            # Loaded from a saved workflow: not prepared in this window yet
             spec = self._prepareModel(selected_model, workflowGui)
-        if spec is None:
-            raise RuntimeError(
-                f'Preparing the model "{selected_model}" was cancelled.'
-            )
-        init_params, segment_params, help_url = spec
+            if spec is None:
+                raise RuntimeError(
+                    f'Preparing the model "{selected_model}" was cancelled.'
+                )
+            specs[selected_model] = spec
+        init_params, segment_params, help_url = specs[selected_model]
 
         return workflow_dialogs_segmentation.SegmModelParamsDialogWorkflow(
             init_params,
@@ -470,8 +477,12 @@ class TrackingFunctions(WorkflowBaseFunctions):
     card_key = 'track'
     title = 'Track segmentation'
 
-    def _selectTrackerDialog(self, workflowGui):
-        return widgets_item_views.QDialogListbox(
+    def preInitWorkflowDialog(self, workflowGui=None):
+        """Return the tracker chosen when the card is dropped (None cancels
+        the card)."""
+        # Built here, where it is read by index, so that
+        # test_single_choices_read_by_index_require_a_selection sees it
+        dialog = widgets_item_views.QDialogListbox(
             'Select tracker',
             'Select one of the following trackers:',
             segm_models.get_list_of_trackers(),
@@ -479,18 +490,19 @@ class TrackingFunctions(WorkflowBaseFunctions):
             parent=workflowGui,
             allowEmptySelection=False,
         )
-
-    def preInitWorkflowDialog(self, workflowGui=None):
-        """Return the tracker chosen when the card is dropped (None cancels
-        the card)."""
-        dialog = self._selectTrackerDialog(workflowGui)
         dialog.exec_()
         if dialog.cancel:
             return None
         return dialog.selectedItemsText[0]
 
     def dryrunDialog(self, workflowGui=None, posData=None):
-        return self._selectTrackerDialog(workflowGui)
+        return widgets_item_views.QDialogListbox(
+            'Select tracker',
+            'Select one of the following trackers:',
+            segm_models.get_list_of_trackers(),
+            multiSelection=False,
+            parent=workflowGui,
+        )
 
     def setupDialog(
             self, workflowGui=None, posData=None, logger=_logger,
