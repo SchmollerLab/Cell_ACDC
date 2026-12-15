@@ -812,6 +812,14 @@ def test_channel_formula_preserves_forbidden_inputs_and_empty_formula(app, monke
     dialog.deleteLater()
 
 
+def test_channel_selectors_tooltip(app, monkeypatch):
+    monkeypatch.setattr(dialogs_preprocessing.CombineChannelsSetupDialog, 'setLoadLastRecipe', lambda _: None)
+    dialog = dialogs_preprocessing.CombineChannelsSetupDialog(['GFP', 'RFP'])
+    selector = dialog.combineChannelsWidget.stepsWidgets[1]['selector']
+    assert selector.toolTip() == 'Select a channel or a segmentation mask'
+    dialog.deleteLater()
+
+
 def test_loaded_recipe_keeps_save_as_segmentation(app, monkeypatch, tmp_path):
     """A recipe combining segmentations saved as segmentation is loaded
     with "Save as segmentation" checked (new steps start on an image
