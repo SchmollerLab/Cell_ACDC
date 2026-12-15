@@ -371,18 +371,7 @@ class ZsliceNavigationGuiElements:
             if yx is not None:
                 return imgData[yx[0], axis_slice, yx[1]]
             return imgData[:, axis_slice].copy()
-    
-    @staticmethod
-    def zProjectImage(imgData, zProjHow, z):
-        if zProjHow == 'single z-slice':
-            img = imgData[z]
-        elif zProjHow == 'max z-projection':
-            img = imgData.max(axis=0)
-        elif zProjHow == 'mean z-projection':
-            img = imgData.mean(axis=0)
-        elif zProjHow == 'median z-proj.':
-            img = np.median(imgData, axis=0)
-        return img
+
 
 class ZoomToObjGuiElements:
     def getObjBbox(self, obj_bbox):

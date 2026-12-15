@@ -11,6 +11,7 @@ import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
 from cellacdc import load, transformation, qutils
 from cellacdc.myutils import image_utils
+from cellacdc.core import images as core_images
 from cellacdc.config import STANDARD_MOUSE_BUTTONS
 from ..viewer_utils import get_channels_and_segm_endnames, loaded_data_status
 
@@ -389,7 +390,7 @@ class ViewerImagePanelGuiElements:
         if yx is not None:
             # Only the z-column at (y, x)
             imgData = imgData[:, yx[0], yx[1]]
-        return self.zProjectImage(imgData, zProjHow, z)
+        return core_images.z_project(imgData, zProjHow, z)
 
     def getHighlightedIDfromPropsDock(self):
         if not self.propsDockWidget.isVisible():

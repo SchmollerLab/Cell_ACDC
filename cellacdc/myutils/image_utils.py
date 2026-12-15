@@ -297,6 +297,17 @@ def convert_to_dtype(data: np.ndarray, dtype):
     return data
 
 
+def convert_to_dtype_or_cast(data: np.ndarray, dtype):
+    """`data` (e.g. a pre-processed image) as `dtype`, as the pre-processing
+    keeps the input data type: rescaled by `convert_to_dtype`, else (values
+    it cannot rescale, e.g. floats above 1, or other integer types) cast
+    with `astype`."""
+    try:
+        return convert_to_dtype(data, dtype)
+    except TypeError:
+        return data.astype(dtype)
+
+
 def synthetic_image_geneator(size=(512,512), f_x=1, f_y=1):
     Y, X = size
     x = np.linspace(0, 10, Y)

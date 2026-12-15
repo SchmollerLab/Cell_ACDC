@@ -1,10 +1,13 @@
 """Runs preprocessing recipes (lists of the steps defined in the top-level
 preprocess.py, looked up in config.PREPROCESS_MAPPER) on images,
 z-stacks, videos and Positions, also in threads and process pools, and
-validates multidimensional recipes. The steps themselves live in
-preprocess.py.
+validates multidimensional recipes, and reads the recipes of the workflow
+GUI's pre-processing cards (`read_recipe_ini`). The steps themselves live
+in preprocess.py.
 """
+import ast
 import inspect
+import re
 from typing import List, Dict, Any, Iterable, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
@@ -19,8 +22,73 @@ import skimage.filters
 import skimage.segmentation
 from tqdm import tqdm
 from cellacdc import printl
-from cellacdc import preprocess
+from cellacdc import preprocess, config, _types
 from cellacdc.config import PREPROCESS_MAPPER
+from cellacdc.myutils import segm_models
+
+
+def cast_step_kwargs(method, kwargs):
+    """Parameters of the pre-processing step `method` read from an INI
+    recipe (written as `str(value)`), cast to the function's types."""
+    function = PREPROCESS_MAPPER[method]['function']
+    argspecs = {
+        argspec.name: argspec
+        for argspec in segm_models.get_function_argspec(function)
+    }
+    typed_kwargs = {}
+    for name, text in kwargs.items():
+        _type = getattr(argspecs.get(name), 'type', str)
+        if _type is bool:
+            # bool('False') is True
+            value = config.ConfigParser.BOOLEAN_STATES[text.lower()]
+        elif _type in (int, float):
+            value = _type(text)
+        elif _type is _types.Vector:
+            # A number or a tuple
+            value = ast.literal_eval(text)
+        else:
+            # Text and choices (e.g. 'True' of BaSiCpy `timelapse`)
+            value = text
+        typed_kwargs[name] = value
+    return typed_kwargs
+
+
+def read_recipe_ini(ini_path):
+    """Read the INI recipe of a pre-processing card of the workflow GUI
+    (sections `acdc.preprocess.step<n>` with the step's `method` and
+    parameters, and `acdc.preprocess.metadata`).
+
+    Returns:
+        dict: {'recipe': [{'method': str, 'kwargs': dict}, ...] (in step
+        order, parameters cast with `cast_step_kwargs`),
+        'keep_input_data_type': bool}.
+
+    Raises:
+        KeyError: For a step that this version does not have.
+    """
+    cp = config.ConfigParser()
+    with open(ini_path, encoding='utf-8') as file:
+        cp.read_file(file)
+    sections = sorted(
+        (
+            section for section in cp.sections()
+            if section.startswith('acdc.preprocess.step')
+        ),
+        key=lambda section: int(re.findall(r'step(\d+)', section)[0])
+    )
+    recipe = []
+    for section in sections:
+        kwargs = dict(cp[section])
+        method = kwargs.pop('method')
+        recipe.append({
+            'method': method, 'kwargs': cast_step_kwargs(method, kwargs)
+        })
+    return {
+        'recipe': recipe,
+        'keep_input_data_type': cp.getboolean(
+            'acdc.preprocess.metadata', 'keep_input_data_type', fallback=True,
+        ),
+    }
 
 
 def preprocess_multi_pos_from_recipe(

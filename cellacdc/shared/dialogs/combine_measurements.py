@@ -15,6 +15,7 @@ import numpy as np
 import traceback
 from functools import partial
 import pandas as pd
+# Unused here: the old path cellacdc.apps.sp resolves to it (_compat_moves.py)
 import sympy as sp
 from qtpy.QtGui import QIcon, QFont, QFont
 from qtpy.QtCore import Qt, QSize, Signal
@@ -23,6 +24,7 @@ from qtpy.QtWidgets import (
     QGridLayout, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QTextEdit
 )
 from cellacdc import load, measurements, html_utils, _equations
+from cellacdc.core import combine_channels as core_combine_channels
 from ..widgets import (
     line_edits as widgets_line_edits,
     message_box as widgets_message_box,
@@ -1276,12 +1278,10 @@ class FormulaEditWidget(QWidget):
                 return True, 'First channel is returned/applied'
             return False, 'Equation cannot be empty'
         try:
-            symbols = {name: sp.Symbol(name) for name in arrays}
-            expr = sp.sympify(formula_str, locals=symbols)
-            missing = {str(s) for s in expr.free_symbols} - arrays.keys()
-            if missing:
-                reconstructed_str = f'Missing variables: {missing}'
-                return False, reconstructed_str
+            # Checked before sympy evaluates it: recipes come from files
+            expr = core_combine_channels.parse_formula(
+                formula_str, list(arrays)
+            )
 
             # filter out expressions that have no variables
             if not any(s.is_Symbol for s in expr.free_symbols):

@@ -1,7 +1,6 @@
 """Workflow GUI dialogs of the image processing cards (combine channels,
 pre-processing, z-stack manipulation, cropping).
 """
-import ast
 import logging
 import os
 
@@ -12,8 +11,9 @@ from qtpy.QtWidgets import (
 from qtpy.QtCore import Signal
 from qtpy.compat import getopenfilename
 
-from cellacdc import qutils, config, _types
-from cellacdc.myutils import filesystem, segm_models
+from cellacdc import qutils, config, load
+from cellacdc.core import preprocessing as core_preprocessing
+from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import (
     base as dialogs_base, preprocessing as dialogs_preprocessing,
 )
@@ -61,32 +61,6 @@ def _replaceButtonsWithCancelOk(dialog):
     dialog.mainLayout.addLayout(dialog.buttonsLayout)
 
 
-def _castStepKwargs(method, kwargs):
-    """Parameters of the pre-processing step `method` read from an INI
-    recipe (written as `str(value)`), cast to the function's types."""
-    function = config.PREPROCESS_MAPPER[method]['function']
-    argspecs = {
-        argspec.name: argspec
-        for argspec in segm_models.get_function_argspec(function)
-    }
-    typed_kwargs = {}
-    for name, text in kwargs.items():
-        _type = getattr(argspecs.get(name), 'type', str)
-        if _type is bool:
-            # bool('False') is True
-            value = config.ConfigParser.BOOLEAN_STATES[text.lower()]
-        elif _type in (int, float):
-            value = _type(text)
-        elif _type is _types.Vector:
-            # A number or a tuple
-            value = ast.literal_eval(text)
-        else:
-            # Text and choices (e.g. 'True' of BaSiCpy `timelapse`)
-            value = text
-        typed_kwargs[name] = value
-    return typed_kwargs
-
-
 def _zSlicesUsed(csv_path, filename):
     """z-slices (0-based) that the data prep (else the GUI) used for the
     rows of `filename` (every row if empty) of the segmInfo table
@@ -101,22 +75,6 @@ def _zSlicesUsed(csv_path, filename):
         if not z_slices.empty:
             return z_slices.tolist()
     return None
-
-
-def _roiCoords(roi_df, roi_id):
-    """Bounds and size of the ROI `roi_id` of the data prep ROI table
-    `roi_df` (index: roi_id, description)."""
-    df_roi = roi_df.xs(roi_id, level=0)
-    x_left, x_right, y_top, y_bottom = (
-        int(float(df_roi.at[description, 'value']))
-        for description in ('x_left', 'x_right', 'y_top', 'y_bottom')
-    )
-    return {
-        'x_left': x_left, 'x_right': x_right,
-        'y_top': y_top, 'y_bottom': y_bottom,
-        'size_x': max(1, x_right - x_left),
-        'size_y': max(1, y_bottom - y_top),
-    }
 
 
 def _hasDataPrepCrop(posData):
@@ -202,34 +160,16 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
             'keep_input_data_type': str(content['keep_input_data_type'])
         }
         ini_path = workflow_dialogs_content_files.withExt(path, '.ini')
-        with open(ini_path, 'w') as f:
+        with open(ini_path, 'w', encoding='utf-8') as f:
             cp.write(f)
 
     def loadContent(self, path):
         # The user may have edited the INI file: errors (e.g. a step that
         # this version does not have) are raised, the window logs them
-        cp = config.ConfigParser()
-        cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
-        sorted_config_pars = self.preProcessParamsWidget.sortStepsConfigPars({
-            section: cp[section]
-            for section in cp.sections()
-            if section.startswith('acdc.preprocess.step')
-        })
-        recipe = []
-        for section_items in sorted_config_pars.values():
-            kwargs = dict(section_items)
-            method = kwargs.pop('method')
-            recipe.append({
-                'method': method,
-                'kwargs': _castStepKwargs(method, kwargs),
-            })
-        content = {
-            'recipe': recipe,
-            'keep_input_data_type': cp.getboolean(
-                'acdc.preprocess.metadata', 'keep_input_data_type',
-                fallback=True,
-            ),
-        }
+        content = core_preprocessing.read_recipe_ini(
+            workflow_dialogs_content_files.withExt(path, '.ini')
+        )
+        recipe = content['recipe']
         # OK emits sigOkClicked: the card updates its preview. A card saved
         # without steps (e.g. restored by undo before its step was set):
         # OK would ask to set the default step, which the user never picked
@@ -818,7 +758,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         roi_id = self.roiSelector.currentData()
         self.current_roi_coords = (
             None if roi_df is None or roi_id is None
-            else _roiCoords(roi_df, roi_id)
+            else load.dataprep_roi_coords(roi_df, roi_id)
         )
         return self.current_roi_coords
 
@@ -946,16 +886,13 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         be read)."""
         filepath = self._crop_browse_source_file
         try:  # The user may select any file, or move it later
-            df = pd.read_csv(filepath)
-            if 'roi_id' not in df.columns:
-                df['roi_id'] = 0
-
-            if 'description' not in df.columns or 'value' not in df.columns:
+            df = load.read_dataprep_roi_coords(filepath)
+            if df is None:
                 raise ValueError(
                     'CSV must contain at least "description" and "value" columns.'
                 )
 
-            self._crop_browse_source_df = df.set_index(['roi_id', 'description'])
+            self._crop_browse_source_df = df
         except Exception as err:
             self._crop_browse_source_df = None
             self.logger.info(f'Failed loading crop source "{filepath}": {err}')
