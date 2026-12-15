@@ -592,6 +592,7 @@ def test_preprocess_snapshot_keeps_the_steps_with_parameters(
     assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
 
 
+@pytest.mark.slow
 def test_preprocess_card_file_with_an_unknown_step_is_reported(
         loadedWin, buildWin, tmp_path
     ):
@@ -652,6 +653,7 @@ def _outputSize(card):
     return output.SizeY, output.SizeX
 
 
+@pytest.mark.slow
 def test_crop_card_keeps_the_selected_roi(
         loadedWin, buildWin, expPath, browsedRois, tmp_path
     ):
