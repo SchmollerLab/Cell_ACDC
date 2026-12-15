@@ -450,6 +450,8 @@ class SegmentFunctions(WorkflowBaseFunctions):
             parent=workflowGui,
             url=help_url,
             initLastParams=True,
+            # No posData when the workflow has no images
+            df_metadata=None if posData is None else posData.metadata_df,
             add_additional_segm_params=True,
             addPreProcessParams=False,
             addPostProcessParams=False,

@@ -335,7 +335,30 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         self.segment3Dcheckbox.setEnabled(is_input_3d)
         if not is_input_3d:
             self.segmentSliceBySliceCheckbox.setChecked(True)
-    
+
+    def setContent(self, content):
+        """Set the parameters of `content`: `getContent()` or a
+        'thresholding.segment' section of an INI file (values as text)."""
+        self.sigmaGaussSpinbox.setValue(float(content['gauss_sigma']))
+        method = content['threshold_method'].removeprefix('threshold_')
+        self.threshMethodCombobox.setCurrentText(method.capitalize())
+        # 2D, or disabled for 2D inputs (workflow GUI) with slice-by-slice
+        # checked
+        if (
+                self.segment3Dcheckbox is None
+                or not self.segment3Dcheckbox.isEnabled()
+            ):
+            return
+        # A bool, or its text (bool('False') is True)
+        segment_3D = config.ConfigParser.BOOLEAN_STATES[
+            str(content['segment_3D_volume']).lower()
+        ]
+        # Radio buttons: unchecking the checked one is ignored
+        if segment_3D:
+            self.segment3Dcheckbox.setChecked(True)
+        else:
+            self.segmentSliceBySliceCheckbox.setChecked(True)
+
     def loadLastSelection(self):
         self.ini_path = os.path.join(
             settings_folderpath, 'last_params_segm_models.ini'
@@ -349,15 +372,7 @@ class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
         if 'thresholding.segment' not in configPars.sections():
             return
 
-        section = configPars['thresholding.segment']
-        self.sigmaGaussSpinbox.setValue(float(section['gauss_sigma']))
-
-        threshold_method = section['threshold_method']
-        Method = threshold_method[10:].capitalize()
-        self.threshMethodCombobox.setCurrentText(Method)
-        if self.segment3Dcheckbox is None:
-            return
-        self.segment3Dcheckbox.setChecked(section.getboolean('segment_3D_volume'))
+        self.setContent(configPars['thresholding.segment'])
 
 
 class PostProcessSegmParams(QGroupBox):
@@ -539,15 +554,22 @@ class PostProcessSegmParams(QGroupBox):
         self.selectedFeaturesDialog.groupbox.resetFields()
     
     def restoreFromKwargs(self, kwargs):
+        """Set the filters of `kwargs` (as returned by `kwargs()`): None
+        checks the filter's "Disable" box."""
+        widgets = {
+            'min_solidity': self.minSolidity_DSB,
+            'min_area': self.minSize_SB,
+            'max_elongation': self.maxElongation_DSB,
+            'min_obj_no_zslices': self.minObjSizeZ_SB,
+        }
         for name, value in kwargs.items():
-            if name == 'min_solidity':
-                self.minSolidity_DSB.setValue(value)
-            elif name == 'min_area':
-                self.minSize_SB.setValue(value)
-            elif name == 'max_elongation':
-                self.maxElongation_DSB.setValue(value)
-            elif name == 'min_obj_no_zslices':
-                self.minObjSizeZ_SB.setValue(value)
+            widget = widgets[name]
+            if isinstance(widget, NoneWidget):
+                # 2D segmentation: no z-slices filter
+                continue
+            widget.checkbox.setChecked(value is None)
+            if value is not None:
+                widget.setValue(value)
     
     def kwargs(self):
         kwargs = {
@@ -617,6 +639,8 @@ class QDialogModelParams(QDialog):
         super().__init__(parent)
         self.hideOnClosing = hideOnClosing
         self.useInput2AsSecondChannelToggle = useInput2AsSecondChannelToggle
+        # Created by `createGroupParams` for dual channel models
+        self.passInput2AsSecondChannelToggle = None
         self.channels = channels
         self.is_tracker = is_tracker
         self.currentChannelName = currentChannelName
@@ -1048,19 +1072,53 @@ class QDialogModelParams(QDialog):
     def loadRecipeFromFilepath(self, recipe_filepath):
         cp = config.ConfigParser()
         cp.read(recipe_filepath)
-        
-        self.loadPreprocRecipe(configPars=cp)
+        self.loadRecipeFromConfigPars(cp)
+
+    def _additionalSegmParamsToggles(self):
+        """The toggles saved in the `<model>.additional_segm_params`
+        section of the recipe, by option."""
+        toggles = []
+        if self.additionalSegmGroupbox is not None:
+            toggles.append(self.reduceMemUsageToggle)
+        if self.passInput2AsSecondChannelToggle is not None:
+            toggles.append(self.passInput2AsSecondChannelToggle)
+        return {toggle.label: toggle for toggle in toggles}
+
+    def entireRecipeConfigPars(self):
+        """All the parameters, as saved in a recipe file (without its
+        'info' section) and in the Segment card of the workflow GUI."""
+        configPars = self.getConfigPars(create_new=True)
+        toggles = self._additionalSegmParamsToggles()
+        if toggles:
+            configPars[f'{self.model_name}.additional_segm_params'] = {
+                option: str(toggle.isChecked())
+                for option, toggle in toggles.items()
+            }
+        return configPars
+
+    def loadRecipeFromConfigPars(self, configPars):
+        """Set the parameters saved by `entireRecipeConfigPars`."""
+        self.loadPreprocRecipe(configPars=configPars)
         self.loadLastSelection(
-            f'{self.model_name}.init', self.init_argsWidgets, configPars=cp
+            f'{self.model_name}.init', self.init_argsWidgets,
+            configPars=configPars
         )
         self.loadLastSelection(
-            f'{self.model_name}.segment', self.argsWidgets, configPars=cp
+            f'{self.model_name}.segment', self.argsWidgets,
+            configPars=configPars
         )
         if self.extraArgsWidgets:
             self.loadLastSelection(
-                f'{self.model_name}.extra', self.extraArgsWidgets, configPars=cp
+                f'{self.model_name}.extra', self.extraArgsWidgets,
+                configPars=configPars
             )
-        self.loadLastSelectionPostProcess(configPars=cp)
+        self.loadLastSelectionPostProcess(configPars=configPars)
+
+        section = f'{self.model_name}.additional_segm_params'
+        for option, toggle in self._additionalSegmParamsToggles().items():
+            # Recipes saved before the option existed do not have it
+            if configPars.has_option(section, option):
+                toggle.setChecked(configPars.getboolean(section, option))
     
     def saveEntireRecipe(self):
         segm_recipes_path_model = os.path.join(
@@ -1089,16 +1147,7 @@ class QDialogModelParams(QDialog):
         os.makedirs(segm_recipes_path_model, exist_ok=True)
         ini_filepath = os.path.join(segm_recipes_path_model, ini_filename)
         
-        configPars = self.getConfigPars(create_new=True)
-
-        if hasattr(self, 'reduceMemUsageToggle'):
-            configPars[f'{self.model_name}.additional_segm_params'] = {}
-            reduceMemoryUsage = self.reduceMemUsageToggle.isChecked()
-            option = self.reduceMemUsageToggle.label
-            configPars[f'{self.model_name}.additional_segm_params'][option] = (
-                str(reduceMemoryUsage)
-            )
-        
+        configPars = self.entireRecipeConfigPars()
         configPars['info'] = {}
         configPars['info']['created_on'] = datetime.datetime.now().strftime(
             r'%Y/%m/%d %H:%M'
@@ -1317,6 +1366,10 @@ class QDialogModelParams(QDialog):
             groupBoxLayout.addWidget(label, start_row, 0, alignment=Qt.AlignRight)
             if self.useInput2AsSecondChannelToggle:
                 self.passInput2AsSecondChannelToggle = widgets_push_buttons.Toggle()
+                # Its option in the recipe (`entireRecipeConfigPars`)
+                self.passInput2AsSecondChannelToggle.label = (
+                    'Pass input 2 as second channel'
+                )
                 groupBoxLayout.addWidget(
                     self.passInput2AsSecondChannelToggle,
                     start_row, 1, 1, 2, alignment=Qt.AlignCenter
@@ -1693,40 +1746,27 @@ class QDialogModelParams(QDialog):
             configPars = self.configPars
 
         if postProcessSection in configPars.sections():
-            try:
-                minSize = configPars.getint(
-                    postProcessSection, 'minSize', fallback=10
-                )
-            except ValueError:
-                minSize = 10
-
-            try:
-                minSolidity = configPars.getfloat(
-                    postProcessSection, 'minSolidity', fallback=0.5
-                )
-            except ValueError:
-                minSolidity = 0.5
-
-            try: 
-                maxElongation = configPars.getfloat(
-                    postProcessSection, 'maxElongation', fallback=3
-                )
-            except ValueError:
-                maxElongation = 3
-            
-            try:
-                minObjSizeZ = configPars.getint(
-                    postProcessSection, 'min_obj_no_zslices', fallback=3
-                )
-            except ValueError:
-                minObjSizeZ = 3
-            
-            kwargs = {
-                'min_solidity': minSolidity,
-                'min_area': minSize,
-                'max_elongation': maxElongation,
-                'min_obj_no_zslices': minObjSizeZ
-            }
+            kwargs = {}
+            for name, option, getter, default in (
+                    ('min_area', 'minSize', configPars.getint, 10),
+                    ('min_solidity', 'minSolidity', configPars.getfloat, 0.5),
+                    ('max_elongation', 'maxElongation', configPars.getfloat, 3),
+                    (
+                        'min_obj_no_zslices', 'min_obj_no_zslices',
+                        configPars.getint, 3
+                    ),
+                ):
+                # 'None': saved with the filter disabled
+                value = configPars.get(postProcessSection, option, fallback='')
+                if value == 'None':
+                    kwargs[name] = None
+                    continue
+                try:
+                    kwargs[name] = getter(
+                        postProcessSection, option, fallback=default
+                    )
+                except ValueError:
+                    kwargs[name] = default
             self.postProcessGroupbox.restoreFromKwargs(kwargs)
 
             applyPostProcessing = configPars.getboolean(
@@ -1741,44 +1781,21 @@ class QDialogModelParams(QDialog):
         if customPostProcessSection not in configPars.sections():
             return
         
-        selectFeaturesWidget = (
-            self.postProcessGroupbox.selectedFeaturesDialog.groupbox
-        )
-        selectFeaturesWidget.resetFields()
-        f = 0
+        features_range = {}
         for col_name, value in configPars[customPostProcessSection].items():
-            low, high = value.split(',')
-            low = low.strip()
-            high = high.strip()
-            if f > 0:
-                selectFeaturesWidget.addFeatureField()
-
-            selector = selectFeaturesWidget.selectors[f]
-            selector.selectButton.setText(col_name)
-            selector.selectButton.setFlat(True)
-
-            feature_group = measurements.get_metric_group_name(col_name)
-            selector.featureGroup = feature_group
-
-            if low != 'None':
+            limits = []
+            for limit in value.split(','):
+                limit = limit.strip()
+                if limit == 'None':
+                    limits.append(None)
+                    continue
                 try:
-                    low_val = int(low)
+                    limits.append(int(limit))
                 except ValueError:
-                    low_val = float(low)
-
-                selector.lowRangeWidgets.checkbox.setChecked(True)
-                selector.lowRangeWidgets.spinbox.setValue(low_val)
-
-            if high != 'None':
-                try:
-                    high_val = int(high)
-                except ValueError:
-                    high_val = float(high)
-
-                selector.highRangeWidgets.checkbox.setChecked(True)
-                selector.highRangeWidgets.spinbox.setValue(high_val)
-
-            f += 1
+                    limits.append(float(limit))
+            features_range[col_name] = tuple(limits)
+        groupbox = self.postProcessGroupbox.selectedFeaturesDialog.groupbox
+        groupbox.setSelectedFeaturesRange(features_range)
 
     def createSeeHereLabel(self, url):
         htmlTxt = f'<a href=\"{url}">here</a>'
@@ -2366,6 +2383,35 @@ class SelectFeaturesRangeGroupbox(QGroupBox):
             selector.hasInvalidExternalMetric(blink_on_invalid)
             for selector in self.selectors
         ])
+
+    def setSelectedFeaturesRange(self, features_range, features_group=None):
+        """Show the features of `features_range` (`selectedFeaturesRange()`)
+        with their groups `features_group` (`selectedFeaturesGroup()`;
+        None: `measurements.get_metric_group_name`, except for external
+        metrics)."""
+        self.resetFields()  # leaves one empty selector
+        while len(self.selectors) < len(features_range):
+            self.addFeatureField()
+
+        for selector, (name, (low, high)) in zip(
+                self.selectors, features_range.items()
+            ):
+            selector.setText(name)
+            if features_group is not None:
+                selector.featureGroup = features_group[name]
+            elif not selector.isExternal:
+                selector.featureGroup = measurements.get_metric_group_name(
+                    name
+                )
+            if not selector.isExternal:
+                selector.selectButton.setFlat(True)
+            for rangeWidgets, value in (
+                    (selector.lowRangeWidgets, low),
+                    (selector.highRangeWidgets, high),
+                ):
+                rangeWidgets.checkbox.setChecked(value is not None)
+                if value is not None:
+                    rangeWidgets.spinbox.setValue(value)
 
     def groupedFeatures(self):
         featuresGroup = self.selectedFeaturesGroup()
