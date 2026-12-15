@@ -732,6 +732,42 @@ def test_crop_mode_change_lists_the_rois_of_the_new_source(
     assert dialog.getContent()['ROI_coords']['size_x'] == 4
 
 
+def test_input_selection_with_malformed_metadata_uses_the_image_shape(
+        app, tmp_path
+    ):
+    """Without loaded experiment folders, a selected file whose Position
+    metadata cannot be read gets the sizes of the image."""
+    images_path = tmp_path / 'Position_1' / 'Images'
+    os.makedirs(images_path)
+    tif_path = images_path / f'{BASENAME}phase.tif'
+    skimage.io.imsave(
+        tif_path, np.zeros((10, 12), dtype=np.uint16), check_contrast=False
+    )
+    pd.DataFrame({
+        'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
+        'values': [None, 1, BASENAME, 'phase'],
+    }).to_csv(images_path / f'{BASENAME}metadata.csv', index=False)
+    records = _Records()
+    logger = logging.getLogger(f'{__name__}.inputData')
+    logger.setLevel(logging.INFO)
+    logger.addHandler(records)
+    dialog = workflow_dialogs_input_data.WorkflowInputDataDialog(
+        [], 'image', logger=logger
+    )
+    outputs = []
+    dialog.sigSetOutputs.connect(outputs.append)
+    try:
+        dialog.selectionChanged(str(tif_path))
+    finally:
+        logger.removeHandler(records)
+        dialog.deleteLater()
+    output = outputs[-1][0]
+    assert (output.SizeT, output.SizeZ, output.SizeY, output.SizeX) == (
+        1, 1, 10, 12
+    )
+    assert any('Falling back to direct file shape' in m for m in records.messages)
+
+
 def test_zstack_and_crop_cards_take_the_sizes_of_their_input(loadedWin):
     win = loadedWin
     imgCard = _addCard(win, 'input_image')

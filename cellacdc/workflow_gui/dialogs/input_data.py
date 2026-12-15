@@ -285,10 +285,13 @@ class WorkflowInputDataDialog(
         if source_pos_data is not None:
             metadata_state = self._metadataFromPosData(source_pos_data)
         elif os.path.isfile(selection):
-            # The selected file may be unreadable
+            # The selected file or its Position's metadata may be
+            # unreadable (e.g. an empty SizeT is NaN)
             try:
                 source_pos_data = self._loadSelectionSourcePosData(selection)
-                metadata_state = self._metadataFromPosData(source_pos_data)
+                metadata_state = self._normalizeMetadataState(
+                    self._metadataFromPosData(source_pos_data)
+                )
             except Exception as err:
                 self.logger.info(
                     f'[WARNING]: Failed to load metadata for selected file '
