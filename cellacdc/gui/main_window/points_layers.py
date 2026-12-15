@@ -885,16 +885,26 @@ class PointsLayersGuiElements:
         except Exception as err:
             pass
 
-    def canEditPointsInCurrentView(self):
+    def canEditPointsInCurrentView(self, toolButton=None):
         """Points are added and removed by clicking only in "single z-slice"
         mode of z-stacks (as boxes, scribbles and lassos): a projection
         shows the points of every z-slice, and a point added there would go
-        to the z-slice of the scrollbar, which is not shown. Warns if not.
-        """
+        to the z-slice of the scrollbar, which is not shown. Except the
+        point prompts of the promptable models (`toolButton` of the prompts
+        points layer) with 2D masks of a z-stack: the model segments the
+        displayed z-slice or projection and ignores the z of the points.
+        Warns if not."""
         posData = self.data[self.pos_i]
         if posData.SizeZ == 1:
             return True
         if self.zProjComboBox.currentText() == 'single z-slice':
+            return True
+        isPromptsLayer = (
+            toolButton is not None
+            and getattr(toolButton, 'toolbar', None)
+                is self.promptSegmentPointsLayerToolbar
+        )
+        if isPromptsLayer and self.isMagicPrompts2DmasksOfZstack():
             return True
         gui_dialogs_warning_boxes.warnCannotAddRemovePointsProjection(
             qparent=self
@@ -904,32 +914,41 @@ class PointsLayersGuiElements:
     def removeClickedPoints(self, action, points):
         posData = self.data[self.pos_i]
         framePointsData = action.pointsData[self.pos_i][posData.frame_i]
-        if posData.SizeZ > 1:
-            # Only in "single z-slice" mode (`canEditPointsInCurrentView`,
-            # checked by the caller)
+        if posData.SizeZ == 1:
+            framesPointsData = [framePointsData]
+        elif self.zProjComboBox.currentText() == 'single z-slice':
             zSlice = self.zSliceScrollBar.sliderPosition()
+            zSliceRad = action.zRadius
+            framesPointsData = [
+                framePointsData[z]
+                for z in range(zSlice-zSliceRad, zSlice+zSliceRad+1)
+                if z in framePointsData
+            ]
         else:
-            zSlice = None
-        
+            # Projection (`canEditPointsInCurrentView`, checked by the
+            # caller): the points of every z-slice are displayed
+            framesPointsData = list(framePointsData.values())
+
         removed_ids = []
         for point in points:
             pos = point.pos()
-            x, y = pos.x(), pos.y()
-            if zSlice is not None:
-                zSliceRad = action.zRadius
-                sliceFramePointsData = [framePointsData[z] for z in range(
-                    zSlice-zSliceRad, zSlice+zSliceRad+1
-                ) if z in framePointsData.keys()]
-            else:
-                sliceFramePointsData = [framePointsData]
-
-
-            for sliceFramePointsData in sliceFramePointsData:
-                if point.data() in sliceFramePointsData['id']:
-                    sliceFramePointsData['x'].remove(x)
-                    sliceFramePointsData['y'].remove(y)
-                    sliceFramePointsData['id'].remove(point.data())
-                    removed_ids.append(point.data())
+            x, y, point_id = pos.x(), pos.y(), point.data()
+            for z_data in framesPointsData:
+                # The point with the same coordinates and id (other points
+                # can share its id, e.g., the prompts of one object on
+                # several z-slices, or one of its coordinates)
+                idx = next((
+                    i for i, coords in enumerate(
+                        zip(z_data['x'], z_data['y'], z_data['id'])
+                    ) if coords == (x, y, point_id)
+                ), None)
+                if idx is None:
+                    continue
+                del z_data['x'][idx]
+                del z_data['y'][idx]
+                del z_data['id'][idx]
+                removed_ids.append(point_id)
+                break
 
         if removed_ids:
             self.markPointsLayerDirty(action=action)
