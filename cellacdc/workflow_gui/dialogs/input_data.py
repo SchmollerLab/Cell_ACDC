@@ -4,7 +4,6 @@ selection, card metadata).
 import logging
 import os
 import traceback
-import json
 import copy
 
 from qtpy.QtWidgets import (
@@ -19,6 +18,7 @@ from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import base as dialogs_base
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
+from . import content_files as workflow_dialogs_content_files
 
 # Default for dialogs created without the window's logger (card previews)
 _logger = logging.getLogger(__name__)
@@ -82,7 +82,10 @@ class WorkflowCardMetadataDialog(dialogs_base.QBaseDialog):
         self.close()
 
 
-class WorkflowInputDataDialog(dialogs_base.QBaseDialog):
+class WorkflowInputDataDialog(
+        workflow_dialogs_content_files.JsonContentFile,
+        dialogs_base.QBaseDialog
+    ):
     """Selection of the input data (image channel or segmentation) of an
     input card.
 
@@ -282,10 +285,13 @@ class WorkflowInputDataDialog(dialogs_base.QBaseDialog):
         if source_pos_data is not None:
             metadata_state = self._metadataFromPosData(source_pos_data)
         elif os.path.isfile(selection):
-            # The selected file may be unreadable
+            # The selected file or its Position's metadata may be
+            # unreadable (e.g. an empty SizeT is NaN)
             try:
                 source_pos_data = self._loadSelectionSourcePosData(selection)
-                metadata_state = self._metadataFromPosData(source_pos_data)
+                metadata_state = self._normalizeMetadataState(
+                    self._metadataFromPosData(source_pos_data)
+                )
             except Exception as err:
                 self.logger.info(
                     f'[WARNING]: Failed to load metadata for selected file '
@@ -433,13 +439,6 @@ class WorkflowInputDataDialog(dialogs_base.QBaseDialog):
             'metadata_state': copy.deepcopy(self.selection_metadata_state),
         }
 
-    def saveContent(self, path):
-        """Save `getContent()` to `path` (.json appended if missing)."""
-        if not path.endswith('.json'):
-            path += '.json'
-        with open(path, 'w') as f:
-            json.dump(self.getContent(), f, indent=2)
-
     def new_image_loaded(self, posData=None):
         """Refill the dropdown with the channels of the WorkflowGui
         (parent).
@@ -491,9 +490,7 @@ class WorkflowInputDataDialog(dialogs_base.QBaseDialog):
         self.show()
         # The card settings file may be missing (path None) or malformed
         try:
-            json_path = path if path.endswith('.json') else f'{path}.json'
-            with open(json_path, 'r') as f:
-                self.setContent(json.load(f))
+            self.setContent(workflow_dialogs_content_files.readJson(path))
         except Exception as e:
             self.logger.info(f"Failed to load content from {path}: {e}")
             traceback.print_exc()

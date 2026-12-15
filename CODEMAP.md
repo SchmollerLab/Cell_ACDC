@@ -416,6 +416,7 @@ cellacdc/                                    the package root; library modules (
     main_window.py                    2.2k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
     widgets.py                        2.0k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
     dialogs/                                 dialogs of the workflow GUI cards, by theme
+      content_files.py                  43   card settings files: saveContent/loadContent helpers (JsonContentFile, applyAndAccept)
       input_data.py                    950   input image/segmentation selection and card metadata dialogs
       measurements.py                  150   set measurements card dialog
       preprocessing.py                1.2k   combine channels, pre-processing, z-stack and crop card dialogs

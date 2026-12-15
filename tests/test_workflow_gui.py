@@ -28,6 +28,8 @@ from cellacdc.workflow_gui import cards as workflow_cards
 from cellacdc.workflow_gui import data_types as workflow_data_types
 from cellacdc.workflow_gui import main_window as workflow_main_window
 from cellacdc.workflow_gui import widgets as workflow_widgets
+from cellacdc.workflow_gui.dialogs import input_data as workflow_dialogs_input_data
+from cellacdc.workflow_gui.dialogs import preprocessing as workflow_dialogs_preprocessing
 from tests.conftest import flushDeferredDeletes
 
 pytestmark = pytest.mark.gui
@@ -1014,3 +1016,305 @@ def test_recent_workflows_file_without_paths(buildWin):
     assert [
         action.text() for action in win.openRecentWorkflowMenu.actions()
     ] == ['No recent workflows']
+
+
+# --- dialogs fixes ---
+
+
+def _cardsByKey(win, card_key):
+    """Cards `card_key` of the canvas, from left to right."""
+    proxies = sorted(
+        win.dropZone.cards.values(), key=lambda proxy: proxy.pos().x()
+    )
+    return [
+        proxy.widget() for proxy in proxies
+        if proxy.widget().functions.card_key == card_key
+    ]
+
+
+def test_preprocess_snapshot_keeps_the_steps_with_parameters(
+        loadedWin, tmp_path
+    ):
+    """Undo snapshots taken while a pre-process dialog has a step without
+    parameters keep the other steps, and saving such a card neither runs
+    nor warns about its steps."""
+    win = loadedWin
+    gaussCard = _addCard(win, 'preprocess_image')
+    gaussCard._openDialog()
+    gaussCard.dialog.preProcessParamsWidget.stepsWidgets[1]['addButton'].click()
+    # A card whose first dialog is open: its step has no parameters yet
+    win.addDroppedCard(_functionsByKey('preprocess_image').title, 250, 0)
+    newCard = _cardsByKey(win, 'preprocess_image')[1]
+    # Its undo snapshots hold both dialogs as they are
+    _addCard(win, 'input_image', x=500)
+    gaussCard.dialog.buttonsLayout.cancelButton.click()
+    newCard.dialog.buttonsLayout.cancelButton.click()
+    assert len(_cardsByKey(win, 'preprocess_image')) == 1
+
+    win._onUndoTriggered()
+    recipes = [
+        card.dialog.getContent()['recipe']
+        for card in _cardsByKey(win, 'preprocess_image')
+    ]
+    assert recipes == [CARD_CONTENTS['preprocess_image']['recipe'], []]
+    assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None
+
+
+@pytest.mark.slow
+def test_preprocess_card_file_with_an_unknown_step_is_reported(
+        loadedWin, buildWin, tmp_path
+    ):
+    """A card file with a step that this version does not have (removed,
+    or the file edited) fails to load with an error in the log, without a
+    prompt, and the workflow can still be saved."""
+    win = loadedWin
+    _addCard(win, 'preprocess_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    (ini_path,) = save_dir.glob('*.ini')
+    ini_path.write_text(
+        ini_path.read_text().replace('Gaussian Filter', 'Removed filter')
+    )
+
+    other = buildWin()
+    assert other._loadWorkflowFromPath(str(save_dir))
+    assert any(
+        message.startswith('Failed to load card content')
+        for message in other.records.messages
+    )
+    (card,) = _cardsByKey(other, 'preprocess_image')
+    assert card.dialog.getContent()['recipe'] == []
+    assert other.saveWorkflow(str(tmp_path / 'other')) is not None
+
+
+def _writeRoiCsv(path, rois):
+    """Data prep ROI table: roi_id -> (x_left, x_right, y_top, y_bottom)."""
+    descriptions = ('x_left', 'x_right', 'y_top', 'y_bottom')
+    pd.DataFrame([
+        {'roi_id': roi_id, 'description': description, 'value': value}
+        for roi_id, bounds in rois.items()
+        for description, value in zip(descriptions, bounds)
+    ]).to_csv(path, index=False)
+
+
+@pytest.fixture
+def browsedRois(tmp_path, monkeypatch):
+    """Browse... of the crop card selects a table with ROI 0 (5 x 5 px)
+    and ROI 1 (8 x 7 px)."""
+    roi_csv = tmp_path / 'rois.csv'
+    _writeRoiCsv(roi_csv, {0: (0, 5, 0, 5), 1: (2, 10, 1, 8)})
+    monkeypatch.setattr(
+        workflow_dialogs_preprocessing, 'getopenfilename',
+        lambda **kwargs: (str(roi_csv), '')
+    )
+    return roi_csv
+
+
+def _selectItem(comboBox, data):
+    index = comboBox.findData(data)
+    assert index >= 0
+    comboBox.setCurrentIndex(index)
+
+
+def _outputSize(card):
+    output = card.output_types[0]
+    return output.SizeY, output.SizeX
+
+
+@pytest.mark.slow
+def test_crop_card_keeps_the_selected_roi(
+        loadedWin, buildWin, expPath, browsedRois, tmp_path
+    ):
+    """The selected ROI is kept while the dialog is hidden (saves, undo
+    snapshots, reopening), restored by Cancel with the card's output, and
+    a loaded card in browse mode reads the browsed table again."""
+    # The window loads no images: the image size is read from the metadata
+    metadata_path = os.path.join(
+        expPath, 'Position_1', 'Images', f'{BASENAME}metadata.csv'
+    )
+    pd.concat([
+        pd.read_csv(metadata_path),
+        pd.DataFrame({'Description': ['SizeY', 'SizeX'], 'values': [10, 10]}),
+    ]).to_csv(metadata_path, index=False)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    cropCard = _addCard(win, 'crop_images', x=250, ok=False)
+    _connect(win, imgCard, 0, cropCard, 0)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    dialog.browseCropSourceButton.click()
+    _selectItem(dialog.roiSelector, 1)
+    _clickOk(dialog)
+    assert _outputSize(cropCard) == (7, 8)
+    assert dialog.getContent()['selected_roi_id'] == 1
+
+    # Reopening keeps the ROI, Cancel restores it with the card's output
+    cropCard._openDialog()
+    assert dialog.roiSelector.currentData() == 1
+    assert _outputSize(cropCard) == (7, 8)
+    _selectItem(dialog.roiSelector, 0)
+    assert _outputSize(cropCard) == (5, 5)
+    dialog.cancel_clicked()
+    assert dialog.roiSelector.currentData() == 1
+    assert _outputSize(cropCard) == (7, 8)
+
+    # Saved and loaded (the browsed table is read again)
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    (loadedCrop,) = _cardsByKey(other, 'crop_images')
+    content = loadedCrop.dialog.getContent()
+    assert content['selected_roi_id'] == 1
+    assert content['ROI_coords'] == {
+        'x_left': 2, 'x_right': 10, 'y_top': 1, 'y_bottom': 8,
+        'size_x': 8, 'size_y': 7,
+    }
+    assert _outputSize(loadedCrop) == (7, 8)
+
+
+def test_crop_mode_change_lists_the_rois_of_the_new_source(
+        loadedWin, browsedRois, monkeypatch
+    ):
+    """Changing the crop source selects a ROI of the new source before the
+    output type is computed (ROI 1 of the browsed table is not in the
+    loaded data prep table)."""
+    errors = []
+    # Exceptions raised in Qt slots only reach sys.excepthook
+    monkeypatch.setattr(sys, 'excepthook', lambda *args: errors.append(args))
+    win = loadedWin
+    win.posData.SizeY = win.posData.SizeX = 10
+    _writeRoiCsv(
+        browsedRois.with_name('loaded_rois.csv'), {0: (0, 4, 0, 6)}
+    )
+    win.posData.dataPrep_ROIcoords = pd.read_csv(
+        browsedRois.with_name('loaded_rois.csv')
+    ).set_index(['roi_id', 'description'])
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    dialog.browseCropSourceButton.click()
+    _selectItem(dialog.roiSelector, 1)
+    _selectItem(dialog.cropImagesSelector, 'crop_data_prep_loaded')
+    assert errors == []
+    assert dialog.roiSelector.currentData() == 0
+    assert dialog.getContent()['ROI_coords']['size_x'] == 4
+
+
+def test_input_selection_with_malformed_metadata_uses_the_image_shape(
+        app, tmp_path
+    ):
+    """Without loaded experiment folders, a selected file whose Position
+    metadata cannot be read gets the sizes of the image."""
+    images_path = tmp_path / 'Position_1' / 'Images'
+    os.makedirs(images_path)
+    tif_path = images_path / f'{BASENAME}phase.tif'
+    skimage.io.imsave(
+        tif_path, np.zeros((10, 12), dtype=np.uint16), check_contrast=False
+    )
+    pd.DataFrame({
+        'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
+        'values': [None, 1, BASENAME, 'phase'],
+    }).to_csv(images_path / f'{BASENAME}metadata.csv', index=False)
+    records = _Records()
+    logger = logging.getLogger(f'{__name__}.inputData')
+    logger.setLevel(logging.INFO)
+    logger.addHandler(records)
+    dialog = workflow_dialogs_input_data.WorkflowInputDataDialog(
+        [], 'image', logger=logger
+    )
+    outputs = []
+    dialog.sigSetOutputs.connect(outputs.append)
+    try:
+        dialog.selectionChanged(str(tif_path))
+    finally:
+        logger.removeHandler(records)
+        dialog.deleteLater()
+    output = outputs[-1][0]
+    assert (output.SizeT, output.SizeZ, output.SizeY, output.SizeX) == (
+        1, 1, 10, 12
+    )
+    assert any('Falling back to direct file shape' in m for m in records.messages)
+
+
+def test_zstack_and_crop_cards_take_the_sizes_of_their_input(loadedWin):
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    for x, card_key in enumerate(('zstack_manipulation', 'crop_images')):
+        card = _addCard(win, card_key, x=250*(x + 1))
+        _connect(win, imgCard, 0, card, 0)
+        assert card.output_types[0] == imgCard.output_types[0]
+
+
+@pytest.mark.slow
+def test_threshold_card_keeps_slice_by_slice(loadedWin, buildWin, tmp_path):
+    """The choice "No, segment slice-by-slice" survives Cancel and
+    save/load."""
+    win = loadedWin
+    card = _addCard(win, 'segment', ok=False)
+    card.dialog.segmentSliceBySliceCheckbox.setChecked(True)
+    _clickOk(card.dialog)
+    card._openDialog()
+    card.dialog.segment3Dcheckbox.setChecked(True)
+    card.dialog.cancelButton.click()
+    assert card.dialog.segmentSliceBySliceCheckbox.isChecked()
+
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    (loadedCard,) = _cardsByKey(other, 'segment')
+    assert loadedCard.dialog.segmentSliceBySliceCheckbox.isChecked()
+
+
+def test_closing_threshold_and_tracker_dialogs_cancels(loadedWin):
+    """Closing the window (X) is a Cancel: it removes a new card and
+    reverts the edits, also after an earlier OK."""
+    win = loadedWin
+    _addCard(win, 'segment', ok=False).dialog.close()
+    assert win.dropZone.cards == {}
+
+    trackCard = _addCard(win, 'track')
+    ioa_thresh = trackCard.dialog.getContent()['IoA_thresh']
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    trackCard.dialog.close()
+    assert trackCard.dialog.getContent()['IoA_thresh'] == ioa_thresh
+
+
+def test_zstack_card_restores_its_z_slices(loadedWin, tmp_path, monkeypatch):
+    """Undo restores the z-slice (into a new dialog, whose maximum does not
+    follow an input yet) and the z-slices of the browsed table; a deleted
+    table breaks neither undo snapshots nor saving."""
+    win = loadedWin
+    win.posData.SizeZ = 5
+    segm_info_path = tmp_path / 'segmInfo.csv'
+    pd.DataFrame({
+        'filename': ['a', 'a'], 'frame_i': [0, 1],
+        'z_slice_used_dataPrep': [3, 3],
+    }).to_csv(segm_info_path, index=False)
+    monkeypatch.setattr(
+        workflow_dialogs_preprocessing, 'getopenfilename',
+        lambda **kwargs: (str(segm_info_path), '')
+    )
+    card = _addCard(win, 'zstack_manipulation', ok=False)
+    dialog = card.dialog
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_z_slice')
+    dialog.singlePlaneZSliceSpinbox.setValue(4)
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_data_prep_browse')
+    dialog.browseDataPrepSourceButton.click()
+    _clickOk(dialog)
+    content = dialog.getContent()
+    assert content['single_plane_z_slice'] == 4
+    assert content['single_plane_browse_values'] == [3, 3]
+    assert content['z_stack_currently_selected'] == [3, 3]
+
+    _addCard(win, 'input_image', x=250)
+    win._onUndoTriggered()
+    (restored,) = _cardsByKey(win, 'zstack_manipulation')
+    assert restored.dialog.getContent() == content
+
+    os.remove(segm_info_path)
+    _addCard(win, 'input_image', x=500)
+    assert win.saveWorkflow(str(tmp_path / 'workflow')) is not None

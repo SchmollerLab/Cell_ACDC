@@ -4,8 +4,6 @@ pre-processing, z-stack manipulation, cropping).
 import ast
 import logging
 import os
-import traceback
-import json
 
 import pandas as pd
 from qtpy.QtWidgets import (
@@ -21,13 +19,10 @@ from cellacdc.shared.dialogs import (
 )
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
+from . import content_files as workflow_dialogs_content_files
 
 # Default for dialogs created without the window's logger (card previews)
 _logger = logging.getLogger(__name__)
-
-
-def _withExt(path, ext):
-    return path if path.endswith(ext) else f'{path}{ext}'
 
 
 def _selectData(comboBox, data):
@@ -140,7 +135,10 @@ def _hasDataPrepCrop(posData):
     )
 
 
-class CombineChannelsSetupDialogWorkflow(dialogs_preprocessing.CombineChannelsSetupDialog):
+class CombineChannelsSetupDialogWorkflow(
+        workflow_dialogs_content_files.JsonContentFile,
+        dialogs_preprocessing.CombineChannelsSetupDialog
+    ):
     """Combine channels dialog of the workflow card: Cancel/OK buttons that
     emit `sigCancelClicked`/`sigOkClicked`, the recipe saved as JSON."""
     sigOkClicked = Signal()
@@ -160,16 +158,6 @@ class CombineChannelsSetupDialogWorkflow(dialogs_preprocessing.CombineChannelsSe
     def updatedInputTypes(self):
         self.combineChannelsWidget.setBinarizeCheckableAndNorm()
         self.autoCheckSaveAsSegmCheckbox()
-
-    def saveContent(self, path):
-        self.saveRecipe(filepath=_withExt(path, '.json'))
-
-    def loadContent(self, path):
-        self.show()
-        with open(_withExt(path, '.json'), 'r') as f:
-            self.setContent(json.load(f))
-        self.ok_cb()  # Emits sigOkClicked: the card updates its preview
-        self.hide()
 
     def ok_cb(self):
         self.sigOkClicked.emit()
@@ -204,44 +192,50 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
         super().closeEvent(event)
 
     def saveContent(self, path):
-        cp = self.recipeConfigPars()
+        """Save `getContent()` as an INI recipe (as `recipeConfigPars`,
+        which runs the steps' init functions and refuses steps without
+        parameters)."""
+        content = self.getContent()
+        cp = config.ConfigParser()
+        ini_items = config.preprocess_recipe_to_ini_items(content['recipe'])
+        for section, items in ini_items.items():
+            cp[f'acdc.{section}'] = items
         cp['acdc.preprocess.metadata'] = {
-            'keep_input_data_type': str(self.keepInputDataTypeToggle.isChecked())
+            'keep_input_data_type': str(content['keep_input_data_type'])
         }
-        with open(_withExt(path, '.ini'), 'w') as f:
+        ini_path = workflow_dialogs_content_files.withExt(path, '.ini')
+        with open(ini_path, 'w') as f:
             cp.write(f)
 
     def loadContent(self, path):
-        self.show()
-        try:  # The user may have edited the INI file
-            cp = config.ConfigParser()
-            cp.read(_withExt(path, '.ini'))
-            sorted_config_pars = self.preProcessParamsWidget.sortStepsConfigPars({
-                section: cp[section]
-                for section in cp.sections()
-                if section.startswith('acdc.preprocess.step')
+        # The user may have edited the INI file: errors (e.g. a step that
+        # this version does not have) are raised, the window logs them
+        cp = config.ConfigParser()
+        cp.read(workflow_dialogs_content_files.withExt(path, '.ini'))
+        sorted_config_pars = self.preProcessParamsWidget.sortStepsConfigPars({
+            section: cp[section]
+            for section in cp.sections()
+            if section.startswith('acdc.preprocess.step')
+        })
+        recipe = []
+        for section_items in sorted_config_pars.values():
+            kwargs = dict(section_items)
+            method = kwargs.pop('method')
+            recipe.append({
+                'method': method,
+                'kwargs': _castStepKwargs(method, kwargs),
             })
-            recipe = []
-            for section_items in sorted_config_pars.values():
-                kwargs = dict(section_items)
-                method = kwargs.pop('method')
-                recipe.append({
-                    'method': method,
-                    'kwargs': _castStepKwargs(method, kwargs),
-                })
-            self.setContent({
-                'recipe': recipe,
-                'keep_input_data_type': cp.getboolean(
-                    'acdc.preprocess.metadata', 'keep_input_data_type',
-                    fallback=True,
-                ),
-            })
-        except Exception as e:
-            self.logger.info(f"Failed to load content from {path}: {e}")
-            traceback.print_exc()
-
-        self.ok_cb()  # Emits sigOkClicked: the card updates its preview
-        self.hide()
+        content = {
+            'recipe': recipe,
+            'keep_input_data_type': cp.getboolean(
+                'acdc.preprocess.metadata', 'keep_input_data_type',
+                fallback=True,
+            ),
+        }
+        # OK emits sigOkClicked: the card updates its preview
+        workflow_dialogs_content_files.applyAndAccept(
+            self, lambda: self.setContent(content), self.ok_cb
+        )
 
     def setContent(self, content):
         recipe = content['recipe']  # In step order
@@ -249,36 +243,39 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
         self.preProcessParamsWidget.loadRecipe(ini_items)
         # loadRecipe only pre-fills the steps' parameter dialogs: without
         # step_kwargs, OK and saving asked to set every step again
+        # The methods are the selector's items: `getContent` reads them
+        # there, `loadContent` casts through PREPROCESS_MAPPER (KeyError on
+        # an unknown step)
         stepsWidgets = self.preProcessParamsWidget.stepsWidgets
         for step_n, step in enumerate(recipe, start=1):
-            # An unknown method leaves the selector on another step
-            if stepsWidgets[step_n]['selector'].currentText() != step['method']:
-                continue
             stepsWidgets[step_n]['step_kwargs'] = dict(step['kwargs'])
         self.keepInputDataTypeToggle.setChecked(content['keep_input_data_type'])
 
     def getContent(self):
         """Read from the steps, not with `recipe()`, which runs the steps'
         init functions (BaSiCpy pip-installs its dependencies): the content
-        is read at every undo snapshot of the workflow.
+        is read at every undo snapshot of the workflow, also while a step
+        has no parameters yet (added, or its method changed): such steps
+        are left out, the others are kept.
         """
         recipe = [
             {
                 'method': stepWidgets['selector'].currentText(),
-                # Missing until the step's parameters are set
-                'kwargs': stepWidgets.get('step_kwargs'),
+                'kwargs': stepWidgets['step_kwargs'],
             }
             for stepWidgets in self.preProcessParamsWidget.stepsWidgets.values()
+            if stepWidgets.get('step_kwargs') is not None
         ]
-        if any(step['kwargs'] is None for step in recipe):
-            recipe = []
         return {
             'recipe': recipe,
             'keep_input_data_type': self.keepInputDataTypeToggle.isChecked(),
         }
 
 
-class _InputSizesDialogWorkflow(dialogs_base.QBaseDialog):
+class _InputSizesDialogWorkflow(
+        workflow_dialogs_content_files.JsonContentFile,
+        dialogs_base.QBaseDialog
+    ):
     """Base of the z-stack and crop dialogs: their output type is the type
     connected to input 0 with other sizes, their content is saved as JSON.
     Subclasses implement `_computeOutputType`, `ok_clicked`, `getContent`
@@ -318,8 +315,9 @@ class _InputSizesDialogWorkflow(dialogs_base.QBaseDialog):
         in_type = self.curr_input_types.get(0)
         if not workflow_data_types.is_workflow_data_class(in_type):
             return workflow_data_types.WfImageDC()
+        # The str of a type is its name
         return workflow_data_types.make_workflow_data_class(
-            in_type, **{**self._inputSizes(), **sizes}
+            str(in_type), **{**self._inputSizes(), **sizes}
         )
 
     def _emitOutputType(self):
@@ -351,13 +349,8 @@ class _InputSizesDialogWorkflow(dialogs_base.QBaseDialog):
         self.sigCancelClicked.emit()
         super().closeEvent(event)
 
-    def saveContent(self, path):
-        with open(_withExt(path, '.json'), 'w') as f:
-            json.dump(self.getContent(), f, indent=2)
-
     def loadContent(self, path):
-        with open(_withExt(path, '.json'), 'r') as f:
-            self.setContent(json.load(f))
+        self.setContent(workflow_dialogs_content_files.readJson(path))
         self._emitOutputType()
 
 
@@ -632,17 +625,16 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
 
     def getContent(self):
         selected_filename = self.filename_selector.currentText()
-        single_plane_browse_values = None
-        if selected_filename:
-            single_plane_browse_values = _zSlicesUsed(
-                self._browse_source_file, selected_filename
-            )
         return {
             'expand_2d_to_3d': self._selectedExpandMode(),
             'collapse_3d_to_2d': self._selectedCollapseMode(),
             'single_plane_z_slice': self.singlePlaneZSliceSpinbox.value(),
             'single_plane_browse_source': self._browse_source_file,
-            'single_plane_browse_values': single_plane_browse_values,
+            # None if the browsed table is gone or malformed (read at every
+            # undo snapshot of the workflow)
+            'single_plane_browse_values': (
+                self._browsedZSlices() if selected_filename else None
+            ),
             'num_expand_slices': self.numExpandSlicesSpinbox.value(),
             'single_plane_browse_selected_filename': selected_filename,
             'z_stack_currently_selected': self.z_stack_currently_selected,
@@ -655,9 +647,13 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
         _selectData(
             self.collapse3dTo2dSelector, content.get('collapse_3d_to_2d', 'none')
         )
-        self.singlePlaneZSliceSpinbox.setValue(
-            content.get('single_plane_z_slice', 1)
+        z_slice = content.get('single_plane_z_slice', 1)
+        # The maximum follows the input (`updatedInputTypes`): a new dialog
+        # (loaded workflow, undo) would clamp the z-slice to 1
+        self.singlePlaneZSliceSpinbox.setMaximum(
+            max(self.singlePlaneZSliceSpinbox.maximum(), z_slice)
         )
+        self.singlePlaneZSliceSpinbox.setValue(z_slice)
         self.numExpandSlicesSpinbox.setValue(content.get('num_expand_slices', 2))
         browse_source = content.get('single_plane_browse_source', '')
         self._browse_source_file = browse_source
@@ -667,13 +663,12 @@ class ZStackManipulationDialogWorkflow(_InputSizesDialogWorkflow):
 
         if not os.path.isfile(browse_source):
             return
-        # Repopulate filename_selector from the stored CSV
+        # Repopulate filename_selector from the stored CSV (its signals
+        # update the selected z-slices)
         try:  # The user's CSV may have changed
             filenames = pd.read_csv(browse_source)['filename'].unique()
-            self.filename_selector.blockSignals(True)
             self.filename_selector.clear()
             self.filename_selector.addItems(filenames)
-            self.filename_selector.blockSignals(False)
             self.filename_selector.setCurrentText(
                 content.get('single_plane_browse_selected_filename', '')
             )
@@ -730,11 +725,12 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
 
         self._addCancelOkButtons(layout)
 
-        self.cropImagesSelector.currentIndexChanged.connect(self._emitOutputType)
         self.cropImagesSelector.currentIndexChanged.connect(
             self._updateBrowseControlsVisibility
         )
-        # Not connected directly: the signal's index is not a ROI id
+        # Not connected directly: the signal's index is not a ROI id. It
+        # also emits the output type, once a ROI of the new source is
+        # selected (the selected id may not exist there)
         self.cropImagesSelector.currentIndexChanged.connect(
             lambda: self._updateRoiSelectorOptions()
         )
@@ -796,13 +792,13 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self.roiInfoLabel.setVisible(True)
 
     def _selectedRoiId(self):
-        if not self.roiSelector.isVisible():
-            return None
+        # None without ROIs (also while the dialog is hidden: saves, undo
+        # snapshots, reopening)
         return self.roiSelector.currentData()
 
     def _updateRoiSelectorOptions(self, roi_id=None):
         """List the ROIs of the crop source, select `roi_id`, else the
-        selected one, else the first."""
+        selected one, else the first, and emit the output type."""
         if roi_id is None:
             roi_id = self._selectedRoiId()
         roi_df = self._roiSourceDf()
@@ -822,6 +818,7 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self.roiSelector.setEnabled(bool(roi_ids))
         self.roiSelector.blockSignals(False)
         self._updateRoiInfoLabel()
+        self._emitOutputType()
 
     def _inputSpatialShape(self):
         sizes = self._inputSizes()
@@ -879,7 +876,14 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
 
         self._crop_browse_source_file = filepath
         self._updateCropBrowsePathLabel()
-        try:  # The user may select any file
+        self._readCropBrowseSource()
+        self._updateRoiSelectorOptions()
+
+    def _readCropBrowseSource(self):
+        """Read the ROI table of the browsed crop source (None if it cannot
+        be read)."""
+        filepath = self._crop_browse_source_file
+        try:  # The user may select any file, or move it later
             df = pd.read_csv(filepath)
             if 'roi_id' not in df.columns:
                 df['roi_id'] = 0
@@ -893,9 +897,6 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         except Exception as err:
             self._crop_browse_source_df = None
             self.logger.info(f'Failed loading crop source "{filepath}": {err}')
-
-        self._updateRoiSelectorOptions()
-        self._emitOutputType()
 
     def _computeOutputType(self):
         coords = self._updateCurrentRoiCoords()
@@ -925,7 +926,6 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self._updateBrowseControlsVisibility()
         self._updateRoiSelectorOptions()
         self._emitCropValidity()
-        self._emitOutputType()
 
     def ok_clicked(self):
         if self._emitCropValidity():
@@ -947,10 +947,15 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         }
 
     def setContent(self, content):
+        # The browsed table before the mode: changing the mode lists its ROIs
+        self._crop_browse_source_file = content.get('crop_browse_source', '')
+        if self._crop_browse_source_file:
+            self._readCropBrowseSource()
+        else:
+            self._crop_browse_source_df = None
         _selectData(
             self.cropImagesSelector, content.get('crop_images_mode', 'none')
         )
-        self._crop_browse_source_file = content.get('crop_browse_source', '')
         self._updateCropBrowsePathLabel()
         self._updateBrowseControlsVisibility()
         self._updateRoiSelectorOptions(content.get('selected_roi_id'))
