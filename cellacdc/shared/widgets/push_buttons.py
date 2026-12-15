@@ -687,7 +687,8 @@ class browseFileButton(PushButton):
                 return start_dir
         except Exception as err:
             return self._start_dir
-    
+        return self._start_dir
+
     def browse(self):
         if self._openFolder:
             fileDialog = QFileDialog.getExistingDirectory

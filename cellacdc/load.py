@@ -445,6 +445,44 @@ def load_metadata_df(images_path):
         parse_metadata_csv_file(filepath)
         return pd.read_csv(filepath).set_index('Description')
 
+def read_segm_info_csv(csv_path, default_filename=None):
+    """Read a segmInfo.csv table indexed by (filename, frame_i), sorted,
+    without broken or duplicated rows. The file is not changed.
+
+    Tables of old versions without a 'filename' column get
+    `default_filename` (KeyError if None).
+    """
+    df = pd.read_csv(csv_path)
+    # In some old versions, there was a bug that removed the
+    # 'filename', and the 'frame_i' column names, so
+    # we check if they are not present and rename the
+    # 'Unnamed: 0' and 'Unnamed: 1' to filename and frame_i
+    if 'Unnamed: 0' in df.columns and 'Unnamed: 1' in df.columns:
+        df = df.rename(
+            columns={
+                'Unnamed: 0': 'filename',
+                'Unnamed: 1': 'frame_i'
+            }
+        )
+    if 'filename' not in df.columns and default_filename is not None:
+        df['filename'] = default_filename
+    # Drop broken rows only: other columns may be empty, e.g.
+    # when they were written for some channels only
+    df = df.dropna(subset=['filename', 'frame_i'])
+    df = df.set_index(['filename', 'frame_i']).sort_index()
+    return df[~df.index.duplicated()]
+
+def read_dataprep_roi_coords_csv(csv_path):
+    """Read a dataPrepROIs_coords.csv table indexed by (roi_id,
+    description) (tables without 'roi_id' have ROI 0), None if it has no
+    'description' and 'value' columns."""
+    df = pd.read_csv(csv_path)
+    if 'roi_id' not in df.columns:
+        df['roi_id'] = 0
+    if 'description' not in df.columns or 'value' not in df.columns:
+        return None
+    return df.set_index(['roi_id', 'description'])
+
 def _add_will_divide_column(acdc_df):
     if 'cell_cycle_stage' not in acdc_df.columns:
         return acdc_df
@@ -2272,26 +2310,7 @@ class loadData:
                 except Exception as err:
                     printl(filePath)
                     printl(traceback.format_exc())
-                df = pd.read_csv(filePath)
-                # In some old versions, there was a bug that removed the 
-                # 'filename', and the 'frame_i' column names, so 
-                # we check if they are not present and rename the 
-                # 'Unnamed: 0' and 'Unnamed: 1' to filename and frame_i
-                if 'Unnamed: 0' in df.columns and 'Unnamed: 1' in df.columns:
-                    df = df.rename(
-                        columns={
-                            'Unnamed: 0': 'filename', 
-                            'Unnamed: 1': 'frame_i'
-                        }
-                    )
-                if 'filename' not in df.columns:
-                    df['filename'] = self.filename
-                # Drop broken rows only: other columns may be empty, e.g.
-                # when they were written for some channels only
-                df = df.dropna(subset=['filename', 'frame_i'])
-                df = df.set_index(['filename', 'frame_i']).sort_index()
-                df = df[~df.index.duplicated()]
-                self.segmInfo_df = df.sort_index()
+                self.segmInfo_df = read_segm_info_csv(filePath, self.filename)
                 self.segmInfo_df.to_csv(filePath)
             elif load_delROIsInfo and file.endswith('delROIsInfo.npz'):
                 self.delROIsInfoFound = True
@@ -2321,11 +2340,8 @@ class loadData:
                         roi.setState(roi_state)
                         self.bkgrROIs.append(roi)
             elif load_dataPrep_ROIcoords and file.endswith('dataPrepROIs_coords.csv'):
-                df = pd.read_csv(filePath)
-                if 'roi_id' not in df.columns:
-                    df['roi_id'] = 0
-                if 'description' in df.columns and 'value' in df.columns:
-                    df = df.set_index(['roi_id', 'description'])
+                df = read_dataprep_roi_coords_csv(filePath)
+                if df is not None:
                     self.dataPrep_ROIcoordsFound = True
                     self.dataPrep_ROIcoords = df
             elif loadMetadata:
