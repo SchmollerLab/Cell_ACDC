@@ -122,7 +122,7 @@ class WorkflowCardListWidget(QWidget):
         self.thumbnail = QLabel(parent=self)
         self.thumbnail.setAlignment(Qt.AlignCenter)
         self.thumbnail.setPixmap(functions.renderDialogPreview(
-            parent=self, workflowGui=parent, posData=posData
+            workflowGui=parent, posData=posData
         ))
 
         self.titleLabel = QLabel(functions.title, parent=self)
@@ -480,6 +480,9 @@ class WorkflowCardZoneWidget(QWidget):
         self.input_circles = []
         self.output_circles = []
         self.output_types = {}
+        # Set by the window when the dialog reports its selection
+        self._has_invalid_selection = False
+        self._invalid_selection_value = None
         self._dialog_content_snapshot = None
         self._dialog_workflow_snapshot_before_open = None
         self._creation_aborted = False
@@ -573,17 +576,11 @@ class WorkflowCardZoneWidget(QWidget):
         self.outputs_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.addWidget(self.outputs_container)
 
-        self.dialog = self.functions.setupDialog_cb(parent=self,
-                                                    workflowGui=workflowGui,
-                                                    posData=self.posData,
-                                                    logger=self.logger,
-                                                    preInitWorkflow_res=preInitWorkflow_res)
-        self.functions.initializeDialog_cb(self.dialog,
-                                           parent=self,
-                                           workflowGui=workflowGui,
-                                           posData=self.posData,
-                                           preInitWorkflow_res=preInitWorkflow_res,
-                                           logger=self.logger)
+        self.dialog = self.functions.setupDialog_cb(
+            workflowGui=workflowGui, posData=self.posData, logger=self.logger,
+            preInitWorkflow_res=preInitWorkflow_res
+        )
+        self.functions.initializeDialog_cb(self.dialog)
 
         self.dialog.sigCancelClicked.connect(self._onDialogCancelled)
         self.dialog.sigOkClicked.connect(self._onDialogAccepted)
@@ -871,9 +868,7 @@ class WorkflowCardZoneWidget(QWidget):
 
     def updatePreview(self):
         """Update the preview image by capturing the current dialog state."""
-        preview = self.functions.getDialogPreview(self.dialog)
-        if preview is not None:  # None if the capture failed
-            self.thumbnail.setPixmap(preview)
+        self.thumbnail.setPixmap(self.functions.getDialogPreview(self.dialog))
 
 
 class WorkflowSidebar(QListWidget):
