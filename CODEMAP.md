@@ -115,7 +115,7 @@ cellacdc/                                    the package root; library modules (
   _equations.py                        170   input-token detection of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
   _palettes.py                         270   light/dark color palettes and text/highlight colors of the Qt app
-  _run.py                              820   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
+  _run.py                              860   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
   _types.py                            110   typed parameter markers of model/function signatures (Vector, FolderPath, NotGUIParam, ...)
   acdc_regex.py                         96   regexes for floats, function names and alphanumeric names
   background_values.py                 410   SPEC (docstring): background intensity of channels and normalization constants
@@ -410,23 +410,25 @@ cellacdc/                                    the package root; library modules (
     utils.py                            88   frame stacking, display scale, demo data download
     _demos/                                  demo scripts, not imported
   workflow_gui/                              PART workflow GUI (WorkflowGui): workflows built from cards on a canvas; SPEC: package docstring
-    __init__.py                         56   SPEC (docstring): cards, connections, saving, undo
-    cards.py                           550   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
+    __init__.py                         81   SPEC (docstring): cards, connections, saving, undo
+    cards.py                           600   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
     data_types.py                       62   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
-    main_window.py                    1.7k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
-    widgets.py                        1.4k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
-    dialogs/                                 dialogs of the workflow GUI cards, by theme
-      content_files.py                  43   card settings files: saveContent/loadContent helpers (JsonContentFile, applyAndAccept)
-      input_data.py                    490   input image/segmentation selection and card metadata dialogs
-      measurements.py                  110   set measurements card dialog
-      preprocessing.py                 960   combine channels, pre-processing, z-stack and crop card dialogs
-      segmentation.py                  480   segmentation, tracking and post-processing card dialogs
+    main_window.py                    1.9k   Main window of the workflow GUI (`WorkflowGui`): card sidebar, canvas, toolbar and menus; saving, loading and...
+    widgets.py                        1.4k   Widgets of the workflow GUI canvas: the card sidebar, the cards with their input/output circles, the...
+    workers.py                          38   Worker of the workflow GUI: runs a prepared workflow (`execution.engine.WorkflowExecution.run`) in a QThread.
+    dialogs/                                 Dialogs of the workflow GUI cards, one module per card theme.
+      content_files.py                  43   Card settings files of the workflow GUI dialogs: helpers of their `saveContent` / `loadContent` (called by...
+      input_data.py                    490   Workflow GUI dialogs of the input cards (image and segmentation selection, card metadata).
+      measurements.py                  110   Workflow GUI dialog of the set measurements card.
+      preprocessing.py                 960   Workflow GUI dialogs of the image processing cards (combine channels, pre-processing, z-stack manipulation...
+      saving.py                        140   Workflow GUI dialogs of the save cards: the end name of the files that they write into each Position, entered...
+      segmentation.py                  480   Workflow GUI dialogs of the segmentation, tracking and post-processing cards (subclasses of the shared model...
     execution/                               Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
       data.py                          140   Data of a workflow run: what flows between cards (`WorkflowData`) and the Positions they run on (`Position`).
-      engine.py                        340   Engine of the workflow execution: read a saved workflow (`Workflow`) and run its cards on every Position...
-      images.py                        360   runners of the image cards: combine channels, pre-processing, z-stack manipulation, crop
+      engine.py                        370   Engine of the workflow execution: read a saved workflow (`Workflow`) and run its cards on every Position...
+      images.py                        360   Runners of the image cards: combine channels, pre-processing, z-stack manipulation and crop.
       inputs.py                         78   Runners of the input cards: a channel image or a segmentation file of the Position (or a file chosen with...
-      measurements.py                  100   Runner of the Set measurements card.
+      measurements.py                  100   Runner of the Set measurements card: the measurements of the Compute measurements utility...
       saving.py                         89   Runners of the save cards: write an image or a segmentation (with its acdc_output table) into the Position's...
       segmentation.py                  360   Runners of the segmentation cards: segment (model or thresholding), post-process and track.
 ```
@@ -489,6 +491,7 @@ cellacdc/                                    the package root; library modules (
 | version, logging | `myutils/app_info.py::read_version`, `myutils/app_info.py::setupLogger` |
 | launcher actions and the Utilities menu | `launcher/main_window.py::mainWin` |
 | workflow GUI: spec, window, cards | `workflow_gui/__init__.py` (docstring), `workflow_gui/main_window.py::WorkflowGui`, `workflow_gui/cards.py::WorkflowBaseFunctions` |
+| workflow GUI: running workflows (Run workflow, `acdc -p <folder>/workflow.ini`) | `workflow_gui/execution/` (docstring), `workflow_gui/execution/engine.py` (a `CardRunner` per card), `WorkflowGui._startWorkflowRun`, `_run.run_workflow_gui_workflow` |
 | batch utility pattern | `utils/base.py::NewThreadMultipleExpBaseUtil`, `utils/base.py::BaseWorkerUtil`, `utils/computeBackgroundValues.py` (example), `launcher/utils_info.py::utilsInfo` |
 | old import paths (compat) | `_compat.py`, `_compat_moves.py` |
 

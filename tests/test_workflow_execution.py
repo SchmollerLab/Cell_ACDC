@@ -2,6 +2,7 @@
 docstring): saved workflow folders (written here without the GUI) run on
 synthetic Positions, card by card, and the files they save."""
 import json
+import logging
 import os
 from unittest import mock
 
@@ -13,7 +14,8 @@ import skimage.exposure
 import skimage.filters
 import skimage.io
 
-from cellacdc import config, load
+from cellacdc import _run, config, load
+from cellacdc.myutils import app_info
 from cellacdc.myutils import segm_models
 from cellacdc.workflow_gui.execution import data as execution_data
 from cellacdc.workflow_gui.execution import engine as execution_engine
@@ -1087,3 +1089,73 @@ def test_crop_images_errors(tmp_path, rois, free_roi, roi_id, match):
     )
     with pytest.raises(execution_data.WorkflowError, match=match):
         run_workflow(save_dir)
+
+
+# --- acdc -p: the workflow.ini of a saved workflow (`_run.run_cli`) ---
+
+
+class _Records(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.messages = []
+
+    def emit(self, record):
+        self.messages.append(record.getMessage())
+
+
+@pytest.fixture
+def cliRecords(monkeypatch, tmp_path):
+    """`run_cli` with a plain logger whose messages are recorded (no log
+    file, `sys.stdout` kept) and without model downloads."""
+    records = _Records()
+    logger = logging.getLogger('test_workflow_execution.cli')
+    logger.setLevel(logging.DEBUG)
+    logger.addHandler(records)
+
+    def setupLogger(module='base', **kwargs):
+        return logger, str(tmp_path), str(tmp_path / 'cli.log'), 'cli.log'
+
+    monkeypatch.setattr(app_info, 'setupLogger', setupLogger)
+    monkeypatch.setattr(_run, 'download_model_params', lambda: None)
+    yield records
+    logger.removeHandler(records)
+
+
+def test_acdc_p_runs_a_saved_workflow(tmp_path, cliRecords):
+    """`acdc -p <workflow folder>/workflow.ini` runs the workflow; a problem
+    of the data is logged and exits with code 1."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path)
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('save_image', {'end_name': 'copy'}),
+        },
+        [((0, 0), (1, 0))],
+        {exp_path: ['Position_1']},
+    )
+    ini_path = execution_engine.write_ini(save_dir)
+    assert execution_engine.read_ini(ini_path) == save_dir
+
+    _run.run_cli(ini_path)
+    assert os.path.isfile(os.path.join(images_path, f'{BASENAME}copy.tif'))
+    assert 'Workflow run completed.' in cliRecords.messages
+
+    os.remove(os.path.join(images_path, f'{BASENAME}phase.tif'))
+    with pytest.raises(SystemExit) as exit_info:
+        _run.run_cli(ini_path)
+    assert exit_info.value.code == 1
+    assert cliRecords.messages[-1].startswith('The workflow run failed: ')
+    assert '"phase"' in cliRecords.messages[-1]
+
+
+def test_workflow_ini_is_told_from_the_other_modules_files(tmp_path):
+    """The workflow files of the segmentation and measurements modules are
+    not workflow GUI files (`run_cli` parses them as before)."""
+    ini_path = tmp_path / 'segm.ini'
+    load.save_workflow_to_config(
+        str(ini_path), {'workflow': {'type': 'segmentation and/or tracking'}},
+        [str(tmp_path)], [1]
+    )
+    assert execution_engine.read_ini(str(ini_path)) is None

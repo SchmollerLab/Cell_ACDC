@@ -3,10 +3,16 @@ run its cards on every Position (`WorkflowExecution`)."""
 import json
 import os
 
+from cellacdc import config
 from . import data as execution_data
 
 # Extensions of the card settings files (also searched by the window)
 CARD_FILE_EXTENSIONS = ('.json', '.txt', '.ini')
+# Written next to main.json by the window: `acdc -p <its path>` runs the
+# workflow (`_run.run_cli`, which tells it from the other modules' files by
+# its `[workflow] type`)
+INI_FILENAME = 'workflow.ini'
+INI_TYPE = 'workflow GUI'
 
 WorkflowError = execution_data.WorkflowError
 
@@ -28,6 +34,32 @@ def find_card_file(save_dir, save_path):
         candidate for candidate in card_file_candidates(save_dir, save_path)
         if os.path.isfile(candidate)
     ), None)
+
+
+def write_ini(save_dir):
+    """Write `INI_FILENAME` into the workflow folder `save_dir` (with
+    main.json) and return its path."""
+    cp = config.ConfigParser()
+    cp['workflow'] = {'type': INI_TYPE, 'main_json': 'main.json'}
+    ini_path = os.path.join(save_dir, INI_FILENAME)
+    with open(ini_path, 'w') as file:
+        cp.write(file)
+    return ini_path
+
+
+def read_ini(ini_path):
+    """The workflow folder of a `write_ini` file, None for the workflow
+    files of the other modules (another `[workflow] type`)."""
+    cp = config.ConfigParser()
+    # The locale's encoding, as `load.read_segm_workflow_from_config` reads
+    # (and the other modules write) their files
+    cp.read(ini_path)
+    if cp.get('workflow', 'type', fallback=None) != INI_TYPE:
+        return None
+    main_json_path = os.path.join(
+        os.path.dirname(os.path.abspath(ini_path)), cp['workflow']['main_json']
+    )
+    return os.path.dirname(main_json_path)
 
 
 class CardSpec:
