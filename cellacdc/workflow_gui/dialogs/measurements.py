@@ -16,7 +16,10 @@ _logger = logging.getLogger(__name__)
 
 
 def _isZstack(input_type):
-    return input_type.SizeZ is not None and input_type.SizeZ > 1
+    # Connections are not type-checked: a measurements output has no SizeZ
+    # (the workflow validation reports the mismatch)
+    SizeZ = getattr(input_type, 'SizeZ', None)
+    return SizeZ is not None and SizeZ > 1
 
 
 class SetMeasurementsDialogWorkflow(dialogs_set_measurements.SetMeasurementsDialog):

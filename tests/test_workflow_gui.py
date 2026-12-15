@@ -613,3 +613,18 @@ def test_set_measurements_search_lists_the_added_inputs(loadedWin):
     input1._removeButton.click()
     assert not set(input1.checkBoxes) & set(targets())
     _clickOk(dialog)
+
+
+def test_set_measurements_card_accepts_a_measurements_connection(loadedWin):
+    """Connecting a measurements output to the segmentation or an image
+    input does not fail (the validation reports the type mismatch)."""
+    win = loadedWin
+    sourceCard = _addCard(win, 'set_measurements')
+    card = _addCard(win, 'set_measurements', x=250, ok=False)
+    _addMeasurementInputs(card.dialog, 1)
+    _clickOk(card.dialog)
+    _connect(win, sourceCard, 0, card, 0)
+    _connect(win, sourceCard, 0, card, 1)
+    is_valid, errors = win.validateWorkflowGraph(log_errors=False)
+    assert not is_valid
+    assert any(e.startswith('Type mismatch') for e in errors)
