@@ -1456,3 +1456,88 @@ def test_set_measurements_add_input_does_not_reopen_the_search_popup(
     input1._removeButton.click()
     assert not searchWidget.popup.isVisible()
     _clickOk(dialog)
+
+
+# --- round 2 main fixes ---
+
+
+def test_undo_does_not_restore_unconfirmed_dialog_edits(loadedWin):
+    """Changes made while a card's dialog is open are undone and redone
+    with the content confirmed in that dialog (Undo brought back the edits
+    that Cancel reverted, Redo the edits of a dialog closed by Undo)."""
+    win = loadedWin
+    _addCard(win, 'track')
+    imgCard = _addCard(win, 'input_image', x=250)
+    segmentCard = _addCard(win, 'segment', x=500)
+    (trackCard,) = _cardsByKey(win, 'track')
+    ioa_thresh = trackCard.dialog.getContent()['IoA_thresh']
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    _connect(win, imgCard, 0, segmentCard, 0)
+    trackCard.dialog.cancel_cb()
+
+    win._onUndoTriggered()
+    assert win.dropZone.lines == []
+    (trackCard,) = _cardsByKey(win, 'track')
+    assert trackCard.dialog.getContent()['IoA_thresh'] == ioa_thresh
+
+    # Undo with the dialog open: its edits are not confirmed
+    trackCard._openDialog()
+    trackCard.dialog.maxOverlapSpinbox.setValue(ioa_thresh / 2)
+    win._onUndoTriggered()
+    win._onRedoTriggered()
+    (trackCard,) = _cardsByKey(win, 'track')
+    assert trackCard.dialog.getContent()['IoA_thresh'] == ioa_thresh
+
+
+def test_ok_in_a_dialog_still_open_is_an_undo_step(loadedWin):
+    """The pre-process dialog confirms (OK) before it hides: its edits are
+    still an undo step."""
+    win = loadedWin
+    card = _addCard(win, 'preprocess_image')
+    content = card.dialog.getContent()
+    card._openDialog()
+    card.dialog.setContent({
+        **content,
+        'recipe': [{
+            'method': 'Gaussian Filter',
+            'kwargs': {'sigma': 3.0, 'use_gpu': False},
+        }],
+    })
+    _clickOk(card.dialog)
+    win._onUndoTriggered()
+    (card,) = _cardsByKey(win, 'preprocess_image')
+    assert card.dialog.getContent() == content
+
+
+@pytest.mark.slow
+def test_saving_without_images_keeps_the_experiment_folders(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """A workflow loaded with 'Continue without images' saves the folders
+    it was saved with until other folders are selected (they were replaced
+    by none, so the next load gave no hint of them)."""
+    win = loadedWin
+    _addCard(win, 'input_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    main_json_path = save_dir / 'main.json'
+    main_data = json.loads(main_json_path.read_text())
+    movedExpPaths = {str(tmp_path / 'moved'): ['Position_1']}
+    main_data['selectedExpPaths'] = movedExpPaths
+    main_json_path.write_text(json.dumps(main_data))
+
+    _answerPrompts(monkeypatch, 'Continue without images')
+    assert win._loadWorkflowFromPath(str(save_dir))
+    _addCard(win, 'input_segmentation', x=250)
+    win.saveWorkflow(str(save_dir))
+    main_data = json.loads(main_json_path.read_text())
+    assert main_data['selectedExpPaths'] == movedExpPaths
+
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    win.saveWorkflow(str(save_dir))
+    main_data = json.loads(main_json_path.read_text())
+    assert main_data['selectedExpPaths'] == {expPath: ['Position_1']}
+    # The window is raised after 50 ms
+    QTest.qWait(100)

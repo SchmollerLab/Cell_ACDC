@@ -108,6 +108,9 @@ class WorkflowGui(QMainWindow):
         self._version = version
         self.closeGUI = False
         self.selectedExpPaths = None
+        # Folders of the loaded workflow that could not be loaded ('Continue
+        # without images'): saved again until other folders are selected
+        self._unloadedExpPaths = {}
         self.loadedWorkflowPath = None
         self.unsaved_work = False
         # The canvas is being rebuilt (undo/redo, loading a workflow): its
@@ -568,6 +571,21 @@ class WorkflowGui(QMainWindow):
         }
         return {'cards': cards, 'lines': self._linesState()}
 
+    def _withConfirmedContent(self, state):
+        """Copy of `state` (for the undo/redo stacks) in which the cards
+        whose dialog is open have the content they had when it was opened
+        (its edits are not confirmed: Cancel reverts them)."""
+        state = copy.deepcopy(state)
+        for card_id, proxy in self.dropZone.cards.items():
+            card_widget = proxy.widget()
+            card_state = state['cards'].get(str(card_id))
+            # None: the card was added after `state` was captured
+            if card_state is not None and card_widget.dialog.isVisible():
+                card_state['content'] = copy.deepcopy(
+                    card_widget._dialog_content_snapshot
+                )
+        return state
+
     def _addSavedWorkflow(self, cards_data, lines_data, save_dir=None):
         """Replace the canvas with the cards and connections of a workflow
         state: an undo snapshot (the dialogs get its `content`) or, with
@@ -676,7 +694,7 @@ class WorkflowGui(QMainWindow):
         if previous_state == self._captureWorkflowState():
             return
 
-        self._undo_stack.append(copy.deepcopy(previous_state))
+        self._undo_stack.append(self._withConfirmedContent(previous_state))
         self._redo_stack.clear()
         self._updateUndoRedoActions()
 
@@ -705,7 +723,7 @@ class WorkflowGui(QMainWindow):
         if not source:
             return
 
-        target.append(self._captureWorkflowState())
+        target.append(self._withConfirmedContent(self._captureWorkflowState()))
         state = source.pop()
         self._addSavedWorkflow(state['cards'], state['lines'])
         self._refreshWorkflowValidationLabel()
@@ -821,9 +839,12 @@ class WorkflowGui(QMainWindow):
             if self._warnExperimentDataNotLoaded(
                     selectedExpPaths, e, offerWithoutImages
                 ):
-                return self._setExperimentData({})
+                loaded = self._setExperimentData({})
+                self._unloadedExpPaths = selectedExpPaths
+                return loaded
             return False
 
+        self._unloadedExpPaths = {}
         self._rebuildSidebarCards(build_widgets=True)
         self.data_loaded = True
         self._setWorkflowUIEnabled(True)
@@ -1184,7 +1205,7 @@ class WorkflowGui(QMainWindow):
         main_data = {
             'cards': cards_data,
             'lines': self._linesState(),
-            'selectedExpPaths': self.selectedExpPaths or {},
+            'selectedExpPaths': self.selectedExpPaths or self._unloadedExpPaths,
         }
         main_json_path = os.path.join(save_dir, 'main.json')
         load.write_json(main_data, main_json_path, indent=2)
@@ -1431,8 +1452,8 @@ class WorkflowGui(QMainWindow):
 
         for card_id in card_ids:
             card_widget = cards[card_id]
-            # Set once the card's dialog reported its selection
-            invalid_value = getattr(card_widget, '_invalid_selection_value', None)
+            # Set when the card's dialog reports its selection
+            invalid_value = card_widget._invalid_selection_value
             if invalid_value:
                 errors.append(
                     f"Card {self._formatCardLabel(card_id)} has invalid configuration: {invalid_value}."
