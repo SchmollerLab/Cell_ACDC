@@ -905,8 +905,8 @@ class PointsLayersGuiElements:
         posData = self.data[self.pos_i]
         framePointsData = action.pointsData[self.pos_i][posData.frame_i]
         if posData.SizeZ > 1:
-            if not self.canEditPointsInCurrentView():
-                return []
+            # Only in "single z-slice" mode (`canEditPointsInCurrentView`,
+            # checked by the caller)
             zSlice = self.zSliceScrollBar.sliderPosition()
         else:
             zSlice = None

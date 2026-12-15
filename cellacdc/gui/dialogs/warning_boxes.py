@@ -310,7 +310,7 @@ def warnCannotAddRemoveBoxesProjection(qparent=None):
         Each box belongs to the z-slice where it is drawn. Please, switch to
         "single z-slice" mode (bottom of the image on the right of the
         z-slice scrollbar).<br><br>
-        Thank you for your patience.
+        Thank you for your patience!
     """)
     msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.warning(qparent, 'WARNING: Drawing boxes in projection', txt)
@@ -345,7 +345,7 @@ def warnCannotAddRemovePointsProjection(qparent=None):
         Points <b>cannot be added or removed in a projection</b>!<br><br>
         Please, switch to "single z-slice" mode (bottom of the image on 
         the right of the z-slice scrollbar).<br><br>
-        Thank you for your patience.
+        Thank you for your patience!
     """)
     msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.warning(qparent, 'WARNING: Editing points in projection', txt)
