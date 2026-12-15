@@ -131,32 +131,33 @@ class WorkflowGui(QMainWindow):
 
     def initData(self):
         """Load the Positions of `self.selectedExpPaths` and the channels
-        and segmentation files that all of them have."""
-        self.data = []
+        and segmentation files that all of them have (the data loaded
+        before is replaced only once every Position is loaded)."""
+        data = []
         # The first Position gives the defaults of the dialogs, the others
         # are only needed to run the workflow
-        self.posData = None
-        self.img_channels = set()
-        self.segm_channels = set()
+        firstPosData = None
+        img_channels = set()
+        segm_channels = set()
 
         for path, positions in self.selectedExpPaths.items():
             for pos in positions:
                 images_path = os.path.join(path, pos, 'Images')
                 self.logger.info(f'Loading data from {images_path}')
                 posData = load.loadData(images_path)
-                self.data.append(posData)
+                data.append(posData)
                 basename, chNames = filesystem.getBasenameAndChNames(
                     images_path
                 )
                 segm_endnames = set(load.get_endnames(
                     basename, load.get_segm_files(images_path)
                 ))
-                if self.posData is not None:
-                    self.img_channels &= set(chNames)
-                    self.segm_channels &= segm_endnames
+                if firstPosData is not None:
+                    img_channels &= set(chNames)
+                    segm_channels &= segm_endnames
                     continue
 
-                self.posData = posData
+                firstPosData = posData
                 posData.loadOtherFiles(
                     load_metadata=True,
                     load_customCombineMetrics=True,
@@ -167,8 +168,11 @@ class WorkflowGui(QMainWindow):
                     load_dataPrep_ROIcoords=True,
                     load_dataprep_free_roi=True,
                 )
-                self.img_channels = set(chNames)
-                self.segm_channels = segm_endnames
+                img_channels = set(chNames)
+                segm_channels = segm_endnames
+
+        self.data, self.posData = data, firstPosData
+        self.img_channels, self.segm_channels = img_channels, segm_channels
 
     def _rebuildSidebarCards(self, build_widgets):
         """Fill the sidebar with the cards of `FUNCTIONS_TO_ADD` by group
@@ -787,17 +791,30 @@ class WorkflowGui(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def _setExperimentData(self, selectedExpPaths):
+    def _setExperimentData(self, selectedExpPaths, offerWithoutImages=False):
         """Load the Positions of `selectedExpPaths` ({exp_path: [Position
-        folders]}) and enable the workflow UI. Return False if their files
-        cannot be loaded."""
+        folders]}) and enable the workflow UI.
+
+        If their files cannot be loaded, the user is warned and the data
+        loaded before is kept; with `offerWithoutImages` the user can
+        proceed without images instead.
+
+        Returns:
+            bool: False if no data was loaded.
+        """
+        previousExpPaths = self.selectedExpPaths
         self.selectedExpPaths = selectedExpPaths
         try:
             self.initData()
         except Exception as e:
-            # The files of the experiment folders may be missing or malformed
-            self.logger.info(f'Error loading experiment data: {e}')
-            self._setWorkflowUIEnabled(False)
+            # The experiment folders may have been moved or hold malformed
+            # files
+            self.selectedExpPaths = previousExpPaths
+            self.logger.info(traceback.format_exc())
+            if self._warnExperimentDataNotLoaded(
+                    selectedExpPaths, e, offerWithoutImages
+                ):
+                return self._setExperimentData({})
             return False
 
         self._rebuildSidebarCards(build_widgets=True)
@@ -805,6 +822,32 @@ class WorkflowGui(QMainWindow):
         self._setWorkflowUIEnabled(True)
         self._updateIoActionsEnabledState()
         return True
+
+    def _warnExperimentDataNotLoaded(
+            self, selectedExpPaths, error, offerWithoutImages
+        ):
+        """Tell that the folders of `selectedExpPaths` could not be loaded.
+        Return True if the user chose to proceed without images."""
+        txt = (
+            'The <b>experiment data could not be loaded</b>:<br><br>'
+            f'<code>{html.escape(str(error))}</code><br><br>'
+            'Please, check that the experiment folders below exist and '
+            'contain the Position folders'
+        )
+        buttonsTexts = None
+        if offerWithoutImages:
+            txt += (
+                ', or continue without images (you can select the moved '
+                'folders later with "Open New Image Folder...")'
+            )
+            buttonsTexts = ('Cancel', 'Continue without images')
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        msg.warning(
+            self, 'Experiment data not loaded',
+            html_utils.paragraph(f'{txt}.<br><br>Thank you for your patience!'),
+            commands=list(selectedExpPaths), buttonsTexts=buttonsTexts,
+        )
+        return offerWithoutImages and not msg.cancel
 
     def _loadExperimentData(self):
         """Ask for the experiment folders and load them (an empty selection
@@ -1308,7 +1351,10 @@ class WorkflowGui(QMainWindow):
             self._logErrors('Invalid workflow folder structure:', errors)
             return False
 
-        if not self._setExperimentData(main_data.get('selectedExpPaths') or {}):
+        if not self._setExperimentData(
+                main_data.get('selectedExpPaths') or {},
+                offerWithoutImages=True
+            ):
             return False
 
         self._addSavedWorkflow(

@@ -647,3 +647,40 @@ def test_open_new_image_folder_keeps_unsaved_changes(
     assert win.unsaved_work
     # The window is raised after 50 ms
     QTest.qWait(100)
+
+
+def test_workflow_with_missing_experiment_folder(
+        loadedWin, tmp_path, monkeypatch
+    ):
+    """A workflow whose experiment folder was moved: the current workflow
+    and its data stay (they were replaced, Save saved the moved paths), the
+    user is told and can load the workflow without images."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    main_json_path = save_dir / 'main.json'
+    main_data = json.loads(main_json_path.read_text())
+    main_data['selectedExpPaths'] = {str(tmp_path / 'moved'): ['Position_1']}
+    main_json_path.write_text(json.dumps(main_data))
+    selectedExpPaths, posData = win.selectedExpPaths, win.posData
+
+    shown = _answerPrompts(monkeypatch, 'Cancel')
+    assert not win._loadWorkflowFromPath(str(save_dir))
+    assert [title for title, _ in shown] == ['Experiment data not loaded']
+    assert 'moved' in shown[0][1]
+    assert win.selectedExpPaths == selectedExpPaths
+    assert win.posData is posData
+    assert win.dropZone.isEnabled() and win.saveAction.isEnabled()
+    assert [proxy.widget() for proxy in win.dropZone.cards.values()] == [
+        imgCard
+    ]
+
+    shown = _answerPrompts(monkeypatch, 'Continue without images')
+    assert win._loadWorkflowFromPath(str(save_dir))
+    assert len(shown) == 1
+    assert win.selectedExpPaths == {}
+    assert win.posData is None
+    (proxy,) = win.dropZone.cards.values()
+    assert proxy.widget() is not imgCard
+    assert proxy.widget().functions.card_key == 'input_image'
