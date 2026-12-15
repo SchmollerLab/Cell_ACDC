@@ -232,9 +232,16 @@ class PreProcessSetupDialogWorkflow(dialogs_preprocessing.PreProcessRecipeDialog
                 fallback=True,
             ),
         }
-        # OK emits sigOkClicked: the card updates its preview
+        # OK emits sigOkClicked: the card updates its preview. A card saved
+        # without steps (e.g. restored by undo before its step was set):
+        # OK would ask to set the default step, which the user never picked
+        if recipe:
+            accept = self.ok_cb
+        else:
+            self.logger.info(f'Pre-processing card without steps: "{path}"')
+            accept = self.sigOkClicked.emit
         workflow_dialogs_content_files.applyAndAccept(
-            self, lambda: self.setContent(content), self.ok_cb
+            self, lambda: self.setContent(content), accept
         )
 
     def setContent(self, content):

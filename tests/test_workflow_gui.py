@@ -1476,3 +1476,28 @@ def test_undo_restores_the_title_and_outputs_of_input_cards(loadedWin):
     win._onRedoTriggered()
     (restored,) = _cardsByKey(win, 'input_image')
     assert (restored.title, restored.output_types) == (title, outputs)
+
+
+@pytest.mark.slow
+def test_preprocess_card_without_steps_loads_without_prompts(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """A pre-process card saved without steps (e.g. restored by undo
+    before its step was set) loads without asking to set the default step,
+    which the user never picked."""
+    win = loadedWin
+    _addCard(win, 'preprocess_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    (ini_path,) = save_dir.glob('*.ini')
+    ini_path.write_text(
+        '[acdc.preprocess.metadata]\nkeep_input_data_type = True\n'
+    )
+
+    other = buildWin()
+    shown = _answerPrompts(monkeypatch)
+    assert other._loadWorkflowFromPath(str(save_dir))
+    assert shown == []
+    (card,) = _cardsByKey(other, 'preprocess_image')
+    assert card.dialog.getContent()['recipe'] == []
+    assert not other.unsaved_work
