@@ -1767,3 +1767,31 @@ def test_zstack_card_offers_the_z_slices_of_the_loaded_data_prep(
     card._openDialog()
     assert selector.findData('single_plane_data_prep_loaded') >= 0
     _clickOk(card.dialog)
+
+
+# --- round 3 dialog fixes ---
+
+
+def test_input_card_keeps_its_sizes_after_an_empty_folder_selection(
+        loadedWin, expPath, monkeypatch
+    ):
+    """Open New Image Folder... with an empty selection caches no sizes of
+    1 under the channel name: Cancel after loading the experiment again
+    keeps its sizes (the cached 1s replaced them)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    _selectExperimentFolders(monkeypatch, {})
+    win._onLoadImagesTriggered()
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeT == 2
+
+    imgCard._openDialog()
+    imgCard.dialog.cancel_button.click()
+    assert imgCard.output_types[0].SizeT == 2
+    assert all(
+        state['SizeT'] == 2
+        for state in imgCard.dialog.selection_metadata_state.values()
+    )
+    # The window is raised after 50 ms
+    QTest.qWait(100)

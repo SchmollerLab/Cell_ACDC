@@ -249,7 +249,7 @@ class WorkflowInputDataDialog(
     def _resolveSelectionState(self, selection):
         """Metadata of `selection` (cached): from `posData`, else from the
         selected file's Position, else from the file's shape, else sizes
-        of 1."""
+        of 1 (a name without images, not cached)."""
         key = self._selectionMetadataKey(selection)
         if key in self.selection_metadata_state:
             return self.selection_metadata_state[key]
@@ -257,7 +257,11 @@ class WorkflowInputDataDialog(
         metadata_state = {}
         if self.posData is not None:
             metadata_state = self._metadataFromPosData(self.posData)
-        elif os.path.isfile(selection):
+        elif not os.path.isfile(selection):
+            # No source (no images): cached, these sizes of 1 would replace
+            # the real ones when `setContent` re-keys the name to its file
+            return self._normalizeMetadataState({})
+        else:
             # The selected file or its Position's metadata may be
             # unreadable (e.g. an empty SizeT is NaN)
             try:
