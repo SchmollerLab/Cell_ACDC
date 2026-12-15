@@ -47,6 +47,9 @@ class MagicPromptsGuiElements:
             else:
                 self.applyMagicPromptsPromptType()
         else:
+            # Checked again when Magic prompts is turned on (which unchecks
+            # the other left-click buttons)
+            self.deactivatePromptPointsLayerClickButtons()
             self.brushStrokesEndDrag()
             self.boxPromptsCancelDrag()
             self.drawMagicPromptsBoxes()

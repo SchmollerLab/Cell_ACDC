@@ -280,6 +280,9 @@ class ToolbarsGuiElements:
             self.magicPromptsToolButton
         )
         self.widgetsWithShortcut['Magic prompts'] = self.magicPromptsToolButton
+        # Prompts that projections with 3D masks cannot take are refused
+        # with a warning by their own handlers
+        self.toolsActiveInProj3Dsegm.add(self.magicPromptsToolButton)
         
         self.clearFreehandRoiButton = QToolButton(self)
         self.clearFreehandRoiButton.setCheckable(True)

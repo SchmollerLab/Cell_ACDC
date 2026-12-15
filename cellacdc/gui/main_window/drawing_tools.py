@@ -697,7 +697,6 @@ class DrawingToolsGuiElements:
                 [], [], (self.ax1_EraserCircle, self.ax2_EraserCircle,
                          self.ax1_EraserX, self.ax2_EraserX)
             )
-            self.updateBrushCursor(self.xHoverImg, self.yHoverImg)
             self.setBrushID()
 
             self.disconnectLeftClickButtons()
@@ -705,6 +704,8 @@ class DrawingToolsGuiElements:
             c = self.defaultToolBarButtonColor
             self.eraserButton.setStyleSheet(f'background-color: {c}')
             self.connectLeftClickButtons()
+            # After unchecking: turning Magic prompts off hides the circle
+            self.updateBrushCursor(self.xHoverImg, self.yHoverImg)
             self.setFocusGraphics()
         else:
             self.ax1_lostObjScatterItem.setVisible(True)

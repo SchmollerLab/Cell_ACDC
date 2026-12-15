@@ -9,8 +9,13 @@ Except the point prompts of the promptable models with 2D masks of a
 z-stack: the model segments the displayed projection and ignores the z of
 the points, so they are added and removed in projections too.
 
+Magic prompts itself stays on in projections with 3D masks (the prompts
+refuse the edits), and turning it off and on keeps the points layer
+clicking (PR #1387 manual test).
+
 The real `guiWin.gui_mousePressEventImg1` runs on a stub host: unknown
-attributes are unchecked widgets (`_Off`).
+attributes are unchecked widgets (`_Off`); the Magic prompts tests build
+the real window.
 """
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
@@ -18,12 +23,17 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from qtpy.QtCore import Qt
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import (
+    QAction, QApplication, QButtonGroup, QToolBar, QToolButton
+)
 
 from cellacdc.gui.dialogs import warning_boxes as gui_dialogs_warning_boxes
 from cellacdc.gui.main_window import (
+    frame_navigation as gui_main_frame_navigation,
+    magic_prompts as gui_main_magic_prompts,
     mouse_left_image as gui_main_mouse_left_image,
     points_layers as gui_main_points_layers,
+    toolbars as gui_main_toolbars,
     window as gui_window,
 )
 
@@ -31,7 +41,10 @@ pytestmark = pytest.mark.gui
 
 # Modules of the tested handlers (`tests/related_tests.py` relates the test
 # files to the modules they import)
-COVERED_MODULES = (gui_main_mouse_left_image, gui_main_points_layers)
+COVERED_MODULES = (
+    gui_main_mouse_left_image, gui_main_points_layers,
+    gui_main_frame_navigation, gui_main_magic_prompts, gui_main_toolbars,
+)
 
 LEFT = Qt.MouseButton.LeftButton
 PROJECTION = 'max z-projection'
@@ -285,3 +298,155 @@ def test_removing_a_point_keeps_the_others_with_the_same_id(app, warnings):
         (Z_SLICE, x, 30.0, point_id), (Z_SLICE, 3.0, y, point_id),
         POINT_OTHER_Z
     ])
+
+
+@pytest.fixture
+def win(app):
+    win = gui_window.guiWin(app)
+    win.run()
+    yield win
+    win.close()
+
+
+@pytest.mark.slow
+def test_magic_prompts_stays_on_in_a_projection_with_3D_masks(win):
+    """Switching to a projection with 3D masks disabled and unchecked Magic
+    prompts (hiding its toolbars); the prompts refuse the edits instead."""
+    win.isSegm3D = True
+    win.magicPromptsToolButton.blockSignals(True)
+    win.magicPromptsToolButton.setChecked(True)
+
+    win.setZprojDisabled(True)
+
+    assert win.magicPromptsToolButton.isEnabled()
+    assert win.magicPromptsToolButton.isChecked()
+    # Other edit tools are still disabled (e.g., the magic wand)
+    assert not win.wandToolButton.isEnabled()
+
+
+class _PromptsHost:
+    """Stub `guiWin` with Magic prompts (points prompt type, model
+    initialized) and the click-to-add button of its points layer: the real
+    toggle slot and prompt type handling, Mocks for the rest."""
+
+    REAL_METHODS = (
+        'magicPrompts_cb', 'applyMagicPromptsPromptType',
+        'uncheckLeftClickButtons', 'promptPointsLayerClickButtons',
+        'uncheckMagicPromptsForOtherTool', 'uncheckQButton',
+        'deactivatePromptPointsLayerClickButtons',
+        'reactivatePromptPointsLayerClickButtons',
+    )
+
+    def __init__(self):
+        self.magicPromptsToolButton = QToolButton()
+        self.magicPromptsToolButton.setCheckable(True)
+        self.magicPromptsToolbar = Mock(promptType=Mock(return_value='point'))
+        self.promptSegmentPointsLayerToolbar = QToolBar()
+        self.promptSegmentPointsLayerToolbar.isPointsLayerInit = True
+        # The first action of the toolbar is not a layer
+        self.promptSegmentPointsLayerToolbar.addAction('Add points layer')
+        action = QAction(self.promptSegmentPointsLayerToolbar)
+        action.layerTypeIdx = 4
+        action.scatterItem = Mock()
+        action.button = QToolButton()
+        action.button.setCheckable(True)
+        action.button.action = action
+        self.promptSegmentPointsLayerToolbar.addAction(action)
+        self.pointsButton = action.button
+        self.brushButton = QToolButton()
+        self.brushButton.setCheckable(True)
+        self.leftClickButtons = [self.pointsButton, self.brushButton]
+        # Right-click tools (e.g., Edit ID), also with the points buttons
+        self.editIDButton = QToolButton()
+        self.editIDButton.setCheckable(True)
+        self.checkableQButtonsGroup = QButtonGroup()
+        self.checkableQButtonsGroup.setExclusive(False)
+        self.checkableQButtonsGroup.addButton(self.pointsButton)
+        self.checkableQButtonsGroup.addButton(self.editIDButton)
+        self.controlToolBars = []
+        self.promptPointsButtonsToRecheck = []
+        self.undoAddPointQueueMapper = {}
+        for name in self.REAL_METHODS:
+            func = getattr(gui_window.guiWin, name)
+            func = getattr(func, '__wrapped__', func)
+            setattr(self, name, MethodType(func, self))
+        self.magicPromptsToolButton.toggled.connect(self.magicPrompts_cb)
+
+    def __getattr__(self, name):
+        if name.startswith('__'):
+            raise AttributeError(name)
+        mock = Mock(name=name)
+        setattr(self, name, mock)
+        return mock
+
+
+def test_turning_magic_prompts_off_and_on_keeps_adding_points(app):
+    """Turning Magic prompts on unchecks the other left-click buttons, which
+    unchecked the click-to-add button of its points layer for good after
+    Magic prompts was turned off (no add-points cursor, no points added)."""
+    host = _PromptsHost()
+    host.magicPromptsToolButton.setChecked(True)
+    host.pointsButton.setChecked(True)
+
+    host.magicPromptsToolButton.setChecked(False)
+    assert not host.pointsButton.isChecked()
+    host.magicPromptsToolButton.setChecked(True)
+
+    assert host.pointsButton.isChecked()
+
+
+def _activate_tool(host, tool):
+    """As the slots of the tools do when they are checked"""
+    if tool == 'brush':
+        # `Brush_cb`
+        host.brushButton.setChecked(True)
+        host.uncheckLeftClickButtons(host.brushButton)
+    elif tool == 'keep_ids':
+        # `keepIDs_cb`
+        host.uncheckLeftClickButtons(None)
+    else:
+        # A click on a button of `checkableQButtonsGroup` (Edit ID, Copy
+        # lost object, ...) checks it, then emits `buttonClicked`
+        host.editIDButton.setChecked(True)
+        host.uncheckQButton(host.editIDButton)
+
+
+@pytest.mark.parametrize('tool', ['brush', 'keep_ids', 'edit_id'])
+@pytest.mark.parametrize('prompt_type', ['point', 'box'])
+def test_other_tool_and_magic_prompts_again_keep_adding_points(
+        app, prompt_type, tool
+    ):
+    """Picking another tool (e.g., brush, Keep IDs, Edit ID) unchecked the
+    click-to-add button of the prompts points layer for good: turning Magic
+    prompts on again did not check it (no add-points cursor). The tool now
+    turns Magic prompts off, which records the button."""
+    host = _PromptsHost()
+    host.magicPromptsToolbar.promptType.return_value = prompt_type
+    host.magicPromptsToolButton.setChecked(True)
+    host.pointsButton.setChecked(True)
+
+    _activate_tool(host, tool)
+    assert not host.magicPromptsToolButton.isChecked()
+    assert not host.pointsButton.isChecked()
+
+    host.magicPromptsToolButton.setChecked(True)
+
+    assert host.pointsButton.isChecked()
+    assert not host.brushButton.isChecked()
+
+
+def test_unchecking_another_tool_keeps_magic_prompts_on(app):
+    """Clicking a checked right-click tool to turn it off (also emits
+    `buttonClicked`) leaves Magic prompts on, and so does a click on the
+    points button of Magic prompts."""
+    host = _PromptsHost()
+    host.editIDButton.setChecked(True)
+    host.magicPromptsToolButton.setChecked(True)
+
+    host.editIDButton.setChecked(False)
+    host.uncheckQButton(host.editIDButton)
+    host.pointsButton.setChecked(True)
+    host.uncheckQButton(host.pointsButton)
+
+    assert host.magicPromptsToolButton.isChecked()
+    assert host.pointsButton.isChecked()
