@@ -230,7 +230,8 @@ class WorkflowGui(QMainWindow):
             '- Change loaded experiment data with the "Open New Image Folder..." action.',
             '- Drag cards from the sidebar into the workflow area.',
             '- Make connections by clicking an output circle, then an input circle.',
-            '- Open or edit a card by right-clicking it in the workflow area.',
+            '- Open the settings of a card by double-clicking it, right-click it for more actions.',
+            '- Remove a connection by right-clicking its arrow.',
             '',
             'Cards',
         ]
@@ -534,6 +535,7 @@ class WorkflowGui(QMainWindow):
         """Enable or disable the workflow sidebar and dropzone."""
         self.sidebar.setEnabled(enabled)
         self.dropZone.setEnabled(enabled)
+        self.dropZone.setDataLoaded(enabled)
 
     def _updateIoActionsEnabledState(self):
         """Enable New/Load when no I/O action runs, Save/Save As/Load

@@ -172,7 +172,8 @@ class _WorkflowSidebarGroupHeaderWidget(QPushButton):
 
 class _ConnectionLine(QGraphicsLineItem):
     """Arrow of a connection, from an output circle to an input circle.
-    Right- or middle-click removes the connection.
+    Right-click shows its menu (Remove connection), middle-click removes it;
+    while a connection is drawn, right-click cancels it.
 
     Args:
         line_key: The connection, ((output card ID, port), (input card ID,
@@ -221,7 +222,8 @@ class _ConnectionLine(QGraphicsLineItem):
             f"{_cardLabel(input_card)} input {input_port + 1}\n"
             f"Output type: {_formatTypeInfo(output_card.output_types.get(output_port))}\n"
             f"Input accepts: {_formatTypeInfo(input_accepted)}\n"
-            f"Input current: {_formatTypeInfo(input_current)}"
+            f"Input current: {_formatTypeInfo(input_current)}\n"
+            "Right-click to remove the connection."
         )
 
     def _arrowSize(self):
@@ -265,11 +267,24 @@ class _ConnectionLine(QGraphicsLineItem):
         painter.drawPolygon(QPolygonF([tip, base + half_width, base - half_width]))
 
     def mousePressEvent(self, event):
-        if event.button() in (Qt.RightButton, Qt.MiddleButton):
-            self.workflowZone.removeConnectionLine(self)
-            event.accept()
+        zone = self.workflowZone
+        if event.button() == Qt.MiddleButton:
+            zone.removeConnectionLine(self)
+        elif event.button() == Qt.RightButton and zone.connection_start is not None:
+            zone.cancelConnection()
+        elif event.button() == Qt.RightButton:
+            self._showContextMenu(event.screenPos())
         else:
             super().mousePressEvent(event)
+            return
+        event.accept()
+
+    def _showContextMenu(self, screen_pos):
+        """Show the menu of the connection (macOS has no middle button)."""
+        menu = QMenu(self.workflowZone)
+        removeAction = menu.addAction('Remove connection')
+        if menu.exec_(screen_pos) is removeAction:
+            self.workflowZone.removeConnectionLine(self)
 
     def highlightError(self, duration_ms=2200):
         """Blink the line in red to draw attention to an invalid connection."""
@@ -377,6 +392,11 @@ class _InputOutputCircle(QLabel):
             )
             lines.append('How to connect:')
             lines.append(' - Click a source output first, then click this input.')
+            lines.append(
+                ' - The images and segmentations of the experiment come from '
+                f'the cards "{workflow_cards.WorkflowInputImgFunctions.title}" '
+                f'and "{workflow_cards.WorkflowInputSegmFunctions.title}".'
+            )
         lines.append(' - Right-click while connecting to cancel.')
 
         return qutils.wrap_tooltip('\n'.join(lines))
@@ -958,8 +978,8 @@ class WorkflowZone(QGraphicsView):
     """The canvas where cards are arranged and connected.
 
     Cards are dropped from the sidebar, dragged around and connected by
-    clicking an output and an input circle. Right- or middle-click on a line
-    removes the connection.
+    clicking an output and an input circle. Right-click on a line shows its
+    menu (Remove connection), middle-click removes it.
 
     Signals:
         sigItemDropped(str, int, int): Card title and scene position of a
@@ -1001,16 +1021,32 @@ class WorkflowZone(QGraphicsView):
         self.connection_start = None
         self.temp_line = None
 
-        self.placeholder = QLabel(
-            'Click <img src=":file-new.svg" width="16" height="16"> '
-            'in the top toolbar to create new workflow, or click '
-            '<img src=":folder-open.svg" width="16" height="16"> to load. '
-            'Click <img src=":info.svg" width="16" height="16"> for help.'
-        )
+        self.placeholder = QLabel()
         self.placeholder.setTextFormat(Qt.RichText)
+        self.setDataLoaded(False)
         self.placeholder.setAlignment(Qt.AlignCenter)
         self.placeholder_proxy = self.scene.addWidget(self.placeholder)
         self.placeholder_proxy.setPos(0, 0)
+
+    def setDataLoaded(self, loaded):
+        """Show what to do next on the empty canvas: create or load a
+        workflow, or (once experiment data is loaded) drop cards."""
+        if loaded:
+            text = (
+                'To create your workflow, drag cards from the "Cards" '
+                'sidebar on the left and drop them here.'
+            )
+        else:
+            text = (
+                'To create a new workflow, click '
+                '<img src=":file-new.svg" width="16" height="16"> '
+                '("New workflow file...") in the top-left toolbar, or click '
+                '<img src=":folder-open.svg" width="16" height="16"> to load '
+                'one. Click <img src=":info.svg" width="16" height="16"> for '
+                'help.'
+            )
+        self.placeholder.setText(text)
+        self.placeholder.adjustSize()
 
     @property
     def connection_lines(self):
@@ -1210,7 +1246,7 @@ class WorkflowZone(QGraphicsView):
         self.line_to_visual_line_mapping[line_key] = line
 
     def removeConnectionLine(self, line):
-        """Remove the connection of a line (right- or middle-click on it)."""
+        """Remove the connection of a line (its menu or middle-click)."""
         line.clearErrorHighlight(reset_pen=False)
         with self._undoableChange():
             self.removeLineKeys([line.line_key])

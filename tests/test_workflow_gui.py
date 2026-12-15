@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
-from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
+from qtpy.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from qtpy.QtGui import QMouseEvent, QPen
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QComboBox, QDialog
@@ -2479,3 +2479,127 @@ def test_metadata_of_a_selection_missing_in_the_data_is_not_edited(
 
     assert [title for title, _ in shown] == ['Selection not available']
     assert dialog.selection_metadata_state == cached
+
+
+# --- review suggestions of PR #1067 ---
+
+
+def test_empty_canvas_says_what_to_do_next(buildWin, loadedWin):
+    """The empty canvas asks to create or load a workflow, and once data is
+    loaded to drop cards (it showed the toolbar hint only)."""
+    assert 'New workflow file' in buildWin().dropZone.placeholder.text()
+    win = loadedWin
+    assert 'drag cards' in win.dropZone.placeholder.text()
+    card = _addCard(win, 'input_image')
+    assert not win.dropZone.placeholder_proxy.isVisible()
+    win.dropZone.removeCard(card)
+    assert win.dropZone.placeholder_proxy.isVisible()
+    assert 'drag cards' in win.dropZone.placeholder.text()
+
+
+class _SceneClick:
+    """Mouse press on a graphics item (PyQt6 cannot instantiate
+    `QGraphicsSceneMouseEvent`)."""
+    def __init__(self, button):
+        self._button = button
+
+    def button(self):
+        return self._button
+
+    def screenPos(self):
+        return QPoint()
+
+    def accept(self):
+        pass
+
+
+def _clickLine(line, button):
+    line.mousePressEvent(_SceneClick(button))
+
+
+def test_connection_menu_removes_the_connection(loadedWin, monkeypatch):
+    """Right-click on a connection shows its menu (macOS has no middle
+    button, which removes it directly); while connecting it cancels."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+    line_key = _connect(win, imgCard, 0, segmentCard, 0)
+    line = win.dropZone.line_to_visual_line_mapping[line_key]
+    assert 'Right-click to remove' in line._buildTooltipText()
+    menus = []
+
+    def exec_(menu, *args):
+        menus.append([action.text() for action in menu.actions()])
+        return answer(menu)
+
+    monkeypatch.setattr(workflow_widgets.QMenu, 'exec_', exec_)
+    answer = lambda menu: None
+    _clickLine(line, Qt.RightButton)
+    assert menus == [['Remove connection']]
+    assert win.dropZone.lines == [line_key]
+
+    win.dropZone.handleCircleClick(imgCard, True, 0, QPointF())
+    _clickLine(line, Qt.RightButton)
+    assert win.dropZone.connection_start is None
+    assert len(menus) == 1
+
+    answer = lambda menu: menu.actions()[0]
+    _clickLine(line, Qt.RightButton)
+    assert win.dropZone.lines == []
+    win._onUndoTriggered()
+    # Undo rebuilds the cards (new IDs)
+    (line_key,) = win.dropZone.lines
+    _clickLine(win.dropZone.line_to_visual_line_mapping[line_key], Qt.MiddleButton)
+    assert win.dropZone.lines == []
+
+
+def test_input_ports_name_the_input_cards(loadedWin):
+    """The tool tip of an input says where the experiment's data comes
+    from (the input cards)."""
+    win = loadedWin
+    segmentCard = _addCard(win, 'segment')
+    tooltip = segmentCard.input_circles[0]._buildPortTooltipText()
+    assert '"Select image data"' in tooltip.replace('\n', ' ')
+    assert all(len(line) <= 80 for line in tooltip.splitlines())
+
+
+@pytest.mark.slow
+def test_saved_workflow_on_other_experiment_data(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """A saved workflow loaded and given other experiment data: the cards
+    take the sizes of the new data and keep their connections; a channel
+    the new data lacks makes its card invalid (red), never another choice."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+    line_key = _connect(win, imgCard, 0, segmentCard, 0)
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+
+    other = buildWin()
+    assert other._loadWorkflowFromPath(str(save_dir))
+    cards = {
+        proxy.widget().functions.card_key: proxy.widget()
+        for proxy in other.dropZone.cards.values()
+    }
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 5, shape=(20, 30))
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    other._onLoadImagesTriggered()
+    assert other.dropZone.lines == [line_key]
+    assert cards['input_image'].output_types[0].SizeT == 5
+    assert cards['segment'].dialog.curr_input_types[0].SizeT == 5
+    assert not cards['input_image']._has_invalid_selection
+    assert other.validateWorkflowGraph(log_errors=False)[0]
+
+    gfp_exp = _writeExperiment(str(tmp_path / 'gfp'), 3, channel='GFP')
+    _selectExperimentFolders(monkeypatch, {gfp_exp: ['Position_1']})
+    other._onLoadImagesTriggered()
+    assert cards['input_image']._has_invalid_selection
+    assert other.dropZone.lines == [line_key]
+    assert (
+        cards['input_image'].dialog.getContent()['selected_value']
+        == imgCard.dialog.getContent()['selected_value'] == 'phase'
+    )
+    # The windows are raised after 50 ms
+    QTest.qWait(100)
