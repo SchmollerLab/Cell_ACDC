@@ -790,8 +790,8 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         self.roiInfoLabel.setVisible(True)
 
     def _selectedRoiId(self):
-        if not self.roiSelector.isVisible():
-            return None
+        # None without ROIs (also while the dialog is hidden: saves, undo
+        # snapshots, reopening)
         return self.roiSelector.currentData()
 
     def _updateRoiSelectorOptions(self, roi_id=None):
@@ -874,7 +874,14 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
 
         self._crop_browse_source_file = filepath
         self._updateCropBrowsePathLabel()
-        try:  # The user may select any file
+        self._readCropBrowseSource()
+        self._updateRoiSelectorOptions()
+
+    def _readCropBrowseSource(self):
+        """Read the ROI table of the browsed crop source (None if it cannot
+        be read)."""
+        filepath = self._crop_browse_source_file
+        try:  # The user may select any file, or move it later
             df = pd.read_csv(filepath)
             if 'roi_id' not in df.columns:
                 df['roi_id'] = 0
@@ -888,8 +895,6 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         except Exception as err:
             self._crop_browse_source_df = None
             self.logger.info(f'Failed loading crop source "{filepath}": {err}')
-
-        self._updateRoiSelectorOptions()
 
     def _computeOutputType(self):
         coords = self._updateCurrentRoiCoords()
@@ -940,10 +945,15 @@ class CropImagesDialogWorkflow(_InputSizesDialogWorkflow):
         }
 
     def setContent(self, content):
+        # The browsed table before the mode: changing the mode lists its ROIs
+        self._crop_browse_source_file = content.get('crop_browse_source', '')
+        if self._crop_browse_source_file:
+            self._readCropBrowseSource()
+        else:
+            self._crop_browse_source_df = None
         _selectData(
             self.cropImagesSelector, content.get('crop_images_mode', 'none')
         )
-        self._crop_browse_source_file = content.get('crop_browse_source', '')
         self._updateCropBrowsePathLabel()
         self._updateBrowseControlsVisibility()
         self._updateRoiSelectorOptions(content.get('selected_roi_id'))

@@ -652,6 +652,58 @@ def _outputSize(card):
     return output.SizeY, output.SizeX
 
 
+def test_crop_card_keeps_the_selected_roi(
+        loadedWin, buildWin, expPath, browsedRois, tmp_path
+    ):
+    """The selected ROI is kept while the dialog is hidden (saves, undo
+    snapshots, reopening), restored by Cancel with the card's output, and
+    a loaded card in browse mode reads the browsed table again."""
+    # The window loads no images: the image size is read from the metadata
+    metadata_path = os.path.join(
+        expPath, 'Position_1', 'Images', f'{BASENAME}metadata.csv'
+    )
+    pd.concat([
+        pd.read_csv(metadata_path),
+        pd.DataFrame({'Description': ['SizeY', 'SizeX'], 'values': [10, 10]}),
+    ]).to_csv(metadata_path, index=False)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    cropCard = _addCard(win, 'crop_images', x=250, ok=False)
+    _connect(win, imgCard, 0, cropCard, 0)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_browse')
+    dialog.browseCropSourceButton.click()
+    _selectItem(dialog.roiSelector, 1)
+    _clickOk(dialog)
+    assert _outputSize(cropCard) == (7, 8)
+    assert dialog.getContent()['selected_roi_id'] == 1
+
+    # Reopening keeps the ROI, Cancel restores it with the card's output
+    cropCard._openDialog()
+    assert dialog.roiSelector.currentData() == 1
+    assert _outputSize(cropCard) == (7, 8)
+    _selectItem(dialog.roiSelector, 0)
+    assert _outputSize(cropCard) == (5, 5)
+    dialog.cancel_clicked()
+    assert dialog.roiSelector.currentData() == 1
+    assert _outputSize(cropCard) == (7, 8)
+
+    # Saved and loaded (the browsed table is read again)
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    (loadedCrop,) = _cardsByKey(other, 'crop_images')
+    content = loadedCrop.dialog.getContent()
+    assert content['selected_roi_id'] == 1
+    assert content['ROI_coords'] == {
+        'x_left': 2, 'x_right': 10, 'y_top': 1, 'y_bottom': 8,
+        'size_x': 8, 'size_y': 7,
+    }
+    assert _outputSize(loadedCrop) == (7, 8)
+
+
 def test_crop_mode_change_lists_the_rois_of_the_new_source(
         loadedWin, browsedRois, monkeypatch
     ):
