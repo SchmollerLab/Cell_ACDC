@@ -347,7 +347,10 @@ class _WorkflowKernel:
             raise error
         
         self.logger.info('='*50)
-        if error is not None:
+        if isinstance(error, MasksNot2DError):
+            # A settings choice, not a bug: no traceback or issue link
+            self.logger.warning(f'[WARNING]: {error}')
+        elif error is not None:
             self.logger.exception(traceback.format_exc())
             print('-'*60)
             self.logger.info(f'[ERROR]: {error}{error_up_str}')

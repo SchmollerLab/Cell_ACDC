@@ -30,7 +30,7 @@ class _Model:
         return lab
 
 
-def _run_kernel(tmp_path, SizeT, model):
+def _run_kernel(tmp_path, SizeT, model, kernel=None):
     images_path = tmp_path / 'exp' / 'Position_1' / 'Images'
     images_path.mkdir(parents=True)
     img_path = images_path / 's01_phase.tif'
@@ -42,7 +42,8 @@ def _run_kernel(tmp_path, SizeT, model):
         'Description': ['SizeT', 'SizeZ', 'basename'],
         'values': [SizeT, 4, 's01_'],
     }).to_csv(images_path / 's01_metadata.csv', index=False)
-    kernel = cli.SegmKernel(None, None, is_cli=False)
+    if kernel is None:
+        kernel = cli.SegmKernel(None, None, is_cli=False)
     kernel.init_args(
         'phase', 'segm.npz', 'fake', False, False, True, None,
         {}, {}, {}, False, False, None, True, {}, {}, SizeT, 4,
@@ -115,3 +116,17 @@ def test_segmentation_module_warns_about_masks_not_2D(monkeypatch):
     with pytest.raises(ValueError, match='a bug'):
         workerCritical(_SegmWin(), (_Worker(), other))
     assert len(warnings) == 1
+
+
+def test_headless_run_reports_masks_not_2D_without_bug_report(
+        tmp_path, caplog
+    ):
+    kernel = cli.SegmKernel(
+        logging.getLogger('test_masks_2D'), 'log.txt', is_cli=True
+    )
+    with caplog.at_level(logging.INFO, logger='test_masks_2D'):
+        with pytest.raises(SystemExit):
+            _run_kernel(tmp_path, 1, _Model(return_2D=False), kernel)
+    assert 'Work with 3D segmentation masks' in caplog.text
+    assert 'report this error' not in caplog.text
+    assert 'Traceback' not in caplog.text
