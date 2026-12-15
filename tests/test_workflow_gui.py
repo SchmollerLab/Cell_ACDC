@@ -1043,13 +1043,12 @@ def test_preprocess_snapshot_keeps_the_steps_with_parameters(
     gaussCard.dialog.preProcessParamsWidget.stepsWidgets[1]['addButton'].click()
     # A card whose first dialog is open: its step has no parameters yet
     win.addDroppedCard(_functionsByKey('preprocess_image').title, 250, 0)
-    newCard = _cardsByKey(win, 'preprocess_image')[1]
     # Its undo snapshots hold both dialogs as they are
     _addCard(win, 'input_image', x=500)
     gaussCard.dialog.buttonsLayout.cancelButton.click()
-    newCard.dialog.buttonsLayout.cancelButton.click()
-    assert len(_cardsByKey(win, 'preprocess_image')) == 1
 
+    # Before the new card's dialog is cancelled (it removes the card from
+    # the snapshots)
     win._onUndoTriggered()
     recipes = [
         card.dialog.getContent()['recipe']
@@ -1362,7 +1361,7 @@ def test_set_measurements_card_keeps_inputs_without_measurements(
     dialog.saveContent(path)
     # A fresh dialog, as when loading a workflow
     newDialog = workflow_cards.WorkflowSetMeasurementsFunctions().setupDialog(
-        workflowGui=win, posData=card.posData
+        workflowGui=win, posData=win.posData
     )
     newDialog.loadContent(path)
     assert newDialog.currentSelectionMapper() == expected
@@ -1541,3 +1540,53 @@ def test_saving_without_images_keeps_the_experiment_folders(
     assert main_data['selectedExpPaths'] == {expPath: ['Position_1']}
     # The window is raised after 50 ms
     QTest.qWait(100)
+
+
+# --- round 2 widgets fixes ---
+
+
+def _dragCard(card, start, end):
+    """Left-drag `card` from the global position `start` to `end`."""
+    left, noButton = Qt.LeftButton, Qt.NoButton
+    card.mousePressEvent(
+        _mouseEvent(QEvent.MouseButtonPress, left, left, start)
+    )
+    card.mouseMoveEvent(_mouseEvent(QEvent.MouseMove, noButton, left, end))
+    card.mouseReleaseEvent(
+        _mouseEvent(QEvent.MouseButtonRelease, left, noButton, end)
+    )
+
+
+def test_cancelling_a_new_card_keeps_the_changes_made_meanwhile(loadedWin):
+    """Cancelling the first dialog of a new card removes the card, but a
+    move made while that dialog was open stays an unsaved change (the flag
+    was reset to its value from before the drop: closing did not ask and
+    the move was lost), and undo does not bring the cancelled card back."""
+    win = loadedWin
+    card = _addCard(win, 'input_image')
+    startPos = card.graphics_proxy.pos()
+    win.setUnsavedWork(False)  # As after saving
+
+    newCard = _addCard(win, 'input_segmentation', x=250, ok=False)
+    _dragCard(card, (100, 100), (130, 140))
+    newCard.dialog.cancel_button.click()
+    assert list(win.dropZone.cards.values()) == [card.graphics_proxy]
+    assert win.unsaved_work
+
+    win._onUndoTriggered()
+    (restoredProxy,) = win.dropZone.cards.values()
+    assert restoredProxy.pos() == startPos
+
+
+def test_cancelling_a_new_card_without_other_changes_keeps_it_saved(
+        loadedWin
+    ):
+    """Cancelling the first dialog of a new card dropped on a saved
+    workflow leaves the workflow saved."""
+    win = loadedWin
+    _addCard(win, 'input_image')
+    win.setUnsavedWork(False)  # As after saving
+
+    newCard = _addCard(win, 'input_segmentation', x=250, ok=False)
+    newCard.dialog.cancel_button.click()
+    assert not win.unsaved_work
