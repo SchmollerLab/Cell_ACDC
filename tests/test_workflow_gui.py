@@ -12,7 +12,8 @@ import numpy as np
 import pandas as pd
 import pytest
 import skimage.io
-from qtpy.QtCore import QPointF
+from qtpy.QtCore import QEvent, QPointF, Qt
+from qtpy.QtGui import QMouseEvent
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QDialog
 
@@ -551,6 +552,14 @@ def test_segment_card_reads_the_model_parameters_in_its_environment(
 # --- widgets fixes ---
 
 
+def _mouseEvent(kind, button, buttons, globalPos):
+    """Mouse event at `globalPos` (the cards move by global deltas)."""
+    return QMouseEvent(
+        kind, QPointF(0, 0), QPointF(*globalPos), button, buttons,
+        Qt.NoModifier
+    )
+
+
 def test_replaced_cards_delete_their_dialogs(loadedWin):
     """Undo/redo, load and New replace the cards (`removeCard`): their
     dialogs go with them (an open one stayed visible, did nothing and
@@ -592,3 +601,39 @@ def test_removing_the_start_card_cancels_the_connection(loadedWin):
     zone.handleCircleClick(segmentCard, False, 0, QPointF())
     win._onUndoTriggered()
     assert zone.connection_start is None
+
+
+def test_moving_a_card_is_an_undoable_unsaved_change(loadedWin):
+    """main.json saves the card positions: moving a card is a change to
+    save (closing asks) and to undo."""
+    win = loadedWin
+    card = _addCard(win, 'input_image')
+    proxy = card.graphics_proxy
+    startPos = proxy.pos()
+    win.setUnsavedWork(False)  # As after saving
+    left, noButton = Qt.LeftButton, Qt.NoButton
+
+    # A click is no move
+    card.mousePressEvent(
+        _mouseEvent(QEvent.MouseButtonPress, left, left, (100, 100))
+    )
+    card.mouseReleaseEvent(
+        _mouseEvent(QEvent.MouseButtonRelease, left, noButton, (100, 100))
+    )
+    assert not win.unsaved_work
+
+    card.mousePressEvent(
+        _mouseEvent(QEvent.MouseButtonPress, left, left, (100, 100))
+    )
+    card.mouseMoveEvent(
+        _mouseEvent(QEvent.MouseMove, noButton, left, (130, 140))
+    )
+    card.mouseReleaseEvent(
+        _mouseEvent(QEvent.MouseButtonRelease, left, noButton, (130, 140))
+    )
+    assert proxy.pos() == startPos + QPointF(30, 40)
+    assert win.unsaved_work
+
+    win._onUndoTriggered()
+    (restoredProxy,) = win.dropZone.cards.values()
+    assert restoredProxy.pos() == startPos

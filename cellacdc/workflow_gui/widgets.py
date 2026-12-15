@@ -791,6 +791,9 @@ class WorkflowCardZoneWidget(QWidget):
         button opens its menu."""
         if event.button() == Qt.LeftButton:
             self._drag_start_pos = event.globalPos()
+            # main.json saves the positions: a move is a change to undo
+            self._proxy_pos_before_drag = self.graphics_proxy.pos()
+            self._state_before_drag = self.workflowGui._captureWorkflowState()
             event.accept()
         elif event.button() == Qt.MiddleButton:
             self._deleteCard()
@@ -844,6 +847,12 @@ class WorkflowCardZoneWidget(QWidget):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
+            if (
+                self._drag_start_pos is not None
+                and self.graphics_proxy.pos() != self._proxy_pos_before_drag
+            ):
+                self.workflowGui.setUnsavedWork(True)
+                self.workflowGui._registerWorkflowChange(self._state_before_drag)
             self._drag_start_pos = None
             self.workflowZone.updateConnectionLines()
         super().mouseReleaseEvent(event)
