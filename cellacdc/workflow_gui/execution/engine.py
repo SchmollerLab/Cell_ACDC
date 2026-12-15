@@ -4,6 +4,7 @@ import json
 import os
 
 from cellacdc import config
+from cellacdc.myutils import filesystem
 from . import data as execution_data
 
 # Extensions of the card settings files (also searched by the window)
@@ -15,6 +16,34 @@ INI_FILENAME = 'workflow.ini'
 INI_TYPE = 'workflow GUI'
 
 WorkflowError = execution_data.WorkflowError
+
+# The files that each Save card writes into a Position, after the basename
+# (`<basename>_`), as `saving.py` names them
+SAVE_CARD_FILENAMES = {
+    'save_image': ('{}.tif',),
+    'save_segmentation': (
+        'segm_{}.npz', 'acdc_output_{}.csv', 'tracked_lost_centroids_{}.json'
+    ),
+}
+
+
+def duplicateSaveNames(cards):
+    """Groups of Save cards that would write the same files (same card type
+    and end name, ignoring the case as the Windows and macOS disks do).
+
+    Args:
+        cards (list): [(card_id, card_key, end_name)] of the workflow's
+            cards (other card types are ignored).
+
+    Returns:
+        list: [[card_id, ...]] of each group of more than one card.
+    """
+    groups = {}
+    for card_id, card_key, end_name in cards:
+        if card_key in SAVE_CARD_FILENAMES:
+            key = (card_key, end_name.casefold())
+            groups.setdefault(key, []).append(card_id)
+    return [card_ids for card_ids in groups.values() if len(card_ids) > 1]
 
 
 def card_file_candidates(save_dir, save_path):
@@ -239,6 +268,28 @@ class Workflow:
             for exp_path, pos_foldernames in self.selectedExpPaths.items()
             for pos_foldername in pos_foldernames
         ]
+
+    def existingSaveFiles(self, images_paths=None):
+        """Paths of the files that the Save cards write (`SAVE_CARD_FILENAMES`)
+        and that already exist in the Positions (default: the workflow's),
+        to ask (GUI) or log (`acdc -p`) before overwriting them."""
+        if images_paths is None:
+            images_paths = self.imagesPaths()
+        existing = []
+        for images_path in images_paths:
+            basename, _ = filesystem.getBasenameAndChNames(images_path)
+            if not basename.endswith('_'):
+                basename = f'{basename}_'
+            for card_id in self.order:
+                card = self.cards[card_id]
+                for filename in SAVE_CARD_FILENAMES.get(card.card_key, ()):
+                    path = os.path.join(
+                        images_path,
+                        f'{basename}{filename.format(card.content["end_name"])}'
+                    )
+                    if os.path.exists(path):
+                        existing.append(path)
+        return existing
 
 
 def _cardIdSortKey(card_id):

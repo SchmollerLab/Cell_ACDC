@@ -24,7 +24,8 @@ class _SaveDialogWorkflow(
 
     Subclasses set `EXT`, `TITLE`, `HINT`, `fileBasename(basename)` (the
     basename shown before the entry) and `namesInData(workflowGui,
-    basename)` (the names that OK warns about).
+    basename)` (the names that OK warns about: those of any loaded Position;
+    Run workflow asks again about the files of every Position).
 
     Args:
         workflowGui: The WorkflowGui (the loaded channels and segmentation
@@ -103,7 +104,7 @@ class SaveImageDialogWorkflow(_SaveDialogWorkflow):
 
     @staticmethod
     def namesInData(workflowGui, basename):
-        return sorted(workflowGui.img_channels)
+        return sorted(workflowGui.img_channels_any_pos)
 
 
 class SaveSegmDialogWorkflow(_SaveDialogWorkflow):
@@ -131,5 +132,6 @@ class SaveSegmDialogWorkflow(_SaveDialogWorkflow):
     @staticmethod
     def namesInData(workflowGui, basename):
         return [
-            f'{basename}{endname}.npz' for endname in workflowGui.segm_channels
+            f'{basename}{endname}.npz'
+            for endname in workflowGui.segm_channels_any_pos
         ]

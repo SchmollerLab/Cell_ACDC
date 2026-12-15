@@ -11,8 +11,8 @@ new channel `<basename><end name>.tif`, "Save segmentation" saves a
 segmentation as `<basename>segm_<end name>.npz` (and its table, e.g. the
 measurements of its optional input 2, as `<basename>acdc_output_<end
 name>.csv`) into each Position; their dialogs ask the end name in the shared
-file name dialog (`filenameDialog`) and warn about the files of the loaded
-data that it would overwrite.
+file name dialog (`filenameDialog`) and warn about the channels and
+segmentations of any loaded Position that it would overwrite.
 
 Modules (paths relative to this package):
 
@@ -40,17 +40,21 @@ Modules (paths relative to this package):
 The workflow validation (toolbar button, also before a run) reports invalid
 selections, required inputs not connected, outputs not connected (open ends:
 only the save cards save results), connections between incompatible types,
-stale feature selections and loops.
+stale feature selections, Save cards of the same type with the same end name
+(ignoring the case: they would write the same files) and loops.
 
 "Run workflow..." (toolbar, File menu, Ctrl+R) refuses a workflow with
 issues and asks to save unsaved changes first: a run reads the saved folder,
 with the same code as `acdc -p <workflow folder>/workflow.ini` (`_run.run_cli`)
-runs it without the GUI. The cards are prepared on the GUI thread (models
-may ask questions; a cancel stops the run), run in a worker thread with a
-progress window (Ctrl+Alt+C stops the run after the current card) and
-released at the end, also after errors; the end of the run is reported in a
-message (the problem of the workflow or its data, or the error, whose
-traceback is logged).
+runs it without the GUI. If files that the Save cards write already exist in
+any Position (`execution.engine.Workflow.existingSaveFiles`, also for a
+loaded workflow or new data), it asks once whether to overwrite them (Cancel
+stops the run; `acdc -p` logs each one). The cards are prepared on the GUI
+thread (models may ask questions; a cancel stops the run), run in a worker
+thread with a progress window (Ctrl+Alt+C stops the run after the current
+card) and released at the end, also after errors; the end of the run is
+reported in a message (the problem of the workflow or its data, or the
+error, whose traceback is logged).
 
 A workflow is saved to a folder: `main.json` lists the cards (`kind` = card
 title, `card_key`, position, `save_path` of the card's settings file) and

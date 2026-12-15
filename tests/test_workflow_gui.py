@@ -37,6 +37,8 @@ from cellacdc.workflow_gui import main_window as workflow_main_window
 from cellacdc.workflow_gui import widgets as workflow_widgets
 from cellacdc.workflow_gui.dialogs import input_data as workflow_dialogs_input_data
 from cellacdc.workflow_gui.dialogs import preprocessing as workflow_dialogs_preprocessing
+from cellacdc.workflow_gui.dialogs import saving as workflow_dialogs_saving
+from cellacdc.workflow_gui.execution import engine as workflow_execution_engine
 from tests.conftest import flushDeferredDeletes
 
 pytestmark = pytest.mark.gui
@@ -985,7 +987,9 @@ def test_channels_keep_the_order_of_the_first_position(buildWin, tmp_path):
     """The options are the channels of the first Position in the order
     Cell-ACDC lists them (`getBasenameAndChNames`), without those another
     Position lacks (they were sets: their order changed from session to
-    session)."""
+    session). The Save image card warns about the channels of any Position
+    (it warned only about those of every Position: "GFP" overwrote the raw
+    images of Position_1 without a word)."""
     exp_path = tmp_path / 'exp'
     positions = {
         'Position_1': ('phase', 'GFP', 'mCherry'),
@@ -1011,6 +1015,9 @@ def test_channels_keep_the_order_of_the_first_position(buildWin, tmp_path):
     win.initData()
     assert win.img_channels == ['mCherry', 'phase']
     assert win.segm_channels == []
+    assert workflow_dialogs_saving.SaveImageDialogWorkflow.namesInData(
+        win, BASENAME
+    ) == ['GFP', 'mCherry', 'phase']
 
 
 @pytest.mark.slow
@@ -3043,6 +3050,39 @@ def test_open_ends_are_issues(loadedWin, monkeypatch):
     assert win.validationStatusLabel.text() == 'Looking good!'
 
 
+def test_save_cards_with_the_same_name_are_issues(loadedWin):
+    """Save cards of the same type with the same end name (ignoring the
+    case) are issues: the last one would overwrite the files of the others
+    (they passed the validation, every Save dialog proposes "workflow")."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    first = _addCard(win, 'save_image', x=250)
+    second = _addCard(win, 'save_image', x=250, y=100)
+    # Writes other files
+    segmSave = _addCard(win, 'save_segmentation', x=250, y=200)
+    _connect(win, imgCard, 0, first, 0)
+    _connect(win, imgCard, 0, second, 0)
+    second.dialog.setContent({'end_name': 'Workflow'})
+    errors, issueCards, _lines = win._analyzeWorkflowGraphIssues()
+    assert [error for error in errors if 'same name' in error] == [
+        f"Cards ID={first.card_id} ('Save image'), ID={second.card_id} "
+        "('Save image') save files with the same name \"workflow\": each "
+        "one would overwrite the files of the others. Give each card its "
+        "own name."
+    ]
+    assert {first.card_id, second.card_id} <= issueCards
+    assert workflow_execution_engine.duplicateSaveNames(
+        [(1, 'save_image', 'a'), (2, 'save_segmentation', 'a'),
+         (3, 'save_image', 'A'), (4, 'input_image', 'a')]
+    ) == [[1, 3]]
+
+    second.dialog.setContent({'end_name': 'other'})
+    assert win.validateWorkflowGraph(log_errors=False)[1] == [
+        f"Card ID={segmSave.card_id} ('Save segmentation') has missing "
+        "required input port(s): 1."
+    ]
+
+
 def _waitForRun(win, timeout_s=30):
     deadline = time.monotonic() + timeout_s
     while win._runExecution is not None:
@@ -3082,14 +3122,27 @@ def test_run_workflow_saves_the_image(loadedWin, expPath, tmp_path, monkeypatch)
     phase = skimage.io.imread(os.path.join(images_path, f'{BASENAME}phase.tif'))
     assert np.array_equal(skimage.io.imread(saved_path), phase)
 
-    # Saved and unchanged: runs without asking
+    # Saved and unchanged: runs without asking to save, but asks before
+    # overwriting the saved image
+    with open(saved_path, 'rb') as file:
+        saved = file.read()
+    shown = _record(monkeypatch, answers=('Cancel',))
+    win._onRunWorkflowTriggered()
+    ((title, text),) = shown
+    assert title == 'Overwrite existing files?' and saved_path in text
+    assert win._runExecution is None and win.isEnabled()
+    with open(saved_path, 'rb') as file:
+        assert file.read() == saved
+
     os.remove(os.path.join(images_path, f'{BASENAME}phase.tif'))
-    shown = _record(monkeypatch)
+    shown = _record(monkeypatch, answers=('Overwrite',))
     win._onRunWorkflowTriggered()
     _waitForRun(win)
     assert win.isEnabled()
-    ((title, text),) = shown
-    assert title == 'Workflow run failed'
+    assert [title for title, _ in shown] == [
+        'Overwrite existing files?', 'Workflow run failed'
+    ]
+    text = shown[-1][1]
     assert '"phase"' in text and f'card {imgCard.card_id}' in text
 
 

@@ -39,7 +39,11 @@ class SetMeasurementsRunner(engine.CardRunner):
     >= 1 (the channels "Input n" of the selection, columns
     "Input n_<measurement>"). The output is the whole acdc_output table to
     save (base columns, the table of a tracker if the segmentation has one,
-    the measurements), which the Save segmentation card writes."""
+    the measurements), which the Save segmentation card writes. The
+    segmentation and the images must have the same `crop` (kept in the
+    output); selected measurements that cannot be computed (e.g. a combined
+    measurement missing on this computer) and failing combined measurement
+    equations stop the run."""
     card_key = 'set_measurements'
 
     def read_content(self, path):
@@ -76,6 +80,12 @@ class SetMeasurementsRunner(engine.CardRunner):
             execution_data.same_shape_yx(
                 segm.data, image.data, f'{card.label} in {position.relPath}'
             )
+            if image.crop != segm.crop:
+                raise WorkflowError(
+                    f'The segmentation and input {port + 1} of {card.label} '
+                    f'are cropped differently in {position.relPath}: crop '
+                    'them with the same Crop card.'
+                )
             # Named like the files of the channels (`setLoadedChannelNames`)
             images[f'{posData.basename}{channel}'] = image.data[:, 0]
 
@@ -90,6 +100,15 @@ class SetMeasurementsRunner(engine.CardRunner):
         posData.acdc_df = segm.table
         posData.fluo_data_dict = images
         posData.fluo_bkgrData_dict = dict.fromkeys(images)
+        uncomputable = kernel.uncomputable_selected_measurements(posData)
+        if uncomputable:
+            raise WorkflowError(
+                f'{card.label} cannot compute these selected measurements '
+                f'in {position.relPath}: {", ".join(uncomputable)}. Their '
+                'custom measurement or combined measurement equation might '
+                'be missing on this computer, or they need z-stacks. Select '
+                'the measurements again in the card.'
+            )
 
         table = kernel.run(
             posData=posData, stop_frame_n=segm.SizeT, return_table=True
@@ -99,6 +118,7 @@ class SetMeasurementsRunner(engine.CardRunner):
                 f'The segmentation connected to input 1 of {card.label} has '
                 f'no objects in {position.relPath}: nothing to measure.'
             )
+        # In the coordinates of the (cropped) data: the Save card shifts it
         return {0: execution_data.WorkflowData(
-            'metrics', table, measured=segm
+            'metrics', table, measured=segm, crop=segm.crop
         )}
