@@ -24,15 +24,30 @@ class WorkflowData:
         filename (str): Stem of the file the image comes from (e.g.
             '<basename>GFP_aligned'): the rows of segmInfo.csv. Kept by the
             cards that do not change which file the data shows.
-        table: For 'segm', the acdc_output table a tracker made (lineage,
-            cell cycle annotations), indexed by (frame_i, Cell_ID).
+        table: For 'segm', the acdc_output table that goes with the labels
+            (the existing table of an input segmentation, or the one a
+            tracker made: lineage, cell cycle annotations), indexed by
+            (frame_i, Cell_ID), in the coordinates of `data`.
         measured (WorkflowData): For 'metrics', the segmentation measured.
+        crop (dict): Where `data` lies in the Position's frame when a Crop
+            card cut it: {'y_top', 'x_left', 'SizeY', 'SizeX'} (the last two
+            the size of the uncropped frame); None for the whole frame.
+        tracked_lost_centroids (dict): For 'segm' of the normal division
+            tracker, {frame_i: centroids of the mothers that divided}, in the
+            coordinates of `data` (saved next to the segmentation, as
+            `loadData.fromTrackerToAcdcDf` does).
+
+    Cards that keep the geometry and the IDs make their output with
+    `dataclasses.replace(input, data=..., ...)`, so that every field follows
+    the data; they reset the fields their change makes wrong.
     """
     kind: str
     data: object
     filename: str = None
     table: object = None
     measured: 'WorkflowData' = None
+    crop: dict = None
+    tracked_lost_centroids: dict = None
 
     @property
     def SizeT(self):
