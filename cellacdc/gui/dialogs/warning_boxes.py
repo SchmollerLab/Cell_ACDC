@@ -307,9 +307,9 @@ def warnCannotAddRemoveBoxesProjection(qparent=None):
     from cellacdc.shared.widgets import message_box as widgets_message_box
     txt = html_utils.paragraph(f"""
         Box prompts <b>cannot be drawn in a projection</b>!<br><br>
-        Each box belongs to the z-slice where it is drawn. Please, switch to
-        "single z-slice" mode (bottom of the image on the right of the
-        z-slice scrollbar).<br><br>
+        With 3D segmentation masks, each box belongs to the z-slice where
+        it is drawn. Please, switch to "single z-slice" mode (bottom of the
+        image on the right of the z-slice scrollbar).<br><br>
         Thank you for your patience!
     """)
     msg = widgets_message_box.myMessageBox(wrapText=False)

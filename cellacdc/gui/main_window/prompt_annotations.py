@@ -132,12 +132,25 @@ class BoxPromptsGuiElements:
             posBoxesData[frame_i] = boxes
         return boxes
 
+    def isMagicPromptsZsliceView(self):
+        """True if one z-slice of a z-stack is displayed: only its prompts
+        are shown (all the z-slices in z-projections)"""
+        posData = self.data[self.pos_i]
+        if posData.SizeZ == 1:
+            return False
+        return self.zProjComboBox.currentText() == 'single z-slice'
+
     def isMagicPromptsBoxViewEditable(self):
-        """Boxes can be drawn only in single z-slice view of z-stacks"""
+        """Boxes can be drawn only in single z-slice view of z-stacks, or
+        in z-projections with 2D masks: the model segments the displayed
+        projection and ignores the z-slice of the prompts (the new boxes
+        belong to the z-slice of the scrollbar)"""
         posData = self.data[self.pos_i]
         if posData.SizeZ == 1:
             return True
-        return self.zProjComboBox.currentText() == 'single z-slice'
+        if self.zProjComboBox.currentText() == 'single z-slice':
+            return True
+        return self.isMagicPrompts2DmasksOfZstack()
 
     def magicPromptsBoxesZ(self):
         """z-slice of the boxes drawn now (None for 2D data)"""
@@ -310,10 +323,10 @@ class BoxPromptsGuiElements:
         if not boxes:
             return
 
-        isZstack = posData.SizeZ > 1
-        isZslice = self.isMagicPromptsBoxViewEditable()
-        z = self.magicPromptsBoxesZ() if isZstack and isZslice else None
-        editable = isBoxPromptActive and isZslice
+        z = None
+        if self.isMagicPromptsZsliceView():
+            z = self.magicPromptsBoxesZ()
+        editable = isBoxPromptActive and self.isMagicPromptsBoxViewEditable()
         Y, X = self.currentLab2D.shape
         maxBounds = QRectF(QRect(0, 0, X, Y))
         for box in boxes:
@@ -646,19 +659,25 @@ class MaskPromptsGuiElements:
 
     def isMagicPromptsMaskViewEditable(self):
         """Scribbles and lassos are drawn and erased only in single z-slice
-        view of the z-slices of z-stacks"""
+        view of the z-slices of z-stacks, or in z-projections with 2D masks:
+        the model segments the displayed projection and ignores the z-slice
+        of the prompts (the new prompts belong to the z-slice of the
+        scrollbar, the eraser erases the prompts of every z-slice)"""
         posData = self.data[self.pos_i]
         if posData.SizeZ == 1:
             return True
-        if self.zProjComboBox.currentText() != 'single z-slice':
+        if self.getBrushStrokesDepthAxes() != 'z':
             return False
-        return self.getBrushStrokesDepthAxes() == 'z'
+        if self.zProjComboBox.currentText() == 'single z-slice':
+            return True
+        return self.isMagicPrompts2DmasksOfZstack()
 
     def warnMaskPromptsNotDrawable(self):
         txt = (
             'Scribbles and lassos can be drawn and erased only in "single '
-            'z-slice" mode viewing the z-slices (z-projections and other '
-            'planes are display-only).'
+            'z-slice" mode viewing the z-slices, or in z-projections with 2D '
+            'masks (other planes, and z-projections with 3D masks, are '
+            'display-only).'
         )
         self.titleLabel.setText(txt, color='r')
         if getattr(self, 'maskPromptsWarnedNotDrawable', False):
@@ -745,7 +764,11 @@ class MaskPromptsGuiElements:
                 eraseMask, y, x, True, radius, last_yx=drawing['last_yx'],
                 disk_mask=diskMask
             )
-            if self.eraseMagicPromptsMaskPrompts(eraseMask, drawing['target'][2]):
+            # z-projections display (and erase) every z-slice
+            z = None
+            if self.isMagicPromptsZsliceView():
+                z = drawing['target'][2]
+            if self.eraseMagicPromptsMaskPrompts(eraseMask, z):
                 drawing['changed'] = True
                 self.drawMagicPromptsMaskPrompts()
         else:
@@ -861,13 +884,14 @@ class MaskPromptsGuiElements:
 
     def eraseMagicPromptsMaskPrompts(self, eraseMask, z):
         """Remove the pixels of `eraseMask` (2D, displayed image shape) from
-        the scribbles and lassos of the current frame on z-slice `z` (the
-        empty ones are removed). Returns True if anything changed."""
+        the scribbles and lassos of the current frame on z-slice `z` (every
+        z-slice if None, e.g., in z-projections; the empty ones are
+        removed). Returns True if anything changed."""
         prompts = self.getMagicPromptsMaskPrompts()
         changed = False
         kept = []
         for prompt in prompts:
-            if prompt['z'] != z:
+            if z is not None and prompt['z'] != z:
                 kept.append(prompt)
                 continue
             localMask = prompt['mask']
@@ -1033,9 +1057,8 @@ class MaskPromptsGuiElements:
         """RGBA image of the scribbles and lassos of the current frame on the
         displayed z-slice (all the z-slices with z-projections)"""
         prompts = self.getMagicPromptsMaskPrompts()
-        posData = self.data[self.pos_i]
         z = None
-        if posData.SizeZ > 1 and self.isMagicPromptsMaskViewEditable():
+        if self.isMagicPromptsZsliceView():
             z = self.magicPromptsBoxesZ()
         colors = {
             prompt['id']: self.magicPromptsMaskPromptColor(prompt['id'])

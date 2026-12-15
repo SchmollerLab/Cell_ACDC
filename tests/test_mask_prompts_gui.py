@@ -293,7 +293,8 @@ _MASK_PROMPTS_METHODS = (
     'magicPromptsBoxColor', 'magicPromptsNewObjectId',
     'magicPromptsUsedPromptIds', 'getClickedPointNewId',
     'isPointIdAlreadyNew', 'warnAddingPointWithExistingId',
-    'getBrushStrokesDiskMask',
+    'getBrushStrokesDiskMask', 'isMagicPromptsZsliceView',
+    'isMagicPrompts2DmasksOfZstack',
 )
 
 
@@ -531,7 +532,10 @@ def test_shift_drag_erases_scribbles_and_lassos_and_undo():
 
 
 def test_drawing_requires_single_zslice_view():
-    window = _make_window(SizeZ=3, zProj='max z-projection')
+    """With 3D masks (2D masks: `test_projection_with_2D_masks_...`)"""
+    window = _make_window(
+        SizeZ=3, shape=(3, 12, 16), zProj='max z-projection'
+    )
     _drag(window, [(2, 2), (5, 2)])
     assert window.getMagicPromptsMaskPrompts() == []
     window.titleLabel.setText.assert_called()
@@ -541,10 +545,39 @@ def test_drawing_requires_single_zslice_view():
     assert window.logger.warning.call_count == 1
 
     # Other planes are display-only too
-    window = _make_window(SizeZ=3)
+    window = _make_window(SizeZ=3, shape=(3, 12, 16))
     window.getBrushStrokesDepthAxes.return_value = 'y'
     _drag(window, [(2, 2), (5, 2)])
     assert window.getMagicPromptsMaskPrompts() == []
+
+
+def test_projection_with_2D_masks_draws_and_erases_every_zslice():
+    """With 2D masks the model segments the projection and ignores the
+    z-slice of the prompts (#1432): the new scribble belongs to the
+    z-slice of the scrollbar, and the eraser erases the prompts of every
+    z-slice, which the projection displays."""
+    window = _make_window(SizeZ=3, z=0)
+    _drag(window, [(2, 2), (8, 2)])
+    window.zProjComboBox.currentText.return_value = 'max z-projection'
+    window.zSliceScrollBar.sliderPosition.return_value = 2
+    _drag(window, [(2, 6), (8, 6)])
+    assert [p['z'] for p in window.getMagicPromptsMaskPrompts()] == [0, 2]
+    window.titleLabel.setText.assert_not_called()
+
+    # Other planes stay display-only
+    window.getBrushStrokesDepthAxes.return_value = 'y'
+    _drag(window, [(2, 9), (8, 9)])
+    assert len(window.getMagicPromptsMaskPrompts()) == 2
+    window.getBrushStrokesDepthAxes.return_value = 'z'
+
+    _drag(window, [(5, 0), (5, 11)], erase=True)
+    prompts = window.getMagicPromptsMaskPrompts()
+    assert [p['z'] for p in prompts] == [0, 2]
+    for prompt in prompts:
+        x0, w = prompt['x0'], prompt['mask'].shape[1]
+        # The column x=5 was erased from both scribbles
+        if x0 <= 5 < x0 + w:
+            assert not prompt['mask'][:, 5-x0].any()
 
 
 def test_zslice_change_during_drag_drops_the_scribble():
