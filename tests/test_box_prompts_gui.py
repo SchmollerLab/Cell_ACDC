@@ -253,6 +253,26 @@ def test_drawing_a_box_in_a_projection(app, monkeypatch, masks3D):
         }
 
 
+@pytest.mark.parametrize('masks3D', [False, True])
+def test_new_box_replaces_the_box_of_the_object(app, masks3D):
+    """A new box of object 1 replaces its box on the same z-slice, and on
+    every z-slice with 2D masks (the model ignores their z-slice and would
+    segment the bounding box of all of them)."""
+    window = _box_view_window('single z-slice', masks3D, z=2)
+    window.getNewBoxPromptId.return_value = 1
+    pos = SimpleNamespace(x=lambda: 12.0, y=lambda: 10.0)
+    event = Mock(pos=Mock(return_value=pos), screenPos=None)
+
+    window.boxPromptsMousePress(event, right_click=True)
+    window.boxPromptsDragTo(20, 16)
+    window.boxPromptsEndDrag()
+
+    boxes = window.getMagicPromptsBoxes()
+    new = {'id': 1, 'z': 2, 'ymin': 10, 'xmin': 12, 'ymax': 16, 'xmax': 20}
+    assert boxes[-1] == new
+    assert [box['z'] for box in boxes] == ([0, 2] if masks3D else [2])
+
+
 def test_clip_boxes_to_zoom():
     df_boxes = pd.DataFrame(
         [(0, 4, None, 10, 20, 50, 60), (0, 5, None, 80, 90, 95, 99)],

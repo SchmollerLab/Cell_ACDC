@@ -251,13 +251,16 @@ class BoxPromptsGuiElements:
 
     def addMagicPromptsBox(self, box_id, ymin, xmin, ymax, xmax):
         """Add a box prompt for object `box_id` on the displayed z-slice
-        (it replaces the box of the same object on the same z-slice)."""
+        (it replaces the box of the same object on the same z-slice; on
+        every z-slice with 2D masks of z-stacks, where the model ignores
+        the z-slice of the boxes and would merge the boxes of the object)."""
         z = self.magicPromptsBoxesZ()
+        anyZ = self.isMagicPrompts2DmasksOfZstack()
         self.storeMagicPromptsBoxesUndo()
         boxes = self.getMagicPromptsBoxes(create=True)
         boxes[:] = [
             box for box in boxes
-            if not (box['id'] == box_id and box['z'] == z)
+            if not (box['id'] == box_id and (anyZ or box['z'] == z))
         ]
         boxes.append({
             'id': int(box_id), 'z': z,
@@ -592,9 +595,13 @@ class MaskPromptsGuiElements:
     The prompts belong to the z-slice they are drawn on (None for 2D data)
     and are stored per frame in `magicPromptsMaskPromptsData` as boolean
     crops (see `window_setup.initGlobalAttr`). They are drawn and erased
-    only in "single z-slice" mode viewing the z-slices (projections show the
-    prompts of all the z-slices, display-only), and displayed with all the
-    prompt types of single objects (points, boxes, scribbles, lasso).
+    only in "single z-slice" mode viewing the z-slices, or in z-projections
+    with 2D masks of z-stacks (the model segments the projection and
+    ignores the z-slice: new prompts belong to the z-slice of the
+    scrollbar, the eraser erases every z-slice). Projections show the
+    prompts of all the z-slices (display-only with 3D masks). They are
+    displayed with all the prompt types of single objects (points, boxes,
+    scribbles, lasso).
     The model receives one mask per prompt with the spatial shape of the
     segmented image (`prompt_utils.mask_prompt_to_array`, see
     `MagicPromptsWorker`).
