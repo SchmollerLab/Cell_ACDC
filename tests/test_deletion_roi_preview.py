@@ -543,3 +543,23 @@ def test_roi_partly_outside_the_image_deletes_only_inside(app):
     np.testing.assert_array_equal(
         host.posData.lab, _lab({1: np.s_[2:8, 2:8]})
     )
+
+
+def test_line_roi_partly_outside_the_image_deletes_only_inside(app):
+    """A two-point deletion line (`pg.LineROI`, no `maxBounds`) dragged
+    partly above the image failed like the rectangles ("operands could not
+    be broadcast together with shapes (10,1) (0,1)")."""
+    frame0 = _lab({1: np.s_[2:8, 2:8], 2: np.s_[10:16, 20:26]})
+    host = _Host([frame0])
+    # Not in a scene: scene coordinates are view coordinates
+    host.ax1.vb.mapSceneToView = lambda point: point
+    # As `replacePolyLineRoiWithLineRoi`
+    roi = pg.LineROI((5, -3), (5, 6), width=0.5)
+    roi.removeHandle(2)
+    host.addRoiToDelRoiInfo(roi)
+
+    host.applyDelROI(roi, update_img=False)
+
+    np.testing.assert_array_equal(
+        host.posData.lab, _lab({2: np.s_[10:16, 20:26]})
+    )

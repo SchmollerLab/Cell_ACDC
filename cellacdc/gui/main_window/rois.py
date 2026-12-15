@@ -561,11 +561,6 @@ class DeleteRoisGuiElements:
                 rr, cc, val = skimage.draw.line_aa(r[0], c[0], r[1], c[1])
             else:
                 rr, cc = skimage.draw.polygon(r, c, shape=self.currentLab2D.shape)
-
-            Y, X = self.currentLab2D.shape
-            # Rows and columns of the same pixels
-            inside = (rr>=0) & (rr<Y) & (cc>=0) & (cc<X)
-            return rr[inside], cc[inside]
         elif isinstance(roi, pg.LineROI):
             (_, point1), (_, point2) = roi.getSceneHandlePositions()
             point1 = self.ax1.vb.mapSceneToView(point1)
@@ -573,7 +568,6 @@ class DeleteRoisGuiElements:
             x1, y1 = int(point1.x()), int(point1.y())
             x2, y2 = int(point2.x()), int(point2.y())
             rr, cc, val = skimage.draw.line_aa(y1, x1, y2, x2)
-            return rr, cc
         else:
             x0, y0 = [int(c) for c in roi.pos()]
             w, h = [int(c) for c in roi.size()]
@@ -582,6 +576,12 @@ class DeleteRoisGuiElements:
             Y, X = self.currentLab2D.shape
             rr, cc = np.mgrid[max(y0, 0):min(y0+h, Y), max(x0, 0):min(x0+w, X)]
             return rr.ravel(), cc.ravel()
+
+        # Only the pixels in the image (lines can be dragged partly outside
+        # it): filter rows and columns of the same pixels
+        Y, X = self.currentLab2D.shape
+        inside = (rr>=0) & (rr<Y) & (cc>=0) & (cc<X)
+        return rr[inside], cc[inside]
 
 
     def getRoiCoords(self, roi, return_mask=False, z_slice=None):
