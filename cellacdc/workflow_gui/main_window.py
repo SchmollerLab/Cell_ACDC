@@ -107,10 +107,13 @@ class WorkflowGui(QMainWindow):
         version (str): GUI version string (optional).
 
     Attributes:
-        data (list): Loaded position data, one per Position.
-        posData: The first Position's data (defaults of the dialogs).
-        img_channels (set): Image channels that every Position has.
-        segm_channels (set): Segmentation files that every Position has.
+        data (list): Images folder of each loaded Position.
+        posData: The first Position's data (sizes and defaults of the
+            dialogs).
+        img_channels (list): Image channels that every Position has, in
+            the order of the first Position.
+        segm_channels (list): Segmentation end names that every Position
+            has, in the order of the first Position.
         sidebar (WorkflowSidebar): The available cards.
         dropZone (WorkflowZone): The canvas.
 
@@ -146,48 +149,82 @@ class WorkflowGui(QMainWindow):
 
     def initData(self):
         """Load the Positions of `self.selectedExpPaths` and the channels
-        and segmentation files that all of them have (the data loaded
-        before is replaced only once every Position is loaded)."""
-        data = []
-        # The first Position gives the defaults of the dialogs, the others
-        # are only needed to run the workflow
+        and segmentation files that all of them have, in the order of the
+        first Position (the data loaded before is replaced only once every
+        Position is loaded).
+
+        Only the first Position is loaded (`_loadFirstPosition`): it gives
+        the sizes and defaults of the dialogs, the others are only needed
+        to run the workflow."""
+        images_paths = [
+            os.path.join(path, pos, 'Images')
+            for path, positions in self.selectedExpPaths.items()
+            for pos in positions
+        ]
         firstPosData = None
-        img_channels = set()
-        segm_channels = set()
-
-        for path, positions in self.selectedExpPaths.items():
-            for pos in positions:
-                images_path = os.path.join(path, pos, 'Images')
-                self.logger.info(f'Loading data from {images_path}')
-                posData = load.loadData(images_path)
-                data.append(posData)
-                basename, chNames = filesystem.getBasenameAndChNames(
-                    images_path
+        img_channels, segm_channels = [], []
+        for images_path in images_paths:
+            self.logger.info(f'Loading data from {images_path}')
+            basename, chNames = filesystem.getBasenameAndChNames(images_path)
+            segm_endnames = load.get_endnames(
+                basename, load.get_segm_files(images_path)
+            )
+            if firstPosData is None:
+                firstPosData = self._loadFirstPosition(
+                    images_path, basename, chNames
                 )
-                segm_endnames = set(load.get_endnames(
-                    basename, load.get_segm_files(images_path)
-                ))
-                if firstPosData is not None:
-                    img_channels &= set(chNames)
-                    segm_channels &= segm_endnames
-                    continue
+                img_channels = list(chNames)
+                # dict: an old segm.npy next to its .npz has the same end name
+                segm_channels = list(dict.fromkeys(segm_endnames))
+                continue
 
-                firstPosData = posData
-                posData.loadOtherFiles(
-                    load_metadata=True,
-                    load_customCombineMetrics=True,
-                    load_customAnnot=True,
-                    loadSegmInfo=True,
-                    loadBkgrROIs=True,
-                    load_segm_data=False,
-                    load_dataPrep_ROIcoords=True,
-                    load_dataprep_free_roi=True,
-                )
-                img_channels = set(chNames)
-                segm_channels = segm_endnames
+            img_channels = [ch for ch in img_channels if ch in chNames]
+            segm_channels = [
+                endname for endname in segm_channels
+                if endname in segm_endnames
+            ]
 
-        self.data, self.posData = data, firstPosData
+        self.data, self.posData = images_paths, firstPosData
         self.img_channels, self.segm_channels = img_channels, segm_channels
+
+    def _loadFirstPosition(self, images_path, basename, chNames):
+        """posData of the Position in `images_path`, loaded as the
+        segmentation module loads its first Position: its first channel
+        file, the image (its shape gives SizeY/SizeX and, without
+        metadata.csv, SizeT/SizeZ), the metadata and the data prep files.
+
+        Raises:
+            FileNotFoundError: The Position has no channel file.
+        """
+        for chName in chNames:
+            # basename: the channel `GFP` must not find `mGFP.tif`
+            filePath = load.get_filename_from_channel(
+                images_path, chName, basename=basename
+            )
+            if filePath:
+                break
+        else:
+            raise FileNotFoundError(
+                f'None of the channels "{chNames}" were found in the path '
+                f'"{images_path}".'
+            )
+        # No QParent: loading errors are raised (`_setExperimentData` reports
+        # them) instead of shown in a prompt that loading would ignore
+        posData = load.loadData(filePath, chName)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        posData.loadImgData()
+        posData.loadOtherFiles(
+            load_metadata=True,
+            load_customCombineMetrics=True,
+            load_customAnnot=True,
+            loadSegmInfo=True,
+            loadBkgrROIs=True,
+            load_segm_data=False,
+            load_dataPrep_ROIcoords=True,
+            load_dataprep_free_roi=True,
+        )
+        return posData
 
     def _rebuildSidebarCards(self, build_widgets):
         """Fill the sidebar with the cards of `FUNCTIONS_TO_ADD` by group

@@ -418,7 +418,7 @@ cellacdc/                                    the package root; library modules (
     widgets.py                        1.3k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
     dialogs/                                 dialogs of the workflow GUI cards, by theme
       content_files.py                  43   card settings files: saveContent/loadContent helpers (JsonContentFile, applyAndAccept)
-      input_data.py                    490   input image/segmentation selection and card metadata dialogs
+      input_data.py                    450   input image/segmentation selection dialog (sizes, QDialogMetadata editor)
       measurements.py                  110   set measurements card dialog
       preprocessing.py                1.0k   combine channels, pre-processing, z-stack and crop card dialogs
       segmentation.py                  480   segmentation, tracking and post-processing card dialogs

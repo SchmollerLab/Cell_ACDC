@@ -1,5 +1,5 @@
-"""Workflow GUI dialogs of the input cards (image and segmentation
-selection, card metadata).
+"""Workflow GUI dialog of the input cards (image and segmentation
+selection and its sizes).
 """
 import html
 import logging
@@ -7,7 +7,7 @@ import os
 import copy
 
 from qtpy.QtWidgets import (
-    QVBoxLayout, QLabel, QComboBox, QHBoxLayout, QPushButton, QSpinBox,
+    QVBoxLayout, QLabel, QComboBox, QHBoxLayout, QPushButton,
 )
 from qtpy.QtGui import QColor
 from qtpy.QtCore import Signal
@@ -16,6 +16,7 @@ from qtpy.compat import getopenfilename
 from cellacdc import html_utils, load
 from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import base as dialogs_base
+from cellacdc.shared.dialogs import metadata as dialogs_metadata
 from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
@@ -32,57 +33,6 @@ _OUTPUT_DATA_CLASSES = {
 }
 
 
-class WorkflowCardMetadataDialog(dialogs_base.QBaseDialog):
-    """Editor of the sizes (SizeT, SizeZ, SizeX, SizeY) of a selection.
-
-    `metadata_state` has every size and 'img_data_shape' (shown, not
-    editable). On OK, `sizes` maps each size to the value entered.
-    """
-
-    def __init__(self, metadata_state, selection_label='', parent=None):
-        super().__init__(parent=parent)
-        self.setWindowTitle('Selection metadata')
-        self.cancel = True
-
-        layout = QVBoxLayout(self)
-        if selection_label:
-            layout.addWidget(QLabel(f'Selection: {selection_label}'))
-
-        img_data_shape = metadata_state['img_data_shape']
-        if img_data_shape is not None:
-            layout.addWidget(QLabel(f'Image shape: {tuple(img_data_shape)}'))
-
-        self.sizeSpinBoxes = {}
-        for key, description in (
-                ('SizeT', 'frames'), ('SizeZ', 'z-slices'),
-                ('SizeX', 'width'), ('SizeY', 'height'),
-            ):
-            spinBox = QSpinBox(self)
-            spinBox.setRange(1, 100000)
-            spinBox.setValue(metadata_state[key])
-            rowLayout = QHBoxLayout()
-            rowLayout.addWidget(QLabel(f'{key} ({description}):'))
-            rowLayout.addWidget(spinBox)
-            layout.addLayout(rowLayout)
-            self.sizeSpinBoxes[key] = spinBox
-
-        buttons_layout = widgets_push_buttons.CancelOkButtonsLayout()
-        buttons_layout.okButton.clicked.connect(self.ok_cb)
-        buttons_layout.cancelButton.clicked.connect(self.cancel_cb)
-        layout.addLayout(buttons_layout)
-
-    def ok_cb(self, checked=False):
-        self.sizes = {
-            key: self.sizeSpinBoxes[key].value() for key in _SIZE_KEYS
-        }
-        self.cancel = False
-        self.close()
-
-    def cancel_cb(self, checked=False):
-        self.cancel = True
-        self.close()
-
-
 class WorkflowInputDataDialog(
         workflow_dialogs_content_files.JsonContentFile,
         dialogs_base.QBaseDialog
@@ -94,14 +44,20 @@ class WorkflowInputDataDialog(
     of the loaded Positions), Browse... to select any file and Metadata...
     to edit the sizes of the selection.
 
-    The metadata of a selection is resolved once and cached in
-    `selection_metadata_state` (key: the selection's file path, if found):
-    from `posData`, else from the selected file's Position, else from the
-    file's shape. The metadata editor replaces the cached sizes, which are
-    saved with the selection.
+    The sizes of a selection are cached in `selection_metadata_state`
+    (key: the selection's file path, if found) and saved with the
+    selection. An option takes the sizes of `posData`, read again at each
+    use (a changed metadata.csv reaches the card once its folder is loaded
+    again); a segmentation saved as 2D (metadata row `<end name>_isSegm3D`,
+    as the GUI reads it) has SizeZ 1. Any other file is loaded once with
+    the metadata.csv of its own folder, else its sizes come from its image
+    as `loadData.setNotFoundData` reads them. SizeT and SizeZ edited in the
+    metadata editor (`QDialogMetadata`; SizeY and SizeX always come from
+    the image) are a choice of the user: they replace the cached sizes and
+    are never read again (`'edited'`).
 
     Args:
-        selection_options (set or list): Available options.
+        selection_options (list): Available options.
         type (str): 'image' or 'segmentation'.
         parent: The WorkflowGui (it gives the options in
             `new_image_loaded`).
@@ -176,51 +132,32 @@ class WorkflowInputDataDialog(
         return idx
 
     def _metadataFromPosData(self, posData):
-        # The window's posData has no img_data_shape (it loads no images),
-        # the posData of a file outside a Cell-ACDC dataset no sizes
         return {
-            key: getattr(posData, key, None)
+            key: getattr(posData, key)
             for key in (*_SIZE_KEYS, 'img_data_shape')
         }
 
-    def _metadataFromImageFile(self, selection):
-        """Sizes from the shape of the file's array: the last 4 dimensions
-        are TZYX, 3 dimensions TYX, 2 dimensions YX."""
-        shape = tuple(load.load_image_file(selection).shape[-4:])
-        if len(shape) == 4:
-            sizes = shape
-        elif len(shape) == 3:
-            self.logger.info(
-                f'[WARNING]: Selected file "{selection}" has 3 dimensions. '
-                f'Assuming SizeZ=1 and SizeT={shape[0]}.'
-            )
-            sizes = (shape[0], 1, *shape[1:])
-        elif len(shape) == 2:
-            sizes = (1, 1, *shape)
-        else:
-            # Scalar or 1D array
-            shape, sizes = (1, 1), (1, 1, 1, 1)
-        return {**dict(zip(_SIZE_KEYS, sizes)), 'img_data_shape': shape}
-
     def _loadSelectionSourcePosData(self, selection):
-        """posData of the selected file, with the metadata of its Position
-        if the file is in a Cell-ACDC Images folder."""
-        source_pos_data = load.loadData(selection, '', QParent=self)
-        source_pos_data.loadImgData(selection)
-        # Standalone files are not in a Cell-ACDC Images folder: keep the
-        # sizes of the image
+        """posData of the selected file (image loaded) with the sizes of the
+        metadata.csv of its folder, else of its image (as
+        `loadData.setNotFoundData` reads a folder without metadata)."""
+        # No QParent: an unreadable file raises (`_resolveSelectionState`
+        # logs it) instead of showing a prompt that loading would ignore
+        source_pos_data = load.loadData(selection, '')
+        source_pos_data.loadImgData()
         try:
-            load.get_posData_metadata(source_pos_data.images_path, '')
             source_pos_data.loadOtherFiles(
-                load_metadata=True,
-                load_customCombineMetrics=True,
-                load_customAnnot=True,
-                loadBkgrROIs=True,
-                load_dataPrep_ROIcoords=True,
-                load_dataprep_free_roi=True,
+                load_metadata=True, load_segm_data=False
             )
-        except Exception:
-            pass
+        except Exception as err:
+            # A malformed metadata.csv, or a folder outside a Cell-ACDC
+            # dataset
+            self.logger.info(
+                f'[WARNING]: Could not read the metadata of "{selection}": '
+                f'{err}. Using the sizes of the image.'
+            )
+            source_pos_data.metadataFound = False
+            source_pos_data.setNotFoundData()
         return source_pos_data
 
     def _selectionMetadataKey(self, selection):
@@ -246,45 +183,58 @@ class WorkflowInputDataDialog(
         return {
             **{key: int(metadata_state.get(key) or 1) for key in _SIZE_KEYS},
             'img_data_shape': metadata_state.get('img_data_shape'),
+            # Sizes edited in the metadata editor (a choice of the user)
+            'edited': bool(metadata_state.get('edited')),
         }
 
-    def _resolveSelectionState(self, selection):
-        """Metadata of `selection` (cached): from `posData`, else from the
-        selected file's Position, else from the file's shape, else sizes
-        of 1 (a name without images, not cached)."""
-        key = self._selectionMetadataKey(selection)
-        if key in self.selection_metadata_state:
-            return self.selection_metadata_state[key]
+    def _isSegmSavedAs2D(self, endname):
+        """Whether the metadata of `posData` says that the segmentation
+        file `endname` is 2D (`loadData.extractMetadata` reads the same
+        row; unknown without it)."""
+        metadata_df = self.posData.metadata_df
+        # None without metadata.csv (`loadData.setNotFoundData`)
+        if metadata_df is None:
+            return False
+        isSegm3Dkey = f'{endname}_isSegm3D'
+        if isSegm3Dkey not in metadata_df.index:
+            return False
+        return str(metadata_df.at[isSegm3Dkey, 'values']).lower() != 'true'
 
-        metadata_state = {}
-        if self.posData is not None:
+    def _resolveSelectionState(self, selection):
+        """Metadata of `selection` (cached, see the class docstring): the
+        edited sizes, else from `posData` for an option (read again), else
+        from the file (resolved once), else sizes of 1 (a name without
+        images, not cached)."""
+        key = self._selectionMetadataKey(selection)
+        cached = self.selection_metadata_state.get(key)
+        isOption = (
+            self.posData is not None and selection in self.selection_options
+        )
+        if cached is not None and (cached['edited'] or not isOption):
+            return cached
+
+        if isOption:
             metadata_state = self._metadataFromPosData(self.posData)
-        elif not os.path.isfile(selection):
-            # No source (no images): cached, these sizes of 1 would replace
-            # the real ones when `setContent` re-keys the name to its file
-            return self._normalizeMetadataState({})
-        else:
-            # The selected file or its Position's metadata may be
-            # unreadable (e.g. an empty SizeT is NaN)
+            if self.type == 'segmentation' and self._isSegmSavedAs2D(selection):
+                # E.g. segmented on a projection of the z-stack
+                metadata_state['SizeZ'] = 1
+        elif os.path.isfile(selection):
+            # E.g. a file that is no image (All Files)
             try:
-                source_pos_data = self._loadSelectionSourcePosData(selection)
-                metadata_state = self._normalizeMetadataState(
-                    self._metadataFromPosData(source_pos_data)
+                metadata_state = self._metadataFromPosData(
+                    self._loadSelectionSourcePosData(selection)
                 )
             except Exception as err:
                 self.logger.info(
-                    f'[WARNING]: Failed to load metadata for selected file '
-                    f'"{selection}" via loadData: {err}. '
-                    'Falling back to direct file shape.'
+                    f'[WARNING]: Could not read "{selection}": {err}. '
+                    'Using default dimensions.'
                 )
-                try:
-                    metadata_state = self._metadataFromImageFile(selection)
-                except Exception as shape_err:
-                    self.logger.info(
-                        f'[WARNING]: Could not read image shape for '
-                        f'"{selection}": {shape_err}. '
-                        'Using default dimensions.'
-                    )
+                metadata_state = {}
+        else:
+            # No source (no images): not cached, these sizes of 1 would
+            # replace the real ones when `setContent` re-keys the name to
+            # its file
+            return self._normalizeMetadataState({})
 
         metadata_state = self._normalizeMetadataState(metadata_state)
         self.selection_metadata_state[key] = metadata_state
@@ -320,8 +270,9 @@ class WorkflowInputDataDialog(
         self.selectionChanged(filepath)
 
     def editSelectionMetadata(self):
-        """Edit the sizes of the current selection in the metadata editor
-        (they replace the cached ones)."""
+        """Edit SizeT and SizeZ of the current selection in the metadata
+        editor of Cell-ACDC (`QDialogMetadata`, checked against the image
+        shape): they replace the cached sizes for good."""
         selection = (
             self.selection_widget.currentText().strip() or self.selected_value
         )
@@ -342,26 +293,32 @@ class WorkflowInputDataDialog(
             return
 
         metadata_state = self._resolveSelectionState(selection)
+        shape = metadata_state['img_data_shape']
         # The editor does not block this dialog
         self.ok_button.setEnabled(False)
         self.cancel_button.setEnabled(False)
         try:
-            metadataWin = WorkflowCardMetadataDialog(
-                metadata_state=metadata_state,
-                selection_label=self._getSelectionLabel(selection),
-                parent=self,
+            # Only the sizes: the workflow writes no metadata.csv
+            metadataWin = dialogs_metadata.QDialogMetadata(
+                metadata_state['SizeT'], metadata_state['SizeZ'],
+                1.0, 1.0, 1.0, 1.0, True, False, False, parent=self,
+                imgDataShape=None if shape is None else tuple(shape),
+                askSegm3D=False, askAdditionalFields=False,
             )
             metadataWin.exec_()
         finally:
             self.ok_button.setEnabled(True)
             self.cancel_button.setEnabled(True)
+        metadataWin.deleteLater()
         if metadataWin.cancel:
             return
 
         key = self._selectionMetadataKey(selection)
         self.selection_metadata_state[key] = {
-            **metadataWin.sizes,
-            'img_data_shape': metadata_state['img_data_shape'],
+            **metadata_state,
+            'SizeT': metadataWin.SizeT,
+            'SizeZ': metadataWin.SizeZ,
+            'edited': True,
         }
         self.selectionChanged(selection)
 
@@ -453,8 +410,9 @@ class WorkflowInputDataDialog(
         The previous selection stays selected and is confirmed again with
         the sizes of `posData` (the window's, None without images): if it is
         neither an option nor a file anymore it is added back in red. The
-        metadata of the options and files is kept (also the one restored
-        from a saved workflow).
+        cached metadata of the options and files is kept (also the one
+        restored from a saved workflow): options read their sizes again
+        unless they were edited.
         """
         self.posData = posData
 

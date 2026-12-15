@@ -22,6 +22,7 @@ from cellacdc.myutils import app_info, segm_models
 from cellacdc.service import model_execution
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.shared.dialogs import metadata as dialogs_metadata
 from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from cellacdc.workflow_gui import cards as workflow_cards
@@ -221,9 +222,11 @@ def test_window_renders_every_card_preview(buildWin, expPath, cardRecords):
 
     win.selectedExpPaths = {expPath: ['Position_1']}
     win.initData()
-    assert win.img_channels == {'phase'}
-    assert win.segm_channels == {'segm'}
+    assert win.img_channels == ['phase']
+    assert win.segm_channels == ['segm']
     assert win.posData.SizeT == 2
+    # From the image: the metadata has no SizeY/SizeX
+    assert (win.posData.SizeY, win.posData.SizeX) == (10, 10)
 
     win._rebuildSidebarCards(build_widgets=True)
     previews = [
@@ -439,7 +442,7 @@ def test_new_workflow_without_images(
     assert selectWindows[0].allowEmptySelection
     assert win.data_loaded
     assert win.selectedExpPaths == {}
-    assert win.img_channels == set() and win.segm_channels == set()
+    assert win.img_channels == [] and win.segm_channels == []
     assert win.sidebar.isEnabled() and win.dropZone.isEnabled()
     assert win.saveAction.isEnabled()
     assert cardRecords.messages == []
@@ -794,7 +797,7 @@ def _answerPrompts(monkeypatch, answer=None):
 
 def _writeExperiment(exp_path, SizeT, shape=(10, 10), SizeZ=1, channel='phase'):
     """Experiment folder like `expPath` with `SizeT` frames of `shape`
-    (the window loads no images: `SizeZ` is only in the metadata)."""
+    (`SizeZ` is only in the metadata)."""
     images_path = os.path.join(exp_path, 'Position_1', 'Images')
     os.makedirs(images_path)
     skimage.io.imsave(
@@ -943,8 +946,43 @@ def test_input_cards_get_the_new_experiment_data(
     assert imgCard.dialog.posData is win.posData
     _clickOk(imgCard.dialog)
     assert imgCard.output_types[0].SizeT == 5
+    # From the image: the metadata has no SizeY/SizeX
+    assert _outputSize(imgCard) == (20, 30)
     # The window is raised after 50 ms
     QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_channels_keep_the_order_of_the_first_position(buildWin, tmp_path):
+    """The options are the channels of the first Position in the order
+    Cell-ACDC lists them (`getBasenameAndChNames`), without those another
+    Position lacks (they were sets: their order changed from session to
+    session)."""
+    exp_path = tmp_path / 'exp'
+    positions = {
+        'Position_1': ('phase', 'GFP', 'mCherry'),
+        'Position_2': ('mCherry', 'phase'),
+    }
+    for pos, channels in positions.items():
+        images_path = exp_path / pos / 'Images'
+        os.makedirs(images_path)
+        for channel in channels:
+            skimage.io.imsave(
+                images_path / f'{BASENAME}{channel}.tif',
+                np.zeros((10, 10), dtype=np.uint16), check_contrast=False
+            )
+        pd.DataFrame({
+            'Description': [
+                'basename',
+                *(f'channel_{i}_name' for i in range(len(channels)))
+            ],
+            'values': [BASENAME, *channels],
+        }).to_csv(images_path / f'{BASENAME}metadata.csv', index=False)
+    win = buildWin()
+    win.selectedExpPaths = {str(exp_path): list(positions)}
+    win.initData()
+    assert win.img_channels == ['mCherry', 'phase']
+    assert win.segm_channels == []
 
 
 @pytest.mark.slow
@@ -1131,21 +1169,13 @@ def _outputSize(card):
 
 @pytest.mark.slow
 def test_crop_card_keeps_the_selected_roi(
-        loadedWin, buildWin, expPath, browsedRois, tmp_path
+        loadedWin, buildWin, browsedRois, tmp_path
     ):
     """The selected ROI is kept while the dialog is hidden (saves, undo
     snapshots, reopening), restored by Cancel with the card's output, and
-    a loaded card in browse mode reads the browsed table again."""
-    # The window loads no images: the image size is read from the metadata
-    metadata_path = os.path.join(
-        expPath, 'Position_1', 'Images', f'{BASENAME}metadata.csv'
-    )
-    pd.concat([
-        pd.read_csv(metadata_path),
-        pd.DataFrame({'Description': ['SizeY', 'SizeX'], 'values': [10, 10]}),
-    ]).to_csv(metadata_path, index=False)
+    a loaded card in browse mode reads the browsed table again (the image
+    size, 10 x 10, comes from the image: the metadata has none)."""
     win = loadedWin
-    win.initData()
     imgCard = _addCard(win, 'input_image')
     cropCard = _addCard(win, 'crop_images', x=250, ok=False)
     _connect(win, imgCard, 0, cropCard, 0)
@@ -1192,7 +1222,6 @@ def test_crop_mode_change_lists_the_rois_of_the_new_source(
     # Exceptions raised in Qt slots only reach sys.excepthook
     monkeypatch.setattr(sys, 'excepthook', lambda *args: errors.append(args))
     win = loadedWin
-    win.posData.SizeY = win.posData.SizeX = 10
     _writeRoiCsv(
         browsedRois.with_name('loaded_rois.csv'), {0: (0, 4, 0, 6)}
     )
@@ -1210,11 +1239,13 @@ def test_crop_mode_change_lists_the_rois_of_the_new_source(
     assert dialog.getContent()['ROI_coords']['size_x'] == 4
 
 
+@pytest.mark.parametrize('SizeT, SizeZ', [(None, 1), (1, 'abc')])
 def test_input_selection_with_malformed_metadata_uses_the_image_shape(
-        app, tmp_path
+        app, tmp_path, SizeT, SizeZ
     ):
     """Without loaded experiment folders, a selected file whose Position
-    metadata cannot be read gets the sizes of the image."""
+    metadata cannot be read gets the sizes of the image (a malformed SizeZ
+    gave sizes of 1: SizeT was already read)."""
     images_path = tmp_path / 'Position_1' / 'Images'
     os.makedirs(images_path)
     tif_path = images_path / f'{BASENAME}phase.tif'
@@ -1223,7 +1254,7 @@ def test_input_selection_with_malformed_metadata_uses_the_image_shape(
     )
     pd.DataFrame({
         'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
-        'values': [None, 1, BASENAME, 'phase'],
+        'values': [SizeT, SizeZ, BASENAME, 'phase'],
     }).to_csv(images_path / f'{BASENAME}metadata.csv', index=False)
     records = _Records()
     logger = logging.getLogger(f'{__name__}.inputData')
@@ -1243,7 +1274,45 @@ def test_input_selection_with_malformed_metadata_uses_the_image_shape(
     assert (output.SizeT, output.SizeZ, output.SizeY, output.SizeX) == (
         1, 1, 10, 12
     )
-    assert any('Falling back to direct file shape' in m for m in records.messages)
+    assert any(
+        'Using the sizes of the image' in message
+        for message in records.messages
+    )
+
+
+def test_file_of_another_experiment_gets_its_own_sizes(loadedWin, tmp_path):
+    """A file of another experiment selected while data is loaded gets the
+    sizes of its own folder and image (it got those of the loaded data)."""
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 5, shape=(20, 30))
+    tif_path = os.path.join(
+        exp_path, 'Position_1', 'Images', f'{BASENAME}phase.tif'
+    )
+    imgCard = _addCard(loadedWin, 'input_image', ok=False)
+    dialog = imgCard.dialog
+    dialog.selection_widget.setCurrentIndex(
+        dialog._ensureSelectionItem(tif_path)
+    )
+    _clickOk(dialog)
+    output = imgCard.output_types[0]
+    assert (output.SizeT, output.SizeZ, output.SizeY, output.SizeX) == (
+        5, 1, 20, 30
+    )
+
+
+@pytest.mark.parametrize('isSegm3D, SizeZ', [(False, 1), (True, 3)])
+def test_segmentation_input_follows_the_saved_isSegm3D(
+        loadedWin, expPath, isSegm3D, SizeZ
+    ):
+    """A segmentation of z-stack data saved as 2D (metadata row
+    `segm_isSegm3D`, e.g. segmented on a projection) has SizeZ 1: it had
+    the SizeZ of the images and the cards downstream took it for 3D."""
+    _setMetadata(expPath, SizeZ=3, segm_isSegm3D=isSegm3D)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    segmCard = _addCard(win, 'input_segmentation', x=250)
+    assert imgCard.output_types[0].SizeZ == 3
+    assert segmCard.output_types[0].SizeZ == SizeZ
 
 
 def test_zstack_and_crop_cards_take_the_sizes_of_their_input(loadedWin):
@@ -2233,8 +2302,7 @@ def test_crop_card_forgets_the_loaded_rois_without_images(
 
 
 def _setMetadata(exp_path, **values):
-    """Set the metadata `values` of Position_1 of `exp_path` (the window
-    loads no images: the sizes come from the metadata)."""
+    """Set the metadata `values` of Position_1 of `exp_path`."""
     metadata_path = os.path.join(
         exp_path, 'Position_1', 'Images', f'{BASENAME}metadata.csv'
     )
@@ -2307,7 +2375,6 @@ def test_crop_card_keeps_its_roi_without_images(
         expPath, 'Position_1', 'Images', f'{BASENAME}dataPrepROIs_coords.csv'
     )
     _writeRoiCsv(roi_csv, {0: (1, 4, 2, 9), 1: (0, 6, 0, 5)})
-    _setMetadata(expPath, SizeY=10, SizeX=10)
     win = loadedWin
     win.initData()
     imgCard = _addCard(win, 'input_image')
@@ -2479,6 +2546,47 @@ def test_metadata_of_a_selection_missing_in_the_data_is_not_edited(
 
     assert [title for title, _ in shown] == ['Selection not available']
     assert dialog.selection_metadata_state == cached
+
+
+def test_input_card_reads_its_sizes_again_unless_edited(
+        loadedWin, expPath, monkeypatch
+    ):
+    """Metadata... opens the metadata editor of Cell-ACDC (SizeT and SizeZ;
+    SizeY and SizeX come from the image): the edited sizes are kept when
+    the folder is loaded again, while an option not edited reads its
+    changed metadata.csv (the first sizes were kept for good)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    segmCard = _addCard(win, 'input_segmentation', x=250)
+    editors = []
+
+    def exec_(self):
+        editors.append([
+            button.isHidden() for button in
+            self.findChildren(widgets_push_buttons.addPushButton)
+        ])
+        # The 2 frames of the image read as z-slices
+        self.SizeT_SpinBox.setValue(1)
+        self.SizeZ_SpinBox.setValue(2)
+        self.okButton.click()
+
+    monkeypatch.setattr(dialogs_metadata.QDialogMetadata, 'exec_', exec_)
+    imgCard._openDialog()
+    imgCard.dialog.editSelectionMetadata()
+    _clickOk(imgCard.dialog)
+    # No "Add custom field": the workflow saves no metadata
+    assert editors == [[True]]
+    sizes = ('SizeT', 'SizeZ', 'SizeY', 'SizeX')
+    output = imgCard.output_types[0]
+    assert [getattr(output, size) for size in sizes] == [1, 2, 10, 10]
+
+    _setMetadata(expPath, SizeZ=3)
+    win.initData()
+    win._notifyDialogsNewImageLoaded()
+    output = imgCard.output_types[0]
+    assert [getattr(output, size) for size in sizes] == [1, 2, 10, 10]
+    output = segmCard.output_types[0]
+    assert [getattr(output, size) for size in sizes] == [2, 3, 10, 10]
 
 
 # --- review suggestions of PR #1067 ---

@@ -1483,7 +1483,7 @@ def is_bkgrROIs_present(images_path):
 
 class loadData:
     def __init__(
-            self, imgPath, user_ch_name=None, 
+            self, imgPath, user_ch_name, 
             relPathDepth=3, QParent=None, log_func=None
         ):
         self.fluo_data_dict = {}
@@ -1495,12 +1495,7 @@ class loadData:
         # when the imgPath is the symlink.ini file
         self.imgPath = imgPath.split(';;')[0]
         self.user_ch_name = user_ch_name
-        if os.path.basename(imgPath) == 'Images' and os.path.isdir(imgPath):
-            # A Position without a channel file (e.g., the workflow GUI)
-            self.images_path = imgPath
-            self.imgPath = None
-        else:
-            self.images_path = os.path.dirname(imgPath)
+        self.images_path = os.path.dirname(imgPath)
         self.images_folder_files = os.listdir(self.images_path)
         self.pos_path = os.path.dirname(self.images_path)
         self.spotmax_out_path = os.path.join(self.pos_path, 'spotMAX_output')
@@ -3361,10 +3356,7 @@ class loadData:
         base_path = os.path.join(self.images_path, basename)
         self.slice_used_align_path = f'{base_path}slice_used_alignment.csv'
         self.slice_used_segm_path = f'{base_path}slice_segm.csv'
-        if self.user_ch_name:
-            self.align_npz_path = f'{base_path}{self.user_ch_name}_aligned.npz'
-        else:
-            self.align_npz_path = None
+        self.align_npz_path = f'{base_path}{self.user_ch_name}_aligned.npz'
         self.align_old_path = f'{base_path}phc_aligned.npy'
         self.align_shifts_path = f'{base_path}align_shift.npy'
         self.segm_npz_path = f'{base_path}{segm_endname}'

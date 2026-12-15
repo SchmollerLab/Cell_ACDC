@@ -161,13 +161,12 @@ class BayesianTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_
         self.requiresInputImage = True
         self.optional_inputs_n = {1: True}
 
-        # The workflow GUI loads the Positions without their images
-        img_data_shape = getattr(posData, 'img_data_shape', None)
-        if img_data_shape is None:
+        # Until an input gives the sizes (`updatedInputTypes`): the image
+        # size of the loaded data, 512 x 512 without images
+        if posData is None:
             segm_shape = (1, 512, 512)
         else:
-            Y, X = img_data_shape[-2:]
-            segm_shape = (posData.SizeZ if posData.isSegm3D else 1, Y, X)
+            segm_shape = (1, *posData.img_data_shape[-2:])
         self._defaultSegmShape = segm_shape
 
         super().__init__(segm_shape, parent=parent)
