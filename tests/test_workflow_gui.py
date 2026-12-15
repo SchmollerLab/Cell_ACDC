@@ -211,6 +211,7 @@ def _connect(win, outCard, outIdx, inCard, inIdx, outputFirst=True):
     return ((outCard.card_id, outIdx), (inCard.card_id, inIdx))
 
 
+@pytest.mark.slow
 def test_window_renders_every_card_preview(buildWin, expPath, cardRecords):
     win = buildWin()
     # Disabled until experiment data is loaded
@@ -1407,6 +1408,7 @@ def test_set_measurements_card_accepts_a_measurements_connection(loadedWin):
 # --- round 2 dialogs fixes ---
 
 
+@pytest.mark.slow
 def test_input_cards_follow_the_new_experiment_without_ok(
         loadedWin, tmp_path, monkeypatch
     ):
