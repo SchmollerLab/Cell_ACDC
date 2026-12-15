@@ -1455,3 +1455,35 @@ def test_ok_in_a_dialog_still_open_is_an_undo_step(loadedWin):
     (card,) = _cardsByKey(win, 'preprocess_image')
     assert card.dialog.getContent() == content
 
+
+@pytest.mark.slow
+def test_saving_without_images_keeps_the_experiment_folders(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """A workflow loaded with 'Continue without images' saves the folders
+    it was saved with until other folders are selected (they were replaced
+    by none, so the next load gave no hint of them)."""
+    win = loadedWin
+    _addCard(win, 'input_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    main_json_path = save_dir / 'main.json'
+    main_data = json.loads(main_json_path.read_text())
+    movedExpPaths = {str(tmp_path / 'moved'): ['Position_1']}
+    main_data['selectedExpPaths'] = movedExpPaths
+    main_json_path.write_text(json.dumps(main_data))
+
+    _answerPrompts(monkeypatch, 'Continue without images')
+    assert win._loadWorkflowFromPath(str(save_dir))
+    _addCard(win, 'input_segmentation', x=250)
+    win.saveWorkflow(str(save_dir))
+    main_data = json.loads(main_json_path.read_text())
+    assert main_data['selectedExpPaths'] == movedExpPaths
+
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    win.saveWorkflow(str(save_dir))
+    main_data = json.loads(main_json_path.read_text())
+    assert main_data['selectedExpPaths'] == {expPath: ['Position_1']}
+    # The window is raised after 50 ms
+    QTest.qWait(100)

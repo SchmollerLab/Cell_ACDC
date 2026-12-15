@@ -108,6 +108,9 @@ class WorkflowGui(QMainWindow):
         self._version = version
         self.closeGUI = False
         self.selectedExpPaths = None
+        # Folders of the loaded workflow that could not be loaded ('Continue
+        # without images'): saved again until other folders are selected
+        self._unloadedExpPaths = {}
         self.loadedWorkflowPath = None
         self.unsaved_work = False
         # The canvas is being rebuilt (undo/redo, loading a workflow): its
@@ -836,9 +839,12 @@ class WorkflowGui(QMainWindow):
             if self._warnExperimentDataNotLoaded(
                     selectedExpPaths, e, offerWithoutImages
                 ):
-                return self._setExperimentData({})
+                loaded = self._setExperimentData({})
+                self._unloadedExpPaths = selectedExpPaths
+                return loaded
             return False
 
+        self._unloadedExpPaths = {}
         self._rebuildSidebarCards(build_widgets=True)
         self.data_loaded = True
         self._setWorkflowUIEnabled(True)
@@ -1199,7 +1205,7 @@ class WorkflowGui(QMainWindow):
         main_data = {
             'cards': cards_data,
             'lines': self._linesState(),
-            'selectedExpPaths': self.selectedExpPaths or {},
+            'selectedExpPaths': self.selectedExpPaths or self._unloadedExpPaths,
         }
         main_json_path = os.path.join(save_dir, 'main.json')
         load.write_json(main_data, main_json_path, indent=2)
