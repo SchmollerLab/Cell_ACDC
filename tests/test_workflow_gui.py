@@ -620,6 +620,7 @@ def test_undo_and_redo_do_not_prepare_the_segment_model_again(
     assert win.records.errors() == []
 
 
+@pytest.mark.slow
 def test_the_selection_scan_sees_the_tracker_list_of_the_track_card():
     """`test_single_choices_read_by_index_require_a_selection` only sees
     lists built and indexed in the same function: it must see the tracker
