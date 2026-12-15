@@ -96,9 +96,8 @@ class WorkflowInputDataDialog(
     The metadata of a selection is resolved once and cached in
     `selection_metadata_state` (key: the selection's file path, if found):
     from `posData`, else from the selected file's Position, else from the
-    file's shape. Segmentations of a z-projection (segmInfo.csv) get
-    SizeZ 1. The metadata editor replaces the cached sizes, which are saved
-    with the selection.
+    file's shape. The metadata editor replaces the cached sizes, which are
+    saved with the selection.
 
     Args:
         selection_options (set or list): Available options.
@@ -215,7 +214,6 @@ class WorkflowInputDataDialog(
                 load_metadata=True,
                 load_customCombineMetrics=True,
                 load_customAnnot=True,
-                loadSegmInfo=self.type == 'segmentation',
                 loadBkgrROIs=True,
                 load_dataPrep_ROIcoords=True,
                 load_dataprep_free_roi=True,
@@ -249,29 +247,6 @@ class WorkflowInputDataDialog(
             'img_data_shape': metadata_state.get('img_data_shape'),
         }
 
-    def _applySegmInfoAdjustmentsToMetadata(
-            self, metadata_state, selection, source_pos_data
-        ):
-        """Set SizeZ to 1 for a segmentation of a z-projection
-        (`which_z_proj` of segmInfo.csv)."""
-        if self.type != 'segmentation':
-            return
-        # No posData without images, no segmInfo_df when loading the
-        # selected file's Position failed
-        segm_info_df = getattr(source_pos_data, 'segmInfo_df', None)
-        if segm_info_df is None:
-            return
-
-        segm_info_key = selection
-        if os.path.isfile(selection):
-            filename = os.path.splitext(os.path.basename(selection))[0]
-            segm_info_key = filename.removeprefix(source_pos_data.basename)
-        if segm_info_key not in segm_info_df.index:
-            return
-        proj_method = segm_info_df.loc[segm_info_key]['which_z_proj']
-        if proj_method != 'single z-slice':
-            metadata_state['SizeZ'] = 1
-
     def _resolveSelectionState(self, selection):
         """Metadata of `selection` (cached): from `posData`, else from the
         selected file's Position, else from the file's shape, else sizes
@@ -280,10 +255,9 @@ class WorkflowInputDataDialog(
         if key in self.selection_metadata_state:
             return self.selection_metadata_state[key]
 
-        source_pos_data = self.posData
         metadata_state = {}
-        if source_pos_data is not None:
-            metadata_state = self._metadataFromPosData(source_pos_data)
+        if self.posData is not None:
+            metadata_state = self._metadataFromPosData(self.posData)
         elif os.path.isfile(selection):
             # The selected file or its Position's metadata may be
             # unreadable (e.g. an empty SizeT is NaN)
@@ -308,9 +282,6 @@ class WorkflowInputDataDialog(
                     )
 
         metadata_state = self._normalizeMetadataState(metadata_state)
-        self._applySegmInfoAdjustmentsToMetadata(
-            metadata_state, selection, source_pos_data
-        )
         self.selection_metadata_state[key] = metadata_state
         return metadata_state
 
