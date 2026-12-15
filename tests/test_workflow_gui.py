@@ -569,3 +569,26 @@ def test_replaced_cards_delete_their_dialogs(loadedWin):
     with pytest.raises(RuntimeError, match='deleted'):
         openDialog.isVisible()
     assert len(win.findChildren(QDialog)) == numDialogs
+
+
+def test_removing_the_start_card_cancels_the_connection(loadedWin):
+    """A connection started on a card that is then deleted (or replaced by
+    undo) is cancelled: the next click on an input connected a card that no
+    longer existed (RuntimeError, a dangling connection saved)."""
+    win = loadedWin
+    zone = win.dropZone
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+
+    zone.handleCircleClick(imgCard, True, 0, QPointF())
+    imgCard._deleteCard()
+    flushDeferredDeletes()
+    zone.handleCircleClick(segmentCard, False, 0, QPointF())
+    assert zone.lines == []
+    # The click started a new connection
+    assert zone.connection_start[0] is segmentCard
+
+    zone.cancelConnection()
+    zone.handleCircleClick(segmentCard, False, 0, QPointF())
+    win._onUndoTriggered()
+    assert zone.connection_start is None

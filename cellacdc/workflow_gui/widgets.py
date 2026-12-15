@@ -1085,6 +1085,8 @@ class WorkflowZone(QGraphicsView):
         if card_id not in self.cards:
             return  # Not added (first dialog cancelled early) or removed already
 
+        if self.connection_start is not None and self.connection_start[0] is card_widget:
+            self.cancelConnection()
         with self._undoableChange():
             self.scene.removeItem(self.cards.pop(card_id))
             self.removeLineKeys([
