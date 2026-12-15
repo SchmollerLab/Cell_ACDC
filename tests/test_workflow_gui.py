@@ -3,6 +3,7 @@ window builds, the sidebar renders the preview of every card, every card
 type can be added to the canvas, connections and their validation, the
 save/load round trip, saving never touches other files of the folder, and
 "proceed without images" when selecting the experiment folders."""
+import copy
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ import skimage.io
 from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
 from qtpy.QtGui import QMouseEvent, QPen
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QDialog
+from qtpy.QtWidgets import QApplication, QComboBox, QDialog
 
 from cellacdc.myutils import app_info, segm_models
 from cellacdc.service import model_execution
@@ -791,12 +792,13 @@ def _answerPrompts(monkeypatch, answer=None):
     return shown
 
 
-def _writeExperiment(exp_path, SizeT, shape=(10, 10)):
-    """Experiment folder like `expPath` with `SizeT` frames of `shape`."""
+def _writeExperiment(exp_path, SizeT, shape=(10, 10), SizeZ=1, channel='phase'):
+    """Experiment folder like `expPath` with `SizeT` frames of `shape`
+    (the window loads no images: `SizeZ` is only in the metadata)."""
     images_path = os.path.join(exp_path, 'Position_1', 'Images')
     os.makedirs(images_path)
     skimage.io.imsave(
-        os.path.join(images_path, f'{BASENAME}phase.tif'),
+        os.path.join(images_path, f'{BASENAME}{channel}.tif'),
         np.zeros((SizeT, *shape), dtype=np.uint16), check_contrast=False
     )
     np.savez_compressed(
@@ -805,7 +807,7 @@ def _writeExperiment(exp_path, SizeT, shape=(10, 10)):
     )
     pd.DataFrame({
         'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
-        'values': [SizeT, 1, BASENAME, 'phase'],
+        'values': [SizeT, SizeZ, BASENAME, channel],
     }).to_csv(os.path.join(images_path, f'{BASENAME}metadata.csv'), index=False)
     return exp_path
 
@@ -2101,3 +2103,370 @@ def test_undo_and_loading_connect_the_cards_upstream_first(
     other = buildWin()
     assert other._loadWorkflowFromPath(save_dir)
     assert _zSlices(other) == [1, 8]
+
+
+# --- round 3 dialog fixes ---
+
+
+@pytest.mark.slow
+def test_input_card_keeps_its_sizes_after_an_empty_folder_selection(
+        loadedWin, expPath, monkeypatch
+    ):
+    """Open New Image Folder... with an empty selection caches no sizes of
+    1 under the channel name: Cancel after loading the experiment again
+    keeps its sizes (the cached 1s replaced them)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    _selectExperimentFolders(monkeypatch, {})
+    win._onLoadImagesTriggered()
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeT == 2
+
+    imgCard._openDialog()
+    imgCard.dialog.cancel_button.click()
+    assert imgCard.output_types[0].SizeT == 2
+    assert all(
+        state['SizeT'] == 2
+        for state in imgCard.dialog.selection_metadata_state.values()
+    )
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_zstack_card_keeps_the_loaded_data_prep_mode_without_data(
+        loadedWin, buildWin, expPath, tmp_path, monkeypatch
+    ):
+    """A confirmed "Single plane (data prep) from loaded folder" stays
+    selected and turns the card with a 3D input red when the loaded data
+    has no segmInfo.csv, also after Cancel and loading the saved workflow
+    (it became "Do not collapse" without notice)."""
+    _setMetadata(expPath, SizeZ=3)
+    _writeSegmInfo(expPath)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    card = _addCard(win, 'zstack_manipulation', x=250, ok=False)
+    _connect(win, imgCard, 0, card, 0)
+    selector = card.dialog.collapse3dTo2dSelector
+    _selectItem(selector, 'single_plane_data_prep_loaded')
+    _clickOk(card.dialog)
+    assert not card._has_invalid_selection
+
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 2, SizeZ=3)
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert selector.currentData() == 'single_plane_data_prep_loaded'
+    assert card._has_invalid_selection
+    assert 'Please, load data' in card._invalid_selection_value
+
+    card._openDialog()
+    _selectItem(selector, 'max')
+    assert not card._has_invalid_selection
+    card.dialog.cancel_clicked()
+    assert selector.currentData() == 'single_plane_data_prep_loaded'
+    assert card._has_invalid_selection
+
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    other = buildWin()
+    assert other._loadWorkflowFromPath(save_dir)
+    (loadedCard,) = _cardsByKey(other, 'zstack_manipulation')
+    content = loadedCard.dialog.getContent()
+    assert content['collapse_3d_to_2d'] == 'single_plane_data_prep_loaded'
+    assert loadedCard._has_invalid_selection
+
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert not card._has_invalid_selection
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_crop_card_forgets_the_loaded_rois_without_images(
+        loadedWin, expPath, monkeypatch
+    ):
+    """After Open New Image Folder... with an empty selection the crop card
+    with "Use crop from loaded image" lists no ROIs and turns red (it kept
+    the ROIs of the previous experiment)."""
+    _writeRoiCsv(
+        os.path.join(
+            expPath, 'Position_1', 'Images',
+            f'{BASENAME}dataPrepROIs_coords.csv'
+        ),
+        {0: (1, 4, 2, 9)}
+    )
+    win = loadedWin
+    win.initData()
+    cropCard = _addCard(win, 'crop_images', ok=False)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_prep_loaded')
+    assert dialog.roiSelector.count() == 1
+    _clickOk(dialog)
+
+    _selectExperimentFolders(monkeypatch, {})
+    win._onLoadImagesTriggered()
+    assert win.posData is None
+    content = dialog.getContent()
+    assert content['crop_images_mode'] == 'crop_data_prep_loaded'
+    assert dialog.roiSelector.count() == 0
+    assert content['ROI_coords'] is None
+    assert cropCard.output_types[0] == workflow_data_types.WfImageDC()
+    assert cropCard._has_invalid_selection
+    assert 'Please, load data' in cropCard._invalid_selection_value
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+# --- round 4 dialog fixes ---
+
+
+def _setMetadata(exp_path, **values):
+    """Set the metadata `values` of Position_1 of `exp_path` (the window
+    loads no images: the sizes come from the metadata)."""
+    metadata_path = os.path.join(
+        exp_path, 'Position_1', 'Images', f'{BASENAME}metadata.csv'
+    )
+    df = pd.read_csv(metadata_path).set_index('Description')
+    for key, value in values.items():
+        df.loc[key, 'values'] = value
+    df.reset_index().to_csv(metadata_path, index=False)
+
+
+def _writeSegmInfo(exp_path):
+    """segmInfo.csv of Position_1 of `exp_path` with a data prep z-slice."""
+    pd.DataFrame({
+        'filename': [f'{BASENAME}phase'], 'frame_i': [0],
+        'z_slice_used_dataPrep': [0], 'which_z_proj': ['single z-slice'],
+    }).to_csv(
+        os.path.join(
+            exp_path, 'Position_1', 'Images', f'{BASENAME}segmInfo.csv'
+        ),
+        index=False
+    )
+
+
+@pytest.mark.slow
+def test_zstack_card_ignores_the_collapse_mode_of_a_2d_input(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """A 2D input makes the z-stack card valid with "Single plane (data
+    prep) from loaded folder" and data without segmInfo.csv: the collapse
+    selector is disabled and its mode ignored (the card was red and OK
+    refused every setting, e.g. "Repeat single plane to stack")."""
+    _setMetadata(expPath, SizeZ=3)
+    _writeSegmInfo(expPath)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    card = _addCard(win, 'zstack_manipulation', x=250, ok=False)
+    _connect(win, imgCard, 0, card, 0)
+    dialog = card.dialog
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_data_prep_loaded')
+    _clickOk(dialog)
+    assert card.output_types[0].SizeZ == 1
+    assert not card._has_invalid_selection
+
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 2)
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeZ == 1
+    assert not card._has_invalid_selection
+
+    card._openDialog()
+    assert not dialog.collapse3dTo2dSelector.isEnabled()
+    _selectItem(dialog.expand2dTo3dSelector, 'repeat')
+    _clickOk(dialog)
+    assert not dialog.isVisible()
+    assert card.output_types[0].SizeZ == 2
+    assert not card._has_invalid_selection
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_crop_card_keeps_its_roi_without_images(
+        loadedWin, expPath, monkeypatch
+    ):
+    """The ROI confirmed with "Use crop from loaded image" survives Open
+    New Image Folder... with an empty selection (also in the saved
+    content), and data without it turn the card red (ROI 0 was selected
+    without notice)."""
+    roi_csv = os.path.join(
+        expPath, 'Position_1', 'Images', f'{BASENAME}dataPrepROIs_coords.csv'
+    )
+    _writeRoiCsv(roi_csv, {0: (1, 4, 2, 9), 1: (0, 6, 0, 5)})
+    _setMetadata(expPath, SizeY=10, SizeX=10)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    cropCard = _addCard(win, 'crop_images', x=250, ok=False)
+    _connect(win, imgCard, 0, cropCard, 0)
+    dialog = cropCard.dialog
+    _selectItem(dialog.cropImagesSelector, 'crop_data_prep_loaded')
+    _selectItem(dialog.roiSelector, 1)
+    _clickOk(dialog)
+    assert _outputSize(cropCard) == (5, 6)
+
+    _selectExperimentFolders(monkeypatch, {})
+    win._onLoadImagesTriggered()
+    assert cropCard._has_invalid_selection
+    assert dialog.getContent()['selected_roi_id'] == 1
+
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert dialog.getContent()['selected_roi_id'] == 1
+    assert _outputSize(cropCard) == (5, 6)
+    assert not cropCard._has_invalid_selection
+
+    _writeRoiCsv(roi_csv, {0: (1, 4, 2, 9)})
+    win._onLoadImagesTriggered()
+    content = dialog.getContent()
+    assert content['selected_roi_id'] == 1
+    assert content['ROI_coords'] is None
+    assert cropCard._has_invalid_selection
+    assert 'ROI 1' in cropCard._invalid_selection_value
+
+    # Cancel keeps it, another ROI can be confirmed
+    cropCard._openDialog()
+    dialog.cancel_clicked()
+    assert dialog.getContent()['selected_roi_id'] == 1
+    assert cropCard._has_invalid_selection
+    cropCard._openDialog()
+    _selectItem(dialog.roiSelector, 0)
+    _clickOk(dialog)
+    assert dialog.getContent()['selected_roi_id'] == 0
+    assert _outputSize(cropCard) == (7, 3)
+    assert not cropCard._has_invalid_selection
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_input_card_keeps_the_sizes_of_its_file_after_data_without_it(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """Sizes cached under the channel name while the loaded data lacked
+    the channel (those of the other experiment) do not replace the sizes of
+    the channel's file once its experiment is loaded again (Cancel gave the
+    cached ones). Without images, Metadata... refuses the selection."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    dialog = imgCard.dialog
+    gfp_exp = _writeExperiment(str(tmp_path / 'gfp'), 5, channel='GFP')
+    _selectExperimentFolders(monkeypatch, {gfp_exp: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard._has_invalid_selection
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeT == 2
+    imgCard._openDialog()
+    dialog.cancel_button.click()
+    assert imgCard.output_types[0].SizeT == 2
+
+    _selectExperimentFolders(monkeypatch, {})
+    win._onLoadImagesTriggered()
+    imgCard._openDialog()
+    shown = _answerPrompts(monkeypatch)
+    dialog.editSelectionMetadata()
+    assert [title for title, _ in shown] == ['Selection not available']
+    _clickOk(dialog)
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert imgCard.output_types[0].SizeT == 2
+    imgCard._openDialog()
+    dialog.cancel_button.click()
+    assert imgCard.output_types[0].SizeT == 2
+    assert all(
+        state['SizeT'] == 2
+        for state in dialog.selection_metadata_state.values()
+    )
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_zstack_card_keeps_its_z_slice_when_the_input_changes(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """The input card emits no sizes of 1 after Open New Image Folder...
+    with an empty selection, and the z-stack card keeps its confirmed
+    z-slice (it was lowered to 1 for good): valid with the experiment
+    loaded again, red with fewer z-slices."""
+    _setMetadata(expPath, SizeZ=4)
+    win = loadedWin
+    win.initData()
+    imgCard = _addCard(win, 'input_image')
+    card = _addCard(win, 'zstack_manipulation', x=250, ok=False)
+    _connect(win, imgCard, 0, card, 0)
+    dialog = card.dialog
+    _selectItem(dialog.collapse3dTo2dSelector, 'single_plane_z_slice')
+    dialog.singlePlaneZSliceSpinbox.setValue(3)
+    _clickOk(dialog)
+
+    outputs = []
+    imgCard.dialog.sigSetOutputs.connect(outputs.append)
+    _selectExperimentFolders(monkeypatch, {})
+    win._onLoadImagesTriggered()
+    assert outputs
+    assert all(output[0] == workflow_data_types.WfImageDC() for output in outputs)
+
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert dialog.getContent()['single_plane_z_slice'] == 3
+    assert not card._has_invalid_selection
+
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 2, SizeZ=2)
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert dialog.getContent()['single_plane_z_slice'] == 3
+    assert card._has_invalid_selection
+    assert 'exceeds input SizeZ (2)' in card._invalid_selection_value
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+# --- final dialog fixes ---
+
+
+def test_showing_a_mode_is_no_new_choice(app):
+    """Inserting or removing a mode moves the current item's index: the
+    dialogs must not take it as a new choice of the user (the crop card
+    then replaced its confirmed ROI by the first one of the source)."""
+    comboBox = QComboBox()
+    comboBox.addItem('Do not crop', 'none')
+    comboBox.addItem('Browse...', 'browse')
+    comboBox.setCurrentIndex(1)
+    changes = []
+    comboBox.currentIndexChanged.connect(changes.append)
+
+    workflow_dialogs_preprocessing._showItem(
+        comboBox, True, 1, 'Loaded', 'loaded'
+    )
+    workflow_dialogs_preprocessing._showItem(
+        comboBox, False, 1, 'Loaded', 'loaded'
+    )
+    assert changes == []
+    assert comboBox.currentData() == 'browse'
+
+
+def test_metadata_of_a_selection_missing_in_the_data_is_not_edited(
+        loadedWin, monkeypatch
+    ):
+    """The sizes of a selection that the loaded data lacks are not used:
+    the editor would show and cache the other data's sizes under its
+    name. The user is asked to select available data instead."""
+    card = _addCard(loadedWin, 'input_image')
+    dialog = card.dialog
+    dialog.selection_widget.setCurrentIndex(
+        dialog._ensureSelectionItem('GFP', color='red')
+    )
+    cached = copy.deepcopy(dialog.selection_metadata_state)
+    shown = _answerPrompts(monkeypatch)
+
+    dialog.editSelectionMetadata()
+
+    assert [title for title, _ in shown] == ['Selection not available']
+    assert dialog.selection_metadata_state == cached

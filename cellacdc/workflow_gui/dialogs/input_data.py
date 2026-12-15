@@ -1,6 +1,7 @@
 """Workflow GUI dialogs of the input cards (image and segmentation
 selection, card metadata).
 """
+import html
 import logging
 import os
 import copy
@@ -12,9 +13,10 @@ from qtpy.QtGui import QColor
 from qtpy.QtCore import Signal
 from qtpy.compat import getopenfilename
 
-from cellacdc import load
+from cellacdc import html_utils, load
 from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import base as dialogs_base
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from .. import data_types as workflow_data_types
 from . import content_files as workflow_dialogs_content_files
@@ -249,7 +251,7 @@ class WorkflowInputDataDialog(
     def _resolveSelectionState(self, selection):
         """Metadata of `selection` (cached): from `posData`, else from the
         selected file's Position, else from the file's shape, else sizes
-        of 1."""
+        of 1 (a name without images, not cached)."""
         key = self._selectionMetadataKey(selection)
         if key in self.selection_metadata_state:
             return self.selection_metadata_state[key]
@@ -257,7 +259,11 @@ class WorkflowInputDataDialog(
         metadata_state = {}
         if self.posData is not None:
             metadata_state = self._metadataFromPosData(self.posData)
-        elif os.path.isfile(selection):
+        elif not os.path.isfile(selection):
+            # No source (no images): cached, these sizes of 1 would replace
+            # the real ones when `setContent` re-keys the name to its file
+            return self._normalizeMetadataState({})
+        else:
             # The selected file or its Position's metadata may be
             # unreadable (e.g. an empty SizeT is NaN)
             try:
@@ -322,6 +328,19 @@ class WorkflowInputDataDialog(
         if not selection:
             return
 
+        if not self._isValidSelection(selection):
+            # Its sizes are not used (OK gives the unsized type)
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            msg.warning(
+                self, 'Selection not available', html_utils.paragraph(
+                    f'<b>{html.escape(selection)}</b> is not available in '
+                    'the loaded data.<br><br>'
+                    'Please, select an available channel or browse a file '
+                    'first.<br><br>Thank you for your patience!'
+                )
+            )
+            return
+
         metadata_state = self._resolveSelectionState(selection)
         # The editor does not block this dialog
         self.ok_button.setEnabled(False)
@@ -352,9 +371,15 @@ class WorkflowInputDataDialog(
         self.sigUpdateTitle.emit(
             f'{self.type}: {self._getSelectionLabel(new_selection)}'
         )
+        DataClass = _OUTPUT_DATA_CLASSES[self.type]
+        if not self._isValidSelection(new_selection):
+            # Unsized, as OK gives (e.g. re-added in red by
+            # `new_image_loaded`): sizes of 1 or of data without the
+            # channel reached the cards downstream (z-slice lowered to 1)
+            self.sigSetOutputs.emit({0: DataClass()})
+            return
         metadata_state = self._resolveSelectionState(new_selection)
         sizes = {key: metadata_state[key] for key in _SIZE_KEYS}
-        DataClass = _OUTPUT_DATA_CLASSES[self.type]
         self.sigSetOutputs.emit({0: DataClass(**sizes)})
 
     def _isValidSelection(self, selection):
@@ -394,9 +419,15 @@ class WorkflowInputDataDialog(
     def setContent(self, content):
         """Restore the selection and the metadata of `getContent()` and
         confirm the selection as OK does (Cancel, undo, loading)."""
+        # File paths last: a name re-keyed to its file (sizes cached while
+        # the data lacked it, or edited without images) must not replace
+        # the file's own entry
         self.selection_metadata_state = {
             self._selectionMetadataKey(key): self._normalizeMetadataState(value)
-            for key, value in content['metadata_state'].items()
+            for key, value in sorted(
+                content['metadata_state'].items(),
+                key=lambda item: os.path.isfile(item[0])
+            )
         }
         value = content['selected_value']
         # Empty without options (no images)
