@@ -66,17 +66,6 @@ def _squeezeZ(arr):
     return arr[:, 0] if arr.shape[1] == 1 else arr
 
 
-def _checkSameCrop(card, first, second, names, position):
-    """Raise `WorkflowError` unless the two inputs lie at the same place of
-    the Position's frame (`WorkflowData.crop`); `names` names them."""
-    if first.crop != second.crop:
-        raise WorkflowError(
-            f'{card.label}: {names[1]} and {names[0]} are not cropped the '
-            f'same way on {position.relPath} ({second.crop} and '
-            f'{first.crop}): connect inputs cropped by the same ROI.'
-        )
-
-
 @dataclasses.dataclass
 class _SegmModel:
     execution: model_execution.ModelExecution
@@ -155,10 +144,10 @@ class SegmentRunner(engine.CardRunner):
                     f'{second.data.shape}, the image (input 1) '
                     f'{image.data.shape} on {position.relPath}.'
                 )
-            _checkSameCrop(
-                card, image, second,
-                ('the image (input 1)', 'the second channel (input 2)'),
-                position
+            execution_data.same_crop(
+                image, second,
+                f'The image (input 1) and the second channel (input 2) of '
+                f'{card.label} on {position.relPath}'
             )
         resource = context.resources[card.card_id]
         model = resource.model
@@ -366,10 +355,10 @@ class TrackRunner(engine.CardRunner):
         if 1 in card.inputs:
             image = self.input(card, inputs, 1, 'img')
             execution_data.same_shape_yx(segm.data, image.data, card.label)
-            _checkSameCrop(
-                card, segm, image,
-                ('the segmentation (input 1)', 'the image (input 2)'),
-                position
+            execution_data.same_crop(
+                segm, image,
+                f'The segmentation (input 1) and the image (input 2) of '
+                f'{card.label} on {position.relPath}'
             )
             image = _squeezeZ(image.data)
         elif self._trackerName(card) == 'BayesianTracker':

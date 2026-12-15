@@ -1065,7 +1065,7 @@ def test_set_measurements_keeps_the_tracker_table(tmp_path):
     uncropped = dataclasses.replace(image, crop=None)
     with pytest.raises(
             execution_data.WorkflowError,
-            match='segmentation and input 2 of card 2 .* cropped differently'
+            match='segmentation and input 2 of card 2 .* not cropped the same'
         ):
         runner.run(card, {0: segm_data, 1: uncropped}, position, context)
 
@@ -1695,7 +1695,7 @@ def test_combine_and_preprocess_keep_the_crop(tmp_path):
         {0: image, 1: _tracked_segm(crop=crop)}, [],
     )
     assert out.crop == crop
-    with pytest.raises(execution_data.WorkflowError, match='cropped differently'):
+    with pytest.raises(execution_data.WorkflowError, match='not cropped the same'):
         _run_image_runner(
             runner, 'combine_channels', content,
             {0: image, 1: _tracked_segm()}, [],

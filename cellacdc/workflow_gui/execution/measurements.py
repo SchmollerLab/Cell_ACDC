@@ -80,12 +80,11 @@ class SetMeasurementsRunner(engine.CardRunner):
             execution_data.same_shape_yx(
                 segm.data, image.data, f'{card.label} in {position.relPath}'
             )
-            if image.crop != segm.crop:
-                raise WorkflowError(
-                    f'The segmentation and input {port + 1} of {card.label} '
-                    f'are cropped differently in {position.relPath}: crop '
-                    'them with the same Crop card.'
-                )
+            execution_data.same_crop(
+                segm, image,
+                f'The segmentation and input {port + 1} of {card.label} '
+                f'in {position.relPath}'
+            )
             # Named like the files of the channels (`setLoadedChannelNames`)
             images[f'{posData.basename}{channel}'] = image.data[:, 0]
 

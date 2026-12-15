@@ -104,12 +104,11 @@ class CombineChannelsRunner(engine.CardRunner):
             execution_data.same_shape_yx(
                 first.data, step_data.data, f'Input {step_n} of {card.label}'
             )
-            if step_data.crop != first.crop:
-                raise WorkflowError(
-                    f'Input {step_n} of {card.label} is cropped differently '
-                    f'from input {min(steps)} in {position.relPath} '
-                    f'({step_data.crop} and {first.crop}).'
-                )
+            execution_data.same_crop(
+                first, step_data,
+                f'Input {min(steps)} and input {step_n} of {card.label} in '
+                f'{position.relPath}'
+            )
         z_sizes = {step_data.SizeZ for step_data in data.values()} - {1}
         if len(z_sizes) > 1:
             raise WorkflowError(

@@ -177,6 +177,17 @@ def validate_kind(data, kind, label):
         )
 
 
+def same_crop(first, second, label):
+    """Raise `WorkflowError` unless the two inputs (`WorkflowData`) lie at
+    the same place of the Position's frame (`crop`); `label` names them,
+    e.g. 'Input 1 and input 2 of card 3 in Position_1'."""
+    if first.crop != second.crop:
+        raise WorkflowError(
+            f'{label} are not cropped the same way ({first.crop} and '
+            f'{second.crop}): crop them with the same Crop card.'
+        )
+
+
 def same_shape_yx(first, second, label):
     """Raise `WorkflowError` unless the two arrays have the same T, Y, X."""
     first_shape = (first.shape[0], *first.shape[-2:])
