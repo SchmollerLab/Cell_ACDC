@@ -5,6 +5,9 @@ With z-stacks, points are added and removed only in "single z-slice" mode
 (as boxes, scribbles and lassos): a projection shows the points of every
 z-slice, and a point added there went to the z-slice of the scrollbar,
 which is not shown, while removing it was refused (PR #1387 manual test).
+Except the point prompts of the promptable models with 2D masks of a
+z-stack: the model segments the displayed projection and ignores the z of
+the points, so they are added and removed in projections too.
 
 The real `guiWin.gui_mousePressEventImg1` runs on a stub host: unknown
 attributes are unchecked widgets (`_Off`).
@@ -98,19 +101,26 @@ class _MouseEvent:
     screenPos = pos
 
 
+# Points of frame 0: (z, x, y, id). Object 1 has a prompt on two z-slices
+POINT_Z = (Z_SLICE, 10.0, 12.0, 1)
+POINT_OTHER_Z = (4, 25.0, 5.0, 1)
+
+
 class _Host:
-    """Stub `guiWin` with the points layer "Click to annotate point" of a
-    z-stack (one point with id 1 on z-slice `Z_SLICE` of frame 0)."""
+    """Stub `guiWin` with a points layer of a z-stack: "Click to annotate
+    point", or the point prompts of the promptable models (`prompts`)."""
 
     REAL_METHODS = (
         'gui_mousePressEventImg1', 'canEditPointsInCurrentView',
         'removeClickedPoints', 'addClickedPoint',
+        'isMagicPrompts2DmasksOfZstack',
     )
 
-    def __init__(self, zProj, hovered):
-        # 2D masks of the z-stack
+    def __init__(self, zProj, hovered=None, prompts=False, masks3D=False):
+        SizeZ = 5
+        lab_shape = (SizeZ, 40, 40) if masks3D else (40, 40)
         self.data = [SimpleNamespace(
-            SizeZ=5, frame_i=0, lab=np.zeros((40, 40), np.uint32)
+            SizeZ=SizeZ, frame_i=0, lab=np.zeros(lab_shape, np.uint32)
         )]
         self.pos_i = 0
         self.magicPromptsDrawingBox = None
@@ -119,19 +129,31 @@ class _Host:
         )
         self.zProjComboBox = SimpleNamespace(currentText=lambda: zProj)
         self.zSliceScrollBar = SimpleNamespace(sliderPosition=lambda: Z_SLICE)
-        self.togglePointsLayerAction = SimpleNamespace(isChecked=lambda: True)
-        point = _Point(10.0, 12.0, point_id=1)
+        self.togglePointsLayerAction = SimpleNamespace(
+            isChecked=lambda: not prompts
+        )
+        self.magicPromptsToolButton = SimpleNamespace(
+            isChecked=lambda: prompts
+        )
+        pointsData = {}
+        for z, x, y, point_id in (POINT_Z, POINT_OTHER_Z):
+            z_data = pointsData.setdefault(z, {'x': [], 'y': [], 'id': []})
+            z_data['x'].append(x)
+            z_data['y'].append(y)
+            z_data['id'].append(point_id)
+        hoveredPoints = []
+        if hovered is not None:
+            hoveredPoints = [_Point(*hovered[1:3], point_id=hovered[3])]
         self.action = SimpleNamespace(
-            pointsData={0: {0: {Z_SLICE: {
-                'x': [point.x()], 'y': [point.y()], 'id': [1]
-            }}}},
+            pointsData={0: {0: pointsData}},
             zRadius=0, snapToMax=False,
-            scatterItem=SimpleNamespace(
-                pointsAt=lambda pos: [point] if hovered else []
-            ),
+            scatterItem=SimpleNamespace(pointsAt=lambda pos: hoveredPoints),
         )
         self.button = SimpleNamespace(
             action=self.action, pointIdSpinbox=Mock(),
+        )
+        self.promptPointsLayerClickButtons = (
+            lambda: [self.button] if prompts else []
         )
         self.buttonAddPointsByClickingActive = lambda: self.button
         for name in (
@@ -141,7 +163,9 @@ class _Host:
             setattr(self, name, Mock(name=name, return_value=False))
         self.getAddedPointId = Mock(return_value=2)
         self.getClickedPointNewId = Mock(return_value=3)
-        self.get_2Dlab = lambda lab, force_z=True: lab
+        self.get_2Dlab = (
+            lambda lab, force_z=True: lab if lab.ndim == 2 else lab[Z_SLICE]
+        )
         for name in self.REAL_METHODS:
             func = getattr(gui_window.guiWin, name)
             func = getattr(func, '__wrapped__', func)
@@ -170,30 +194,94 @@ def warnings(monkeypatch):
     return warn
 
 
+NEW_POINT = (30.0, 20.0)
+
+
+@pytest.mark.parametrize('layer', ['points', 'prompts with 3D masks'])
 @pytest.mark.parametrize('click', ['add', 'remove'])
-def test_points_are_not_edited_in_a_projection(app, warnings, click):
-    host = _Host(PROJECTION, hovered=click == 'remove')
-    x, y = (10.0, 12.0) if click == 'remove' else (30.0, 20.0)
+def test_points_are_not_edited_in_a_projection(app, warnings, click, layer):
+    host = _Host(
+        PROJECTION, hovered=POINT_OTHER_Z if click == 'remove' else None,
+        prompts=layer != 'points', masks3D=True
+    )
+    x, y = POINT_OTHER_Z[1:3] if click == 'remove' else NEW_POINT
 
     host.gui_mousePressEventImg1(_MouseEvent(x, y))
 
-    assert host.points() == [(Z_SLICE, 10.0, 12.0, 1)]
+    assert host.points() == sorted([POINT_Z, POINT_OTHER_Z])
     warnings.assert_called_once_with(qparent=host)
     host.storeUndoAddPoint.assert_not_called()
 
 
+def test_points_layer_is_not_edited_in_a_projection_with_2D_masks(
+        app, warnings
+    ):
+    """Only the point prompts ignore the z of the points with 2D masks."""
+    host = _Host(PROJECTION, prompts=False, masks3D=False)
+
+    host.gui_mousePressEventImg1(_MouseEvent(*NEW_POINT))
+
+    assert host.points() == sorted([POINT_Z, POINT_OTHER_Z])
+    warnings.assert_called_once_with(qparent=host)
+
+
 @pytest.mark.parametrize('click', ['add', 'remove'])
-def test_points_are_edited_on_the_shown_z_slice(app, warnings, click):
-    host = _Host(SINGLE_Z, hovered=click == 'remove')
-    x, y = (10.0, 12.0) if click == 'remove' else (30.0, 20.0)
+def test_prompts_are_edited_in_a_projection_with_2D_masks(
+        app, warnings, click
+    ):
+    """The point is added to the z-slice of the scrollbar (ignored by the
+    model) and removed from its own z-slice (any z-slice is displayed),
+    leaving the other prompt of the same object."""
+    host = _Host(
+        PROJECTION, hovered=POINT_OTHER_Z if click == 'remove' else None,
+        prompts=True, masks3D=False
+    )
+    x, y = POINT_OTHER_Z[1:3] if click == 'remove' else NEW_POINT
 
     host.gui_mousePressEventImg1(_MouseEvent(x, y))
 
     if click == 'remove':
-        assert host.points() == []
+        assert host.points() == [POINT_Z]
     else:
-        assert host.points() == [
-            (Z_SLICE, 10.0, 12.0, 1), (Z_SLICE, 30.0, 20.0, 2)
-        ]
+        assert host.points() == sorted([
+            POINT_Z, POINT_OTHER_Z, (Z_SLICE, *NEW_POINT, 2)
+        ])
     warnings.assert_not_called()
     host.storeUndoAddPoint.assert_called_once_with(host.action)
+
+
+@pytest.mark.parametrize('click', ['add', 'remove'])
+def test_points_are_edited_on_the_shown_z_slice(app, warnings, click):
+    host = _Host(SINGLE_Z, hovered=POINT_Z if click == 'remove' else None)
+    x, y = POINT_Z[1:3] if click == 'remove' else NEW_POINT
+
+    host.gui_mousePressEventImg1(_MouseEvent(x, y))
+
+    if click == 'remove':
+        assert host.points() == [POINT_OTHER_Z]
+    else:
+        assert host.points() == sorted([
+            POINT_Z, POINT_OTHER_Z, (Z_SLICE, *NEW_POINT, 2)
+        ])
+    warnings.assert_not_called()
+    host.storeUndoAddPoint.assert_called_once_with(host.action)
+
+
+def test_removing_a_point_keeps_the_others_with_the_same_id(app, warnings):
+    """Three points of one object on the same z-slice: only the clicked one
+    is removed. Removing its x and y values one by one paired the x of one
+    remaining point with the y of the other."""
+    host = _Host(SINGLE_Z, hovered=POINT_Z)
+    z_data = host.action.pointsData[0][0][Z_SLICE]
+    _, x, y, point_id = POINT_Z
+    # Same x as the clicked point, then same y as the clicked point
+    z_data['x'][:0] = [x, 3.0]
+    z_data['y'][:0] = [30.0, y]
+    z_data['id'][:0] = [point_id, point_id]
+
+    host.gui_mousePressEventImg1(_MouseEvent(x, y))
+
+    assert host.points() == sorted([
+        (Z_SLICE, x, 30.0, point_id), (Z_SLICE, 3.0, y, point_id),
+        POINT_OTHER_Z
+    ])

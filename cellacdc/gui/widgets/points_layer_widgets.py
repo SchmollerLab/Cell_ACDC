@@ -1033,6 +1033,13 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
             by adding the negative prompt on the newly segmented object 
             directly.<br><br>
             
+            With z-stacks and 3D segmentation masks, add and delete the
+            prompts in "single z-slice" mode. With 2D masks, the model
+            segments the displayed z-slice or z-projection and uses the
+            prompts of every z-slice,<br>
+            so you can also add and delete them in z-projections (they are
+            added to the z-slice of the scrollbar).<br><br>
+
             Once you are happy with the added points, click either the 
             "<b>Compute on zoomed area</b>"<br>
             button or the "<b>Compute on whole image</b>" button.<br><br>
@@ -1062,12 +1069,13 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
             - Press <b>Ctrl+Z</b> to undo the last change to the boxes<br><br>
 
             Each object can have one box per z-slice (drawing another box
-            replaces it). Boxes and points with the same ID are combined
-            (switch prompt type to add points to a box, the box ID is set
-            as "Right-click ID").<br>
-            With z-stacks, draw the boxes in "single z-slice" mode. With 3D
-            segmentation masks, micro-sam segments the z-slices with prompts
-            and then propagates the masks to the other z-slices.<br><br>
+            replaces it; with 2D masks of z-stacks, one box per object).
+            Boxes and points with the same ID are combined (switch prompt
+            type to add points to a box, the box ID is set as "Right-click
+            ID").<br>
+            With 3D segmentation masks, draw the boxes in "single z-slice"
+            mode: micro-sam segments the z-slices with prompts and then
+            propagates the masks to the other z-slices.<br><br>
 
             Then click "<b>Compute on zoomed area</b>" or "<b>Compute on
             whole image</b>" as for points.<br><br>
@@ -1096,8 +1104,10 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
             and lassos<br><br>
 
             The lasso is filled when you release the mouse button. Each
-            scribble and lasso belongs to the z-slice it is drawn on (draw
-            them in "single z-slice" mode).<br>
+            scribble and lasso belongs to the z-slice it is drawn on (with
+            3D segmentation masks, draw them in "single z-slice" mode; with
+            2D masks also in z-projections, where the eraser erases every
+            z-slice).<br>
             Points, boxes, scribbles and lassos with the same ID are
             combined (after drawing, its ID is set as "Right-click ID").
             Then click "<b>Compute on zoomed area</b>" or "<b>Compute on

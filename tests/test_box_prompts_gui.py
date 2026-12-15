@@ -17,6 +17,7 @@ from cellacdc.gui.workers import segmentation_tracking as gui_workers_segmentati
 from cellacdc.shared.widgets import plot_items as widgets_plot_items
 from cellacdc.shared.workers import base as workers_base
 from cellacdc.gui.main_window import magic_prompts as gui_main_magic_prompts
+from cellacdc.gui.main_window import prompt_annotations as gui_main_prompt_annotations
 from cellacdc.gui.main_window.window import guiWin
 from cellacdc.service.client import ModelClient
 
@@ -155,6 +156,121 @@ def test_frame_change_keeps_box_prompts(app):
     gui.ax1.addDelRoiItem(delRoi3, 'del3')
     guiWin.removeAlldelROIsCurrentFrame(gui)
     assert delRoi3 not in gui.ax1.items
+
+
+_BOX_VIEW_METHODS = (
+    'drawMagicPromptsBoxes', 'isMagicPromptsBoxViewEditable',
+    'isMagicPromptsZsliceView', 'isMagicPrompts2DmasksOfZstack',
+    'magicPromptsBoxesZ', 'magicPromptsBoxColor', 'getMagicPromptsBoxes',
+    'addMagicPromptsBox', 'storeMagicPromptsBoxesUndo',
+    'removeMagicPromptsBoxItems', 'boxPromptsMousePress', 'boxPromptsDragTo',
+    'boxPromptsCancelDrag', 'boxPromptsEndDrag', 'hoveredMagicPromptsBox',
+    'isMovingMagicPromptsBox', 'magicPromptsBoxMoveStarted',
+    'magicPromptsBoxMoved', 'magicPromptsBoxRemoveRequested',
+)
+
+
+def _box_view_window(zProj, masks3D, z=2):
+    """Fake `guiWin` with a box of object 1 on z-slices 0 and 2 of a
+    z-stack, the box prompt type active"""
+    SizeZ, shape = 4, (20, 30)
+    lab = np.zeros((SizeZ, *shape) if masks3D else shape, np.uint32)
+    boxes = [
+        {'id': 1, 'z': zz, 'ymin': 2, 'xmin': 2, 'ymax': 8, 'xmax': 9}
+        for zz in (0, 2)
+    ]
+    # `_Window`: the boxes connect their signals to its methods
+    window = _Window(
+        data=[SimpleNamespace(SizeZ=SizeZ, frame_i=0, lab=lab)], pos_i=0,
+        magicPromptsBoxesData={0: {0: boxes}}, magicPromptsBoxesUndo={},
+        magicPromptsBoxItems=[], magicPromptsDrawingBox=None,
+        currentLab2D=np.zeros(shape, np.uint32), lut=None,
+        ax1=Mock(), logger=Mock(), undoAction=Mock(),
+        zProjComboBox=Mock(currentText=Mock(return_value=zProj)),
+        zSliceScrollBar=Mock(sliderPosition=Mock(return_value=z)),
+        isBoxPromptActive=Mock(return_value=True),
+        areMagicPromptsBoxesVisible=Mock(return_value=True),
+        magicPromptsPointsLayerButton=Mock(return_value=None),
+        getNewBoxPromptId=Mock(return_value=5),
+        gui_isHoveringRoiHandle=Mock(return_value=False),
+    )
+    for name in _BOX_VIEW_METHODS:
+        func = getattr(guiWin, name)
+        func = getattr(func, '__wrapped__', func)
+        setattr(window, name, MethodType(func, window))
+    return window
+
+
+@pytest.mark.parametrize('masks3D', [False, True])
+def test_boxes_in_a_projection_editable_only_with_2D_masks(app, masks3D):
+    """A projection shows the boxes of every z-slice. With 2D masks the
+    model segments the projection and ignores the z-slice of the boxes, so
+    they are edited there too (#1432)."""
+    window = _box_view_window('max z-projection', masks3D)
+
+    window.drawMagicPromptsBoxes()
+
+    assert len(window.magicPromptsBoxItems) == 2
+    assert all(
+        roi.isEditable() is not masks3D for roi in window.magicPromptsBoxItems
+    )
+
+
+def test_boxes_of_the_displayed_zslice_only(app):
+    window = _box_view_window('single z-slice', masks3D=False, z=2)
+
+    window.drawMagicPromptsBoxes()
+
+    roi, = window.magicPromptsBoxItems
+    assert roi.boxData['z'] == 2 and roi.isEditable()
+
+
+@pytest.mark.parametrize('masks3D', [False, True])
+def test_drawing_a_box_in_a_projection(app, monkeypatch, masks3D):
+    """With 2D masks the box is added (to the z-slice of the scrollbar),
+    with 3D masks the warning is shown and nothing is drawn."""
+    warn = Mock()
+    monkeypatch.setattr(
+        gui_main_prompt_annotations.gui_dialogs_warning_boxes,
+        'warnCannotAddRemoveBoxesProjection', warn
+    )
+    window = _box_view_window('max z-projection', masks3D, z=3)
+    pos = SimpleNamespace(x=lambda: 12.0, y=lambda: 10.0)
+    event = Mock(pos=Mock(return_value=pos), screenPos=None)
+
+    window.boxPromptsMousePress(event, right_click=False)
+    window.boxPromptsDragTo(20, 16)
+    window.boxPromptsEndDrag()
+
+    boxes = window.getMagicPromptsBoxes()
+    if masks3D:
+        warn.assert_called_once_with(qparent=window)
+        assert len(boxes) == 2
+    else:
+        warn.assert_not_called()
+        assert boxes[-1] == {
+            'id': 5, 'z': 3, 'ymin': 10, 'xmin': 12, 'ymax': 16, 'xmax': 20
+        }
+
+
+@pytest.mark.parametrize('masks3D', [False, True])
+def test_new_box_replaces_the_box_of_the_object(app, masks3D):
+    """A new box of object 1 replaces its box on the same z-slice, and on
+    every z-slice with 2D masks (the model ignores their z-slice and would
+    segment the bounding box of all of them)."""
+    window = _box_view_window('single z-slice', masks3D, z=2)
+    window.getNewBoxPromptId.return_value = 1
+    pos = SimpleNamespace(x=lambda: 12.0, y=lambda: 10.0)
+    event = Mock(pos=Mock(return_value=pos), screenPos=None)
+
+    window.boxPromptsMousePress(event, right_click=True)
+    window.boxPromptsDragTo(20, 16)
+    window.boxPromptsEndDrag()
+
+    boxes = window.getMagicPromptsBoxes()
+    new = {'id': 1, 'z': 2, 'ymin': 10, 'xmin': 12, 'ymax': 16, 'xmax': 20}
+    assert boxes[-1] == new
+    assert [box['z'] for box in boxes] == ([0, 2] if masks3D else [2])
 
 
 def test_clip_boxes_to_zoom():
