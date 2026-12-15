@@ -688,6 +688,7 @@ class HoverEventsGuiElements:
         if drawRulerLine:
             self.drawTempRulerLine(event)
 
+        isMaskPromptHovered = False
         if not event.isExit():
             x, y = event.pos()
             xdata, ydata = int(x), int(y)
@@ -702,11 +703,19 @@ class HoverEventsGuiElements:
                 )
                 self.checkHighlightScaleBar(x, y, activeToolButton)
                 self.checkHighlightTimestamp(x, y, activeToolButton)
+                if isHoverImg1:
+                    # Scribbles and lassos are drawn on the left image
+                    maskPromptText = self.updateMaskPromptHoverID(x, y)
+                    if maskPromptText is not None:
+                        isMaskPromptHovered = True
+                        hoverText = f'{hoverText} | {maskPromptText}'
                 self.wcLabel.setText(hoverText)
         else:
             self.clickedOnBud = False
             self.BudMothTempLine.setData([], [])
             self.wcLabel.setText('')
+        if not isMaskPromptHovered:
+            self.updateMaskPromptHoverID(None, None)
         
         if cursorsInfo['setDelRoiCursor']:
             self.setDelRoiCursor()
