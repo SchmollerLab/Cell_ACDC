@@ -5,7 +5,7 @@ from qtpy.QtGui import QIcon, QGuiApplication
 from qtpy.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QListWidgetItem, QLabel, QVBoxLayout,
     QSizePolicy, QPlainTextEdit, QAbstractItemView, QAction,
-    QPushButton, QApplication, QDialog, QDockWidget,
+    QPushButton, QDockWidget,
 )
 from qtpy.QtCore import Signal, Qt, QTimer
 
@@ -14,6 +14,7 @@ import re
 import html
 import shutil
 import copy
+import tempfile
 import logging
 import traceback
 import pandas as pd
@@ -85,8 +86,7 @@ class WorkflowGui(QMainWindow):
     configured in their dialog.
 
     Args:
-        app, parent, buttonToRestore, mainWin, launcherSlot: as for the
-            other windows of the launcher (only `parent` is used).
+        parent (QWidget): Parent widget (optional).
         version (str): GUI version string (optional).
 
     Attributes:
@@ -102,14 +102,8 @@ class WorkflowGui(QMainWindow):
     """
     sigClosed = Signal(object)
 
-    def __init__(
-            self, app, parent=None, buttonToRestore=None,
-            mainWin=None, version=None, launcherSlot=None,
-        ):
+    def __init__(self, parent=None, version=None):
         super().__init__(parent)
-
-        from cellacdc.config import parser_args
-        self.debug = parser_args['debug']
 
         self._version = version
         self.closeGUI = False
@@ -130,32 +124,33 @@ class WorkflowGui(QMainWindow):
 
     def initData(self):
         """Load the Positions of `self.selectedExpPaths` and the channels
-        and segmentation files that all of them have."""
-        self.data = []
+        and segmentation files that all of them have (the data loaded
+        before is replaced only once every Position is loaded)."""
+        data = []
         # The first Position gives the defaults of the dialogs, the others
         # are only needed to run the workflow
-        self.posData = None
-        self.img_channels = set()
-        self.segm_channels = set()
+        firstPosData = None
+        img_channels = set()
+        segm_channels = set()
 
         for path, positions in self.selectedExpPaths.items():
             for pos in positions:
                 images_path = os.path.join(path, pos, 'Images')
                 self.logger.info(f'Loading data from {images_path}')
                 posData = load.loadData(images_path)
-                self.data.append(posData)
+                data.append(posData)
                 basename, chNames = filesystem.getBasenameAndChNames(
                     images_path
                 )
                 segm_endnames = set(load.get_endnames(
                     basename, load.get_segm_files(images_path)
                 ))
-                if self.posData is not None:
-                    self.img_channels &= set(chNames)
-                    self.segm_channels &= segm_endnames
+                if firstPosData is not None:
+                    img_channels &= set(chNames)
+                    segm_channels &= segm_endnames
                     continue
 
-                self.posData = posData
+                firstPosData = posData
                 posData.loadOtherFiles(
                     load_metadata=True,
                     load_customCombineMetrics=True,
@@ -166,8 +161,11 @@ class WorkflowGui(QMainWindow):
                     load_dataPrep_ROIcoords=True,
                     load_dataprep_free_roi=True,
                 )
-                self.img_channels = set(chNames)
-                self.segm_channels = segm_endnames
+                img_channels = set(chNames)
+                segm_channels = segm_endnames
+
+        self.data, self.posData = data, firstPosData
+        self.img_channels, self.segm_channels = img_channels, segm_channels
 
     def _rebuildSidebarCards(self, build_widgets):
         """Fill the sidebar with the cards of `FUNCTIONS_TO_ADD` by group
@@ -576,8 +574,13 @@ class WorkflowGui(QMainWindow):
         `save_dir`, a saved workflow (the dialogs load their settings file).
 
         Cards that cannot be created (unknown type, model preparation
-        cancelled) are skipped with their connections.
+        cancelled) are skipped with their connections; cards whose settings
+        file cannot be read keep the default settings.
+
+        Returns:
+            list[str]: The problems of these cards.
         """
+        problems = []
         prev_restoring = self._history_restoring
         self._history_restoring = True
         try:
@@ -590,11 +593,13 @@ class WorkflowGui(QMainWindow):
                 functions = self._resolveWorkflowCardFunctions(
                     kind, card_key=card_info.get('card_key')
                 )
+                card_label = f"Card {saved_card_id} ('{kind}')"
                 if functions is None:
                     self.logger.info(
                         f"Could not resolve workflow card kind '{kind}'. "
                         f"Skipping card {saved_card_id}."
                     )
+                    problems.append(f'{card_label}: unknown card type, not loaded')
                     continue
 
                 position = card_info['position']
@@ -614,6 +619,7 @@ class WorkflowGui(QMainWindow):
                     # cancelled by the user
                     self.logger.info(f"Failed to create card '{kind}' ({saved_card_id}): {e}")
                     self.logger.info(traceback.format_exc())
+                    problems.append(f'{card_label}: not loaded ({e})')
                     continue
 
                 saved_to_new_id[str(saved_card_id)] = card_widget.card_id
@@ -634,6 +640,10 @@ class WorkflowGui(QMainWindow):
                     # The settings file may be malformed or gone
                     self.logger.info(f"Failed to load card content from {card_save_path}: {e}")
                     self.logger.info(traceback.format_exc())
+                    problems.append(
+                        f'{card_label}: default settings, its settings file '
+                        f'could not be read ({e})'
+                    )
 
             for line_info in lines_data:
                 from_info, to_info = line_info['from'], line_info['to']
@@ -656,6 +666,7 @@ class WorkflowGui(QMainWindow):
                 )
         finally:
             self._history_restoring = prev_restoring
+        return problems
 
     def _registerWorkflowChange(self, previous_state):
         """Register a committed workflow mutation into the undo history."""
@@ -702,10 +713,11 @@ class WorkflowGui(QMainWindow):
         self._updateUndoRedoActions()
 
     def _canSaveWorkflow(self):
-        """Return True if no dialog is open, else ask to close it first."""
+        """Return True if no card dialog is open (its edits are not
+        confirmed yet), else ask to close it first."""
         open_dialog = next((
-            widget for widget in QApplication.topLevelWidgets()
-            if widget.isVisible() and isinstance(widget, QDialog)
+            proxy.widget().dialog for proxy in self.dropZone.cards.values()
+            if proxy.widget().dialog.isVisible()
         ), None)
         if open_dialog is None:
             return True
@@ -765,7 +777,7 @@ class WorkflowGui(QMainWindow):
             card_widget = proxy.widget()
             # Only the dialogs that depend on the data have it
             if hasattr(card_widget.dialog, 'new_image_loaded'):
-                card_widget.dialog.new_image_loaded()
+                card_widget.dialog.new_image_loaded(self.posData)
             card_widget.updatePreview()
 
     def _raiseGuiToFront(self):
@@ -786,17 +798,30 @@ class WorkflowGui(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def _setExperimentData(self, selectedExpPaths):
+    def _setExperimentData(self, selectedExpPaths, offerWithoutImages=False):
         """Load the Positions of `selectedExpPaths` ({exp_path: [Position
-        folders]}) and enable the workflow UI. Return False if their files
-        cannot be loaded."""
+        folders]}) and enable the workflow UI.
+
+        If their files cannot be loaded, the user is warned and the data
+        loaded before is kept; with `offerWithoutImages` the user can
+        proceed without images instead.
+
+        Returns:
+            bool: False if no data was loaded.
+        """
+        previousExpPaths = self.selectedExpPaths
         self.selectedExpPaths = selectedExpPaths
         try:
             self.initData()
         except Exception as e:
-            # The files of the experiment folders may be missing or malformed
-            self.logger.info(f'Error loading experiment data: {e}')
-            self._setWorkflowUIEnabled(False)
+            # The experiment folders may have been moved or hold malformed
+            # files
+            self.selectedExpPaths = previousExpPaths
+            self.logger.info(traceback.format_exc())
+            if self._warnExperimentDataNotLoaded(
+                    selectedExpPaths, e, offerWithoutImages
+                ):
+                return self._setExperimentData({})
             return False
 
         self._rebuildSidebarCards(build_widgets=True)
@@ -804,6 +829,32 @@ class WorkflowGui(QMainWindow):
         self._setWorkflowUIEnabled(True)
         self._updateIoActionsEnabledState()
         return True
+
+    def _warnExperimentDataNotLoaded(
+            self, selectedExpPaths, error, offerWithoutImages
+        ):
+        """Tell that the folders of `selectedExpPaths` could not be loaded.
+        Return True if the user chose to proceed without images."""
+        txt = (
+            'The <b>experiment data could not be loaded</b>:<br><br>'
+            f'<code>{html.escape(str(error))}</code><br><br>'
+            'Please, check that the experiment folders below exist and '
+            'contain the Position folders'
+        )
+        buttonsTexts = None
+        if offerWithoutImages:
+            txt += (
+                ', or continue without images (you can select the moved '
+                'folders later with "Open New Image Folder...")'
+            )
+            buttonsTexts = ('Cancel', 'Continue without images')
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        msg.warning(
+            self, 'Experiment data not loaded',
+            html_utils.paragraph(f'{txt}.<br><br>Thank you for your patience!'),
+            commands=list(selectedExpPaths), buttonsTexts=buttonsTexts,
+        )
+        return offerWithoutImages and not msg.cancel
 
     def _loadExperimentData(self):
         """Ask for the experiment folders and load them (an empty selection
@@ -837,7 +888,6 @@ class WorkflowGui(QMainWindow):
             return False
 
         self._notifyDialogsNewImageLoaded()
-        self.setUnsavedWork(False)
         if selectedExpPaths:
             self.logger.info(f'Loaded data from {len(self.data)} positions.')
         else:
@@ -979,12 +1029,12 @@ class WorkflowGui(QMainWindow):
         try:
             df = pd.read_csv(recentWorkflowPaths_path, index_col='index')
             df = df.sort_values('opened_last_on', ascending=False)
+            paths = [str(path).strip() for path in df['path']]
         except Exception as e:
             # The settings file may be malformed
             self.logger.info(f'Failed to read recent workflows list: {e}')
             return []
 
-        paths = (str(path).strip() for path in df['path'])
         return [path for path in paths if path]
 
     def _addToRecentWorkflowPaths(self, workflow_path):
@@ -1065,47 +1115,87 @@ class WorkflowGui(QMainWindow):
     def saveWorkflow(self, save_dir):
         """Save the current workflow to disk.
 
-        Creates `save_dir` and writes a `main.json` manifest containing cards
-        metadata and connection lines. Each card also saves its own dialog
-        content through `dialog.saveContent(path)`.
+        Each card saves its dialog content through `dialog.saveContent(path)`
+        into a temporary folder first. Then the previous save is copied to
+        `<save_dir>/backups`, the card files and a `main.json` manifest
+        (cards metadata and connection lines) are written to `save_dir`,
+        and the files of the previous save that were not rewritten are
+        removed (never other files of the folder). If saving fails, the
+        user is warned.
 
         Args:
             save_dir (str): Destination folder for workflow files.
 
         Returns:
             str or None: Path to the written `main.json` file, None if a
-            dialog is open.
+            card dialog is open or saving failed.
         """
         if not self._canSaveWorkflow():
             return None
 
-        os.makedirs(save_dir, exist_ok=True)
-        # Remove the files of the previous save (else the cards removed
-        # since stay as orphans), never other files of the folder
-        previous_files = self._previousWorkflowFiles(save_dir)
-        self._backupExistingWorkflow(save_dir, previous_files)
-        for file_path in previous_files:
-            os.remove(file_path)
         self.logger.info(f"Saving workflow to: {save_dir}")
+        try:
+            main_json_path = self._writeWorkflowFiles(save_dir)
+        except Exception as e:
+            # E.g. disk full, folder not writable or a dialog that cannot
+            # save its content
+            self.logger.info(traceback.format_exc())
+            msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+            txt = html_utils.paragraph(
+                'The workflow <b>could not be saved</b> to the folder below:'
+                f'<br><br><code>{html.escape(str(e))}</code><br><br>'
+                'Please, check the settings of the cards, that the folder is '
+                'writable and that the disk has space, then save again '
+                '(details in the log). Files of the previous save that were '
+                'already replaced are in its <code>backups</code> folder.<br><br>'
+                'Thank you for your patience!'
+            )
+            msg.warning(self, 'Workflow not saved', txt, commands=(save_dir,))
+            return None
+
+        self.setUnsavedWork(False)
+        return main_json_path
+
+    def _writeWorkflowFiles(self, save_dir):
+        """Write the files of `saveWorkflow`, return the path of main.json."""
         cards_data = {}
-        for card_id, proxy in self.dropZone.cards.items():
-            card_widget = proxy.widget()
-            safe_title = acdc_regex.to_alphanumeric(card_widget.title).strip('_').lower()
-            save_filename = f'{card_id}_{safe_title or "card"}'
-            card_widget.dialog.saveContent(os.path.join(save_dir, save_filename))
-            cards_data[str(card_id)] = {
-                **self._cardState(proxy), 'save_path': save_filename
-            }
+        with tempfile.TemporaryDirectory() as staging_dir:
+            # A card that cannot be saved leaves the previous save as it is
+            for card_id, proxy in self.dropZone.cards.items():
+                card_widget = proxy.widget()
+                safe_title = acdc_regex.to_alphanumeric(card_widget.title).strip('_').lower()
+                save_filename = f'{card_id}_{safe_title or "card"}'
+                card_widget.dialog.saveContent(
+                    os.path.join(staging_dir, save_filename)
+                )
+                cards_data[str(card_id)] = {
+                    **self._cardState(proxy), 'save_path': save_filename
+                }
+
+            os.makedirs(save_dir, exist_ok=True)
+            previous_files = self._previousWorkflowFiles(save_dir)
+            self._backupExistingWorkflow(save_dir, previous_files)
+            written_files = []
+            for filename in os.listdir(staging_dir):
+                file_path = os.path.join(save_dir, filename)
+                shutil.move(os.path.join(staging_dir, filename), file_path)
+                written_files.append(file_path)
 
         main_data = {
             'cards': cards_data,
             'lines': self._linesState(),
             'selectedExpPaths': self.selectedExpPaths or {},
         }
-
         main_json_path = os.path.join(save_dir, 'main.json')
         load.write_json(main_data, main_json_path, indent=2)
-        self.setUnsavedWork(False)
+        written_files.append(main_json_path)
+
+        # Else the cards removed since the previous save leave orphan files
+        for file_path in previous_files:
+            if not any(
+                os.path.samefile(file_path, path) for path in written_files
+            ):
+                os.remove(file_path)
 
         return main_json_path
 
@@ -1268,16 +1358,38 @@ class WorkflowGui(QMainWindow):
             self._logErrors('Invalid workflow folder structure:', errors)
             return False
 
-        if not self._setExperimentData(main_data.get('selectedExpPaths') or {}):
+        if not self._setExperimentData(
+                main_data.get('selectedExpPaths') or {},
+                offerWithoutImages=True
+            ):
             return False
 
-        self._addSavedWorkflow(
+        problems = self._addSavedWorkflow(
             main_data['cards'], main_data['lines'], save_dir=save_dir
         )
         self._notifyDialogsNewImageLoaded()
         self.setUnsavedWork(False)
         self._refreshWorkflowValidationLabel()
+        if problems:
+            self._warnCardsNotLoaded(problems)
         return True
+
+    def _warnCardsNotLoaded(self, problems):
+        """Tell which cards of the loaded workflow are missing or have the
+        default settings (`problems` of `_addSavedWorkflow`)."""
+        items = '<br>'.join(f'- {html.escape(problem)}' for problem in problems)
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        txt = html_utils.paragraph(
+            'Some cards of the workflow <b>could not be loaded</b> (details '
+            f'in the log):<br><br>{items}<br><br>'
+            '<b>Saving</b> the workflow to its folder <b>removes</b> the cards '
+            'not loaded and saves the default settings of the others listed '
+            '(a copy of the previous save is kept in its '
+            '<code>backups</code> folder).<br><br>'
+            'To keep them, please, do not save this workflow and load it '
+            'again once the problem is solved. Thank you for your patience!'
+        )
+        msg.warning(self, 'Workflow cards not loaded', txt)
 
     def verifyWorkflowSaveFiles(self, save_dir):
         """Return True if `save_dir` holds a valid saved workflow (with every
@@ -1460,6 +1572,9 @@ class WorkflowGui(QMainWindow):
     def _onLoadWorkflowTriggered(self):
         """Prompt for a workflow folder and load it."""
         with self._lockIoActions():
+            if self.unsaved_work and not self._askSaveBeforeClosing():
+                return
+
             save_dir = self.selectSaveFolder(save=False)
             if save_dir is None:
                 return
@@ -1502,14 +1617,10 @@ class WorkflowGui(QMainWindow):
     def _onLoadImagesTriggered(self):
         """Load or change experiment data."""
         with self._lockIoActions():
-            self._loadExperimentData()
-
-    def keyPressEvent(self, event):
-        """In debug mode, Q opens the Python debugger (pdb)."""
-        if event.key() == Qt.Key_Q and self.debug:
-            import pdb; pdb.set_trace()
-
-        super().keyPressEvent(event)
+            # main.json saves the selected folders
+            loaded = self._loadExperimentData()
+            if loaded and (self.dropZone.cards or self.loadedWorkflowPath):
+                self.setUnsavedWork(True)
 
     def selectSaveFolder(self, save=True):
         """Select workflow folder.

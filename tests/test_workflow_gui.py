@@ -14,6 +14,7 @@ import pytest
 import skimage.io
 from qtpy.QtCore import QEvent, QPointF, Qt, QTimer
 from qtpy.QtGui import QMouseEvent, QPen
+from qtpy.QtCore import QPointF, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QDialog
 
@@ -21,6 +22,7 @@ from cellacdc.myutils import app_info, segm_models
 from cellacdc.service import model_execution
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
 from cellacdc.shared.dialogs import file_selection as dialogs_file_selection
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.shared.widgets import push_buttons as widgets_push_buttons
 from cellacdc.workflow_gui import cards as workflow_cards
 from cellacdc.workflow_gui import data_types as workflow_data_types
@@ -116,7 +118,7 @@ def buildWin(app, monkeypatch):
     windows = []
 
     def build():
-        win = workflow_main_window.WorkflowGui(app)
+        win = workflow_main_window.WorkflowGui()
         win.run()
         win.records = _Records()
         win.logger.addHandler(win.records)
@@ -763,3 +765,252 @@ def test_measurements_connected_to_input_0_of_uniform_cards(loadedWin):
         assert line in win.dropZone.lines
     _is_valid, errors = win.validateWorkflowGraph(log_errors=False)
     assert sum(error.startswith('Type mismatch') for error in errors) == 2
+
+
+# --- main window fixes ---
+
+
+def _answerPrompts(monkeypatch, answer=None):
+    """Record the (title, text) of the message boxes shown and click the
+    button with the text `answer` (None: closed, i.e. cancelled)."""
+    shown = []
+
+    def exec_(self):
+        shown.append((
+            self.windowTitle(), ' '.join(label.text() for label in self.labels)
+        ))
+        if answer is not None:
+            next(
+                button for button in self.buttons
+                if button.text().strip() == answer
+            ).click()
+
+    monkeypatch.setattr(widgets_message_box.myMessageBox, 'exec_', exec_)
+    return shown
+
+
+def _writeExperiment(exp_path, SizeT, shape=(10, 10)):
+    """Experiment folder like `expPath` with `SizeT` frames of `shape`."""
+    images_path = os.path.join(exp_path, 'Position_1', 'Images')
+    os.makedirs(images_path)
+    skimage.io.imsave(
+        os.path.join(images_path, f'{BASENAME}phase.tif'),
+        np.zeros((SizeT, *shape), dtype=np.uint16), check_contrast=False
+    )
+    np.savez_compressed(
+        os.path.join(images_path, f'{BASENAME}segm.npz'),
+        np.zeros((SizeT, *shape), dtype=np.uint32)
+    )
+    pd.DataFrame({
+        'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
+        'values': [SizeT, 1, BASENAME, 'phase'],
+    }).to_csv(os.path.join(images_path, f'{BASENAME}metadata.csv'), index=False)
+    return exp_path
+
+
+def _selectExperimentFolders(monkeypatch, selectedExpPaths):
+    """The folder selection of New/Open New Image Folder... answered."""
+    def exec_(self):
+        self.cancel = False
+        self.selectedExpFolderToPosFoldernamesMapper = selectedExpPaths
+
+    monkeypatch.setattr(
+        dialogs_file_selection.SelectFoldersToAnalyse, 'exec_', exec_
+    )
+
+
+def _savedFiles(save_dir):
+    return {
+        name: (save_dir / name).read_bytes()
+        for name in os.listdir(save_dir) if (save_dir / name).is_file()
+    }
+
+
+def test_failed_save_keeps_the_saved_workflow(loadedWin, tmp_path, monkeypatch):
+    """A card that cannot be saved (disk full, dialog error) leaves the
+    previous save untouched and is reported (it removed main.json first and
+    the exception escaped the Save slot)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    saved = _savedFiles(save_dir)
+    _addCard(win, 'segment', x=250)
+
+    def saveContent(path):
+        raise OSError('No space left on device')
+
+    monkeypatch.setattr(imgCard.dialog, 'saveContent', saveContent)
+    shown = _answerPrompts(monkeypatch)
+    assert win.saveWorkflow(str(save_dir)) is None
+    assert win.unsaved_work
+    assert _savedFiles(save_dir) == saved
+    assert win.verifyWorkflowSaveFiles(str(save_dir))
+    assert len(shown) == 1
+    title, text = shown[0]
+    assert title == 'Workflow not saved'
+    assert 'No space left on device' in text
+
+
+def test_load_workflow_asks_to_save_unsaved_changes(loadedWin, monkeypatch):
+    win = loadedWin
+    _addCard(win, 'input_image')
+    assert win.unsaved_work
+    folderPrompts = []
+    monkeypatch.setattr(
+        win, 'selectSaveFolder', lambda save=True: folderPrompts.append(save)
+    )
+    shown = _answerPrompts(monkeypatch, 'Cancel')
+    win._onLoadWorkflowTriggered()
+    assert [title for title, _ in shown] == ['Unsaved workflow changes']
+    assert folderPrompts == []
+    assert len(win.dropZone.cards) == 1
+
+
+def test_open_new_image_folder_keeps_unsaved_changes(
+        loadedWin, expPath, tmp_path, monkeypatch
+    ):
+    """The card edits and the folder choice (saved in main.json) stay
+    unsaved after Open New Image Folder... (it cleared the flag)."""
+    win = loadedWin
+    _selectExperimentFolders(monkeypatch, {expPath: ['Position_1']})
+    _addCard(win, 'input_image')
+    win._onLoadImagesTriggered()
+    assert win.unsaved_work
+
+    win.saveWorkflow(str(tmp_path / 'workflow'))
+    assert not win.unsaved_work
+    win._onLoadImagesTriggered()
+    assert win.unsaved_work
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+def test_workflow_with_missing_experiment_folder(
+        loadedWin, tmp_path, monkeypatch
+    ):
+    """A workflow whose experiment folder was moved: the current workflow
+    and its data stay (they were replaced, Save saved the moved paths), the
+    user is told and can load the workflow without images."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    main_json_path = save_dir / 'main.json'
+    main_data = json.loads(main_json_path.read_text())
+    main_data['selectedExpPaths'] = {str(tmp_path / 'moved'): ['Position_1']}
+    main_json_path.write_text(json.dumps(main_data))
+    selectedExpPaths, posData = win.selectedExpPaths, win.posData
+
+    shown = _answerPrompts(monkeypatch, 'Cancel')
+    assert not win._loadWorkflowFromPath(str(save_dir))
+    assert [title for title, _ in shown] == ['Experiment data not loaded']
+    assert 'moved' in shown[0][1]
+    assert win.selectedExpPaths == selectedExpPaths
+    assert win.posData is posData
+    assert win.dropZone.isEnabled() and win.saveAction.isEnabled()
+    assert [proxy.widget() for proxy in win.dropZone.cards.values()] == [
+        imgCard
+    ]
+
+    shown = _answerPrompts(monkeypatch, 'Continue without images')
+    assert win._loadWorkflowFromPath(str(save_dir))
+    assert len(shown) == 1
+    assert win.selectedExpPaths == {}
+    assert win.posData is None
+    (proxy,) = win.dropZone.cards.values()
+    assert proxy.widget() is not imgCard
+    assert proxy.widget().functions.card_key == 'input_image'
+
+
+def test_input_cards_get_the_new_experiment_data(
+        loadedWin, tmp_path, monkeypatch
+    ):
+    """After Open New Image Folder... the input cards use the new
+    experiment (they kept the sizes of the previous one)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    assert imgCard.output_types[0].SizeT == 2
+    exp_path = _writeExperiment(str(tmp_path / 'exp2'), 5, shape=(20, 30))
+    _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
+    win._onLoadImagesTriggered()
+    assert win.posData.SizeT == 5
+    assert imgCard.dialog.posData is win.posData
+    _clickOk(imgCard.dialog)
+    assert imgCard.output_types[0].SizeT == 5
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+@pytest.mark.slow
+def test_loading_warns_about_cards_that_cannot_be_restored(
+        loadedWin, buildWin, tmp_path, monkeypatch
+    ):
+    """Cards that cannot be restored are reported (they were skipped with a
+    log line only, and the next save removed their settings file)."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    segmentCard = _addCard(win, 'segment', x=250)
+    _connect(win, imgCard, 0, segmentCard, 0)
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    main_json_path = save_dir / 'main.json'
+    main_data = json.loads(main_json_path.read_text())
+    main_data['cards'][str(segmentCard.card_id)].update(
+        kind='Obsolete', card_key='obsolete'
+    )
+    main_json_path.write_text(json.dumps(main_data))
+
+    other = buildWin()
+    shown = _answerPrompts(monkeypatch)
+    assert other._loadWorkflowFromPath(str(save_dir))
+    assert len(other.dropZone.cards) == 1
+    assert [title for title, _ in shown] == ['Workflow cards not loaded']
+    assert 'Obsolete' in shown[0][1]
+
+
+def test_validation_message_does_not_block_saving(
+        loadedWin, tmp_path, monkeypatch
+    ):
+    """Only an open card dialog blocks saving (any visible dialog did,
+    e.g. the window's own validation message)."""
+    win = loadedWin
+    segmentCard = _addCard(win, 'segment')
+    win._onValidationStatusLabelClicked()
+    assert win._validationErrorsMsgBox.isVisible()
+    shown = _answerPrompts(monkeypatch)
+    save_dir = str(tmp_path / 'workflow')
+    assert win.saveWorkflow(save_dir) is not None
+    assert shown == []
+
+    segmentCard._openDialog()
+    assert win.saveWorkflow(save_dir) is None
+    assert [title for title, _ in shown] == ['Save blocked']
+    segmentCard.dialog.hide()
+    win._validationErrorsMsgBox.close()
+
+
+def test_q_key_does_not_open_the_debugger(buildWin, monkeypatch):
+    """In debug mode Q opened pdb, which blocks the window."""
+    import pdb
+    from cellacdc import config
+    monkeypatch.setitem(config.parser_args, 'debug', True)
+    calls = []
+    monkeypatch.setattr(pdb, 'set_trace', lambda *args: calls.append(args))
+    win = buildWin()
+    QTest.keyClick(win, Qt.Key_Q)
+    assert calls == []
+
+
+def test_recent_workflows_file_without_paths(buildWin):
+    """A recent workflows file without the 'path' column counts as empty
+    (it raised KeyError when the Open Recent Workflow menu opened)."""
+    win = buildWin()
+    df = pd.DataFrame({'opened_last_on': [pd.Timestamp('2026-01-01')]})
+    df.index.name = 'index'
+    df.to_csv(workflow_main_window.recentWorkflowPaths_path)
+    assert win._readRecentWorkflowPaths() == []
+    win._populateOpenRecentWorkflowsMenu()
+    assert [
+        action.text() for action in win.openRecentWorkflowMenu.actions()
+    ] == ['No recent workflows']
