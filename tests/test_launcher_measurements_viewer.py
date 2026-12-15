@@ -46,6 +46,7 @@ class _LauncherHost:
         self.guiWins = []
         self.spotmaxWins = []
         self.dataPrepWins = []
+        self.workflowWins = []
         # Segmentation module not launched
         self.segmButton = QPushButton()
         self.moduleLaunchedColor = '#123456'
