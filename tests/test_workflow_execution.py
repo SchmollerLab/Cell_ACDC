@@ -266,6 +266,63 @@ def test_workflow_errors_name_the_card(tmp_path):
         execution_engine.Workflow(save_dir)
 
 
+def test_measurements_of_another_segmentation_are_refused_before_running(
+        tmp_path
+    ):
+    """Save segmentation (and Post-process) with measurements computed on
+    another segmentation than their input 1 are refused when the workflow
+    is read (its runner refused them after every card upstream ran)."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path)
+    segm = {'selected_value': 'segm', 'metadata_state': {}}
+    cards = {
+        0: ('input_segmentation', segm),
+        1: ('input_segmentation', segm),
+        2: ('set_measurements', MEASUREMENTS_INI),
+        3: ('save_segmentation', {'end_name': 'x'}),
+    }
+    lines = [((0, 0), (2, 0)), ((1, 0), (3, 0)), ((2, 0), (3, 1))]
+    save_dir = write_workflow(
+        str(tmp_path / 'other'), cards, lines, {exp_path: ['Position_1']}
+    )
+    with pytest.raises(
+            execution_data.WorkflowError, match='computed by card 2'
+        ):
+        execution_engine.Workflow(save_dir)
+    assert execution_engine.measuredOtherSegm(
+        {'0': 'input_segmentation', '2': 'set_measurements',
+         '3': 'postprocess_segmentation'},
+        [(('0', 0), ('2', 0)), (('0', 0), ('3', 0)), (('2', 0), ('3', 1))]
+    ) == []
+
+
+def test_stopping_the_run_skips_the_later_cards_and_releases_them(tmp_path):
+    """Once `is_aborted` is True (Ctrl+Alt+C in the GUI's progress
+    window), the run raises `WorkflowAborted` before the next card, and
+    `release` still releases every prepared card."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path)
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+         1: ('capture', {})},
+        [((0, 0), (1, 0))], {exp_path: ['Position_1']}
+    )
+    capture = _CaptureRunner()
+    released = []
+    capture.release = lambda card, context: released.append(card.card_id)
+    checks = []
+
+    def is_aborted():
+        # Checked before each card: stopped once card 0 ran
+        checks.append(None)
+        return len(checks) > 1
+
+    with pytest.raises(execution_engine.WorkflowAborted):
+        run_workflow(save_dir, capture=capture, is_aborted=is_aborted)
+    assert capture.captured == [] and released == ['1']
+
+
 def test_input_segmentation_keeps_its_table(tmp_path):
     """An input segmentation of the Position comes with its existing
     acdc_output table (read raw), so measuring and saving it keeps the

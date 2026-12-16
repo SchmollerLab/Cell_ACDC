@@ -61,4 +61,5 @@ def test_crop_moves_the_centroids_of_the_table(tmp_path):
 
     saved = pd.read_csv(csv_path)
     assert (saved.at[0, 'x_centroid'], saved.at[0, 'y_centroid']) == (3, 4)
-    assert posData.acdc_df.at[(0, 1), 'x_centroid'] == 3
+    # Each ROI of a multi-crop save is cropped from the uncropped table
+    assert posData.acdc_df.at[(0, 1), 'x_centroid'] == 5

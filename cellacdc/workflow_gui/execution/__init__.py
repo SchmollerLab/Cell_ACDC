@@ -10,8 +10,10 @@ Qt at module level (`acdc -p` runs without a GUI):
   execution) and `WorkflowExecution` (prepare models once, then run every
   card on every Position, upstream cards first), and the files of the Save
   cards (`SAVE_CARD_FILENAMES`): `Workflow.existingSaveFiles` (the GUI asks
-  before overwriting them, `acdc -p` logs them) and `duplicateSaveNames`
-  (Save cards that would write the same files).
+  before overwriting them, `acdc -p` logs them), `duplicateSaveNames`
+  (Save cards that would write the same files) and `measuredOtherSegm`
+  (measurements of another segmentation than the one they are saved or
+  filtered with), both refused by `Workflow`.
 - `data.py`: `WorkflowData` (what flows between cards) and `Position` (a
   Position loaded with the shared loader `load.loadData`: basename, paths,
   metadata, segmInfo, data prep ROIs).
