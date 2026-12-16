@@ -72,8 +72,10 @@ What the GUI writes (``gui_convert_workflow``):
   (LensNA, frame interval, pixel sizes, wavelengths) reaches every file
   instead of only the first one; a later file with another number of
   channels or fewer frames than the frames to save, for which the GUI
-  asks again, stops the whole run before anything is written when the
-  channels, wavelengths, saved channels or frames are written.
+  asks again (with "Trust", a file with another number of channels gets
+  its own channels instead), stops the whole run before anything is
+  written when the channels, wavelengths, saved channels or frames are
+  written.
 
 What cannot be saved (``ConvertWorkflow.unsupported``, the GUI refuses):
 edited SizeT, SizeZ, SizeC or SizeS (the command line reads them from the
@@ -384,7 +386,12 @@ def _notes(
             'A later file with another number of channels, other channel '
             'names or fewer frames than the frames to save stops the whole '
             f'run before anything is written ({", ".join(fit)}); Run now '
-            'asks again for that file.'
+            'asks again for that file'
+            + (
+                ' (with "Trust metadata reader", a file with another number '
+                'of channels gets its own channels instead).'
+                if apply_to_next == 'trust' else '.'
+            )
         )
     return notes
 

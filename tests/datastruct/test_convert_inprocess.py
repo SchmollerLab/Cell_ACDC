@@ -339,31 +339,52 @@ def interactive(src, dst, layout, files, **kwargs):
                         on_existing=planning.OnExisting.ADD, **kwargs)
 
 
-def test_interactive_trust_reopens_the_dialog_for_an_incompatible_file(
-        tmp_path):
-    """After "Trust metadata reader" a compatible file is converted without
-    asking (reader values, units converted), a file with another channel
-    count shows the dialog again."""
+def test_interactive_trust_converts_files_with_other_channels(tmp_path):
+    """After "Trust metadata reader" the later files are converted without
+    asking (reader values, units converted, the edited channel names); a
+    file with another channel count (e.g. another file type) gets its own
+    channel names and saves every channel."""
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     files = layout1_inputs(src, overrides={
         1: {'time_interval_s': 2.0}, 2: {'time_interval_s': 0.5},
         3: {'C': 3},
     })
-    dialog = ScriptedDialog(('trust', {'LensNA': 0.9}), ('ok', {}))
+    dialog = ScriptedDialog(('trust', {
+        'LensNA': 0.9, 'chNames': ['A', 'B'], 'saveChannels': [True, False]
+    }))
     result, recorder = run(
         interactive(src, dst, LAYOUT1, files), confirm=dialog
     )
-    assert dialog.filenames == ['pos1.czi', 'pos3.czi']
-    assert dialog.contexts[0].previous is None
-    trusted = dialog.contexts[1].previous
-    assert (trusted.lens_na, trusted.time_increment_s) == (1.4, 0.5)
+    assert dialog.filenames == ['pos1.czi']
     assert csv_of(dst, 1)['LensNA'] == '0.9'
+    assert csv_of(dst, 2)['LensNA'] == '1.4'
     assert csv_of(dst, 1)['TimeIncrement'] == '2.0'
     assert csv_of(dst, 2)['TimeIncrement'] == '0.5'
-    assert csv_of(dst, 3)['channel_2_name'] == 'Cy5'
+    assert csv_of(dst, 2)['channel_0_name'] == 'A'
+    assert [csv_of(dst, 3)[f'channel_{c}_name'] for c in range(3)] == [
+        'GFP', 'mCherry', 'Cy5'
+    ]
+    assert [tuple(c.name for c in job.channels) for job in result.jobs] == [
+        ('A',), ('A',), ('GFP', 'mCherry', 'Cy5')
+    ]
     assert [w.output_number for w in result.written] == [1, 2, 3]
     # GUI total of the first file (numPos * SizeC), one step per position
     assert recorder.inits == [6] and recorder.steps == [2, 2, 3]
+
+
+def test_interactive_trust_reopens_for_unnamed_channels(tmp_path):
+    """A file with another channel count whose channels have no names in
+    the metadata shows the dialog."""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    files = layout1_inputs(src, count=2, overrides={
+        2: {'C': 3, 'channel_names': ['GFP', '', 'Cy5']}
+    })
+    dialog = ScriptedDialog(
+        ('trust', {}), ('ok', {'chNames': ['GFP', 'RFP', 'Cy5']})
+    )
+    run(interactive(src, dst, LAYOUT1, files), confirm=dialog)
+    assert dialog.filenames == ['pos1.czi', 'pos2.czi']
+    assert csv_of(dst, 2)['channel_1_name'] == 'RFP'
 
 
 def test_interactive_trust_reopens_for_a_time_range_that_does_not_fit(
