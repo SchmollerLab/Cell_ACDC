@@ -93,8 +93,11 @@ class InputImageRunner(_InputRunner):
 
 def _existingTable(position, selection):
     """The acdc_output table of the Position's segmentation `selection`
-    (e.g. 'segm_cp' -> `<basename>acdc_output_cp.csv`), read raw, indexed by
-    (frame_i, Cell_ID); None without the file."""
+    (e.g. 'segm_cp' -> `<basename>acdc_output_cp.csv`), indexed by
+    (frame_i, Cell_ID); None without the file. Read raw (no NaN -> 0 fill)
+    with the compatibility fixes of every loader (e.g. the cell cycle
+    columns that older versions did not save, which Set measurements
+    reads)."""
     # One replacement: the name `loadData.setFilePaths` gives the table
     endname = selection.replace('segm', 'acdc_output', 1)
     csv_path = os.path.join(
@@ -102,7 +105,9 @@ def _existingTable(position, selection):
     )
     if not os.path.isfile(csv_path):
         return None
-    return load.read_acdc_df_csv(csv_path, index_col=['frame_i', 'Cell_ID'])
+    return load._ensure_acdc_df_latest_compatibility(
+        load.read_acdc_df_csv(csv_path)
+    )
 
 
 class InputSegmRunner(_InputRunner):

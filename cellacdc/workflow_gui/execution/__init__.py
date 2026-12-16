@@ -34,8 +34,9 @@ Conventions of the runners:
   must give the same) and must agree with an existing metadata.csv; a 2D
   segmentation card (SizeZ 1, also for z-stack images) gives only SizeT.
 - An input segmentation of the Position (`segm_<name>`) comes with its
-  existing table (`acdc_output_<name>.csv`, read raw), so measuring and
-  saving it keeps its annotations; a browsed file has none.
+  existing table (`acdc_output_<name>.csv`, read raw with the loaders'
+  compatibility fixes), so measuring and saving it keeps its annotations;
+  a browsed file has none.
 - Save cards write files that fit the Position: data that a Crop card cut
   (`WorkflowData.crop`) is put back into the whole frame (zeros outside; the
   centroids of the table and the tracked lost centroids moved by the crop
