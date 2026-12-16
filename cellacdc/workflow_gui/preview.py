@@ -9,14 +9,14 @@ import tempfile
 import traceback
 
 import numpy as np
-import pyqtgraph as pg
 from qtpy.QtCore import QObject, Qt, QThread
 from qtpy.QtWidgets import (
     QComboBox, QDialog, QFormLayout, QLabel, QTableWidget, QTableWidgetItem,
     QVBoxLayout,
 )
 
-from cellacdc import colors, qutils
+from cellacdc import _palettes, colors, plot, qutils
+from cellacdc.shared.widgets import imshow_window as widgets_imshow_window
 from cellacdc.shared.widgets import numeric_inputs as widgets_numeric_inputs
 from . import workers as workflow_workers
 from .execution import cache as workflow_execution_cache
@@ -415,11 +415,14 @@ class WorkflowPreview(QObject):
 
 class WorkflowPreviewWindow(QDialog):
     """Preview of a card's output (tool window of the workflow window,
-    opened from a card's menu, "Preview output..."): Position, output (if
-    the card has several), frame and z-slice (hidden for a single one),
-    the image (gray, automatic levels), the labels (colored by ID) or the
-    rows of the frame of a measurements table, and a status line (cards
-    computed and cached, errors).
+    opened from a card's eye button or menu, "Preview output..."):
+    Position, output (if the card has several), frame and z-slice (hidden
+    for a single one), the image (gray, automatic levels) or the labels
+    (colored by ID) in the image viewer of `plot.imshow` (`ImShow`: pixel
+    values on hover, colormap menu), or the rows of the frame of a
+    measurements table, and a status line (cards computed and cached,
+    errors). The frame and z-slice come from the selectors, never the
+    viewer's scroll bars: only the one shown is computed.
 
     Args:
         preview (WorkflowPreview): The window's previews.
@@ -452,14 +455,18 @@ class WorkflowPreviewWindow(QDialog):
             form.addRow(self._rowLabels[widget], widget)
         layout.addLayout(form)
 
-        self.plot = pg.PlotWidget(self)
-        self.plot.setAspectLocked(True)
-        self.plot.invertY(True)
-        self.plot.hideAxis('bottom')
-        self.plot.hideAxis('left')
-        self.imageItem = pg.ImageItem(axisOrder='row-major')
-        self.plot.addItem(self.imageItem)
-        layout.addWidget(self.plot, 1)
+        # Embedded (never its `show`, which makes it a window); a 2D image
+        # gets no scroll bars
+        self.viewer = widgets_imshow_window.ImShow(parent=self)
+        self.viewer.setWindowFlags(Qt.Widget)
+        self.viewer.setupMainLayout()
+        self.viewer.setupStatusBar()
+        self.viewer.setupGraphicLayout(
+            np.zeros((1, 1)), color_scheme=_palettes.get_color_scheme()
+        )
+        self.imageItem = self.viewer.ImageItems[0]
+        self._shownShape = None
+        layout.addWidget(self.viewer, 1)
         self.table = QTableWidget(self)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         layout.addWidget(self.table, 1)
@@ -538,14 +545,19 @@ class WorkflowPreviewWindow(QDialog):
             z = min(z, data.SizeZ - 1)
             image = data.subset(Region((frame,), (z,))).data[0, 0]
             if data.kind == 'segm':
-                lut = labelsLut(image)
-                self.imageItem.setImage(
-                    image, lut=lut, levels=(0, len(lut)), autoLevels=False
+                self.viewer.showImages(
+                    image, luts=[labelsLut(image)], autoLevels=False
                 )
             else:
-                self.imageItem.setImage(image, lut=None, autoLevels=True)
+                self.viewer.showImages(
+                    image, luts=[plot.matplotlib_cmap_to_lut('gray')]
+                )
+            # Fitted to a new size only: the zoom stays across frames
+            if image.shape != self._shownShape:
+                self._shownShape = image.shape
+                self.viewer.autoRange()
             self.table.hide()
-            self.plot.show()
+            self.viewer.setVisible(True)
         self.statusLabel.setText(status)
 
     def _showTable(self, table):
@@ -556,7 +568,7 @@ class WorkflowPreviewWindow(QDialog):
         for row, values in enumerate(table.itertuples(index=False)):
             for col, value in enumerate(values):
                 self.table.setItem(row, col, QTableWidgetItem(str(value)))
-        self.plot.hide()
+        self.viewer.setVisible(False)
         self.table.show()
 
     def showError(self, text):

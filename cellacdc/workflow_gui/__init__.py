@@ -77,11 +77,12 @@ touched. The card files are
 written to a temporary folder first: a card that cannot be saved leaves the
 previous save as it is (the user is warned).
 
-Previews ("Preview output..." in the menu of a card with outputs, once
-data is loaded) show a frame and z-slice of a card's output on a loaded
-Position (default: the first one): the image (gray, automatic levels),
-the labels (colored by ID) or the rows of the frame of a measurements
-table, with the cards computed and taken from the cache, and the error
+Previews (the eye button of a card with outputs or "Preview output..."
+in its menu, once data is loaded) show a frame and z-slice of a card's
+output on a loaded Position (default: the first one): the image (gray,
+automatic levels) or the labels (colored by ID) in the image viewer of
+`plot.imshow` (`ImShow`, embedded), or the rows of the frame of a
+measurements table, with the cards computed and taken from the cache, and the error
 (`WorkflowError` text; other errors also log their traceback). They
 evaluate (`execution.engine.PreviewSession`) a snapshot of the workflow:
 the window's workflow written as a save into a temporary folder (never

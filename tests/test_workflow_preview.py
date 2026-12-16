@@ -235,7 +235,7 @@ def test_fan_out_is_computed_once_and_measurements_show_the_frame_rows(
 
     # The measurements of frame 2 (already computed: cached)
     window = _preview(win, measCard)
-    assert window.table.isVisible() and not window.plot.isVisible()
+    assert window.table.isVisible() and not window.viewer.isVisible()
     headers = [
         window.table.horizontalHeaderItem(col).text()
         for col in range(window.table.columnCount())
@@ -435,3 +435,28 @@ def test_card_menu_opens_the_preview_of_cards_with_outputs(
     _waitForPreview(win)
     assert win.preview.window.isVisible()
     assert win.preview.window.card_id == imgCard.card_id
+
+
+def test_card_preview_button_opens_the_preview(zstackWin):
+    win = zstackWin
+    saveCard = _addCard(win, 'save_image')
+    imgCard = _addCard(win, 'input_image', x=250)
+    # Only cards with outputs have it
+    assert saveCard.previewButton.isHidden()
+    assert not imgCard.previewButton.isHidden()
+    assert imgCard.previewButton.isEnabled()
+
+    data, win.data = win.data, []
+    win._notifyDialogsNewImageLoaded()
+    assert not imgCard.previewButton.isEnabled()
+    win.data = data
+    win._notifyDialogsNewImageLoaded()
+    assert imgCard.previewButton.isEnabled()
+
+    imgCard.previewButton.click()
+    _waitForPreview(win)
+    window = win.preview.window
+    assert window.card_id == imgCard.card_id
+    # The image viewer of `plot.imshow`, embedded in the preview
+    assert window.viewer.isVisible() and window.viewer.parent() is window
+    assert np.array_equal(window.imageItem.image, _phase(SizeZ=2)[0, 0])

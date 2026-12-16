@@ -551,6 +551,9 @@ class ImShow(QBaseWindow):
                 imageItem.sigHoverEvent.connect(
                     self.onImageItemHoverEvent
                 )
+                # Here, not in `showImages`: the workflow GUI's preview
+                # calls it again for every frame shown
+                imageItem.sigDataHover.connect(self.updateStatusBarLabel)
                 imageItem.sigMousePressEvent.connect(
                     self.onImageItemMousePressEvent
                 )
@@ -736,8 +739,6 @@ class ImShow(QBaseWindow):
                     imageItem.setLevels([image.min(), image.max()])
                 for scrollbar in imageItem.ScrollBars:
                     scrollbar.setValue(int(scrollbar.maximum()/2))
-            
-            imageItem.sigDataHover.connect(self.updateStatusBarLabel)
             
             if labels_overlays is None:
                 continue

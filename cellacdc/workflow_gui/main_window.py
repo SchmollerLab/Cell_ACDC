@@ -898,6 +898,7 @@ class WorkflowGui(QMainWindow):
         """Tell the cards' dialogs that the experiment data changed."""
         for proxy in self.dropZone.cards.values():
             card_widget = proxy.widget()
+            card_widget.updatePreviewButton()
             # Only the dialogs that depend on the data have it
             if hasattr(card_widget.dialog, 'new_image_loaded'):
                 card_widget.dialog.new_image_loaded(self.posData)

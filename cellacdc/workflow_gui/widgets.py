@@ -599,6 +599,14 @@ class WorkflowCardZoneWidget(QWidget):
         self.settingsButton.clicked.connect(self._openDialog)
         title_layout.addWidget(self.settingsButton)
 
+        self.previewButton = QPushButton(parent=self)
+        self.previewButton.setIcon(QIcon(':eye.svg'))
+        self.previewButton.setStyleSheet(_btn_style)
+        self.previewButton.clicked.connect(self._previewOutput)
+        title_layout.addWidget(self.previewButton)
+        # Shown once the card has outputs (`setOutputs`)
+        self.previewButton.hide()
+
         self.deleteButton = QPushButton(parent=self)
         self.deleteButton.setIcon(QIcon(':file-exit.svg'))
         self.deleteButton.setToolTip('Delete card')
@@ -822,6 +830,7 @@ class WorkflowCardZoneWidget(QWidget):
         }
         outputs_changed = output_types != self.output_types
         self.output_types = output_types
+        self.updatePreviewButton()
         self._rebuildCircles(
             self.outputs_layout, self.output_circles, output_types,
             is_output=True
@@ -891,9 +900,7 @@ class WorkflowCardZoneWidget(QWidget):
         if self.output_types:
             previewAction = menu.addAction('Preview output...')
             previewAction.setEnabled(bool(self.workflowGui.data))
-            actions[previewAction] = partial(
-                self.workflowGui.preview.showCard, self.card_id
-            )
+            actions[previewAction] = self._previewOutput
         menu.addSeparator()
         removeConnections = partial(
             self.workflowZone.removeCardConnections, self.card_id
@@ -938,6 +945,21 @@ class WorkflowCardZoneWidget(QWidget):
                 self.workflowGui._undo_steps_registered,
             )
         self.functions.runDialog_cb(self.dialog)
+
+    def updatePreviewButton(self):
+        """Show the preview button on cards with outputs, enabled while
+        the window has data (`WorkflowGui.data`)."""
+        self.previewButton.setVisible(bool(self.output_types))
+        hasData = bool(self.workflowGui.data)
+        self.previewButton.setEnabled(hasData)
+        self.previewButton.setToolTip(
+            'Preview output' if hasData
+            else 'Preview output (load images first)'
+        )
+
+    def _previewOutput(self):
+        """Open the preview of this card's output (`WorkflowPreview`)."""
+        self.workflowGui.preview.showCard(self.card_id)
 
     def _deleteCard(self):
         """Delete this card and its dialog from the workflow zone."""

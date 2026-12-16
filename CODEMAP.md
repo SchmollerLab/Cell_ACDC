@@ -414,7 +414,7 @@ cellacdc/                                    the package root; library modules (
     cards.py                           600   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
     data_types.py                       62   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
     main_window.py                    2.1k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
-    preview.py                         560   WorkflowPreview (snapshot, PreviewSession, result cache, preview worker, card node info marks), WorkflowPreviewWindow
+    preview.py                         580   WorkflowPreview (snapshot, PreviewSession, result cache, preview worker, card node info marks), WorkflowPreviewWindow
     widgets.py                        1.4k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
     workers.py                          75   WorkflowRunWorker (Run workflow), WorkflowPreviewWorker (previews): QThread workers
     dialogs/                                 dialogs of the workflow GUI cards, by theme
