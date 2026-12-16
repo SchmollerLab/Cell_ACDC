@@ -1122,10 +1122,33 @@ class relabelSequentialWorker(QObject):
             mainWin.updateAnnotatedIDs(oldIDs, newIDs, logger=self.progress.emit)
             mainWin.store_data(mainThread=False)
 
+            mapper = dict(zip(oldIDs, newIDs))
             for frame_i, lab in enumerate(segm_data):
+                data_dict = posData.allData_li[frame_i]
                 posData.frame_i = frame_i
                 posData.lab = lab
+                # The frame's own state (as `_get_data_visited`, which creates
+                # GUI items): `update_rp` updates `posData.rp` in place, so
+                # keeping another frame's made every frame share it (#1450)
+                posData.rp = data_dict['regionprops']
+                if posData.rp is None:
+                    posData.rp = mainWin._acdcRegionProps(
+                        lab, precache_centroids=False
+                    )
+                # Old IDs: `update_cca_df_relabelling` maps them
                 mainWin.get_cca_df()
+                df = data_dict['acdc_df']
+                if df is None:
+                    posData.binnedIDs = set()
+                    posData.ripIDs = set()
+                    posData.editID_info = []
+                else:
+                    # `store_data` reindexes it with the new IDs
+                    df = df.rename(index=mapper)
+                    data_dict['acdc_df'] = df
+                    posData.binnedIDs = set(df.index[df['is_cell_excluded'] > 0])
+                    posData.ripIDs = set(df.index[df['is_cell_dead'] > 0])
+                    posData.editID_info = mainWin._get_editID_info(df)
                 if posData.cca_df is not None:
                     mainWin.update_cca_df_relabelling(
                         posData, oldIDs, newIDs
@@ -1135,11 +1158,11 @@ class relabelSequentialWorker(QObject):
                 )
                 mainWin.store_data(mainThread=False)
 
-        # Go back to current frame
+            # Go back to the position's current frame
+            posData.frame_i = current_frame_i
+            mainWin.get_data()
+
         mainWin.pos_i = current_pos_i
-        posData = self.data[mainWin.pos_i]
-        posData.frame_i = current_frame_i
-        mainWin.get_data()
 
         self.mutex.unlock()
         self.finished.emit()       
