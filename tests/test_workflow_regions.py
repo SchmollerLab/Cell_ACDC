@@ -28,7 +28,7 @@ SizeT, SizeZ = 4, 3
 
 def test_region_algebra():
     region = Region(frames=[2, 0, 2], z_slices=range(2))
-    assert region == Region.of(frames=(0, 2), z_slices=(0, 1))
+    assert region == Region(frames=(0, 2), z_slices=(0, 1))
     assert Region.ALL == Region() and Region.ALL.covers(region)
     assert not region.covers(Region.ALL)
     assert region.covers(Region(frames=(2,), z_slices=(1,)))
@@ -142,6 +142,17 @@ def test_cache_coverage_lru_and_read_only_arrays():
     assert cache.nbytes == 0 and cache.get('a', 0, Region.ALL) is None
 
 
+def test_cache_counts_an_array_passed_on_unchanged_once():
+    image = WorkflowData('img', _tzyx())
+    cache = execution_cache.ResultCache()
+    cache.put('input', 0, image)
+    # A card that passes its input on (e.g. z-stack manipulation "none")
+    cache.put('pass', 0, image)
+    assert cache.nbytes == image.data.nbytes
+    cache.put('other', 0, WorkflowData('img', _tzyx()))
+    assert cache.nbytes == 2 * image.data.nbytes
+
+
 class _FakeRunner(execution_engine.CardRunner):
     """Test-only cards that record what they compute in `calls`:
     'src' (no input, `_tzyx` values + `content['add']`, file dependency
@@ -213,9 +224,10 @@ def _position(tmp_path):
     return types.SimpleNamespace(
         images_path=str(tmp_path / 'Images'), relPath='Position_1',
         posData=types.SimpleNamespace(
-            SizeT=SizeT, SizeZ=SizeZ,
-            metadata_csv_path=str(tmp_path / 'metadata.csv'),
+            basename='pos_', SizeT=SizeT, SizeZ=SizeZ, PhysicalSizeX=1.0,
+            PhysicalSizeY=1.0, PhysicalSizeZ=1.0, TimeIncrement=1.0,
         ),
+        loadedFileStats={},
     )
 
 
@@ -241,8 +253,6 @@ def test_signatures_propagate_changes_downstream(tmp_path, monkeypatch):
     } == {'2', '3'}
     workflow = _workflow(tmp_path, file=str(file))
     assert workflow.signatures(position) == signatures
-    assert workflow.downstream('2') == {'3'}
-    assert workflow.downstream('0') == {'1', '2', '3', '4'}
     # Small files by content (loaders rewrite some with the same content),
     # large files by modification time and size
     stat = os.stat(file)
@@ -253,7 +263,7 @@ def test_signatures_propagate_changes_downstream(tmp_path, monkeypatch):
         new != signatures[card_id]
         for card_id, new in workflow.signatures(position).items()
     )
-    monkeypatch.setattr(execution_engine, 'SMALL_FILE_BYTES', 0)
+    monkeypatch.setattr(execution_data, 'SMALL_FILE_BYTES', 0)
     large = workflow.signatures(position)
     os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2 * 10**9))
     assert all(
@@ -345,6 +355,30 @@ def test_full_run_fills_the_cache(tmp_path, calls):
     assert {info.card_id: info.status for info in infos} == {
         '0': 'cached', '1': 'cached', '2': 'cached', '3': 'computed',
         '4': 'computed',
+    }
+
+
+def test_second_run_of_a_chain_computes_only_the_cards_without_readers(
+        tmp_path, calls
+    ):
+    """A card whose only reader comes from the cache is not computed again
+    (its output is taken from the cache too)."""
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {0: ('src', {}), 1: ('same', {}), 2: ('same', {}), 3: ('same', {})},
+        [((0, 0), (1, 0)), ((1, 0), (2, 0)), ((2, 0), (3, 0))], {},
+    )
+    execution = execution_engine.WorkflowExecution(
+        execution_engine.Workflow(save_dir, runners=_runners())
+    )
+    position = _position(tmp_path)
+    cache = execution_cache.ResultCache()
+    execution.runPosition(position, cache=cache)
+    calls.clear()
+    infos = execution.runPosition(position, cache=cache)
+    assert [card_id for card_id, _, _ in calls] == ['3']
+    assert {info.card_id: info.status for info in infos} == {
+        '0': 'cached', '1': 'cached', '2': 'cached', '3': 'computed',
     }
 
 

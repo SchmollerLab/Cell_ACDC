@@ -241,6 +241,39 @@ def test_zstack_manipulation_regions(tmp_path, content, position, inputs, asked)
     _check_regions(save_dir, images_path, lambda region: {0: asked(region)})
 
 
+def test_signatures_follow_what_the_position_loaded(tmp_path):
+    """A Position kept open (preview) is keyed on the segmInfo.csv and the
+    metadata values it loaded, a fresh Position on the files as they are
+    now; rows that saves add to metadata.csv change nothing."""
+    save_dir, images_path = _image_card_workflow(
+        tmp_path, 'zstack_manipulation',
+        zstack_content(collapse_3d_to_2d='single_plane_data_prep_loaded'),
+        [('input_image', 'phase')], ZSTACK_POSITION,
+    )
+    _segmInfo(images_path, [2, 0, 0], 'single z-slice')
+    execution = _execution(save_dir)
+
+    def signatures(position):
+        execution.preparePosition(position)
+        return execution.workflow.signatures(position)
+
+    try:
+        position = execution_data.Position(images_path)
+        loaded = signatures(position)
+        # As Save segmentation does (`saveMetadata`)
+        metadata_path = position.posData.metadata_csv_path
+        with open(metadata_path, 'a') as file:
+            file.write('segm_x_isSegm3D,False\n')
+        assert signatures(execution_data.Position(images_path)) == loaded
+
+        _segmInfo(images_path, [1, 0, 0], 'single z-slice')
+        assert signatures(position) == loaded
+        fresh = signatures(execution_data.Position(images_path))
+        assert fresh['0'] != loaded['0'] and fresh['10'] == loaded['10']
+    finally:
+        execution.release()
+
+
 class _UnknownZRunner(execution_engine.CardRunner):
     """Test-only card 'unknown_z': `ZSTACK` (or `SEGM_3D` if
     `content['kind']` is 'segm') with a SizeZ that only running tells (as

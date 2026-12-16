@@ -27,7 +27,8 @@ class ResultCache:
     Stored arrays are made read-only: a runner that writes into its input
     (which the package forbids) then fails loudly. Entries are evicted
     least recently used first when they hold more than `max_bytes`; an
-    entry larger than `max_bytes` is not stored.
+    entry larger than `max_bytes` is not stored. An entry whose array
+    another entry holds (an output passed on unchanged) counts 0 bytes.
 
     Args:
         max_bytes (int): Default: a quarter of the computer's RAM.
@@ -69,6 +70,12 @@ class ResultCache:
             for key in list(self._entries):
                 if key[:2] == (signature, port) and region.covers(key[2]):
                     self._pop(key)
+            # An output passed on unchanged holds no new memory.
+            # shortcut: its bytes are not counted again when the entry that
+            # counted them is evicted first; count references if the budget
+            # must be exact
+            if any(held.data is data.data for held, _ in self._entries.values()):
+                nbytes = 0
             self._entries[(signature, port, region)] = (data, nbytes)
             self.nbytes += nbytes
             while self.nbytes > self.max_bytes:

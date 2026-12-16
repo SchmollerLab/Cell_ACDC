@@ -2,6 +2,7 @@
 part of it a card computes (`Region`), the sizes known without computing
 (`Meta`) and the Positions they run on (`Position`)."""
 import dataclasses
+import hashlib
 import os
 
 import tifffile
@@ -13,6 +14,25 @@ from cellacdc.myutils import filesystem
 class WorkflowError(Exception):
     """A workflow that cannot run on its data (unknown card, input not
     connected, channel missing in a Position, shapes not matching, ...)."""
+
+
+# Files up to this size are recorded in signatures by their content
+SMALL_FILE_BYTES = 2**20
+
+
+def file_stat(path):
+    """What a card signature records of a file: (path, None) if it is
+    missing, (path, content hash) for small files (loading a Position
+    rewrites its segmInfo.csv with the same content,
+    `loadData.loadOtherFiles`), else (path, mtime in ns, size)."""
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        return (path, None)
+    if stat.st_size <= SMALL_FILE_BYTES:
+        with open(path, 'rb') as file:
+            return (path, hashlib.sha1(file.read()).hexdigest())
+    return (path, stat.st_mtime_ns, stat.st_size)
 
 
 def _indices(values):
@@ -40,10 +60,6 @@ class Region:
     def __post_init__(self):
         object.__setattr__(self, 'frames', _indices(self.frames))
         object.__setattr__(self, 'z_slices', _indices(self.z_slices))
-
-    @classmethod
-    def of(cls, frames=None, z_slices=None):
-        return cls(frames, z_slices)
 
     def covers(self, other):
         """True if this region holds every frame and z-slice of `other`."""
@@ -299,6 +315,11 @@ class Position:
         sizesSetBy (str): Label of the input card whose edited sizes
             (`edited_sizes`) the Position uses because it has no
             metadata.csv, else None.
+        loadedFileStats (dict): {path: `file_stat`} of the files that the
+            runners use as loaded here (segmInfo.csv, the data prep ROIs),
+            recorded when they were read: the signatures of a Position
+            kept open (preview) follow what it loaded, not the files as
+            they are now.
     """
     def __init__(self, images_path):
         self.images_path = images_path
@@ -323,6 +344,11 @@ class Position:
             load_shifts=True,
             load_customCombineMetrics=True,
         )
+        self.loadedFileStats = {
+            path: file_stat(path) for path in (
+                posData.segmInfo_df_csv_path, posData.dataPrepROI_coords_path
+            )
+        }
         # Read only for the sizes without metadata.csv (.h5 files are not
         # read)
         if hasattr(posData, 'img_data'):

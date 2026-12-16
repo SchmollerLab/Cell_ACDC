@@ -23,6 +23,7 @@ INI_TYPE = 'workflow GUI'
 
 WorkflowError = execution_data.WorkflowError
 Region = execution_data.Region
+file_stat = execution_data.file_stat
 
 # The files that each Save card writes into a Position, after the basename
 # (`<basename>_`), as `saving.py` names them
@@ -83,26 +84,6 @@ def measuredOtherSegm(card_keys, lines):
         if measured is not None and measured != sources.get((card_id, 0)):
             issues.append((card_id, metrics[0]))
     return issues
-
-
-# Files up to this size are recorded in signatures by their content
-SMALL_FILE_BYTES = 2**20
-
-
-def file_stat(path):
-    """What a card signature records of a file: (path, None) if it is
-    missing, (path, content hash) for small files (loading a Position
-    rewrites its metadata.csv and segmInfo.csv with the same content,
-    `load.parse_metadata_csv_file`, `loadData.loadOtherFiles`), else
-    (path, mtime in ns, size)."""
-    try:
-        stat = os.stat(path)
-    except FileNotFoundError:
-        return (path, None)
-    if stat.st_size <= SMALL_FILE_BYTES:
-        with open(path, 'rb') as file:
-            return (path, hashlib.sha1(file.read()).hexdigest())
-    return (path, stat.st_mtime_ns, stat.st_size)
 
 
 def _sha1(obj):
@@ -427,15 +408,20 @@ class Workflow:
     def signatures(self, position):
         """{card_id: signature} on `position` (prepared): a hash of the
         card (`own_signature`), the signatures of the outputs connected to
-        its inputs, its `file_dependencies` (`file_stat`) and the Position
-        (Images folder, SizeT, SizeZ, metadata.csv). A changed card changes
-        its signature and those of every card downstream: their cached
-        results are never used again."""
+        its inputs, its `file_dependencies` (`file_stat`, as the Position
+        loaded them for the files of `Position.loadedFileStats`, else as
+        they are now) and the Position (Images folder and the metadata
+        values the runners use, as loaded: metadata.csv itself gets rows
+        added by saves). A changed card changes its signature and those of
+        every card downstream: their cached results are never used
+        again."""
         posData = position.posData
         position_key = [
-            position.images_path, posData.SizeT, posData.SizeZ,
-            file_stat(posData.metadata_csv_path),
+            position.images_path, posData.basename, posData.SizeT,
+            posData.SizeZ, posData.PhysicalSizeX, posData.PhysicalSizeY,
+            posData.PhysicalSizeZ, posData.TimeIncrement,
         ]
+        loaded = position.loadedFileStats
         signatures = {}
         for card_id in self.order:
             card = self.cards[card_id]
@@ -447,22 +433,12 @@ class Workflow:
                     for port, (source_id, source_port) in card.inputs.items()
                 ),
                 [
-                    file_stat(path)
+                    loaded[path] if path in loaded else file_stat(path)
                     for path in runner.file_dependencies(card, position)
                 ],
                 position_key,
             ])
         return signatures
-
-    def downstream(self, card_id):
-        """IDs of the cards that read the outputs of `card_id`, directly
-        or through other cards."""
-        found = set()
-        for other_id in self.order:
-            sources = {source_id for source_id, _ in self.cards[other_id].inputs.values()}
-            if sources & (found | {card_id}):
-                found.add(other_id)
-        return found
 
     def imagesPaths(self):
         """The Images folders of the workflow's Positions."""
@@ -773,6 +749,15 @@ class WorkflowExecution:
             output_ports = {
                 port: region for port, region in ports.items() if port is not None
             }
+            if not output_ports:
+                # Asked only to run, its readers taken from the cache: taken
+                # from it too if it holds every output they read
+                output_ports = {
+                    source_port: Region.ALL
+                    for other in self.workflow.cards.values()
+                    for source_id, source_port in other.inputs.values()
+                    if source_id == card_id
+                }
             if cache is not None and output_ports:
                 hits = {
                     port: cache.get(signatures[card_id], port, region)

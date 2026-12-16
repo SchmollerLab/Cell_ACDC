@@ -79,13 +79,16 @@ previews):
   (every z-slice of them), Track every frame, Set measurements the frames
   asked (`cli.ComputeMeasurementsKernel.run(frames=)`); cards whose result
   depends on every frame of the annotations of their input (`Meta.table`,
-  `Meta.cell_cycle`) ask it whole.
+  `Meta.cell_cycle`; Set measurements: its columns depend on the frames
+  of the table measured) ask it whole.
 - Plan: downstream first, each card is asked the union of what its readers
   and the requests ask, so an output read by several cards is computed
   once; a card whose asked outputs the cache holds is not computed and
   asks nothing upstream. A run asks every card to run whole
   (`(card_id, None)`): with a cache, cards whose readers find all they
-  need in it are not computed again; Save cards always run.
+  need in it are not computed again (also when the readers were taken
+  from the cache: the outputs they read are then looked up whole); Save
+  cards always run.
 - Execute: upstream first, only the computed cards, each once, with their
   inputs cut to what they asked; each output is stored in the cache (if
   given) and kept only until its last reader ran, except the requested
@@ -96,11 +99,15 @@ previews):
 - Signatures (`Workflow.signatures`): a hash of each card (type, choice,
   content, connected ports: `own_signature`), of the signatures of its
   inputs, of its `file_dependencies` (`file_stat`: content of small
-  files, else mtime and size) and of the Position. Results are cached by (signature, output port): a changed
+  files, else mtime and size; the files the Position reads when it loads,
+  `Position.loadedFileStats`, as they were then) and of the Position (its
+  Images folder and loaded metadata values, not metadata.csv, to which
+  saves add rows). Results are cached by (signature, output port): a changed
   card changes its signature and those downstream, so their results are
   never used again (invalidation), and `ResultCache.retain` frees them.
 - Cache (`ResultCache`): thread-safe, least recently used results dropped
-  beyond its byte budget (a quarter of the RAM), stored arrays read-only
+  beyond its byte budget (a quarter of the RAM; an array that a card
+  passes on unchanged counts once), stored arrays read-only
   (a runner writing into its input fails loudly). The headless run uses
   none.
 - Previews (`PreviewSession`): on the GUI thread `cardsToPrepare` (the
