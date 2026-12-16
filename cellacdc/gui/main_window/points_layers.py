@@ -104,6 +104,17 @@ class PointsLayersGuiElements:
                     pass
 
     def pointsLayerToggled(self, checked):
+        if checked:
+            # One tool adds points by clicking (`magicPrompts_cb`)
+            self.magicPromptsToolButton.setChecked(False)
+            # Click-to-add buttons unchecked by Magic prompts
+            for button in getattr(self, 'pointsLayerButtonsToRecheck', []):
+                try:
+                    button.setChecked(True)
+                except RuntimeError:
+                    # Layer removed meanwhile
+                    pass
+            self.pointsLayerButtonsToRecheck = []
         if not checked:
             for action in self.pointsLayersToolbar.actions():
                 try:
@@ -766,6 +777,12 @@ class PointsLayersGuiElements:
         if toolbar is None:
             toolbar = self.pointsLayersToolbar
         
+        if toolbar is self.pointsLayersToolbar:
+            # Magic prompts may have been turned on while this dialog was
+            # open (not modal), turning the points layer off: on again, it
+            # turns Magic prompts off (one tool adds points by clicking)
+            self.togglePointsLayerAction.setChecked(True)
+        
         symbol = self.addPointsWin.symbol
         color = self.addPointsWin.color
         pointSize = self.addPointsWin.pointSize
@@ -842,9 +859,14 @@ class PointsLayersGuiElements:
                 QTimer.singleShot(
                     200, self.magicPromptsToolbar.selectModelAction.trigger
                 )
-            elif self.magicPromptsToolbar.promptType() == 'brush_stroke':
+            elif (
+                    self.magicPromptsToolbar.promptType() == 'brush_stroke'
+                    or not self.magicPromptsToolButton.isChecked()
+                ):
                 # Layer created from a dialog left open while switching to
-                # a brush-strokes model --> do not add points with clicks
+                # a brush-strokes model or turning Magic prompts off (e.g.
+                # with "Activate points layer") --> do not add points with
+                # clicks (checked again when Magic prompts is turned on)
                 self.promptSegmentPointsLayerToolbar.setVisible(False)
                 self.deactivatePromptPointsLayerClickButtons()
         
