@@ -301,6 +301,7 @@ FORMULA_FUNCTIONS = frozenset({
     'arcsin', 'arccos', 'arctan', 'arctan2',
     'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
     'arcsinh', 'arccosh', 'arctanh',
+    'log2', 'exp2', 'square', 'hypot', 'clip',
 })
 FORMULA_CONSTANTS = frozenset({'pi', 'E'})
 
@@ -365,7 +366,7 @@ def combine_arrays(
     """Combine the arrays of the steps of a combine channels recipe.
 
     Images are converted to floats (`image_utils.img_to_float`),
-    segmentations to uint32; then each step is binarized (`binarize`:
+    segmentations to int64; then each step is binarized (`binarize`:
     'No', 'binarize' or 'inverse binarize') and rescaled to its
     (`min_val`, `max_val`) over the whole array passed, unless that is
     (0, 1). The formula (`parse_formula`; empty: the first step) is
@@ -377,7 +378,8 @@ def combine_arrays(
     Args:
         steps (dict): {step key: {'name', 'binarize', 'min_val',
             'max_val'}} in step order (other keys are ignored).
-        arrays (dict): {step key: array} (same shapes, or broadcastable).
+        arrays (dict): {step key: array} (same shapes, or broadcastable);
+            emptied (each array is dropped once converted).
         is_segm (dict): {step key: True for a segmentation}.
         formula (str): Formula over the steps' `name`s ('' for the first
             step).
@@ -392,10 +394,12 @@ def combine_arrays(
     original_dtype = arrays[(image_keys or list(steps))[0]].dtype
     data = {}
     for key, step_info in steps.items():
+        # Popped: the raw array is freed once converted
         if is_segm[key]:
-            channel_data = arrays[key].astype(np.uint32)
+            # Signed: a subtraction below 0 is set to 0, not wrapped
+            channel_data = arrays.pop(key).astype(np.int64)
         else:
-            channel_data = image_utils.img_to_float(arrays[key])
+            channel_data = image_utils.img_to_float(arrays.pop(key))
         channel_data = _combine_channels_multiplier_apply(
             step_info['binarize'], channel_data
         )
@@ -590,6 +594,8 @@ def combine_channels_func(
             raise ValueError(f'Channel "{ch}" not found.')        
         arrays[i] = ch_image_data
         is_segm[i] = ch not in fluo_ch_data_list
+    # Only `arrays` keeps the raw data: combine_arrays frees each array
+    del fluo_ch_data_list, segm_ch_data_list, ch_image_data
 
     output_img, txt = combine_arrays(
         inputs_info, arrays, is_segm, formula, keep_input_data_type,
