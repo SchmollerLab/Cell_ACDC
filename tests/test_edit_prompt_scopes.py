@@ -615,10 +615,16 @@ def _deletion_roi_host(monkeypatch, *real):
 
 
 def _apply_deletion_roi(host, delIDs):
-    """`applyDelROI` stub deleting the objects `delIDs` with the ROI"""
+    """`applyDelROI` stub deleting the objects `delIDs` with the ROI (the
+    others come back): only the shown IDs, `posData.IDs`, change"""
     def applyDelROI(roi, update_img=True):
-        info = host.posData.allData_li[host.posData.frame_i]['delROIs_info']
-        info['delIDsROI'][info['rois'].index(roi)] = list(delIDs)
+        posData = host.posData
+        info = posData.allData_li[posData.frame_i]['delROIs_info']
+        idx = info['rois'].index(roi)
+        restored = set(info['delIDsROI'][idx]) - set(delIDs)
+        info['delIDsROI'][idx] = list(delIDs)
+        shownIDs = set(getattr(posData, 'IDs', ())).union(restored)
+        posData.IDs = sorted(shownIDs - set(delIDs))
         return list(delIDs)
 
     return Mock(side_effect=applyDelROI)
@@ -650,6 +656,7 @@ def test_moved_deletion_roi_asks_if_it_deletes_other_objects(
     host.addRoiToDelRoiInfo(roi)
     info = host.posData.allData_li[0]['delROIs_info']
     info['delIDsROI'][0] = [1]
+    host.posData.IDs = [2]  # 1 hidden by the ROI
     host.draggingDelROI = True
     host.currentLab2D = host.posData.lab.copy()
     host.delROIoriginalLab = host.posData.lab.copy()
