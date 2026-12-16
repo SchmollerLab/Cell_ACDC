@@ -836,6 +836,7 @@ class DrawingToolsGuiElements:
         # object") are taken too
         for storedData in posData.allData_li:
             newID = max(newID, max(storedData['lockedIDs'], default=0))
+        newID = max(newID, self.maxDelROIsHiddenID(posData))
         posData.brushID = newID+1
         if return_val:
             return posData.brushID

@@ -21,11 +21,16 @@ from cellacdc import regionprops as acdc_regionprops
 from cellacdc.gui.main_window import (
     exports as gui_main_exports,
     frame_data as gui_main_frame_data,
+    drawing_tools as gui_main_drawing_tools,
     frame_navigation as gui_main_frame_navigation,
     object_editing as gui_main_object_editing,
     rois as gui_main_rois,
     segmentation as gui_main_segmentation,
+    tracking as gui_main_tracking,
     window as gui_window,
+)
+from cellacdc.gui.workers import (
+    segmentation_tracking as gui_workers_segmentation_tracking,
 )
 from cellacdc.shared.widgets import plot_items as widgets_plot_items
 
@@ -33,8 +38,10 @@ pytestmark = pytest.mark.gui
 
 # Modules of the tested methods (`tests/related_tests.py`)
 COVERED_MODULES = (
-    gui_main_exports, gui_main_frame_data, gui_main_frame_navigation,
-    gui_main_object_editing, gui_main_rois, gui_main_segmentation,
+    gui_main_drawing_tools, gui_main_exports, gui_main_frame_data,
+    gui_main_frame_navigation, gui_main_object_editing, gui_main_rois,
+    gui_main_segmentation, gui_main_tracking,
+    gui_workers_segmentation_tracking,
 )
 
 G = gui_window.guiWin
@@ -45,7 +52,8 @@ REAL_METHODS = (
     'applyDelROI', 'update_rp', 'changeIDfutureFrames', '_changeIDhelper',
     'delROIstartedMoving', 'delROImoving', 'updateROIpreview',
     '_getROIDelIDs', 'getRoiCoords', 'getRoiPixelCoords', 'rpCurr2D',
-    'get_2Dlab', 'createDelROI',
+    'get_2Dlab', 'createDelROI', 'setBrushID', 'maxDelROIsHiddenID',
+    'renameHiddenIDsTaken', 'renameHiddenIDsTakenByTracking',
 )
 
 
@@ -69,6 +77,7 @@ class _Host:
         posData = SimpleNamespace(
             frame_i=0, SizeT=len(labs), segm_data=np.array(labs),
             binnedIDs=set(), ripIDs=set(), allData_li=[],
+            whitelist=None, editID_info=[],
         )
         for i, lab in enumerate(labs):
             isVisited = visited is None or i in visited
@@ -80,6 +89,7 @@ class _Host:
                     'rois': [], 'state': [], 'delMasks': [],
                     'delMasksCoords': [], 'delIDsROI': []
                 },
+                'lockedIDs': set(),
             })
         self.data = [posData]
         self.pos_i = 0
@@ -563,3 +573,198 @@ def test_line_roi_partly_outside_the_image_deletes_only_inside(app):
     np.testing.assert_array_equal(
         host.posData.lab, _lab({2: np.s_[10:16, 20:26]})
     )
+
+
+HIDDEN = np.s_[0:3, 13:15]  # under `_roi`
+HIDDEN_2 = np.s_[1:3, 15:16]  # also under `_roi`
+TAKEN = np.s_[15:18, 2:5]
+TAKEN_2 = np.s_[15:18, 8:10]
+AWAY = (25, 15)  # `_roi` over the background
+
+
+def _hiding_host(frames, visited=None):
+    """Frame 0 shown, with a ROI hiding the objects under `_roi` in every
+    visited frame."""
+    host = _Host(frames, visited=visited)
+    roi = _roi()
+    host.addRoiToDelRoiInfo(roi)
+    host.applyDelROI(roi, update_img=False)
+    host.updateDelROIinFutureFrames(roi)
+    return host, roi
+
+
+def _take(host, region, ID, frame_i=0):
+    """Another object gets the hidden ID `ID` in `frame_i` (e.g., tracking,
+    Separate, data saved before the fix)."""
+    posData = host.posData
+    if frame_i == posData.frame_i:
+        posData.lab[region] = ID
+        host.update_rp()
+        host.store_data()
+        return
+    stored = posData.allData_li[frame_i]
+    lab = stored['labels'] if stored['labels'] is not None else (
+        posData.segm_data[frame_i]
+    )
+    lab[region] = ID
+    stored['regionprops'] = acdc_regionprops.acdcRegionprops(lab)
+
+
+def test_new_ids_skip_the_ids_hidden_by_deletion_rois(app):
+    """New objects (drawn, or new for tracking) got the highest ID when
+    its object was hidden by a deletion ROI (found in manual testing of
+    #1413)."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+
+    assert host.setBrushID(return_val=True) == 3
+
+
+def test_hidden_object_whose_id_was_taken_comes_back_with_a_new_id(app):
+    """Moving the ROI away merged the hidden object with the other object
+    that had its ID; moving it back hid both."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    _take(host, TAKEN, 2)
+
+    roi.setPos(AWAY)
+    host.applyDelROI(roi, update_img=False)
+
+    lab = host.posData.lab
+    assert (lab[TAKEN] == 2).all() and (lab[HIDDEN] == 3).all()
+    assert set(np.unique(lab)) == {0, 1, 2, 3}
+
+    roi.setPos((12, 0))  # back over the restored object
+    assert host.applyDelROI(roi, update_img=False) == [3]
+    assert (host.posData.lab[TAKEN] == 2).all()
+
+
+def test_several_hidden_objects_whose_ids_were_taken_get_different_ids(app):
+    host, roi = _hiding_host([
+        _lab({1: np.s_[5:8, 2:8], 2: HIDDEN, 3: HIDDEN_2})
+    ])
+    _take(host, TAKEN, 2)
+    _take(host, TAKEN_2, 3)
+
+    roi.setPos(AWAY)
+    host.applyDelROI(roi, update_img=False)
+
+    lab = host.posData.lab
+    restored = {int(lab[HIDDEN][0, 0]), int(lab[HIDDEN_2][0, 0])}
+    assert restored == {4, 5}
+    assert (lab[TAKEN] == 2).all() and (lab[TAKEN_2] == 3).all()
+
+
+def test_hidden_object_gets_the_same_new_id_in_every_frame(app):
+    frames = [_lab({1: np.s_[5:8, 2:8], 2: HIDDEN}) for _ in range(3)]
+    host, roi = _hiding_host(frames)
+    for frame_i in range(3):
+        _take(host, TAKEN, 2, frame_i=frame_i)
+
+    roi.setPos(AWAY)
+    host.applyDelROI(roi, update_img=False)
+    host.updateDelROIinFutureFrames(roi)
+
+    allData_li = host.posData.allData_li
+    for frame_i in range(3):
+        lab = allData_li[frame_i]['labels']
+        assert (lab[HIDDEN] == 3).all(), frame_i
+        assert (lab[TAKEN] == 2).all(), frame_i
+
+
+def test_removing_a_roi_gives_a_new_id_in_unvisited_frames(app):
+    frames = [_lab({1: np.s_[5:8, 2:8], 2: HIDDEN}) for _ in range(2)]
+    host, roi = _hiding_host(frames, visited={0})
+    # Frame 1 never visited, with object 2 hidden by a saved ROI
+    info = host.posData.allData_li[1]['delROIs_info']
+    info['delIDsROI'][0] = [2]
+    info['delMasks'][0] = [np.ones((3, 2), bool)]
+    info['delMasksCoords'][0] = [HIDDEN]
+    host.posData.segm_data[1][HIDDEN] = 0
+    _take(host, TAKEN, 2, frame_i=1)
+
+    host.removeDelROIFromFutureFrames(roi)
+
+    lab = host.posData.segm_data[1]
+    assert (lab[TAKEN] == 2).all()
+    assert (lab[HIDDEN] == 3).all()
+
+
+def test_ids_given_by_tracking_to_shown_objects_are_renamed_when_hidden(app):
+    """On the first visit of a frame the ROIs hide its objects with their
+    segmentation IDs, before tracking: tracking then gave one of them to a
+    shown object (the likely cause of the report of #1413)."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    # Tracking gave ID 2 to the shown object
+    _take(host, TAKEN, 2)
+
+    host.renameHiddenIDsTakenByTracking()
+
+    info = host.posData.allData_li[0]['delROIs_info']
+    assert info['delIDsROI'][0] == [3]
+
+
+def test_object_hidden_by_the_same_move_keeps_its_id(app):
+    """The ROI moves off the hidden object 2 and onto the shown object that
+    got ID 2: the one coming back gets a new ID, the one hidden keeps 2."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    _take(host, TAKEN, 2)
+
+    roi.setPos((2, 15))  # over TAKEN only
+
+    assert host.applyDelROI(roi, update_img=False) == [2]
+    assert (host.posData.lab[HIDDEN] == 3).all()
+
+
+def test_move_that_only_renames_hidden_ids_is_no_edit(app, monkeypatch):
+    """Renaming a hidden ID taken by another object changes no label: the
+    move asked to remove the data of the next frames."""
+    monkeypatch.setattr(gui_main_rois, 'QTimer', Mock())
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    _take(host, TAKEN, 2)
+    host.warnEditingWithCca_df = Mock()
+    host.updateAllImages = Mock()
+    host.delROImovingFinished = MethodType(G.delROImovingFinished, host)
+    host.draggingDelROI = True
+    host.delROIoriginalLab = host.currentLab2D.copy()
+
+    roi.setPos((12, 1))  # still over the hidden object
+    host.delROImovingFinished(roi)
+
+    assert host.posData.allData_li[0]['delROIs_info']['delIDsROI'][0] == [3]
+    host.warnEditingWithCca_df.assert_not_called()
+
+
+def test_custom_real_time_trackers_get_ids_above_the_hidden_ones(app):
+    """`unique_ID` was None (`setBrushID()` without `return_val`)."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    host.track_frame_params = {}
+    host.realTimeTracker_kwargs = {'unique_ID'}
+    host.realTimeTracker = Mock()
+    trackFrameCustomTracker = MethodType(G.trackFrameCustomTracker, host)
+
+    trackFrameCustomTracker(None, None, None, None)
+
+    kwargs = host.realTimeTracker.track_frame.call_args.kwargs
+    assert kwargs == {'unique_ID': 3}
+
+
+def test_repeat_tracking_new_ids_skip_the_hidden_ones(app, monkeypatch):
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    retrack = Mock(side_effect=lambda video, lab, uniqueID: video)
+    monkeypatch.setattr(
+        gui_workers_segmentation_tracking.transformation,
+        'retrack_based_on_untracked_first_frame', retrack
+    )
+    host.posData.allIDs = {1}
+    host.setAllIDs = Mock()
+    worker = SimpleNamespace(
+        mainWin=host, posData=host.posData,
+        _get_first_untracked_lab=lambda: host.posData.lab,
+    )
+    relabel = (
+        gui_workers_segmentation_tracking.trackingWorker
+        ._relabel_first_frame_labels
+    )
+
+    relabel(worker, np.ones((1, *SHAPE), np.uint32))
+
+    assert retrack.call_args.kwargs['uniqueID'] == 3
