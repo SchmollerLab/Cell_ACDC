@@ -1097,7 +1097,18 @@ def test_set_measurements_keeps_the_tracker_table(tmp_path):
         'mixed = `Input 1_mean` / `Input 2_mean`\n',
         '"mixed" reads measurements that are not computed: Input 2_mean',
     ),
-], ids=['uncomputable', 'failing_equation', 'mixed_missing_input'])
+    # Data prep background: workflows do not read it (they were NaN)
+    (
+        '[Input 1]\nInput 1_amount_dataPrepBkgr = Yes\n'
+        'Input 1_dataPrepBkgr_bkgrVal_median = Yes\n',
+        '',
+        r'cannot compute these selected measurements in \S+: '
+        r'Input 1_amount_dataPrepBkgr, Input 1_dataPrepBkgr_bkgrVal_median\. ',
+    ),
+], ids=[
+    'uncomputable', 'failing_equation', 'mixed_missing_input',
+    'data_prep_background'
+])
 def test_set_measurements_refuses_what_it_cannot_compute(
         tmp_path, monkeypatch, selection, equations, match
     ):
@@ -1121,6 +1132,108 @@ def test_set_measurements_refuses_what_it_cannot_compute(
     assert not os.path.exists(
         os.path.join(images_path, f'{BASENAME}acdc_output_measured.csv')
     )
+
+
+def test_set_measurements_custom_measurement_errors_stop_the_run(
+        tmp_path, monkeypatch
+    ):
+    """A custom measurement that raises stops the run (it was saved as a
+    NaN column without a message)."""
+    def boom(*args, **kwargs):
+        raise RuntimeError('boom failed')
+
+    monkeypatch.setattr(
+        measurements, 'get_custom_metrics_func', lambda: {'boom': boom}
+    )
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path, channels={'GFP': None})
+    save_dir = measurements_workflow(
+        str(tmp_path / 'workflow'), exp_path,
+        selection='[Input 1]\nInput 1_boom = Yes\n'
+    )
+    with pytest.raises(ValueError, match='(?s)Input 1_boom: .*boom failed'):
+        run_workflow(save_dir)
+    assert not os.path.exists(
+        os.path.join(images_path, f'{BASENAME}acdc_output_measured.csv')
+    )
+
+
+@pytest.mark.parametrize('crop', [None, {'y_top': 1, 'x_left': 2, 'SizeY': 12, 'SizeX': 14}])
+def test_set_measurements_of_a_segmentation_without_objects(tmp_path, crop):
+    """A segmentation without objects is measured into a table without
+    rows (logged), which Save segmentation writes with the empty
+    segmentation, also for crops: the run goes on."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path, channels={'GFP': None})
+    position = execution_data.Position(images_path)
+    runners = execution_engine.card_runners()
+    logs = []
+    context = execution_engine.RunContext(logger_func=logs.append)
+    segm = execution_data.WorkflowData(
+        'segm', np.zeros((2, 1, 5, 7), np.uint32), crop=crop
+    )
+    image = execution_data.WorkflowData(
+        'img', np.ones((2, 1, 5, 7), np.uint16), crop=crop
+    )
+    card = execution_engine.CardSpec(
+        '2', 'set_measurements', 'Set measurements',
+        {'selection_mapper': {'Input 1': {'Input 1_mean': 'Yes'}}}, None, {}
+    )
+    metrics = runners['set_measurements'].run(
+        card, {0: segm, 1: image}, position, context
+    )[0]
+    assert metrics.data.empty
+    assert any('has no objects in Position_1' in line for line in logs)
+
+    if crop is None:
+        segm = execution_data.WorkflowData(
+            'segm', np.zeros((2, 1, 12, 14), np.uint32)
+        )
+        metrics = dataclasses.replace(metrics, measured=segm)
+    card = execution_engine.CardSpec(
+        '3', 'save_segmentation', 'Save segmentation', {'end_name': 'empty'},
+        None, {}
+    )
+    runners['save_segmentation'].run(
+        card, {0: segm, 1: metrics}, position, context
+    )
+    saved = _load_segm(images_path, 'empty')
+    assert saved.shape == (2, 12, 14) and not saved.any()
+    df = pd.read_csv(
+        os.path.join(images_path, f'{BASENAME}acdc_output_empty.csv')
+    )
+    assert df.empty
+
+
+def test_set_measurements_auto_background_of_crops_of_aligned_data(tmp_path):
+    """The alignment padding of the whole frame is not masked out of the
+    auto background of a crop: its edge rows are real pixels."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path, channels={'GFP': None})
+    position = execution_data.Position(images_path)
+    position.posData.loaded_shifts = np.array([[2, 0], [2, 0]])
+    crop = {'y_top': 1, 'x_left': 2, 'SizeY': 12, 'SizeX': 14}
+    labels = np.zeros((2, 1, 5, 7), np.uint32)
+    labels[:, 0, 3:5, 5:7] = 1
+    image = np.arange(2 * 5 * 7, dtype=np.uint16).reshape((2, 1, 5, 7))
+    card = execution_engine.CardSpec(
+        '2', 'set_measurements', 'Set measurements',
+        {'selection_mapper': {
+            'Input 1': {'Input 1_autoBkgr_bkgrVal_mean': 'Yes'}
+        }}, None, {}
+    )
+    metrics = execution_engine.card_runners()['set_measurements'].run(
+        card, {
+            0: execution_data.WorkflowData('segm', labels, crop=crop),
+            1: execution_data.WorkflowData('img', image, crop=crop),
+        }, position,
+        execution_engine.RunContext(logger_func=lambda text: None)
+    )[0]
+    for frame_i in range(2):
+        expected = image[frame_i, 0][labels[frame_i, 0] == 0].mean()
+        assert metrics.data.loc[
+            (frame_i, 1), 'Input 1_autoBkgr_bkgrVal_mean'
+        ] == pytest.approx(expected)
 
 
 def test_set_measurements_refuses_other_sizes_and_zstacks(tmp_path):

@@ -46,5 +46,7 @@ Conventions of the runners:
 - Files are read and written with the shared code of the other modules
   (`load.py`, `io.py`, `myutils/image_utils.py`) and their file names.
 - Errors are raised (`WorkflowError` for problems of the workflow or of the
-  data) and stop the run: nothing is skipped silently.
+  data) and stop the run: nothing is skipped silently. A segmentation
+  without objects is valid data: Set measurements logs it and outputs a
+  table without rows, which Save segmentation writes.
 """
