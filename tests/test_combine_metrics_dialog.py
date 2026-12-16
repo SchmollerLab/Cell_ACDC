@@ -913,6 +913,49 @@ def test_main_gui_dialog_evaluates_names_pandas_cannot_parse(app):
         dialog.deleteLater()
 
 
+def test_multi_table_worker_evaluates_names_pandas_cannot_parse(
+        app, tmp_path
+    ):
+    """The worker of Combine measurements from multiple tables evaluates as
+    its dialog tests (`_equations.eval_equation`): a digit right after a
+    dash cannot be parsed by pandas even quoted, so the dialog accepted the
+    equation and the run failed."""
+    images_path = tmp_path / 'exp' / 'Position_1' / 'Images'
+    images_path.mkdir(parents=True)
+    # Only their names are read (basename)
+    for channel in ('GFP-488', 'phase'):
+        (images_path / f'test_{channel}.tif').write_bytes(b'')
+    tables = {
+        'acdc_output': pd.DataFrame({'GFP-488_mean': [2., 4.]}),
+        'acdc_output_2': pd.DataFrame({'GFP-488_mean': [1., 2.]}),
+    }
+    worker = utils_computeMultiChannel.ComputeMetricsMultiChannelWorker(
+        SimpleNamespace(
+            basename_pos1='test_', existingAcdcOutputEndnames=[],
+            selectedAcdcOutputEndnames=list(tables),
+        )
+    )
+    worker.emitSelectAcdcOutputFiles = lambda *args, **kwargs: False
+
+    def answerAppendName(*args):
+        worker.appendedName = 'ratio'
+        worker.waitCond.wakeAll()
+
+    def emitHowCombineMetrics(*args):
+        worker.acdcDfs = tables
+        worker.equations = {
+            'ratio': '`GFP-488_mean_table1` / `GFP-488_mean_table2`'
+        }
+        return False
+
+    worker.sigAskAppendName.connect(answerAppendName)
+    worker.emitHowCombineMetrics = emitHowCombineMetrics
+    assert worker.run_iter_exp(str(tmp_path / 'exp'), ['Position_1'], 0, 1)
+    saved = pd.read_csv(images_path / 'test_acdc_output_ratio.csv')
+    assert saved['ratio'].tolist() == [2.0, 2.0]
+    worker.deleteLater()
+
+
 def test_full_table_test_catches_errors_outside_preview(app):
     dialog = utils_computeMultiChannel.CombineMetricsMultiDfsDialog({
         'first': pd.DataFrame({'value': [1.] * 10 + ['text']})

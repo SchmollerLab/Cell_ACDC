@@ -1,5 +1,6 @@
 import ast
 import threading
+import tracemalloc
 import warnings
 from unittest.mock import Mock
 
@@ -420,6 +421,23 @@ def test_eval_equation_reads_quoted_names_pandas_cannot_parse():
         _equations.eval_equation(df, '`Input 2_mean` + 1')
     with pytest.raises(_equations.UnsafeEquationError):
         _equations.eval_equation(df, 'cell_area_pxl.sum()')
+
+
+def test_eval_equation_does_not_copy_the_table():
+    """Saves evaluate the table of all frames once per combined measurement
+    (`cli._df_eval_equation`): no copy of it (`DataFrame.assign` copied the
+    whole table, also without quoted names)."""
+    df = pd.DataFrame(np.ones((20_000, 50))).add_prefix('c')
+    df = df.rename(columns={'c0': 'Input 1_mean'})
+    tracemalloc.start()
+    try:
+        for equation in ('`Input 1_mean` + c1', 'c1 + c2'):
+            result = _equations.eval_equation(df, equation)
+            assert result.iloc[0] == 2.0
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < df.memory_usage().sum() / 4
 
 
 def test_safe_functions_include_the_cell_functions():

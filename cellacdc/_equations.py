@@ -189,6 +189,7 @@ def eval_equation(df, equation: str):
             raise pd.errors.UndefinedVariableError(name)
         alias = aliases.setdefault(name, f'_quoted_name_{len(aliases)}')
         equation = equation[:start] + alias + equation[end:]
-    return df.assign(
-        **{alias: df[name] for name, alias in aliases.items()}
-    ).eval(equation)
+    # Resolvers, not `assign`: it would copy the whole table
+    return df.eval(equation, resolvers=(
+        {alias: df[name] for name, alias in aliases.items()},
+    ))
