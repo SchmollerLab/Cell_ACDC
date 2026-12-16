@@ -468,7 +468,9 @@ class WorkflowCardZoneWidget(QWidget):
 
     The mark in the top-left corner and the tool tip show the card's node
     info on the preview Position (`setNodeInfo`, set by
-    `preview.WorkflowPreview`); the menu opens the preview of its output.
+    `preview.WorkflowPreview`); the eye button and the menu open the
+    preview of its output (Preview card: of the output connected to its
+    input, whose image the preview window also shows as its thumbnail).
 
     The card type (`functions`) gets the card's callbacks (`setAcceptedInputs`,
     `setOutputs`, `updatePreview`, ...) as attributes.
@@ -897,7 +899,7 @@ class WorkflowCardZoneWidget(QWidget):
             menu.addAction('Open dialog'): self._openDialog,
             menu.addAction('Delete card'): self._deleteCard,
         }
-        if self.output_types:
+        if self.output_types or self.functions.previews_input:
             previewAction = menu.addAction('Preview output...')
             previewAction.setEnabled(bool(self.workflowGui.data))
             actions[previewAction] = self._previewOutput
@@ -947,9 +949,11 @@ class WorkflowCardZoneWidget(QWidget):
         self.functions.runDialog_cb(self.dialog)
 
     def updatePreviewButton(self):
-        """Show the preview button on cards with outputs, enabled while
-        the window has data (`WorkflowGui.data`)."""
-        self.previewButton.setVisible(bool(self.output_types))
+        """Show the preview button on cards with outputs and on the Preview
+        card, enabled while the window has data (`WorkflowGui.data`)."""
+        self.previewButton.setVisible(
+            bool(self.output_types) or self.functions.previews_input
+        )
         hasData = bool(self.workflowGui.data)
         self.previewButton.setEnabled(hasData)
         self.previewButton.setToolTip(
@@ -958,8 +962,16 @@ class WorkflowCardZoneWidget(QWidget):
         )
 
     def _previewOutput(self):
-        """Open the preview of this card's output (`WorkflowPreview`)."""
-        self.workflowGui.preview.showCard(self.card_id)
+        """Open the preview of this card's output (`WorkflowPreview`); of a
+        Preview card, the output connected to its input (unconnected: the
+        preview window says so)."""
+        card_id, port = self.card_id, 0
+        if self.functions.previews_input:
+            card_id, port = next((
+                start for start, end in self.workflowZone.lines
+                if end == (self.card_id, 0)
+            ), (card_id, port))
+        self.workflowGui.preview.showCard(card_id, port)
 
     def _deleteCard(self):
         """Delete this card and its dialog from the workflow zone."""

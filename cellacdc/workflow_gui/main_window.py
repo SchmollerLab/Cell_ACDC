@@ -58,6 +58,8 @@ FUNCTIONS_TO_ADD = [
 
     workflow_cards.SaveImageFunctions(),
     workflow_cards.SaveSegmentationFunctions(),
+
+    workflow_cards.PreviewFunctions(),
 ]
 
 # Sidebar group of each card (`card_key`), other cards go to 'Other'
@@ -74,6 +76,7 @@ _SIDEBAR_GROUPS = {
     'set_measurements': 'Measurements',
     'save_image': 'Save',
     'save_segmentation': 'Save',
+    'preview': 'Preview',
 }
 
 

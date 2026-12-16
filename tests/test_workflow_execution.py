@@ -2111,6 +2111,45 @@ def test_acdc_p_runs_a_saved_workflow(tmp_path, cliRecords):
     assert '"phase"' in cliRecords.messages[-1]
 
 
+def test_runs_skip_the_preview_cards(tmp_path, cliRecords):
+    """Run workflow and `acdc -p` skip the Preview cards and the cards that
+    only they read (here a missing segmentation: computed, it would stop
+    the run); the progress counts the other cards."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path)
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('save_image', {'end_name': 'copy'}),
+            2: ('preview', {}),
+            3: ('input_segmentation', {
+                'selected_value': 'segm_missing', 'metadata_state': {}
+            }),
+            4: ('preview', {}),
+        },
+        [((0, 0), (1, 0)), ((0, 0), (2, 0)), ((3, 0), (4, 0))],
+        {exp_path: ['Position_1']},
+    )
+    lines, progress = [], []
+    execution = execution_engine.WorkflowExecution(
+        execution_engine.Workflow(save_dir),
+        context=execution_engine.RunContext(logger_func=lines.append),
+        progress_func=lambda done, total: progress.append((done, total)),
+    )
+    assert execution.prepare()
+    execution.run()
+    execution.release()
+    assert progress == [(1, 2), (2, 2)]
+    assert not any('Preview' in line or 'card 3' in line for line in lines)
+    copy_path = os.path.join(images_path, f'{BASENAME}copy.tif')
+    os.remove(copy_path)
+
+    _run.run_cli(execution_engine.write_ini(save_dir))
+    assert os.path.isfile(copy_path)
+    assert 'Workflow run completed.' in cliRecords.messages
+
+
 def test_workflow_ini_is_told_from_the_other_modules_files(tmp_path):
     """The workflow files of the segmentation and measurements modules are
     not workflow GUI files (`run_cli` parses them as before)."""

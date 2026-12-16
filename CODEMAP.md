@@ -410,11 +410,11 @@ cellacdc/                                    the package root; library modules (
     utils.py                            88   frame stacking, display scale, demo data download
     _demos/                                  demo scripts, not imported
   workflow_gui/                              PART workflow GUI (WorkflowGui): workflows built from cards on a canvas; SPEC: package docstring
-    __init__.py                        120   SPEC (docstring): cards, connections, saving, undo, previews
-    cards.py                           600   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
+    __init__.py                        140   SPEC (docstring): cards, connections, saving, undo, previews
+    cards.py                           640   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
     data_types.py                       62   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
     main_window.py                    2.1k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
-    preview.py                         580   WorkflowPreview (snapshot, PreviewSession, result cache, preview worker, card node info marks), WorkflowPreviewWindow
+    preview.py                         600   WorkflowPreview (snapshot, PreviewSession, result cache, preview worker, card node info marks), WorkflowPreviewWindow
     widgets.py                        1.4k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
     workers.py                          75   WorkflowRunWorker (Run workflow), WorkflowPreviewWorker (previews): QThread workers
     dialogs/                                 dialogs of the workflow GUI cards, by theme
@@ -422,16 +422,18 @@ cellacdc/                                    the package root; library modules (
       input_data.py                    540   input image/segmentation selection dialog (sizes, QDialogMetadata editor)
       measurements.py                  110   set measurements card dialog
       preprocessing.py                1.0k   combine channels, pre-processing, z-stack and crop card dialogs
+      preview.py                        55   Preview card dialog (what the card does, no settings)
       saving.py                        140   save image / save segmentation card dialogs (end name, filenameDialog)
       segmentation.py                  410   segmentation, tracking and post-processing card dialogs
     execution/                               SPEC (docstring): running saved workflows, GUI (Run workflow) and headless (acdc -p workflow.ini)
       __init__.py                      120   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
       cache.py                          96   Cache of the card outputs of workflow evaluations (`ResultCache`), shared by the previews and the runs of the...
       data.py                          400   Data of a workflow run: what flows between cards (`WorkflowData`), the part of it a card computes (`Region`)...
-      engine.py                        980   Engine of the workflow execution: read a saved workflow (`Workflow`), evaluate its cards on the Positions...
+      engine.py                       1.0k   Engine of the workflow execution: read a saved workflow (`Workflow`), evaluate its cards on the Positions...
       images.py                        580   Runners of the image cards: combine channels, pre-processing, z-stack manipulation and crop.
       inputs.py                        310   Runners of the input cards: a channel image or a segmentation file of the Position (or a file chosen with...
       measurements.py                  200   Runner of the Set measurements card: the measurements of the Compute measurements utility...
+      preview.py                        14   Runner of the Preview card: never evaluated, whole runs skip it (CardRunner.runs)
       saving.py                        200   Runners of the save cards: write an image or a segmentation (with its acdc_output table) into the Position's...
       segmentation.py                  480   Runners of the segmentation cards: segment (model or thresholding), post-process and track.
 ```

@@ -174,8 +174,15 @@ class CardRunner:
     """Execution of one card type. Subclasses (one per `card_key`, in the
     modules of `runner_modules`) implement `run` and `output_meta` and, if
     needed, `read_content`, `prepare`, `release`, `input_regions` and
-    `file_dependencies`."""
+    `file_dependencies`.
+
+    Attributes:
+        runs (bool): False for the cards that whole runs skip (the Preview
+            card), with the cards that only they read
+            (`Workflow.runOrder`).
+    """
     card_key = None
+    runs = True
 
     def read_content(self, path):
         """Return the content of the settings file `path` (default: JSON,
@@ -282,8 +289,8 @@ class CardRunner:
 def runner_modules():
     """The modules with the `CardRunner` subclasses (imported here: they
     import the image analysis code)."""
-    from . import inputs, images, segmentation, measurements, saving
-    return (inputs, images, segmentation, measurements, saving)
+    from . import inputs, images, segmentation, measurements, saving, preview
+    return (inputs, images, segmentation, measurements, saving, preview)
 
 
 def card_runners():
@@ -308,6 +315,11 @@ class Workflow:
         cards (dict): {card_id: CardSpec}.
         selectedExpPaths (dict): {experiment folder: [Position folders]}.
         runners (dict): {card_key: CardRunner}.
+        order (list): Card IDs, every card after the cards connected to
+            its inputs.
+        runOrder (list): `order` without the cards that whole runs skip:
+            those whose runner does not run (`CardRunner.runs`) and those
+            whose outputs only skipped cards read.
     """
     def __init__(self, save_dir, runners=None):
         self.save_dir = save_dir
@@ -344,6 +356,7 @@ class Workflow:
             )
         self.selectedExpPaths = main_data.get('selectedExpPaths') or {}
         self.order = self._upstreamFirst()
+        self.runOrder = self._runOrder()
         self._checkSaveNames()
         lines = [
             (source, (card_id, port))
@@ -404,6 +417,23 @@ class Workflow:
             done.update(ready)
             pending = [card_id for card_id in pending if card_id not in done]
         return order
+
+    def _runOrder(self):
+        """`order` without the cards that whole runs skip (`runOrder`)."""
+        readers = {card_id: set() for card_id in self.cards}
+        for card_id, card in self.cards.items():
+            for source_id, _ in card.inputs.values():
+                readers[source_id].add(card_id)
+        skipped = set()
+        # Downstream first: the readers of a card are decided before it
+        for card_id in reversed(self.order):
+            card_readers = readers[card_id]
+            if (
+                    not self.runners[self.cards[card_id].card_key].runs
+                    or card_readers and card_readers <= skipped
+                ):
+                skipped.add(card_id)
+        return [card_id for card_id in self.order if card_id not in skipped]
 
     def signatures(self, position):
         """{card_id: signature} on `position` (prepared): a hash of the
@@ -592,9 +622,9 @@ class WorkflowExecution:
         return self.workflow.runners[card.card_key]
 
     def prepare(self):
-        """Prepare every card (e.g. start models). Return False if the user
-        cancelled."""
-        for card_id in self.workflow.order:
+        """Prepare every card of a run (`Workflow.runOrder`, e.g. start
+        models). Return False if the user cancelled."""
+        for card_id in self.workflow.runOrder:
             card = self.workflow.cards[card_id]
             self._prepared.append(card)
             if not self._runner(card).prepare(card, self.context):
@@ -608,7 +638,8 @@ class WorkflowExecution:
             self._runner(card).release(card, self.context)
 
     def run(self, images_paths=None, caches=None):
-        """Run every card on every Position (default: the workflow's).
+        """Run every card of `Workflow.runOrder` on every Position
+        (default: the workflow's).
 
         Args:
             images_paths (list): Images folders of the Positions.
@@ -626,7 +657,7 @@ class WorkflowExecution:
             raise WorkflowError('The workflow has no Positions to run on.')
         caches = caches or {}
 
-        total = len(images_paths) * len(self.workflow.order)
+        total = len(images_paths) * len(self.workflow.runOrder)
         done = 0
 
         def cardDone(card):
@@ -647,10 +678,11 @@ class WorkflowExecution:
         self.context.logger_func('Workflow run completed.')
 
     def runPosition(self, position, cache=None, on_card=None):
-        """Run every card on `position` (`evaluate` with every card asked
-        whole); return the `NodeInfo`s. `on_card(card)` after each card."""
+        """Run every card of `Workflow.runOrder` on `position` (`evaluate`
+        with each of them asked whole); return the `NodeInfo`s.
+        `on_card(card)` after each card."""
         requests = dict.fromkeys(
-            ((card_id, None) for card_id in self.workflow.order), Region.ALL
+            ((card_id, None) for card_id in self.workflow.runOrder), Region.ALL
         )
         return self.evaluate(position, requests, cache, on_card)[1]
 

@@ -6,8 +6,10 @@ circles of a card to the input circles of others. Each card is a processing
 step (input image or segmentation, combine channels, pre-processing, z-stack
 manipulation, cropping, segmentation, tracking, post-processing, set
 measurements, save image, save segmentation) whose parameters are set in its
-dialog. Only the save cards write files: "Save image" saves an image as a
-new channel `<basename><end name>.tif`, "Save segmentation" saves a
+dialog, or the Preview card (sidebar group "Preview": shows the image,
+segmentation or measurements connected to its input; runs skip it, see
+"Previews"). Only the save cards write files: "Save image" saves an image
+as a new channel `<basename><end name>.tif`, "Save segmentation" saves a
 segmentation as `<basename>segm_<end name>.npz` (and its table, e.g. the
 measurements of its optional input 2 or the existing table of an input
 segmentation, as `<basename>acdc_output_<end name>.csv`) into each Position;
@@ -28,7 +30,8 @@ Modules (paths relative to this package):
   title, inputs and outputs, accepted input types): creates the card's
   dialog, renders its preview and passes the connected input types to it.
 - `dialogs/`: the dialogs of the cards, by theme (`input_data.py`,
-  `preprocessing.py`, `segmentation.py`, `measurements.py`, `saving.py`),
+  `preprocessing.py`, `segmentation.py`, `measurements.py`, `saving.py`,
+  `preview.py`),
   mostly subclasses of the shared dialogs that save and load their content
   (`saveContent` / `loadContent`) and stay open as tool windows.
 - `data_types.py`: the data types that flow between cards (`WfImageDC`,
@@ -43,13 +46,14 @@ Modules (paths relative to this package):
   QThread for the window.
 
 The workflow validation (toolbar button, also before a run) reports invalid
-selections, required inputs not connected, outputs not connected (open ends:
-only the save cards save results), connections between incompatible types,
-stale feature selections, Save cards of the same type with the same confirmed
-end name (ignoring the case: they would write the same files), measurements
-of another segmentation than input 1 of a Save segmentation or Post-process
-card (`execution.engine.measuredOtherSegm`, also refused by `acdc -p`) and
-loops.
+selections, required inputs not connected (the input of the Preview card is
+optional), outputs not connected (open ends: only the save cards save
+results; an output read only by a Preview card is connected), connections
+between incompatible types, stale feature selections, Save cards of the
+same type with the same confirmed end name (ignoring the case: they would
+write the same files), measurements of another segmentation than input 1
+of a Save segmentation or Post-process card
+(`execution.engine.measuredOtherSegm`, also refused by `acdc -p`) and loops.
 
 "Run workflow..." (toolbar, File menu, Ctrl+R) refuses a workflow with
 issues and asks to save unsaved changes first: a run reads the saved folder,
@@ -78,13 +82,15 @@ written to a temporary folder first: a card that cannot be saved leaves the
 previous save as it is (the user is warned).
 
 Previews (the eye button of a card with outputs or "Preview output..."
-in its menu, once data is loaded) show a frame and z-slice of a card's
-output on a loaded Position (default: the first one): the image (gray,
-automatic levels) or the labels (colored by ID) in the image viewer of
-`plot.imshow` (`ImShow`, embedded), or the rows of the frame of a
-measurements table, with the cards computed and taken from the cache, and the error
-(`WorkflowError` text; other errors also log their traceback). They
-evaluate (`execution.engine.PreviewSession`) a snapshot of the workflow:
+in its menu, once data is loaded; on the Preview card they open the
+output connected to its input, or say that none is) show a frame and
+z-slice of a card's output on a loaded Position (default: the first
+one): the image (gray, automatic levels) or the labels (colored by ID)
+in the image viewer of `plot.imshow` (`ImShow`, embedded), or the rows of
+the frame of a measurements table, with the cards computed and taken from
+the cache, and the error (`WorkflowError` text; other errors also log
+their traceback). They evaluate (`execution.engine.PreviewSession`) a
+snapshot of the workflow:
 the window's workflow written as a save into a temporary folder (never
 the saved folder) and read back, rebuilt after each change while no card
 dialog is open (open dialogs hold edits not confirmed yet: the snapshot
@@ -104,7 +110,12 @@ too (its results are then previewed without computing). Each card shows
 its last evaluation on the preview Position: a mark (green: computed or
 cached, red: error, gray: outdated, the card or a card upstream changed
 since) and a tool tip (status, frames and z-slices asked, outputs,
-time, error).
+time, error). The thumbnail of a Preview card shows the image (or labels)
+that the preview window last showed of the output connected to its input
+(the dialog again after a new connection, new data or its OK; not for
+measurements). Whole runs (Run workflow, `acdc -p`) skip the Preview cards
+and the cards that only they read (`execution.engine.Workflow.runOrder`):
+they are not computed.
 
 Loading a workflow reports in a prompt the cards it cannot restore (unknown
 type, unreadable settings file), and a folder that is not a saved workflow

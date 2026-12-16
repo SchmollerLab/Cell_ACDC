@@ -4,7 +4,8 @@ z-slice asked of a card's output, the cache serves what was computed
 before, a changed card recomputes only itself and the cards downstream, a
 fan-out upstream is computed once, measurements show the rows of the
 frame, errors show in the window and on the cards, closing the window
-during a preview, and Run workflow filling the cache."""
+during a preview, Run workflow filling the cache, and the Preview card
+(the output connected to its input, its thumbnail)."""
 import os
 import threading
 import time
@@ -13,9 +14,11 @@ import numpy as np
 import pandas as pd
 import pytest
 import tifffile
+from qtpy.QtGui import QColor
 from qtpy.QtTest import QTest
 
 from cellacdc.core import segmentation as core_segmentation
+from cellacdc.workflow_gui import cards as workflow_cards
 from cellacdc.workflow_gui import preview as workflow_preview
 from cellacdc.workflow_gui import widgets as workflow_widgets
 from cellacdc.workflow_gui.execution import data as execution_data
@@ -460,3 +463,79 @@ def test_card_preview_button_opens_the_preview(zstackWin):
     # The image viewer of `plot.imshow`, embedded in the preview
     assert window.viewer.isVisible() and window.viewer.parent() is window
     assert np.array_equal(window.imageItem.image, _phase(SizeZ=2)[0, 0])
+
+
+def _menuPreview(monkeypatch, card):
+    """Click "Preview output..." in the menu of `card` (must be enabled)."""
+    def exec_(menu, *args):
+        actions = {action.text(): action for action in menu.actions()}
+        assert actions['Preview output...'].isEnabled()
+        return actions['Preview output...']
+
+    monkeypatch.setattr(workflow_widgets.QMenu, 'exec_', exec_)
+    card._showContextMenu(None)
+
+
+def _thumbnailColor(card, x, y):
+    return QColor(card.thumbnail.pixmap().toImage().pixel(x, y)).getRgb()[:3]
+
+
+@pytest.mark.slow
+def test_preview_card_previews_the_output_connected_to_its_input(
+        zstackWin, tmp_path, monkeypatch
+    ):
+    win = zstackWin
+    previewCard = _addCard(win, 'preview', x=250)
+    dialogThumbnail = previewCard.thumbnail.pixmap().toImage()
+    # Its input is optional: no issue
+    assert win.validateWorkflowGraph(log_errors=False) == (True, [])
+    assert not previewCard.previewButton.isHidden()
+    assert previewCard.previewButton.isEnabled()
+
+    # Unconnected: the window says what to do
+    previewCard.previewButton.click()
+    _waitForPreview(win)
+    window = win.preview.window
+    assert window.isVisible() and not window.viewer.isVisible()
+    assert window.statusLabel.text() == (
+        f'Connect an output to the input of card {previewCard.card_id} '
+        'to preview it.'
+    )
+
+    # An output read only by a Preview card is connected: no issue
+    imgCard = _addCard(win, 'input_image')
+    _connect(win, imgCard, 0, previewCard, 0)
+    assert win.validateWorkflowGraph(log_errors=False) == (True, [])
+    previewCard.previewButton.click()
+    _waitForPreview(win)
+    assert window.card_id == imgCard.card_id
+    assert window.portCombo.currentIndex() == 0
+    assert np.array_equal(window.imageItem.image, _phase(SizeZ=2)[0, 0])
+    # The image shown (values = x, automatic levels), gray, as thumbnail
+    # (10 x 10 pixels scaled to fit 220 x 110)
+    assert previewCard.thumbnail.pixmap().size().width() == 110
+    left = _thumbnailColor(previewCard, 2, 55)
+    right = _thumbnailColor(previewCard, 107, 55)
+    assert len(set(left)) == 1 and len(set(right)) == 1 and left[0] < right[0]
+    # The Preview card itself is never evaluated
+    assert _marks(win) == {imgCard.card_id: 'done', previewCard.card_id: None}
+
+    # Another output connected: the dialog again until it is previewed
+    win.dropZone.removeCardConnections(previewCard.card_id, remove_outgoing=False)
+    segmCard = _addCard(win, 'input_segmentation', x=500)
+    _connect(win, segmCard, 0, previewCard, 0)
+    assert previewCard.thumbnail.pixmap().toImage() == dialogThumbnail
+    _menuPreview(monkeypatch, previewCard)
+    _waitForPreview(win)
+    assert window.card_id == segmCard.card_id
+    # The labels in their colors: object 1 in pixels 1 to 5, background black
+    lut = workflow_preview.labelsLut(_segm()[0])
+    assert _thumbnailColor(previewCard, 2, 2) == (0, 0, 0)
+    assert _thumbnailColor(previewCard, 38, 38) == tuple(lut[1][:3])
+
+    # Saved and read like any card; runs skip it and the card only it reads
+    save_dir = str(tmp_path / 'workflow')
+    win.saveWorkflow(save_dir)
+    workflow = execution_engine.Workflow(save_dir)
+    assert workflow.cards[str(previewCard.card_id)].card_key == 'preview'
+    assert workflow.runOrder == [str(imgCard.card_id)]

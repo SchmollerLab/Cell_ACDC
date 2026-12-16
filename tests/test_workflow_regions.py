@@ -2,7 +2,8 @@
 execution (`cellacdc.workflow_gui.execution`, spec: package docstring):
 `data.Region`, `WorkflowData.subset`, `cache.ResultCache`,
 `engine.Workflow.signatures`, `WorkflowExecution.plan/evaluate`,
-`NodeInfo` and `PreviewSession`, mostly with instrumented fake runners."""
+`NodeInfo`, `PreviewSession` and runs skipping the Preview cards, mostly
+with instrumented fake runners."""
 import dataclasses
 import os
 import types
@@ -15,6 +16,7 @@ from cellacdc.workflow_gui.execution import cache as execution_cache
 from cellacdc.workflow_gui.execution import data as execution_data
 from cellacdc.workflow_gui.execution import engine as execution_engine
 from cellacdc.workflow_gui.execution import inputs as input_runners
+from cellacdc.workflow_gui.execution import preview as preview_runners
 from tests.test_workflow_execution import (
     write_position, write_workflow, zstack_content
 )
@@ -477,6 +479,48 @@ def test_preview_session_prepares_again_cards_whose_preparation_failed(
     assert data.data[0, 0, 0, 0] == 1
     session.release()
     assert _PreparedRunner.prepared == []
+
+
+def test_runs_skip_the_preview_cards_and_the_cards_only_they_read(
+        tmp_path, calls
+    ):
+    """0 src -> 1 same -> 2 preview, 0 -> 3 same, 0 -> 4 preview: runs
+    prepare and compute only cards 0 and 3; previews of card 1 work as
+    without the Preview cards."""
+    _PreparedRunner.prepared = []
+    runners = {key: _PreparedRunner(key) for key in ('src', 'same')}
+    runners['preview'] = preview_runners.PreviewRunner()
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {0: ('src', {}), 1: ('same', {}), 2: ('preview', {}),
+         3: ('same', {}), 4: ('preview', {})},
+        [((0, 0), (1, 0)), ((1, 0), (2, 0)), ((0, 0), (3, 0)),
+         ((0, 0), (4, 0))],
+        {},
+    )
+    workflow = execution_engine.Workflow(save_dir, runners=runners)
+    assert workflow.runOrder == ['0', '3']
+    execution = execution_engine.WorkflowExecution(workflow)
+    assert execution.prepare()
+    assert _PreparedRunner.prepared == ['0', '3']
+    position = _position(tmp_path)
+    done = []
+    infos = execution.runPosition(position, on_card=done.append)
+    assert [card.card_id for card in done] == ['0', '3']
+    assert [card_id for card_id, _, _ in calls] == ['0', '3']
+    assert [info.card_id for info in infos] == ['0', '3']
+    execution.release()
+
+    calls.clear()
+    session = execution_engine.PreviewSession(
+        workflow, execution_cache.ResultCache()
+    )
+    plan = session.plan(position, '1', 0, Region(frames=(2,), z_slices=(1,)))
+    assert session.cardsToPrepare(plan) == ['0', '1']
+    assert session.prepare(['0', '1'])
+    data, _ = session.evaluate(position, plan)
+    assert data.data[0, 0, 0, 0] == 21
+    session.release()
 
 
 def test_full_run_of_real_cards_with_a_cache_then_previews(tmp_path):

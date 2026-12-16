@@ -17,9 +17,17 @@ from .dialogs import segmentation as workflow_dialogs_segmentation
 from .dialogs import preprocessing as workflow_dialogs_preprocessing
 from .dialogs import measurements as workflow_dialogs_measurements
 from .dialogs import saving as workflow_dialogs_saving
+from .dialogs import preview as workflow_dialogs_preview
 
 # Default for dialogs created without the window's logger (card previews)
 _logger = logging.getLogger(__name__)
+
+
+def thumbnail(pixmap):
+    """`pixmap` scaled to fit the thumbnails of the cards (220 x 110)."""
+    return pixmap.scaled(
+        220, 110, Qt.KeepAspectRatio, Qt.SmoothTransformation
+    )
 
 
 def _with_sizes(accepted, **sizes):
@@ -51,8 +59,12 @@ class WorkflowBaseFunctions():
     Attributes:
         all_inputs_uniform (bool): If True, every input accepts only the
             sizes of the type connected to input 0.
+        previews_input (bool): If True (Preview card), the eye button
+            previews the output connected to input 0 and the thumbnail
+            shows the image that the preview window showed of it.
     """
     all_inputs_uniform = False
+    previews_input = False
 
     def dryrunDialog(self, workflowGui=None, posData=None):
         """Return the dialog rendered (not shown) as the sidebar preview."""
@@ -80,9 +92,7 @@ class WorkflowBaseFunctions():
 
     def getDialogPreview(self, dialog):
         """Return a screenshot of `dialog` scaled to fit 220 x 110."""
-        return dialog.grab().scaled(
-            220, 110, Qt.KeepAspectRatio, Qt.SmoothTransformation
-        )
+        return thumbnail(dialog.grab())
 
     def setupDialog_cb(
             self, workflowGui=None, posData=None, logger=_logger,
@@ -596,3 +606,36 @@ class SaveSegmentationFunctions(_WorkflowSaveFunctions):
             0: workflow_data_types.WfSegmDC(),
             1: workflow_data_types.WfMetricsDC(),
         }
+
+
+class PreviewFunctions(WorkflowBaseFunctions):
+    """Show the data connected to its input in the preview window.
+
+    The card's eye button opens the preview window; runs of the workflow
+    skip the card.
+    """
+    card_key = 'preview'
+    title = 'Preview'
+    previews_input = True
+
+    def dryrunDialog(self, workflowGui=None, posData=None):
+        return workflow_dialogs_preview.PreviewDialogWorkflow(parent=workflowGui)
+
+    def setupDialog(
+            self, workflowGui=None, posData=None, logger=_logger,
+            preInitWorkflow_res=None
+        ):
+        return workflow_dialogs_preview.PreviewDialogWorkflow(parent=workflowGui)
+
+    def initializeDialog(self, dialog):
+        self.setAcceptedInputs({0: [
+            workflow_data_types.WfImageDC(), workflow_data_types.WfSegmDC(),
+            workflow_data_types.WfMetricsDC(),
+        ]})
+        self.setOutputs()
+
+    def updateInputTypes(self, dialog, input_types):
+        super().updateInputTypes(dialog, input_types)
+        # Another output connected (or its type changed): the image shown
+        # may not be the input's anymore
+        self.updatePreview()

@@ -25,7 +25,8 @@ Qt at module level (`acdc -p` runs without a GUI):
 - one module of `CardRunner`s per theme: `inputs.py` (input cards),
   `images.py` (combine channels, pre-processing, z-stack, crop),
   `segmentation.py` (segment, post-process, track), `measurements.py` (set
-  measurements), `saving.py` (save image, save segmentation).
+  measurements), `saving.py` (save image, save segmentation), `preview.py`
+  (the Preview card: never evaluated, runs skip it).
 
 Conventions of the runners:
 
@@ -88,7 +89,10 @@ previews):
   (`(card_id, None)`): with a cache, cards whose readers find all they
   need in it are not computed again (also when the readers were taken
   from the cache: the outputs they read are then looked up whole); Save
-  cards always run.
+  cards always run. Runs leave out the cards whose runner does not run
+  (`CardRunner.runs`: the Preview card) and the cards that only they read
+  (`Workflow.runOrder`): they are not prepared, asked or computed, and
+  the progress counts only the others.
 - Execute: upstream first, only the computed cards, each once, with their
   inputs cut to what they asked; each output is stored in the cache (if
   given) and kept only until its last reader ran, except the requested

@@ -18,6 +18,7 @@ from qtpy.QtWidgets import (
 from cellacdc import _palettes, colors, plot, qutils
 from cellacdc.shared.widgets import imshow_window as widgets_imshow_window
 from cellacdc.shared.widgets import numeric_inputs as widgets_numeric_inputs
+from . import cards as workflow_cards
 from . import workers as workflow_workers
 from .execution import cache as workflow_execution_cache
 from .execution import data as workflow_execution_data
@@ -156,11 +157,12 @@ class WorkflowPreview(QObject):
         self.nodeInfo = {}
         self._updateCardMarks()
 
-    def showCard(self, card_id):
-        """Open the preview window on the output of the card `card_id`."""
+    def showCard(self, card_id, port=0):
+        """Open the preview window on output `port` of the card
+        `card_id`."""
         if self.window is None:
             self.window = WorkflowPreviewWindow(self, self.gui)
-        self.window.showCard(card_id)
+        self.window.showCard(card_id, port)
 
     def workflowChanged(self):
         """A change of the window's workflow: rebuild the snapshot when
@@ -422,7 +424,9 @@ class WorkflowPreviewWindow(QDialog):
     values on hover, colormap menu), or the rows of the frame of a
     measurements table, and a status line (cards computed and cached,
     errors). The frame and z-slice come from the selectors, never the
-    viewer's scroll bars: only the one shown is computed.
+    viewer's scroll bars: only the one shown is computed. The Preview
+    cards connected to the output shown get the image shown as their
+    thumbnail.
 
     Args:
         preview (WorkflowPreview): The window's previews.
@@ -479,8 +483,9 @@ class WorkflowPreviewWindow(QDialog):
         for slider in (self.frameSlider, self.zSlider):
             slider.setRange(1, 1, including_spinbox=True)
 
-    def showCard(self, card_id):
-        """Show the output of the card `card_id` (canvas ID)."""
+    def showCard(self, card_id, port=0):
+        """Show output `port` of the card `card_id` (canvas ID; a card
+        without outputs, a Preview card not connected, gets a message)."""
         self.card_id = card_id
         card = self.preview.gui.dropZone.cards[card_id].widget()
         self.setWindowTitle(f'Preview output of card {card_id} ({card.title})')
@@ -494,7 +499,8 @@ class WorkflowPreviewWindow(QDialog):
         self.positionCombo.blockSignals(False)
         self.portCombo.blockSignals(True)
         self.portCombo.clear()
-        self.portCombo.addItems([f'Output {port + 1}' for port in card.output_types])
+        self.portCombo.addItems([f'Output {i + 1}' for i in card.output_types])
+        self.portCombo.setCurrentIndex(port)
         self.portCombo.blockSignals(False)
         self._setRowVisible(self.portCombo, len(card.output_types) > 1)
         self.show()
@@ -508,8 +514,17 @@ class WorkflowPreviewWindow(QDialog):
 
     def requestCurrent(self, *args):
         """Ask the preview of the card, output, frame and z-slice shown."""
-        if self.card_id not in self.preview.gui.dropZone.cards:
+        cards = self.preview.gui.dropZone.cards
+        if self.card_id not in cards:
             self.showError('The card was removed from the workflow.')
+            return
+        if not cards[self.card_id].widget().output_types:
+            self.viewer.setVisible(False)
+            self.table.hide()
+            self.statusLabel.setText(
+                f'Connect an output to the input of card {self.card_id} '
+                'to preview it.'
+            )
             return
         self.statusLabel.setText('Computing...')
         self.preview.request(
@@ -558,7 +573,19 @@ class WorkflowPreviewWindow(QDialog):
                 self.viewer.autoRange()
             self.table.hide()
             self.viewer.setVisible(True)
+            self._showOnPreviewCards()
         self.statusLabel.setText(status)
+
+    def _showOnPreviewCards(self):
+        """Show the image shown as the thumbnail of the Preview cards
+        connected to the output shown."""
+        zone = self.preview.gui.dropZone
+        shown = (self.card_id, self.portCombo.currentIndex())
+        pixmap = workflow_cards.thumbnail(self.imageItem.getPixmap())
+        for start, (card_id, _) in zone.lines:
+            card = zone.cardById(card_id)
+            if start == shown and card.functions.previews_input:
+                card.thumbnail.setPixmap(pixmap)
 
     def _showTable(self, table):
         self.table.clear()
