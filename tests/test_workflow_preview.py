@@ -210,12 +210,6 @@ def test_fan_out_is_computed_once_and_measurements_show_the_frame_rows(
     win = win2D
     segmCard = _addCard(win, 'input_segmentation')
     measCard = _addCard(win, 'set_measurements', x=250, ok=False)
-    # Not the default selection (every morphological property): the
-    # kernel fails on it ("None of ['label'] are in the columns")
-    measCard.dialog.setContent({'selection_mapper': {
-        'Physical measurements': {'cell_area_pxl': 'Yes'},
-        'Morphological properties': {'solidity': 'Yes'},
-    }})
     _clickOk(measCard.dialog)
     postCard = _addCard(win, 'postprocess_segmentation', x=500)
     _connect(win, segmCard, 0, measCard, 0)
@@ -223,7 +217,9 @@ def test_fan_out_is_computed_once_and_measurements_show_the_frame_rows(
     _connect(win, measCard, 0, postCard, 1)
 
     window = _preview(win, postCard)
-    assert inputCalls == [('input_segmentation', Region.ALL)]
+    # Frame 0, and frame 1 for the measurements (disappears_before_end),
+    # read once for both readers
+    assert inputCalls == [('input_segmentation', Region((0, 1)))]
     assert _statuses(win) == dict.fromkeys(
         (segmCard.card_id, measCard.card_id, postCard.card_id), 'computed'
     )
@@ -248,7 +244,8 @@ def test_fan_out_is_computed_once_and_measurements_show_the_frame_rows(
     ]
     assert cell_ids == ['1', '2']
     assert window.statusLabel.text() == f'Cached: card {measCard.card_id}.'
-    assert len(inputCalls) == 1
+    # Frame 1 needed frames 0 to 2 of the segmentation
+    assert inputCalls[1:] == [('input_segmentation', Region((0, 1, 2)))]
 
 
 def test_errors_show_in_the_window_and_on_the_card(zstackWin, monkeypatch):
