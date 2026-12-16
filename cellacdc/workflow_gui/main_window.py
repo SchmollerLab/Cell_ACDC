@@ -814,10 +814,12 @@ class WorkflowGui(QMainWindow):
             self._history_restoring = prev_restoring
         return problems
 
-    def _registerWorkflowChange(self, previous_state):
+    def _registerWorkflowChange(self, previous_state, previewChanged=True):
         """Register a committed workflow mutation into the undo history
         and mark the workflow as modified (nothing if `previous_state` is
-        the current state)."""
+        the current state); `previewChanged=False`: the change cannot
+        change the previews (a card move), the preview keeps its
+        snapshot."""
         if self._history_restoring:
             return
 
@@ -829,7 +831,8 @@ class WorkflowGui(QMainWindow):
         self._redo_stack.clear()
         self._updateUndoRedoActions()
         self.setUnsavedWork(True)
-        self.preview.workflowChanged()
+        if previewChanged:
+            self.preview.workflowChanged()
 
     def _resetHistory(self):
         """Clear undo/redo stacks."""

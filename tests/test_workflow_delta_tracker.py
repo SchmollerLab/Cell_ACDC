@@ -133,19 +133,22 @@ def test_delta_card_content_is_cast_to_the_tracker_parameters(
         qapp, fake_delta
     ):
     """The card's window hides the original images path (its input 2) and
-    the files the tracker would save next to it; the runner passes no path
-    and turns the files off."""
+    the files the tracker would save next to it, and offers only the 2D
+    model; the runner passes no path, turns the files off and refuses the
+    mothermachine model (it resizes the uint32 segmentation, which OpenCV
+    refuses)."""
     dialog = workflow_dialogs_segmentation.DeltaTrackerDialogWorkflow()
     for widget in (dialog.modelPathLineEdit, dialog.legacyToggle,
                    dialog.pickleToggle, dialog.movieToggle):
         assert widget.isHidden()
-    dialog.updateMethodCombobox.setCurrentText('mothermachine')
+    assert not dialog.updateMethodCombobox.isEnabled()
     dialog.chamberToggle.setChecked(False)
+    dialog.verboseToggle.setChecked(False)
     content = dialog.getContent()
     dialog.deleteLater()
     assert content == {
-        'model_type': 'mothermachine', 'single_mothermachine_chamber': False,
-        'verbose': True,
+        'model_type': '2D', 'single_mothermachine_chamber': False,
+        'verbose': False,
     }
 
     card = _track_card()
@@ -155,17 +158,22 @@ def test_delta_card_content_is_cast_to_the_tracker_parameters(
     assert runner.prepare(card, context)
     resource = context.resources['1']
     assert resource.init_kwargs == {
-        'model_type': 'mothermachine', 'single mothermachine chamber': False,
-        'verbose': True, 'original_images_path': None,
+        'model_type': '2D', 'single mothermachine chamber': False,
+        'verbose': False, 'original_images_path': None,
         'legacy': False, 'pickle': False, 'movie': False,
     }
     assert resource.track_kwargs == {}
+
+    # E.g. a workflow saved before
+    card.content = {**content, 'model_type': 'mothermachine'}
+    with pytest.raises(execution_data.WorkflowError, match='only the 2D model'):
+        runner.prepare(card, execution_engine.RunContext())
 
 
 def test_delta_tracks_the_image_of_input_2_in_memory(fake_delta):
     """delta reads input 2 itself (no copy, no file), the tracked labels
     keep the input's crop, delta makes no table; tracking asks every frame
-    of both inputs; input 2 is required and 2D."""
+    of both inputs; input 2 is required, both inputs 2D."""
     runner = segmentation_runners.TrackRunner()
     context = execution_engine.RunContext(logger_func=lambda text: None)
     card = _track_card()
@@ -203,6 +211,11 @@ def test_delta_tracks_the_image_of_input_2_in_memory(fake_delta):
     )
     with pytest.raises(execution_data.WorkflowError, match='2D'):
         runner.run(card, {0: segm, 1: zstack}, POSITION, context)
+    segm3D = execution_data.WorkflowData(
+        'segm', np.repeat(segm.data, 2, axis=1), crop=CROP
+    )
+    with pytest.raises(execution_data.WorkflowError, match='2D'):
+        runner.run(card, {0: segm3D, 1: image}, POSITION, context)
     runner.release(card, context)
 
 

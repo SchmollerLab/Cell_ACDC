@@ -157,7 +157,9 @@ class ImShowPlotItem(pg.PlotItem):
         self.resetCmapAction.setDisabled(True)
     
     def shuffleColormap(self):
-        N = self.imageItem._numLevels
+        # As many colors as the LUT: labels shown with their own LUT have
+        # the levels (0, len(lut)) (`showImages(autoLevels=False)`)
+        N = len(self.imageItem.lut)
         colors = self.imageItem.lut/255
         cmap = LinearSegmentedColormap.from_list('shuffled', colors, N=N)
         lut = plot.matplotlib_cmap_to_lut(cmap, n_colors=N)
@@ -219,17 +221,7 @@ class _ImShowImageItem(pg.ImageItem):
         if 'autoLevels' not in kwargs:
             kwargs['autoLevels'] = self._autoLevels
             
-        super().setImage(*args, **kwargs)             
-        if not args:
-            return
-        
-        if not kwargs['autoLevels']:
-            return
-        
-        image = args[0]
-        self._imageMax = image.max()
-        self._imageMin = image.min()
-        self._numLevels = self._imageMax - self._imageMin
+        super().setImage(*args, **kwargs)
     
     def hoverEvent(self, event):
         self.sigHoverEvent.emit(self, event)

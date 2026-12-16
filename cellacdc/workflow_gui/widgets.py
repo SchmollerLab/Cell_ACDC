@@ -665,6 +665,9 @@ class WorkflowCardZoneWidget(QWidget):
         the workflow stays saved if nothing else changed)."""
         if self._is_first_dialog_interaction_pending:
             self.workflowZone.removeCard(self)
+            # Its Hide event comes after the removal (`eventFilter`): the
+            # snapshot may have waited for this dialog
+            self.workflowGui.preview.dialogHidden()
             return
 
         self.dialog.setContent(copy.deepcopy(self._confirmed_content))
@@ -960,7 +963,10 @@ class WorkflowCardZoneWidget(QWidget):
                 self._drag_start_pos is not None
                 and self.graphics_proxy.pos() != self._proxy_pos_before_drag
             ):
-                self.workflowGui._registerWorkflowChange(self._state_before_drag)
+                # Positions change no signature: no new preview snapshot
+                self.workflowGui._registerWorkflowChange(
+                    self._state_before_drag, previewChanged=False
+                )
             self._drag_start_pos = None
             self.workflowZone.updateConnectionLines()
         super().mouseReleaseEvent(event)

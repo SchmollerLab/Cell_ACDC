@@ -106,6 +106,17 @@ def test_input_image_of_a_symlink_ini(tmp_path):
     ) == [symlink_path, source_path]
 
 
+def test_signatures_record_a_source_folder_by_its_stat(tmp_path):
+    """A symlink.ini source may be a folder (OME-Zarr `.zarr`, `.dir`):
+    signatures record its mtime and size, never read it as a file."""
+    folder = tmp_path / 'raw.zarr'
+    folder.mkdir()
+    stats = os.stat(folder)
+    assert execution_data.file_stat(str(folder)) == (
+        str(folder), stats.st_mtime_ns, stats.st_size
+    )
+
+
 def _write_array(path, arr):
     ext = os.path.splitext(path)[1]
     if ext == '.npz':
@@ -668,6 +679,21 @@ def test_thresholding_slice_by_slice_and_3d_volume():
     assert outputs[0][:, 0, 3, 3].all() and not outputs[1][:, 0, 3, 3].any()
 
 
+class _RecordingModel(_FakeModel):
+    """Records the arrays it segments (`arrays`)."""
+    def __init__(self, calls):
+        super().__init__(calls)
+        self.arrays = []
+
+    def segment(self, image, flag=False, size=1, name='a'):
+        self.arrays.append(image)
+        return super().segment(image, flag, size, name)
+
+    def segment3DT(self, video, signals=None, flag=False, size=1, name='a'):
+        self.arrays.append(video)
+        return super().segment3DT(video, signals, flag, size, name)
+
+
 class _ServiceExecution:
     """`ModelExecution` of a model running in a worker process
     (`backend_type` 'local'): `is_segment3DT_available` tells whether it
@@ -693,7 +719,7 @@ class _ServiceExecution:
     def init_model(self, init_kwargs, is_rgb=None):
         if not self.has_model:
             return None
-        self.model = _FakeModel(self.calls)
+        self.model = _RecordingModel(self.calls)
         self.model.is_segment3DT_available = self.segment3DT
         return self.model
 
@@ -729,6 +755,10 @@ def test_service_model_segments_frames_or_the_time_lapse(tmp_path):
         runner.release(card, context)
         [execution] = executions
         assert {call[0] for call in execution.calls} == {method}
+        # Views of the input: the worker gets its own copy
+        assert all(
+            np.shares_memory(array, image.data) for array in execution.model.arrays
+        )
         assert np.array_equal(out.data, expected)
         assert execution.stopped and execution.released is execution.model
 
@@ -868,7 +898,8 @@ def _kept(lab, keep):
 
 
 @pytest.mark.parametrize('kwargs, keep', [
-    ({'min_area': 10}, lambda obj: obj.area >= 10),
+    # Object 2 has exactly 18 pixels: kept
+    ({'min_area': 18}, lambda obj: obj.area >= 18),
     ({'min_solidity': 0.8}, lambda obj: obj.solidity >= 0.8),
     ({'max_elongation': 3},
      lambda obj: obj.axis_major_length / max(1, obj.axis_minor_length) <= 3),
@@ -890,23 +921,25 @@ def test_postprocess_filters_of_2d_objects(kwargs, keep):
 
 def test_postprocess_filters_of_3d_objects():
     """z-stack segmentations: objects in fewer z-slices than the minimum
-    are removed; the 2D filters apply to each z-slice."""
+    are removed (those in as many kept); the 2D filters apply to each
+    z-slice."""
     segm = np.zeros((2, 3, 10, 10), np.uint32)
     segm[:, 0, 1:4, 1:4] = 1
     segm[:, :, 5:9, 5:9] = 2
     segm[:, 2, 5:7, 5:7] = 0
+    segm[:, :2, 1:4, 6:9] = 3
     out = _run_image_runner(
         segmentation_runners.PostProcessSegmentationRunner(),
         'postprocess_segmentation', _filters(min_obj_no_zslices=2),
         {0: execution_data.WorkflowData('segm', segm.copy())}, [],
     )
-    assert np.array_equal(out.data, np.where(segm == 2, 2, 0))
+    assert np.array_equal(out.data, np.where(segm >= 2, segm, 0))
     out = _run_image_runner(
         segmentation_runners.PostProcessSegmentationRunner(),
         'postprocess_segmentation', _filters(min_area=13),
         {0: execution_data.WorkflowData('segm', segm.copy())}, [],
     )
-    # Object 2 has 12 pixels in z-slice 2 only
+    # Object 2 has 12 pixels in z-slice 2 only, object 3 9 in each
     expected = np.where(segm == 2, 2, 0)
     expected[:, 2] = 0
     assert np.array_equal(out.data, expected)
@@ -1318,6 +1351,9 @@ def _tracker_ini(name, **values):
             if _types.is_widget_not_required(param):
                 continue
             value = values.get(param.name, param.default)
+            if param.name in values:
+                # Else the runner could ignore the setting unnoticed
+                assert value != param.default, param.name
             if param.type in (int, float):
                 # The dialog's spin boxes and number fields
                 value = param.type(value)
@@ -1400,14 +1436,18 @@ def _check_table(table, tracked, column):
 # annotation table (None: no table), reports progress on the signals)}
 TRACKERS = {
     'BABY': ({'resegment_data': False, 'parallel': True}, True, (1, 2), None, True),
-    'CellACDC_2steps': ({'lost_IDs_search_range': 3}, False, (1, 2), None, True),
+    'CellACDC_2steps': (
+        {'lost_IDs_search_range': 3, 'annotate_objects_tracked_second_step': False},
+        False, (1, 2), None, True
+    ),
     'CellACDC_normal_division': (
         {'IoA_thresh': 0.5}, False, (1, 2), 'generation_num_tree', True
     ),
     'DeepSea': ({'min_size': 3}, True, (1, 2), 'generation_num', True),
     'TAPIR': ({'max_distance': 4}, True, (5, 7), None, False),
     'Trackastra': (
-        {'linking_mode': 'greedy'}, True, (1, 2), 'generation_num_tree', False
+        {'linking_mode': 'ilp', 'pretrained_model_name': 'ctc'},
+        True, (1, 2), 'generation_num_tree', False
     ),
     'trackpy': ({'search_range_unit': 'pixels', 'memory': 1}, False, (1, 2), None, True),
     'YeaZ': ({}, False, (1, 2), None, True),
@@ -1435,6 +1475,8 @@ def test_tracker_through_the_card(tmp_path, fake_trackers, tracker_calls, name):
     tracked segmentation and its table saved by Save segmentation."""
     edited, with_image, (ID_a, ID_b), column, reports = TRACKERS[name]
     content, expected = _tracker_ini(name, **edited)
+    # Every edited setting is a parameter of the tracker
+    assert set(edited) <= {*expected['init'], *expected['segment']}
     tracked, table, logs, video, phase = _run_track_card(
         tmp_path, name, content, with_image
     )
@@ -1458,6 +1500,20 @@ def test_tracker_through_the_card(tmp_path, fake_trackers, tracker_calls, name):
         assert table is None
     else:
         _check_table(table, tracked, column)
+
+
+def test_tapir_saves_no_napari_tracks(
+        tmp_path, fake_trackers, tracker_calls, monkeypatch
+    ):
+    """Workflows give trackers no export path: TAPIR's "save napari tracks"
+    would write tapir_napari_tracks.csv into the current folder, so the
+    Track card turns it off."""
+    monkeypatch.chdir(tmp_path)
+    content, _ = _tracker_ini('TAPIR', save_napari_tracks=True)
+    _run_track_card(tmp_path, 'TAPIR', content, with_image=True)
+    [prepared] = tracker_calls['prepared']
+    assert prepared['track_kwargs']['save_napari_tracks'] is False
+    assert not os.path.exists(tmp_path / 'tapir_napari_tracks.csv')
 
 
 @pytest.mark.parametrize('with_image', [True, False])

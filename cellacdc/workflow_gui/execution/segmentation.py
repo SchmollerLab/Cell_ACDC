@@ -349,7 +349,10 @@ class TrackRunner(engine.CardRunner):
     tells when the input had a table). The output keeps the input's
     `crop`. The delta tracker gets input 1 (required, 2D) in memory as its
     original images and saves none of its files (legacy .mat, pickle,
-    movie: its workflow window has no such options)."""
+    movie: its workflow window has no such options); only its 2D model
+    runs (the mothermachine one resizes the uint32 segmentation, which
+    OpenCV refuses). TAPIR gets no file to export its napari tracks to:
+    the option is turned off."""
     card_key = 'track'
 
     def read_content(self, path):
@@ -373,6 +376,11 @@ class TrackRunner(engine.CardRunner):
 
     def prepare(self, card, context):
         name = self._trackerName(card)
+        if name == 'delta' and card.content['model_type'] != '2D':
+            raise WorkflowError(
+                f'{card.label}: only the 2D model of the delta tracker runs '
+                'in workflows.'
+            )
         if not downloads.download_model(name):
             raise WorkflowError(
                 f'{card.label}: downloading the files of the {name} tracker '
@@ -415,6 +423,9 @@ class TrackRunner(engine.CardRunner):
             init_kwargs = parse_params(card, f'{name}.init', init_argspecs)
             # The dialog saves the track parameters as segment parameters
             track_kwargs = parse_params(card, f'{name}.segment', track_argspecs)
+            if name == 'TAPIR':
+                # Without `export_to` it writes into the current folder
+                track_kwargs['save_napari_tracks'] = False
         context.resources[card.card_id] = _Tracker(
             module, init_kwargs, track_kwargs
         )

@@ -4,6 +4,7 @@ part of it a card computes (`Region`), the sizes known without computing
 import dataclasses
 import hashlib
 import os
+import stat
 
 import tifffile
 
@@ -24,15 +25,19 @@ def file_stat(path):
     """What a card signature records of a file: (path, None) if it is
     missing, (path, content hash) for small files (loading a Position
     rewrites its segmInfo.csv with the same content,
-    `loadData.loadOtherFiles`), else (path, mtime in ns, size)."""
+    `loadData.loadOtherFiles`), else (path, mtime in ns, size), also for
+    folders (e.g. a `.zarr` source of a symlink.ini)."""
     try:
-        stat = os.stat(path)
+        file_stats = os.stat(path)
     except FileNotFoundError:
         return (path, None)
-    if stat.st_size <= SMALL_FILE_BYTES:
+    if (
+            stat.S_ISREG(file_stats.st_mode)
+            and file_stats.st_size <= SMALL_FILE_BYTES
+        ):
         with open(path, 'rb') as file:
             return (path, hashlib.sha1(file.read()).hexdigest())
-    return (path, stat.st_mtime_ns, stat.st_size)
+    return (path, file_stats.st_mtime_ns, file_stats.st_size)
 
 
 def _indices(values):

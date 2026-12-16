@@ -99,9 +99,13 @@ also log their traceback). They evaluate
 the window's workflow written as a save into a temporary folder (never
 the saved folder) and read back with the signatures of its cards on the
 preview Position (no evaluation, no model preparation), rebuilt after
-each change (also new data) while data is loaded, no card dialog is open
+each change (also new data; card moves change no signature: they do not
+rebuild it) while data is loaded, no card dialog is open
 (open dialogs hold edits not confirmed yet: the snapshot waits until the
-last one closes) and no preview evaluation runs. Only
+last one closes, also by cancelling a new card) and no preview evaluation
+runs. A snapshot that cannot be built (e.g. a cycle, a Position that
+fails to load) is the preview's error until the next change or request
+builds it again. Only
 the frame and z-slice asked are computed where the cards allow it, in a
 worker thread, the latest request first (requests made meanwhile replace
 the waiting one; a result superseded by a waiting request is not
@@ -116,12 +120,16 @@ recomputes only itself and the cards downstream; Run workflow fills it
 too (its results are then previewed without computing). From the moment
 it is added, each card shows its cache state on the preview Position
 (toolbar legend "Preview:"), read from what the cache holds for its
-current signature: a mark (gray ring: not computed, nothing cached;
+current signature (of the files as they are at each preview and after
+each run: a run may overwrite a file that an input card reads): a mark
+(gray ring: not computed, nothing cached;
 green: cached; gray: outdated, only an older version of the card or of a
 card upstream was evaluated; red: the last evaluation of its current
 version failed) and a tool tip (what is cached: frames and z-slices or
 all; the last evaluation: status, frames and z-slices asked, outputs,
-time, error). Cards without outputs (Save cards) show only errors and
+time, error). While the snapshot waits for the open card dialogs, the
+cached and failed results show as outdated (the tool tip tells why).
+Cards without outputs (Save cards) show only errors and
 outdated runs, Preview cards the state of the output connected to their
 input. The thumbnail of a Preview card shows the image (or labels)
 that the preview window last showed of the output connected to its input

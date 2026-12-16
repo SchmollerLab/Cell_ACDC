@@ -228,6 +228,12 @@ class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_par
                 item = params_layout.itemAtPosition(row, col)
                 if item is not None:
                     item.widget().hide()
+        # The mothermachine model fails on the workflow's segmentations
+        # (`TrackRunner.prepare` refuses it)
+        self.updateMethodCombobox.setEnabled(False)
+        self.updateMethodCombobox.setToolTip(
+            'Only the 2D model of the delta tracker runs in workflows.'
+        )
 
     def ok_cb(self, checked=False):
         # Not the base `ok_cb`: it requires the hidden images path to exist.

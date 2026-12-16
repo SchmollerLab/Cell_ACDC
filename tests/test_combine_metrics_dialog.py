@@ -896,6 +896,23 @@ def test_digit_quoted_names_are_inputs(app, name):
         dialog.deleteLater()
 
 
+def test_main_gui_dialog_evaluates_names_pandas_cannot_parse(app):
+    # The main GUI's dialog (no cell aggregations) evaluates with
+    # `_equations.eval_equation`: Python >= 3.12 cannot parse a name with
+    # a space before a digit even in backticks ("Failed to parse
+    # backticks" from pandas eval)
+    df = pd.DataFrame({'Input 1_mean': [1., 2.]})
+    dialog = dialogs_combine_measurements.CombineMetricsEquationDialog(
+        ['Input 1'], False, False, acdc_df=df, saveToConfig=False,
+        allowCellAggregations=False, closeOnOk=False
+    )
+    try:
+        result = dialog.evaluateEquation(df, '`Input 1_mean` * 2')
+        assert result.tolist() == [2.0, 4.0]
+    finally:
+        dialog.deleteLater()
+
+
 def test_full_table_test_catches_errors_outside_preview(app):
     dialog = utils_computeMultiChannel.CombineMetricsMultiDfsDialog({
         'first': pd.DataFrame({'value': [1.] * 10 + ['text']})

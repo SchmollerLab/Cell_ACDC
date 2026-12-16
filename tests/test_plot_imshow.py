@@ -55,3 +55,27 @@ def test_image_provider_gets_the_scroll_bar_indices_instead_of_slices(app):
     assert imageItem.image is None
     win.close()
     win.deleteLater()
+
+
+def test_shuffle_colormap_of_labels_shown_with_their_lut(app):
+    """'Shuffle colormap' (view box menu) of labels shown with their own
+    LUT (`autoLevels=False`: levels 0 to len(lut), as the workflow preview
+    shows them): as many colors, the background kept."""
+    win = imshow_window.ImShow()
+    win.setupMainLayout()
+    win.setupStatusBar()
+    labels = np.zeros((8, 8), dtype=np.uint32)
+    labels[2:5, 2:5] = 1
+    labels[5:7, 5:7] = 2
+    lut = np.array(
+        [[0, 0, 0, 255], [230, 159, 0, 255], [86, 180, 233, 255]],
+        dtype=np.uint8
+    )
+    win.setupGraphicLayout(labels)
+    win.showImages(labels, luts=[lut], autoLevels=False)
+    win.PlotItems[0].shuffleColormap()
+    shuffled = win.ImageItems[0].lut
+    assert len(shuffled) == len(lut)
+    assert tuple(shuffled[0]) == (0, 0, 0, 255)
+    win.close()
+    win.deleteLater()

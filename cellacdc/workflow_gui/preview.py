@@ -125,15 +125,20 @@ class WorkflowPreview(QObject):
     (`execution.engine.Workflow`, then the folder is removed) with the
     signatures of its cards on the preview Position (no evaluation, no
     model preparation). It is rebuilt after each workflow change
-    (`workflowChanged`, also new data; once the event that changed it
-    is handled) while data is loaded, no card
+    (`workflowChanged`, also new data, not card moves; once the event
+    that changed it is handled) while data is loaded, no card
     dialog is open (open dialogs hold edits not confirmed yet: the
-    snapshot is rebuilt when the last one closes, `dialogHidden`) and no
+    snapshot is rebuilt when the last one closes, `dialogHidden`, or a
+    new card's first dialog is cancelled) and no
     evaluation runs. A snapshot that cannot be built (e.g. a
-    `WorkflowError` such as a cycle) is the preview's error.
+    `WorkflowError` such as a cycle, or a Position that fails to load) is
+    the preview's error, built again at the next change or request.
 
     Each card shows its cache state on the preview Position
-    (`updateCardMarks`, `cacheState`), from the moment it is added.
+    (`updateCardMarks`, `cacheState`), from the moment it is added, by
+    the signatures of the files as they are: those of each evaluation
+    (`Plan.signatures`) and computed again after runs (a Save card may
+    overwrite a file that an input card reads).
 
     One `PreviewSession` and one `ResultCache` serve the preview Position
     (selected in the preview window, default the first loaded one): the
@@ -280,6 +285,9 @@ class WorkflowPreview(QObject):
         self._logError(err)
         self.workflow, self.signatures, self._position = None, {}, None
         self.error = str(err)
+        # Built again at the next change or request (e.g. on another
+        # Position)
+        self._dirty = True
 
     def _logError(self, err):
         if not isinstance(err, workflow_execution_engine.WorkflowError):
@@ -332,6 +340,8 @@ class WorkflowPreview(QObject):
                 plan = self.session.plan(
                     self._position, card_id, port, Region((frame,), z_slices)
                 )
+                # Of the files as they are now: the keys of the results
+                self.signatures = plan.signatures
                 if not self.session.prepare(self.session.cardsToPrepare(plan)):
                     raise workflow_execution_engine.WorkflowAborted(
                         'Preview cancelled.'
@@ -424,6 +434,10 @@ class WorkflowPreview(QObject):
         Position and preview again (the run filled the cache)."""
         if self._canRebuild():
             self._rebuild()
+        elif self.workflow is not None:
+            # The signatures of the files as they are: a Save card may have
+            # overwritten a file that an input card reads
+            self._usePosition(self.workflow)
         self._recordNodeInfo(execution.nodeInfo)
         if self.window is not None and self.window.isVisible():
             self.window.requestCurrent()
@@ -440,14 +454,16 @@ class WorkflowPreview(QObject):
         self.updateCardMarks()
         return new_infos
 
-    def cacheState(self, card_id, ports):
+    def cacheState(self, card_id, ports, outdated=False):
         """(mark, tool tip) of the cache state of the outputs `ports` of
         the card `card_id` (str) on the preview Position: 'error' (the last
         evaluation of its current version failed), 'cached' (the cache
         holds results of its current version, listed in the tool tip),
         'stale' (only an older version of the card or of a card upstream
         was evaluated) or 'none' (nothing computed). The tool tip adds the
-        last evaluation (`NodeInfo`)."""
+        last evaluation (`NodeInfo`). `outdated`: the snapshot is older
+        than the workflow (it waits for the open card dialogs), so
+        'cached' and 'error' show as 'stale'."""
         images_path = self.imagesPath()
         if images_path is None:
             return 'none', 'Preview: not computed (no images loaded)'
@@ -467,10 +483,17 @@ class WorkflowPreview(QObject):
             mark = 'stale'
         else:
             mark = 'none'
+        if outdated and mark in ('cached', 'error'):
+            mark = 'stale'
         lines = [
             f'Preview of {_positionName(images_path)}: '
             f'{_CACHE_STATE_TEXTS[mark]}'
         ]
+        if outdated:
+            lines.append(
+                'The workflow changed: close the open card dialogs to '
+                'update the marks.'
+            )
         for port, regions in held.items():
             lines.append(
                 f'Cached output {port + 1}: '
@@ -484,8 +507,10 @@ class WorkflowPreview(QObject):
         """Show the cache state of each card on the preview Position
         (`cacheState`): cards without outputs only an error or an outdated
         evaluation, Preview cards the state of the output connected to
-        their input."""
+        their input; while the snapshot waits for the open card dialogs,
+        the marks of its results as outdated."""
         zone = self.gui.dropZone
+        outdated = self._dirty and self._dialogOpen()
         for card_id, proxy in zone.cards.items():
             card = proxy.widget()
             if card.thumbnailSource is not None:
@@ -495,7 +520,9 @@ class WorkflowPreview(QObject):
                     # anymore
                     card.updatePreview()
             if not card.functions.previews_input:
-                mark, tooltip = self.cacheState(str(card_id), card.output_types)
+                mark, tooltip = self.cacheState(
+                    str(card_id), card.output_types, outdated
+                )
                 if not card.output_types and mark == 'none':
                     # Nothing to cache: only its last evaluation (runs)
                     mark = None
@@ -508,7 +535,7 @@ class WorkflowPreview(QObject):
                 card.setNodeInfo(None, '')
                 continue
             source_id, port = source
-            mark, tooltip = self.cacheState(str(source_id), (port,))
+            mark, tooltip = self.cacheState(str(source_id), (port,), outdated)
             card.setNodeInfo(
                 mark, f'Shows output {port + 1} of card {source_id}.\n{tooltip}'
             )
