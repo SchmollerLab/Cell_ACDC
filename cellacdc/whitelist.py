@@ -285,6 +285,34 @@ class Whitelist:
 
         return True
 
+    def untracked_centroids(self, frame_i: int):
+        """Centroids of the objects of the original labels of `frame_i`
+        that the Cell-ACDC tracker does not match with any object of the
+        original labels of `frame_i-1` (all objects, also those not
+        whitelisted): new for the tracker, e.g. a cell that moved too much,
+        although its ID in the segmentation file is not new. Tracking gives
+        them a new ID, so "Add new IDs" adds them (else the cell
+        disappeared).
+        """
+        from .trackers.CellACDC import CellACDC_tracker
+
+        prev_lab = self.originalLabs[frame_i-1]
+        lab = self.originalLabs[frame_i]
+        prev_rp = skimage.measure.regionprops(prev_lab)
+        rp = skimage.measure.regionprops(lab)
+        # As `whitelistTrackOGCurr` (`track_frame` defaults)
+        IoA_matrix, IDs_curr, IDs_prev = CellACDC_tracker.calc_Io_matrix(
+            lab, prev_lab, rp, prev_rp, denom='area_prev'
+        )
+        matched_IDs, _ = CellACDC_tracker.assign(
+            IoA_matrix, IDs_curr, IDs_prev
+        )
+        matched_IDs = set(matched_IDs)
+        return {
+            tuple(map(int, obj.centroid)) for obj in rp
+            if obj.label not in matched_IDs
+        }
+
     def addNewIDs(self, frame_i:int,
                   allData_li: list,
                   IDs_curr: List[int] | Set[int]=None,
@@ -327,7 +355,8 @@ class Whitelist:
         if curr_lab is None:
             curr_lab = allData_li[frame_i]['labels']
         
-        new_centroids = self.new_centroids[frame_i]
+        new_centroids = set(self.new_centroids[frame_i])
+        new_centroids.update(self.untracked_centroids(frame_i))
         if not new_centroids:
             return
         
@@ -594,18 +623,9 @@ class Whitelist:
             if prev_wl is None:
                 prev_wl = set()
                 
-            if not self.checkOriginalLabels(i):
-                available_IDs = set()
-            else:
-                available_IDs = self.originalLabsIDs[i]
-            if available_IDs is None:
-                new_wl = set()
-            else:
-                new_wl = prev_wl.intersection(available_IDs)
-            if new_wl:
-                self.whitelistIDs[i] = new_wl
-            else:
-                self.whitelistIDs[i] = set()
+            # Also the IDs the frame does not have (e.g. a cell the tracker
+            # gave a new ID): it shows again if its ID is edited back
+            self.whitelistIDs[i] = set(prev_wl)
                         
             self.initialized_i.add(i)
             update_frames.append((i, None, None, True))
@@ -878,26 +898,13 @@ class Whitelist:
             printl(IDs_to_add, IDs_to_remove, frames_range)
 
         for i in frames_range:
-            if IDs_to_add:
-                if self.checkOriginalLabels(i):
-                    IDs_og = self.originalLabsIDs[i]
-                    if IDs_og is None:
-                        IDs_og = set()
-                else:
-                    IDs_og = set()
-                if frame_i == i:
-                    IDs_curr_loc = IDs_curr
-                else:
-                    IDs_curr_loc =allData_li[i]['regionprops'].IDs_set
-
             new_whitelist = self.get(i, try_create_new_whitelists).copy()
             old_whitelist = new_whitelist.copy()
             added_IDs = []
             removed_IDs = []
             if IDs_to_add:
-                #                         intersection with...   all possible IDs           ...plus all old_whitelistIDs
-                new_whitelist = IDs_to_add.intersection(IDs_curr_loc.union(IDs_og)) | old_whitelist
-                # IDs_curr.union(IDs_og) are all possible IDs, IDs_to_add.intersection(IDs_curr.union(IDs_og)) is for finding all possible IDs which want ot be propagated
+                # Also to the frames without these IDs (as `initNewFrames`)
+                new_whitelist = IDs_to_add | old_whitelist
                 added_IDs = new_whitelist - old_whitelist
             if IDs_to_remove:
                 new_whitelist = new_whitelist - IDs_to_remove
