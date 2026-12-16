@@ -1,0 +1,359 @@
+"""Previews of the workflow GUI (`cellacdc.workflow_gui.preview`, spec:
+package docstring "Previews"): the preview window shows the frame and
+z-slice asked of a card's output, the cache serves what was computed
+before, a changed card recomputes only itself and the cards downstream, a
+fan-out upstream is computed once, measurements show the rows of the
+frame, errors show in the window and on the cards, closing the window
+during a preview, and Run workflow filling the cache."""
+import os
+import time
+
+import numpy as np
+import pandas as pd
+import pytest
+import tifffile
+from qtpy.QtTest import QTest
+
+from cellacdc.core import segmentation as core_segmentation
+from cellacdc.workflow_gui import preview as workflow_preview
+from cellacdc.workflow_gui import widgets as workflow_widgets
+from cellacdc.workflow_gui.execution import data as execution_data
+from cellacdc.workflow_gui.execution import inputs as execution_inputs
+from tests.test_workflow_gui import (  # noqa: F401 (fixtures)
+    BASENAME, CARD_CONTENTS, _addCard, _clickOk, _connect, _record,
+    _waitForRun, answeredPreInit, app, buildWin, noAutoAnsweredDialogs,
+)
+
+pytestmark = pytest.mark.gui
+
+Region = execution_data.Region
+SizeT = 3
+
+
+def _phase(SizeZ):
+    """(T, Z, Y, X) image whose pixels are 10 * frame + z (+ x)."""
+    values = 10 * np.arange(SizeT)[:, None] + np.arange(SizeZ)[None, :]
+    image = values[:, :, None, None] + np.arange(10)[None, None, None, :]
+    return np.broadcast_to(image, (SizeT, SizeZ, 10, 10)).astype(np.uint16)
+
+
+def _segm():
+    """Object 1 in every frame, object 2 only in frame 1."""
+    segm = np.zeros((SizeT, 10, 10), dtype=np.uint32)
+    segm[:, 1:6, 1:6] = 1
+    segm[1, 6:10, 5:10] = 2
+    return segm
+
+
+def _expPath(tmp_path, SizeZ):
+    images_path = tmp_path / 'exp' / 'Position_1' / 'Images'
+    os.makedirs(images_path)
+    # 3 frames: else read as RGB
+    tifffile.imwrite(
+        images_path / f'{BASENAME}phase.tif', np.squeeze(_phase(SizeZ)),
+        photometric='minisblack'
+    )
+    np.savez_compressed(images_path / f'{BASENAME}segm.npz', _segm())
+    pd.DataFrame({
+        'Description': ['SizeT', 'SizeZ', 'basename', 'channel_0_name'],
+        'values': [SizeT, SizeZ, BASENAME, 'phase'],
+    }).to_csv(images_path / f'{BASENAME}metadata.csv', index=False)
+    return str(tmp_path / 'exp')
+
+
+def _window(buildWin, expPath):
+    win = buildWin()
+    win.selectedExpPaths = {expPath: ['Position_1']}
+    win.initData()
+    win._rebuildSidebarCards(build_widgets=False)
+    win.data_loaded = True
+    win._setWorkflowUIEnabled(True)
+    win._updateIoActionsEnabledState()
+    return win
+
+
+@pytest.fixture
+def zstackWin(buildWin, tmp_path, answeredPreInit):
+    """A window with a Position of 3 frames and 2 z-slices."""
+    return _window(buildWin, _expPath(tmp_path, SizeZ=2))
+
+
+@pytest.fixture
+def win2D(buildWin, tmp_path, answeredPreInit):
+    """A window with a Position of 3 frames without z-slices."""
+    return _window(buildWin, _expPath(tmp_path, SizeZ=1))
+
+
+@pytest.fixture
+def inputCalls(monkeypatch):
+    """The regions asked of the input cards; their runners return only
+    the region asked (as partial reads do)."""
+    calls = []
+    for runner in (execution_inputs.InputImageRunner, execution_inputs.InputSegmRunner):
+        def run(self, card, inputs, position, context, region=Region.ALL,
+                _run=runner.run):
+            calls.append((card.card_key, region))
+            outputs = _run(self, card, inputs, position, context, region)
+            return {port: data.subset(region) for port, data in outputs.items()}
+        monkeypatch.setattr(runner, 'run', run)
+    return calls
+
+
+def _waitForPreview(win, timeout_s=30):
+    deadline = time.monotonic() + timeout_s
+    while win.preview._busy or win.preview._pending is not None:
+        assert time.monotonic() < deadline, 'The preview did not end'
+        QTest.qWait(10)
+
+
+def _preview(win, card, frame=None, z=None):
+    """Open the preview of `card` (or move its sliders) and wait for it."""
+    if frame is None and z is None:
+        win.preview.showCard(card.card_id)
+    window = win.preview.window
+    if frame is not None:
+        window.frameSlider.setValue(frame + 1, emitSignal=True)
+    if z is not None:
+        window.zSlider.setValue(z + 1, emitSignal=True)
+    _waitForPreview(win)
+    return window
+
+
+def _statuses(win):
+    return {
+        int(card_id): info.status
+        for card_id, (info, _) in win.preview.nodeInfo.items()
+    }
+
+
+def _marks(win):
+    return {
+        card_id: proxy.widget()._node_mark
+        for card_id, proxy in win.dropZone.cards.items()
+    }
+
+
+def test_preview_computes_the_frame_and_z_slice_asked_once(zstackWin, inputCalls):
+    win = zstackWin
+    card = _addCard(win, 'input_image')
+    phase = _phase(SizeZ=2)
+
+    window = _preview(win, card)
+    assert isinstance(window, workflow_preview.WorkflowPreviewWindow)
+    assert np.array_equal(window.imageItem.image, phase[0, 0])
+    assert window.zSlider.isVisible() and window.zSlider.maximum() == 2
+    assert window.frameSlider.maximum() == SizeT
+    assert inputCalls == [('input_image', Region((0,), (0,)))]
+    assert 'Computed card' in window.statusLabel.text()
+    assert _marks(win) == {card.card_id: 'done'}
+    tooltip = card.toolTip()
+    assert 'Preview of exp/Position_1: computed' in tooltip
+    assert 'Asked frames: 1, z-slices: 1' in tooltip
+
+    _preview(win, card, frame=2)
+    assert np.array_equal(window.imageItem.image, phase[2, 0])
+    _preview(win, card, z=1)
+    assert np.array_equal(window.imageItem.image, phase[2, 1])
+    assert inputCalls[1:] == [
+        ('input_image', Region((2,), (0,))), ('input_image', Region((2,), (1,)))
+    ]
+
+    # Computed before: taken from the cache
+    for frame, z in ((None, 0), (0, None), (2, None), (None, 1)):
+        _preview(win, card, frame=frame, z=z)
+    assert len(inputCalls) == 3
+    assert np.array_equal(window.imageItem.image, phase[2, 1])
+    assert window.statusLabel.text() == f'Cached: card {card.card_id}.'
+    assert _statuses(win) == {card.card_id: 'cached'}
+
+
+def test_changed_card_recomputes_itself_and_downstream(zstackWin, inputCalls):
+    win = zstackWin
+    imgCard = _addCard(win, 'input_image')
+    first = _addCard(win, 'preprocess_image', x=250)
+    second = _addCard(win, 'preprocess_image', x=500)
+    _connect(win, imgCard, 0, first, 0)
+    _connect(win, first, 0, second, 0)
+    window = _preview(win, second)
+    assert _statuses(win) == dict.fromkeys(
+        (imgCard.card_id, first.card_id, second.card_id), 'computed'
+    )
+    assert window.imageItem.image.shape == (10, 10)
+
+    first._openDialog()
+    content = CARD_CONTENTS['preprocess_image']
+    first.dialog.setContent({
+        **content, 'recipe': [{
+            **content['recipe'][0],
+            'kwargs': {**content['recipe'][0]['kwargs'], 'sigma': 1.0},
+        }],
+    })
+    _clickOk(first.dialog)
+    # The new snapshot (taken when the dialog closed) changed them
+    assert _marks(win) == {
+        imgCard.card_id: 'done', first.card_id: 'stale', second.card_id: 'stale'
+    }
+    assert 'outdated' in second.toolTip()
+    _waitForPreview(win)
+    assert _statuses(win) == {
+        imgCard.card_id: 'cached', first.card_id: 'computed',
+        second.card_id: 'computed',
+    }
+    assert set(_marks(win).values()) == {'done'}
+    assert len(inputCalls) == 1
+
+
+@pytest.mark.slow
+def test_fan_out_is_computed_once_and_measurements_show_the_frame_rows(
+        win2D, inputCalls
+    ):
+    win = win2D
+    segmCard = _addCard(win, 'input_segmentation')
+    measCard = _addCard(win, 'set_measurements', x=250, ok=False)
+    # Not the default selection (every morphological property): the
+    # kernel fails on it ("None of ['label'] are in the columns")
+    measCard.dialog.setContent({'selection_mapper': {
+        'Physical measurements': {'cell_area_pxl': 'Yes'},
+        'Morphological properties': {'solidity': 'Yes'},
+    }})
+    _clickOk(measCard.dialog)
+    postCard = _addCard(win, 'postprocess_segmentation', x=500)
+    _connect(win, segmCard, 0, measCard, 0)
+    _connect(win, segmCard, 0, postCard, 0)
+    _connect(win, measCard, 0, postCard, 1)
+
+    window = _preview(win, postCard)
+    assert inputCalls == [('input_segmentation', Region.ALL)]
+    assert _statuses(win) == dict.fromkeys(
+        (segmCard.card_id, measCard.card_id, postCard.card_id), 'computed'
+    )
+    assert not window.zSlider.isVisible()
+    _preview(win, postCard, frame=1)
+    expected = core_segmentation.post_process_segm(
+        _segm()[1], **postCard.dialog.getContent()['kwargs']
+    )
+    assert expected.any()
+    assert np.array_equal(window.imageItem.image, expected)
+
+    # The measurements of frame 2 (already computed: cached)
+    window = _preview(win, measCard)
+    assert window.table.isVisible() and not window.plot.isVisible()
+    headers = [
+        window.table.horizontalHeaderItem(col).text()
+        for col in range(window.table.columnCount())
+    ]
+    cell_ids = [
+        window.table.item(row, headers.index('Cell_ID')).text()
+        for row in range(window.table.rowCount())
+    ]
+    assert cell_ids == ['1', '2']
+    assert window.statusLabel.text() == f'Cached: card {measCard.card_id}.'
+    assert len(inputCalls) == 1
+
+
+def test_errors_show_in_the_window_and_on_the_card(zstackWin, monkeypatch):
+    win = zstackWin
+    # Problem of the workflow: input 1 not connected
+    preprocCard = _addCard(win, 'preprocess_image')
+    window = _preview(win, preprocCard)
+    assert window.statusLabel.text().startswith('Error: ')
+    assert 'not connected' in window.statusLabel.text()
+
+    imgCard = _addCard(win, 'input_image', x=250)
+
+    def broken(self, card, inputs, position, context, region=Region.ALL):
+        raise ValueError('broken reader')
+
+    monkeypatch.setattr(execution_inputs.InputImageRunner, 'run', broken)
+    window = _preview(win, imgCard)
+    assert window.statusLabel.text() == 'Error: broken reader'
+    assert _marks(win)[imgCard.card_id] == 'error'
+    assert 'Error: broken reader' in imgCard.toolTip()
+    # Not a problem of the workflow: the traceback is in the log
+    assert any('Traceback' in message for message in win.records.messages)
+
+
+@pytest.mark.slow
+def test_closing_the_window_during_a_preview(zstackWin, monkeypatch):
+    win = zstackWin
+    card = _addCard(win, 'input_image')
+    run = execution_inputs.InputImageRunner.run
+    ran = []
+
+    def slow(self, *args, **kwargs):
+        # In the worker thread
+        ran.append('started')
+        time.sleep(0.3)
+        ran.append('ended')
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(execution_inputs.InputImageRunner, 'run', slow)
+    win.preview.showCard(card.card_id)
+    deadline = time.monotonic() + 10
+    while not ran:
+        assert time.monotonic() < deadline
+        QTest.qWait(5)
+    win.unsaved_work = False
+    assert win.close()
+    # Closing waited for the card that was running
+    assert ran == ['started', 'ended']
+    assert win.preview._thread is None and not win.preview.window.isVisible()
+    # The finished signal of the stopped worker is ignored
+    QTest.qWait(20)
+    assert win.preview.nodeInfo == {}
+
+
+def test_run_workflow_fills_the_cache(zstackWin, inputCalls, tmp_path, monkeypatch):
+    win = zstackWin
+    imgCard = _addCard(win, 'input_image')
+    saveCard = _addCard(win, 'save_image', x=250)
+    _connect(win, imgCard, 0, saveCard, 0)
+    save_dir = str(tmp_path / 'workflow')
+    win.loadedWorkflowPath = save_dir
+    assert win.saveWorkflow(save_dir) is not None
+    shown = _record(monkeypatch)
+    win._startWorkflowRun(save_dir)
+    _waitForRun(win)
+    assert [title for title, _ in shown] == ['Workflow run completed']
+    assert inputCalls == [('input_image', Region.ALL)]
+    assert _statuses(win) == dict.fromkeys(
+        (imgCard.card_id, saveCard.card_id), 'computed'
+    )
+    assert _marks(win) == dict.fromkeys((imgCard.card_id, saveCard.card_id), 'done')
+
+    window = _preview(win, imgCard, frame=None)
+    assert np.array_equal(window.imageItem.image, _phase(SizeZ=2)[0, 0])
+    assert window.statusLabel.text() == f'Cached: card {imgCard.card_id}.'
+    assert len(inputCalls) == 1
+
+
+def test_card_menu_opens_the_preview_of_cards_with_outputs(
+        zstackWin, monkeypatch
+    ):
+    win = zstackWin
+    saveCard = _addCard(win, 'save_image')
+    imgCard = _addCard(win, 'input_image', x=250)
+    menus = []
+
+    def exec_(menu, *args):
+        actions = {action.text(): action for action in menu.actions()}
+        menus.append({
+            text: action.isEnabled() for text, action in actions.items()
+            if text.startswith('Preview')
+        })
+        action = actions.get('Preview output...')
+        return action if action is not None and action.isEnabled() else None
+
+    monkeypatch.setattr(workflow_widgets.QMenu, 'exec_', exec_)
+    saveCard._showContextMenu(None)
+    data = win.data
+    win.data = []
+    imgCard._showContextMenu(None)
+    assert menus == [{}, {'Preview output...': False}]
+    assert win.preview.window is None
+
+    win.data = data
+    imgCard._showContextMenu(None)
+    _waitForPreview(win)
+    assert win.preview.window.isVisible()
+    assert win.preview.window.card_id == imgCard.card_id

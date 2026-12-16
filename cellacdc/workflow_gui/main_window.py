@@ -34,6 +34,7 @@ from cellacdc.shared.widgets import (
 )
 from . import cards as workflow_cards
 from . import data_types as workflow_data_types
+from . import preview as workflow_preview
 from . import widgets as workflow_widgets
 from . import workers as workflow_workers
 from .execution import data as workflow_execution_data
@@ -115,6 +116,8 @@ class WorkflowGui(QMainWindow):
 
     Attributes:
         data (list): Images folder of each loaded Position.
+        preview (preview.WorkflowPreview): Previews of the card outputs
+            and their result cache.
         posData: The first Position's data (sizes and defaults of the
             dialogs).
         img_channels (list): Image channels that every Position has, in
@@ -154,6 +157,7 @@ class WorkflowGui(QMainWindow):
         self._io_actions_lock_depth = 0
         self._validationErrorsMsgBox = None
         self.data_loaded = False
+        self.data = []
         # The running workflow (`_startWorkflowRun`), else None
         self._runExecution = None
         self._runThread = None
@@ -543,6 +547,7 @@ class WorkflowGui(QMainWindow):
 
         self.dropZone = workflow_widgets.WorkflowZone(logger=self.logger, parent=self)
         self.dropZone.sigItemDropped.connect(self.addDroppedCard)
+        self.preview = workflow_preview.WorkflowPreview(self)
         mainLayout.addWidget(self.dropZone)
 
         mainLayout.addWidget(QLabel('Logs'))
@@ -790,6 +795,7 @@ class WorkflowGui(QMainWindow):
         self._redo_stack.clear()
         self._updateUndoRedoActions()
         self.setUnsavedWork(True)
+        self.preview.workflowChanged()
 
     def _resetHistory(self):
         """Clear undo/redo stacks."""
@@ -822,6 +828,7 @@ class WorkflowGui(QMainWindow):
         self._refreshWorkflowValidationLabel()
         self.setUnsavedWork(True)
         self._updateUndoRedoActions()
+        self.preview.workflowChanged()
 
     def _canSaveWorkflow(self):
         """Return True if no card dialog is open (its edits are not
@@ -940,6 +947,8 @@ class WorkflowGui(QMainWindow):
             return False
 
         self._unloadedExpPaths = {}
+        # New data, a new or loaded workflow: models released, cache emptied
+        self.preview.reset()
         self._rebuildSidebarCards(build_widgets=True)
         self.data_loaded = True
         self._setWorkflowUIEnabled(True)
@@ -1065,6 +1074,8 @@ class WorkflowGui(QMainWindow):
             return
 
         self.closeGUI = True
+        # Stops a preview (after its current card) and releases its models
+        self.preview.reset()
         QSettings('schmollerlab', 'acdc_workflow').setValue(
             'geometry', self.saveGeometry()
         )
@@ -1257,22 +1268,33 @@ class WorkflowGui(QMainWindow):
         )
         return main_json_path
 
+    def writeWorkflowFolder(self, folder):
+        """Write the workflow (the card files, main.json and workflow.ini)
+        into the existing empty `folder`: the files of a save, also the
+        snapshots of the previews (`preview.WorkflowPreview`)."""
+        cards_data = {}
+        for card_id, proxy in self.dropZone.cards.items():
+            card_widget = proxy.widget()
+            safe_title = acdc_regex.to_alphanumeric(card_widget.title).strip('_').lower()
+            save_filename = f'{card_id}_{safe_title or "card"}'
+            card_widget.dialog.saveContent(os.path.join(folder, save_filename))
+            cards_data[str(card_id)] = {
+                **self._cardState(proxy), 'save_path': save_filename
+            }
+
+        main_data = {
+            'cards': cards_data,
+            'lines': self._linesState(),
+            'selectedExpPaths': self.selectedExpPaths or self._unloadedExpPaths,
+        }
+        load.write_json(main_data, os.path.join(folder, 'main.json'), indent=2)
+        workflow_execution_engine.write_ini(folder)
+
     def _writeWorkflowFiles(self, save_dir):
         """Write the files of `saveWorkflow`, return the path of main.json."""
-        cards_data = {}
         with tempfile.TemporaryDirectory() as staging_dir:
             # A card that cannot be saved leaves the previous save as it is
-            for card_id, proxy in self.dropZone.cards.items():
-                card_widget = proxy.widget()
-                safe_title = acdc_regex.to_alphanumeric(card_widget.title).strip('_').lower()
-                save_filename = f'{card_id}_{safe_title or "card"}'
-                card_widget.dialog.saveContent(
-                    os.path.join(staging_dir, save_filename)
-                )
-                cards_data[str(card_id)] = {
-                    **self._cardState(proxy), 'save_path': save_filename
-                }
-
+            self.writeWorkflowFolder(staging_dir)
             os.makedirs(save_dir, exist_ok=True)
             previous_files = self._previousWorkflowFiles(save_dir)
             self._backupExistingWorkflow(save_dir, previous_files)
@@ -1281,16 +1303,7 @@ class WorkflowGui(QMainWindow):
                 file_path = os.path.join(save_dir, filename)
                 shutil.move(os.path.join(staging_dir, filename), file_path)
                 written_files.append(file_path)
-
-        main_data = {
-            'cards': cards_data,
-            'lines': self._linesState(),
-            'selectedExpPaths': self.selectedExpPaths or self._unloadedExpPaths,
-        }
         main_json_path = os.path.join(save_dir, 'main.json')
-        load.write_json(main_data, main_json_path, indent=2)
-        written_files.append(main_json_path)
-        written_files.append(workflow_execution_engine.write_ini(save_dir))
 
         # Else the cards removed since the previous save leave orphan files
         for file_path in previous_files:
@@ -1858,15 +1871,9 @@ class WorkflowGui(QMainWindow):
         # model prompts and the progress window stay enabled
         self.setDisabled(True)
         self._runAborted = False
-        context = workflow_execution_engine.RunContext(
-            logger_func=self.logger.info,
-            model_execution_factory=lambda model_name: (
-                model_execution.ModelExecution.for_qt(
-                    model_name, self, log_func=self.logger.info
-                )
-            ),
-            is_aborted=lambda: self._runAborted,
-        )
+        # The run fills the preview's cache (its results are previewable)
+        caches = self.preview.runStarting()
+        context = self.runContext(lambda: self._runAborted)
         try:
             workflow = workflow_execution_engine.Workflow(save_dir)
             if not self._askOverwriteExistingFiles(workflow.existingSaveFiles()):
@@ -1895,12 +1902,28 @@ class WorkflowGui(QMainWindow):
         # macOS gives a QThread 512 KiB of stack, too little for OpenBLAS
         # in numpy < 2 (`np.linalg.inv`): bus error
         self._runThread.setStackSize(16 * 1024 * 1024)
-        self._runWorker = workflow_workers.WorkflowRunWorker(self._runExecution)
+        self._runWorker = workflow_workers.WorkflowRunWorker(
+            self._runExecution, caches
+        )
         self._runWorker.moveToThread(self._runThread)
         self._runWorker.sigProgress.connect(self._workflowRunProgress)
         self._runWorker.sigFinished.connect(self._workflowRunFinished)
         self._runThread.started.connect(self._runWorker.run)
         self._runThread.start()
+
+    def runContext(self, is_aborted, logger_func=None):
+        """`execution.engine.RunContext` of the runs and previews: models
+        ask their questions in Qt (`ModelExecution.for_qt`), lines go to
+        `logger_func` (default: the log)."""
+        return workflow_execution_engine.RunContext(
+            logger_func=logger_func or self.logger.info,
+            model_execution_factory=lambda model_name: (
+                model_execution.ModelExecution.for_qt(
+                    model_name, self, log_func=self.logger.info
+                )
+            ),
+            is_aborted=is_aborted,
+        )
 
     def _workflowRunProgress(self, done, total):
         self.progressWin.mainPbar.setMaximum(total)
@@ -1927,12 +1950,15 @@ class WorkflowGui(QMainWindow):
         """Release the cards prepared for the run (e.g. stop models),
         enable the window and report the run's end (`error`: None if it
         completed, `WorkflowAborted` if the user stopped it)."""
+        execution = self._runExecution
         try:
-            if self._runExecution is not None:
-                self._runExecution.release()
+            if execution is not None:
+                execution.release()
         finally:
             self._runExecution = None
             self.setDisabled(False)
+        if execution is not None:
+            self.preview.runFinished(execution)
 
         msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         if error is None:
