@@ -136,6 +136,8 @@ def test_hidden_deletion_roi_ignores_clicks(app):
     host = _Host(
         _lab({}), 'isMouseOnDelRoi', 'getRoiCoords', 'getRoiPixelCoords'
     )
+    # The ROI pixels are clipped to the shown labels
+    host.currentLab2D = host.data[0].lab
     roi = pg.RectROI((2, 2), (5, 5))
     plot = pg.PlotWidget()
     try:
