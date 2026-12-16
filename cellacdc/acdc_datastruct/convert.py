@@ -525,6 +525,9 @@ class _Conversion:
         mutations_pending = not ctx.mutations.is_empty()
         mode: metadata.ApplyToNext = 'ask'
         previous = None
+        # Base of Trust/Reuse: the settings of the last dialog, so the names
+        # confirmed there survive a trusted file with other channels
+        confirmed = None
         initialised = False
         for unit in self.units:
             self._check_cancelled()
@@ -538,7 +541,7 @@ class _Conversion:
             settings = None
             if mode != 'ask':
                 settings = metadata.settings_for_next_unit(
-                    mode, previous, resolved
+                    mode, confirmed, resolved
                 )
             if settings is None:
                 answer = callbacks.confirm(self._confirm_context(
@@ -548,6 +551,7 @@ class _Conversion:
                     self.result.cancelled = True
                     return
                 settings, mode = answer.settings, answer.apply_to_next
+                confirmed = settings
             jobs, skipped = self._plan(unit, raw, settings)
             planning.check_conflicts(jobs, ctx.existing, ctx.on_existing)
             if mutations_pending:

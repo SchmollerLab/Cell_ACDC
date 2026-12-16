@@ -372,6 +372,22 @@ def test_interactive_trust_converts_files_with_other_channels(tmp_path):
     assert recorder.inits == [6] and recorder.steps == [2, 2, 3]
 
 
+def test_interactive_trust_keeps_the_confirmed_names_after_other_channels(
+        tmp_path):
+    """A file with the confirmed channel count after one with another count
+    gets the names and save flags confirmed in the dialog again."""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    files = layout1_inputs(src, overrides={2: {'C': 3}})
+    dialog = ScriptedDialog(('trust', {
+        'chNames': ['A', 'B'], 'saveChannels': [True, False]
+    }))
+    result, _ = run(interactive(src, dst, LAYOUT1, files), confirm=dialog)
+    assert dialog.filenames == ['pos1.czi']
+    assert [tuple(c.name for c in job.channels) for job in result.jobs] == [
+        ('A',), ('GFP', 'mCherry', 'Cy5'), ('A',)
+    ]
+
+
 def test_interactive_trust_reopens_for_unnamed_channels(tmp_path):
     """A file with another channel count whose channels have no names in
     the metadata shows the dialog."""
