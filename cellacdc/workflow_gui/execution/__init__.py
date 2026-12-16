@@ -22,6 +22,8 @@ Qt at module level (`acdc -p` runs without a GUI):
   Position loaded with the shared loader `load.loadData`: basename, paths,
   metadata, segmInfo, data prep ROIs).
 - `cache.py`: `ResultCache` (card outputs kept between evaluations).
+- `metadata.py`: the metadata of the Positions and their mismatches (see
+  "Metadata of the Positions" below).
 - one module of `CardRunner`s per theme: `inputs.py` (input cards),
   `images.py` (combine channels, pre-processing, z-stack, crop),
   `segmentation.py` (segment, post-process, track), `measurements.py` (set
@@ -135,4 +137,53 @@ previews):
   the cache can drop them meanwhile); `update` takes a new snapshot of the
   workflow and releases only the prepared cards whose own signature
   changed.
+
+Metadata of the Positions (`metadata.py`, without Qt):
+
+- `collect` reads, for every Position, its metadata.csv and the headers of
+  its files (never the pixels; `inputs.file_shape`): SizeT, SizeZ, SizeY,
+  SizeX, PhysicalSizeX/Y/Z and TimeIncrement with where each value comes
+  from (metadata.csv; the image: SizeY, SizeX, which the runs read there
+  also when metadata.csv has them, and SizeT, SizeZ guessed without
+  metadata.csv by `load.guess_SizeT_SizeZ`; the last metadata entered,
+  `load.last_entries_metadata_path`, shared by all experiments; the
+  default 1), as `load.loadData` reads them for the runs; the shape of
+  the first channel file, the channels, the segmentations with their 2D or
+  3D file, the data prep files (ROI table and its ROI IDs, free-hand ROI,
+  the image files that segmInfo.csv has rows of, aligned images). A raw
+  file linked by symlink.ini has no header: with metadata.csv its shape
+  (and SizeY, SizeX) stays unknown, without it is read from the pixels
+  (to guess SizeT, SizeZ). A Position whose files cannot be read gets its
+  error. The folders are listed a few times per Position: the window
+  collects again before each explicit validation.
+- `data_mismatches` (levels 'warning', 'info'): Positions that cannot be
+  read, without metadata.csv or with values from the fallbacks, sizes
+  that do not fit the image (also SizeY, SizeX of metadata.csv), values
+  that differ between the Positions (SizeT only 'info': video lengths
+  often differ; compared as shown, 6 significant digits; values from the
+  last metadata entered or the defaults are reported as such, not
+  compared), channels and segmentations missing in some Positions or 2D
+  in some and 3D in others. PhysicalSizeZ counts only for z-stacks,
+  TimeIncrement only for time-lapses.
+- `workflow_issues` of a `Workflow` on every Position: errors (level
+  'error') are the cases its run refuses, found before running: sizes
+  edited in the input cards that disagree with a Position's metadata.csv
+  or with each other (`CardRunner.preparePosition` on a Position made of
+  the collected sizes; one error per card and message, naming the
+  Positions), and for the cards that runs run, input channels and
+  segmentations missing in some Positions, z-slices of the z-stack card
+  beyond a Position's SizeZ (single plane or browsed), browsed z-slices
+  that are not one per frame of a Position, segmInfo.csv missing (or
+  without the rows of the input channel, for inputs straight from an
+  image input card) or the data prep ROI table (or its ROI) missing where
+  the z-stack or crop mode reads them, Save segmentation in Positions
+  without metadata.csv. Warnings: parameters of the Segment and Track
+  cards named like a metadata.csv row (their dialogs take the first
+  Position's value as default) whose value differs from a Position's (to
+  the 6 decimals that the dialogs keep).
+- Nothing here blocks a run: the window shows the data mismatches after
+  loading, the workflow errors as validation issues (which block Run, as
+  the run would stop there) and the warnings in the validation (Run asks
+  "Run anyway?"); `acdc -p` logs all of them (`report_lines`) before
+  running as before.
 """

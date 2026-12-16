@@ -210,16 +210,22 @@ class InputImageRunner(_InputRunner):
                 f'The channel "{selection}" of {card.label} is missing '
                 f'in {position.relPath}.'
             )
-        filename, ext = os.path.splitext(os.path.basename(filepath))
-        # Name of the rows of segmInfo.csv, as `load.loadData` names them
-        # (symlink.ini files are shared by the channels)
-        if ext.startswith('.ini;;'):
-            filename = f'{filename};;{selection}'
         posData = position.posData
         img, full_tz = read_tzyx(filepath, posData.SizeT, posData.SizeZ, region)
         return {0: execution_data.WorkflowData(
-            'img', img, filename=filename, **_held(region, full_tz)
+            'img', img, filename=segm_info_name(filepath, selection),
+            **_held(region, full_tz)
         )}
+
+
+def segm_info_name(filepath, channel):
+    """Name of the rows of segmInfo.csv of the image file `filepath` of
+    `channel`, as `load.loadData` names them (symlink.ini files are shared
+    by the channels)."""
+    filename, ext = os.path.splitext(os.path.basename(filepath))
+    if ext.startswith('.ini;;'):
+        filename = f'{filename};;{channel}'
+    return filename
 
 
 def _tablePath(position, selection):

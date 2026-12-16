@@ -33,7 +33,8 @@ Modules (paths relative to this package):
   `preprocessing.py`, `segmentation.py`, `measurements.py`, `saving.py`,
   `preview.py`),
   mostly subclasses of the shared dialogs that save and load their content
-  (`saveContent` / `loadContent`) and stay open as tool windows.
+  (`saveContent` / `loadContent`) and stay open as tool windows, and the
+  table of the metadata of the Positions (`metadata.py`).
 - `data_types.py`: the data types that flow between cards (`WfImageDC`,
   `WfSegmDC`, `WfMetricsDC`) with their sizes. An input takes one
   connection; connections between incompatible types are reported (and
@@ -53,7 +54,30 @@ between incompatible types, stale feature selections, Save cards of the
 same type with the same confirmed end name (ignoring the case: they would
 write the same files), measurements of another segmentation than input 1
 of a Save segmentation or Post-process card
-(`execution.engine.measuredOtherSegm`, also refused by `acdc -p`) and loops.
+(`execution.engine.measuredOtherSegm`, also refused by `acdc -p`), loops
+and the errors of the workflow on the loaded Positions
+(`execution.metadata.workflow_issues`: the run would stop there, e.g. a
+z-slice beyond a Position's SizeZ). Its warnings (model parameters named
+like a metadata.csv row that differ from a Position's) are shown too (the
+toolbar button counts them when there are no issues) but do not block:
+Run asks "Run anyway?" first (the messages in its details). The issues are
+computed again only when the data or what a save writes changed (every
+card, also one whose first dialog is open, with its dialog's content, and
+the connections); the label is refreshed after every change, OK of a
+dialog and data load, and Run and a click on the label read the metadata
+of the Positions again (the user may have fixed the files meanwhile).
+
+Metadata of the Positions: the dialogs take their sizes and defaults from
+the first Position, while every Position runs with its own metadata.
+Loading data (New, Load Workflow with its folders, Open New Image Folder)
+reads the metadata.csv and file headers of every Position
+(`execution.metadata.collect`, spec: the `execution` package docstring),
+logs the mismatches and shows the warnings in one prompt (their number in
+the text, the messages in its details; "Show metadata table..." opens the
+table). "Metadata of the Positions..." (File menu, enabled with loaded
+Positions) shows a read-only table, Positions by fields (value per cell,
+its source in the tool tip, mismatching cells highlighted), with the
+mismatches below it; loading other data closes it.
 
 "Run workflow..." (toolbar, File menu, Ctrl+R) refuses a workflow with
 issues and asks to save unsaved changes first: a run reads the saved folder,
