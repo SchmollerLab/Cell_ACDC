@@ -773,6 +773,95 @@ def test_restructure_with_nested_channel_identifiers(tmp_path):
             assert tifffile.imread(images / f'{channel}.tif').max() == value
 
 
+@pytest.mark.parametrize('missing, present', [('GFP2', 'GFP'),
+                                               ('GFP', 'GFP2')])
+def test_missing_channel_file_is_named_in_the_hint(tmp_path, missing,
+                                                   present):
+    """Manual testing: "No input TIFFs matched channel 'GFP2' for position
+    'exp_2'" did not say which file was missing."""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    src.mkdir()
+    for name in ('exp_1_GFP', 'exp_1_GFP2', f'exp_2_{present}'):
+        tifffile.imwrite(src / f'{name}.tif', np.zeros((4, 5), 'uint16'))
+    channels = {'mode': 'per_file', 'count': 2, 'names': _GFP_GFP2}
+    with pytest.raises(errors.SourceError) as info:
+        run_core(_options(source_folder=str(src), destination_folder=str(dst),
+                          dimensions=_dims(channels=channels)))
+    assert info.value.message == (
+        f"No input TIFFs matched channel {missing!r} for position 'exp_2'."
+    )
+    assert info.value.hint == (
+        f'The file exp_2_{missing}.tif is missing (found for position '
+        f"'exp_2': exp_2_{present}.tif). Please, add it to the source "
+        'folder, or move the other files of this position out of it.'
+    )
+    assert not dst.exists()
+
+
+def test_hint_names_every_missing_file_of_per_file_timepoints(tmp_path):
+    """With one file per timepoint the hint lists one missing file per
+    frame: adding only the first one let the run write zero frames."""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    src.mkdir()
+    names = [f'exp_1_{ch}_t{t}' for ch in ('GFP', 'GFP2') for t in range(4)]
+    names += [f'exp_2_GFP_t{t}' for t in range(4)]
+    for name in names:
+        tifffile.imwrite(src / f'{name}.tif', np.zeros((4, 5), 'uint16'))
+    channels = {'mode': 'per_file', 'count': 2, 'names': _GFP_GFP2}
+    timepoints = {'mode': 'per_file', 'filename_marker': '_t'}
+    with pytest.raises(errors.SourceError) as info:
+        run_core(_options(
+            source_folder=str(src), destination_folder=str(dst),
+            dimensions=_dims(channels=channels, timepoints=timepoints)
+        ))
+    assert info.value.hint == (
+        'The files exp_2_GFP2_t0.tif, exp_2_GFP2_t1.tif, exp_2_GFP2_t2.tif '
+        "and 1 more are missing (found for position 'exp_2': "
+        'exp_2_GFP_t0.tif, exp_2_GFP_t1.tif, exp_2_GFP_t2.tif and 1 more). '
+        'Please, add them to the source folder, or move the other files of '
+        'this position out of it.'
+    )
+
+
+@conditions.requires_qt
+def test_launcher_warns_instead_of_raising_a_usage_error(monkeypatch):
+    """A run that the core refused before writing (UsageError) gets a
+    warning with the hint, not the traceback of `workerCritical`."""
+    import types
+    global _APP
+    _APP = conditions.qapp()
+    from cellacdc.launcher import main_window as launcher_main_window
+
+    warnings = []
+
+    class FakeMessageBox:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def warning(self, parent, title, txt):
+            warnings.append((title, txt))
+
+    monkeypatch.setattr(launcher_main_window.widgets_message_box,
+                        'myMessageBox', FakeMessageBox)
+    restored = []
+    host = types.SimpleNamespace(
+        progressWin=None, workerName='Re-structure image files',
+        logger=types.SimpleNamespace(warning=lambda text: None),
+        restoreDefaultButtons=lambda: restored.append(True),
+    )
+    host.warnWorkerRejected = types.MethodType(
+        launcher_main_window.mainWin.warnWorkerRejected, host
+    )
+    error = errors.SourceError('No input TIFFs matched channel.',
+                               hint='The file <a>.tif is missing.')
+    launcher_main_window.mainWin.workerCritical(host, (None, error))
+    [(title, txt)] = warnings
+    assert title == 'Re-structure image files stopped'
+    assert 'No input TIFFs matched channel.' in txt
+    assert 'The file &lt;a&gt;.tif is missing.' in txt
+    assert restored == [True]
+
+
 @conditions.requires_qt
 def test_dialog_preview_with_nested_channel_identifiers(tmp_path,
                                                         monkeypatch):

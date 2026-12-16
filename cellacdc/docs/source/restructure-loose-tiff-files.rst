@@ -103,7 +103,8 @@ Before anything is written, the module reads the headers of all TIFF
 files and checks the whole setup: every position must have a file for
 every channel, all files of a position must have the same Y and X size,
 and no two files may fill the same timepoint and z-slice. If a check
-fails, an error message is shown and no folder is created or deleted.
+fails, a warning says what is wrong (for a missing channel file, the name
+of the file) and no folder is created or deleted.
 
 Command-line equivalent
 -----------------------
