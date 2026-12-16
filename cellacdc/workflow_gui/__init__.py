@@ -36,8 +36,11 @@ Modules (paths relative to this package):
   connection; connections between incompatible types are reported (and
   blink) by the workflow validation (toolbar button); a card's outputs
   follow its inputs.
+- `preview.py`: the previews of the card outputs (`WorkflowPreview`, the
+  window's `preview`) and the preview window (`WorkflowPreviewWindow`).
 - `execution/`: running a saved workflow, without Qt (spec: its package
-  docstring); `workers.py` runs it in a QThread for the window.
+  docstring); `workers.py` runs it, and evaluates the previews, in a
+  QThread for the window.
 
 The workflow validation (toolbar button, also before a run) reports invalid
 selections, required inputs not connected, outputs not connected (open ends:
@@ -73,6 +76,31 @@ and replaces them; other files and folders of the save folder are never
 touched. The card files are
 written to a temporary folder first: a card that cannot be saved leaves the
 previous save as it is (the user is warned).
+
+Previews ("Preview output..." in the menu of a card with outputs, once
+data is loaded) show a frame and z-slice of a card's output on a loaded
+Position (default: the first one): the image (gray, automatic levels),
+the labels (colored by ID) or the rows of the frame of a measurements
+table, with the cards computed and taken from the cache, and the error
+(`WorkflowError` text; other errors also log their traceback). They
+evaluate (`execution.engine.PreviewSession`) a snapshot of the workflow:
+the window's workflow written as a save into a temporary folder (never
+the saved folder) and read back, rebuilt after each change while no card
+dialog is open (open dialogs hold edits not confirmed yet: the snapshot
+waits until the last one closes) and no preview evaluation runs. Only
+the frame and z-slice asked are computed where the cards allow it, in a
+worker thread, the latest request first (requests made meanwhile replace
+the waiting one); the cards to compute are prepared before on the GUI
+thread (models may ask questions) and released when data loads, a
+workflow is new or loaded, or the window closes (which waits for the
+card running). The results of the preview Position are kept in a cache
+(`execution.cache.ResultCache`) by card signature, so a changed card
+recomputes only itself and the cards downstream; Run workflow fills it
+too (its results are then previewed without computing). Each card shows
+its last evaluation on the preview Position: a mark (green: computed or
+cached, red: error, gray: outdated, the card or a card upstream changed
+since) and a tool tip (status, frames and z-slices asked, outputs,
+time, error).
 
 Loading a workflow reports in a prompt the cards it cannot restore (unknown
 type, unreadable settings file), and a folder that is not a saved workflow

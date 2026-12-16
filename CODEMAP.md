@@ -410,12 +410,13 @@ cellacdc/                                    the package root; library modules (
     utils.py                            88   frame stacking, display scale, demo data download
     _demos/                                  demo scripts, not imported
   workflow_gui/                              PART workflow GUI (WorkflowGui): workflows built from cards on a canvas; SPEC: package docstring
-    __init__.py                         93   SPEC (docstring): cards, connections, saving, undo
+    __init__.py                        120   SPEC (docstring): cards, connections, saving, undo, previews
     cards.py                           600   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
     data_types.py                       62   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
     main_window.py                    2.0k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
+    preview.py                         560   WorkflowPreview (snapshot, PreviewSession, result cache, preview worker, card node info marks), WorkflowPreviewWindow
     widgets.py                        1.4k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
-    workers.py                          38   WorkflowRunWorker: runs a prepared workflow in a QThread (Run workflow)
+    workers.py                          79   WorkflowRunWorker (Run workflow), WorkflowPreviewWorker (previews): QThread workers
     dialogs/                                 dialogs of the workflow GUI cards, by theme
       content_files.py                  44   card settings files: saveContent/loadContent helpers (JsonContentFile, applyAndAccept)
       input_data.py                    540   input image/segmentation selection dialog (sizes, QDialogMetadata editor)

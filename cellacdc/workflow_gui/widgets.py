@@ -9,7 +9,7 @@ from qtpy.QtWidgets import (
     QSizePolicy, QGraphicsView, QGraphicsScene, QGraphicsLineItem, QPushButton,
     QMenu,
 )
-from qtpy.QtCore import Signal, Qt, QMimeData, QPointF, QTimer, QObject
+from qtpy.QtCore import Signal, Qt, QMimeData, QPointF, QTimer, QObject, QEvent
 
 import copy
 import dataclasses
@@ -27,6 +27,8 @@ from . import data_types as workflow_data_types
 _logger = logging.getLogger(__name__)
 
 _SIZE_DIMS = 'ZTYX'
+# Colors of the node info marks of the cards (`setNodeInfo`)
+_NODE_MARK_COLORS = {'done': '#2e7d32', 'error': '#c62828', 'stale': '#9e9e9e'}
 _SIZED_TYPES = (workflow_data_types.WfImageDC, workflow_data_types.WfSegmDC)
 
 
@@ -464,6 +466,10 @@ class WorkflowCardZoneWidget(QWidget):
     button opens its dialog, right-click shows its menu, middle-click
     deletes it.
 
+    The mark in the top-left corner and the tool tip show the card's node
+    info on the preview Position (`setNodeInfo`, set by
+    `preview.WorkflowPreview`); the menu opens the preview of its output.
+
     The card type (`functions`) gets the card's callbacks (`setAcceptedInputs`,
     `setOutputs`, `updatePreview`, ...) as attributes.
 
@@ -518,6 +524,8 @@ class WorkflowCardZoneWidget(QWidget):
         self._has_invalid_selection = False
         self._invalid_selection_value = None
         self._creation_aborted = False
+        # Node info mark ('done', 'error', 'stale', None: none)
+        self._node_mark = None
         # When restoring state the card is already configured — no initial dialog.
         self._is_first_dialog_interaction_pending = show_initial_dialog
         # (workflow state, undo steps registered) when the dialog opened,
@@ -619,6 +627,8 @@ class WorkflowCardZoneWidget(QWidget):
 
         self.dialog.sigCancelClicked.connect(self._onDialogCancelled)
         self.dialog.sigOkClicked.connect(self._onDialogAccepted)
+        # The dialogs hide after OK and Cancel (`eventFilter`)
+        self.dialog.installEventFilter(self)
         # open the dialog immediately for user-driven card creation, but not when restoring
         if show_initial_dialog:
             self._openDialog()
@@ -654,6 +664,24 @@ class WorkflowCardZoneWidget(QWidget):
         self._is_first_dialog_interaction_pending = False
         self._confirmContent()
         self.workflowGui._registerWorkflowChange(previous_state)
+
+    def eventFilter(self, obj, event):
+        """A closed dialog confirmed or restored its content: the preview
+        can take a new snapshot of the workflow."""
+        if (
+                obj is self.dialog and event.type() == QEvent.Hide
+                and self.card_id in self.workflowZone.cards
+            ):
+            self.workflowGui.preview.dialogHidden()
+        return super().eventFilter(obj, event)
+
+    def setNodeInfo(self, mark, tooltip):
+        """Show the node info of the preview Position: `mark` ('done',
+        'error' or 'stale', None for none) as a dot in the top-left corner
+        and `tooltip` as the card's tool tip."""
+        self._node_mark = mark
+        self.setToolTip(tooltip)
+        self.update()
 
     def _getDialogInputTypesAccepted(self):
         """Return dialog accepted input types."""
@@ -710,6 +738,10 @@ class WorkflowCardZoneWidget(QWidget):
         pen.setWidth(2)
         painter.setPen(pen)
         painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 8, 8)
+        if self._node_mark is not None:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(_NODE_MARK_COLORS[self._node_mark]))
+            painter.drawEllipse(5, 5, 8, 8)
         painter.end()
         super().paintEvent(event)
 
@@ -856,6 +888,12 @@ class WorkflowCardZoneWidget(QWidget):
             menu.addAction('Open dialog'): self._openDialog,
             menu.addAction('Delete card'): self._deleteCard,
         }
+        if self.output_types:
+            previewAction = menu.addAction('Preview output...')
+            previewAction.setEnabled(bool(self.workflowGui.data))
+            actions[previewAction] = partial(
+                self.workflowGui.preview.showCard, self.card_id
+            )
         menu.addSeparator()
         removeConnections = partial(
             self.workflowZone.removeCardConnections, self.card_id
