@@ -1,5 +1,6 @@
-"""Data of a workflow run: what flows between cards (`WorkflowData`) and the
-Positions they run on (`Position`)."""
+"""Data of a workflow run: what flows between cards (`WorkflowData`), the
+part of it a card computes (`Region`), the sizes known without computing
+(`Meta`) and the Positions they run on (`Position`)."""
 import dataclasses
 import os
 
@@ -12,6 +13,80 @@ from cellacdc.myutils import filesystem
 class WorkflowError(Exception):
     """A workflow that cannot run on its data (unknown card, input not
     connected, channel missing in a Position, shapes not matching, ...)."""
+
+
+def _indices(values):
+    """`values` as a sorted tuple of unique ints, None stays None (all)."""
+    return None if values is None else tuple(sorted({int(v) for v in values}))
+
+
+def _covers(held, wanted):
+    return held is None or (wanted is not None and set(wanted) <= set(held))
+
+
+def _union(first, second):
+    return None if first is None or second is None else _indices(first + second)
+
+
+@dataclasses.dataclass(frozen=True)
+class Region:
+    """Part of a card's output: the Position frames `frames` and the
+    z-slices `z_slices` (indices of the output's own Z axis; a 2D output
+    has only z 0), each a sorted tuple of unique ints or None for all
+    (normalized on creation). `Region.ALL` (= `Region()`) is everything."""
+    frames: tuple = None
+    z_slices: tuple = None
+
+    def __post_init__(self):
+        object.__setattr__(self, 'frames', _indices(self.frames))
+        object.__setattr__(self, 'z_slices', _indices(self.z_slices))
+
+    @classmethod
+    def of(cls, frames=None, z_slices=None):
+        return cls(frames, z_slices)
+
+    def covers(self, other):
+        """True if this region holds every frame and z-slice of `other`."""
+        return (
+            _covers(self.frames, other.frames)
+            and _covers(self.z_slices, other.z_slices)
+        )
+
+    def union(self, other):
+        return Region(
+            _union(self.frames, other.frames),
+            _union(self.z_slices, other.z_slices)
+        )
+
+    def frame_indices(self, SizeT):
+        return tuple(range(SizeT)) if self.frames is None else self.frames
+
+    def z_indices(self, SizeZ):
+        return tuple(range(SizeZ)) if self.z_slices is None else self.z_slices
+
+
+Region.ALL = Region()
+
+
+@dataclasses.dataclass(frozen=True)
+class Meta:
+    """What is known of a card's output without computing it (the input
+    cards read only file headers): `kind` ('img', 'segm', 'metrics') and
+    the whole output's `SizeT` and `SizeZ` (None when only running the card
+    tells, e.g. the 2D or 3D labels of a model)."""
+    kind: str
+    SizeT: int
+    SizeZ: int
+
+
+def _positions(held, wanted):
+    """Index of the positions of `wanted` in `held` (tuples): a slice when
+    they are contiguous (a view of the array), else a list."""
+    positions = [held.index(value) for value in wanted]
+    start = positions[0] if positions else 0
+    if positions == list(range(start, start + len(positions))):
+        return slice(start, start + len(positions))
+    return positions
 
 
 @dataclasses.dataclass(eq=False)
@@ -31,7 +106,6 @@ class WorkflowData:
             (the existing table of an input segmentation, or the one a
             tracker made: lineage, cell cycle annotations), indexed by
             (frame_i, Cell_ID), in the coordinates of `data`.
-        measured (WorkflowData): For 'metrics', the segmentation measured.
         crop (dict): Where `data` lies in the Position's frame when a Crop
             card cut it: {'y_top', 'x_left', 'SizeY', 'SizeX'} (the last two
             the size of the uncropped frame); None for the whole frame.
@@ -39,6 +113,15 @@ class WorkflowData:
             tracker, {frame_i: centroids of the mothers that divided}, in the
             coordinates of `data` (saved next to the segmentation, as
             `loadData.fromTrackerToAcdcDf` does).
+        frames (tuple): Position frames that the T axis of `data` holds
+            (for 'metrics': the frames its rows are of), None for all.
+        z_slices (tuple): z-slices of the whole output that the Z axis of
+            `data` holds, None for all.
+        full_tz (tuple): (SizeT, SizeZ) of the whole output, None for
+            `data.shape[:2]` (data holding everything).
+
+    `SizeT` and `SizeZ` are the sizes of the whole output, also for data
+    holding a part of it (`region`, `is_partial`, `subset`).
 
     Cards that keep the geometry and the IDs make their output with
     `dataclasses.replace(input, data=..., ...)`, so that every field follows
@@ -48,17 +131,86 @@ class WorkflowData:
     data: object
     filename: str = None
     table: object = None
-    measured: 'WorkflowData' = None
     crop: dict = None
     tracked_lost_centroids: dict = None
+    frames: tuple = None
+    z_slices: tuple = None
+    full_tz: tuple = None
 
     @property
     def SizeT(self):
-        return self.data.shape[0]
+        return self.data.shape[0] if self.full_tz is None else self.full_tz[0]
 
     @property
     def SizeZ(self):
-        return self.data.shape[1]
+        return self.data.shape[1] if self.full_tz is None else self.full_tz[1]
+
+    @property
+    def frame_indices(self):
+        return Region(self.frames).frame_indices(self.SizeT)
+
+    @property
+    def z_indices(self):
+        return Region(None, self.z_slices).z_indices(self.SizeZ)
+
+    @property
+    def region(self):
+        """The `Region` that the data holds (None where it holds all)."""
+        frames, z_slices = self.frame_indices, self.z_indices
+        if self.kind == 'metrics' or z_slices == tuple(range(self.SizeZ)):
+            z_slices = None
+        if frames == tuple(range(self.SizeT)):
+            frames = None
+        return Region(frames, z_slices)
+
+    @property
+    def is_partial(self):
+        return self.region != Region.ALL
+
+    def subset(self, region):
+        """This data holding only `region` (z ignored for 'metrics'):
+        views of the arrays where possible, the table rows and tracked lost
+        centroids of its frames; `self` if it holds just that.
+
+        Raises:
+            ValueError: The data does not hold all of `region`.
+        """
+        if self.kind == 'metrics':
+            region = Region(region.frames)
+        if not self.region.covers(region):
+            raise ValueError(
+                f'The data holds {self.region}, which does not cover {region}.'
+            )
+        frames = region.frame_indices(self.SizeT)
+        z_slices = region.z_indices(self.SizeZ)
+        wanted = Region(
+            None if frames == tuple(range(self.SizeT)) else frames,
+            None if self.kind == 'metrics' or z_slices == tuple(range(self.SizeZ))
+            else z_slices
+        )
+        if wanted == self.region:
+            return self
+        changes = {
+            'frames': wanted.frames, 'z_slices': wanted.z_slices,
+            'full_tz': (self.SizeT, self.SizeZ),
+        }
+        if self.kind == 'metrics':
+            frame_i = self.data.index.get_level_values('frame_i')
+            return dataclasses.replace(
+                self, data=self.data[frame_i.isin(frames)], **changes
+            )
+        arr = self.data[_positions(self.frame_indices, frames)]
+        arr = arr[:, _positions(self.z_indices, z_slices)]
+        if self.table is not None:
+            frame_i = self.table.index.get_level_values('frame_i')
+            changes['table'] = self.table[frame_i.isin(frames)]
+        if self.tracked_lost_centroids is not None:
+            changes['tracked_lost_centroids'] = {
+                frame_i: centroids
+                for frame_i, centroids in self.tracked_lost_centroids.items()
+                if frame_i in frames
+            }
+        return dataclasses.replace(self, data=arr, **changes)
 
 
 def to_tzyx(arr, SizeT, SizeZ, name='The data'):
@@ -80,10 +232,15 @@ def to_tzyx(arr, SizeT, SizeZ, name='The data'):
     return arr.reshape((SizeT, SizeZ, *arr.shape[-2:]))
 
 
+def segm_SizeZ(ndim, SizeT, SizeZ):
+    """SizeZ of a segmentation file of `ndim` dimensions (squeezed) of a
+    Position: 1 for 2D segmentations, also of z-stack images."""
+    return 1 if SizeZ > 1 and ndim == 2 + (SizeT > 1) else SizeZ
+
+
 def segm_to_tzyx(arr, SizeT, SizeZ, name='The segmentation'):
     """`to_tzyx` for a segmentation, which is 2D also for z-stack images."""
-    if SizeZ > 1 and arr.ndim == 2 + (SizeT > 1):
-        SizeZ = 1
+    SizeZ = segm_SizeZ(arr.ndim, SizeT, SizeZ)
     return to_tzyx(arr, SizeT, SizeZ, name=name)
 
 

@@ -54,7 +54,14 @@ class SetMeasurementsRunner(engine.CardRunner):
         """The selection mapper of the .ini file (dialog's `getContent()`)."""
         return {'selection_mapper': segmentation_runners.read_ini(path)}
 
-    def run(self, card, inputs, position, context):
+    def output_meta(self, card, input_metas, position):
+        segm = self.inputMeta(card, input_metas, 0, 'segm')
+        return {0: execution_data.Meta('metrics', segm.SizeT, 1)}
+
+    def file_dependencies(self, card, position):
+        return [position.posData.custom_combine_metrics_path]
+
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         segm = self.input(card, inputs, 0, 'segm')
         # A copy: the kernel works on the data set here
         posData = copy.copy(position.posData)
@@ -130,5 +137,6 @@ class SetMeasurementsRunner(engine.CardRunner):
             )
         # In the coordinates of the (cropped) data: the Save card shifts it
         return {0: execution_data.WorkflowData(
-            'metrics', table, measured=segm, crop=segm.crop
+            'metrics', table, crop=segm.crop, frames=segm.frames,
+            full_tz=(segm.SizeT, 1)
         )}

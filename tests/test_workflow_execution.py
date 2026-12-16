@@ -120,7 +120,7 @@ class _CaptureRunner(execution_engine.CardRunner):
     def __init__(self):
         self.captured = []
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=None):
         self.captured.append(inputs[0])
         return {}
 
@@ -272,7 +272,7 @@ def test_measurements_of_another_segmentation_are_refused_before_running(
     ):
     """Save segmentation (and Post-process) with measurements computed on
     another segmentation than their input 1 are refused when the workflow
-    is read (its runner refused them after every card upstream ran)."""
+    is read (the runners trust it)."""
     exp_path = str(tmp_path / 'exp')
     write_position(exp_path)
     segm = {'selected_value': 'segm', 'metadata_state': {}}
@@ -501,7 +501,7 @@ class _StepRunner(execution_engine.CardRunner):
         self.refs = []
         self.alive = []
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=None):
         self.refs.append(weakref.ref(inputs[0]))
         self.alive.append([ref() is not None for ref in self.refs])
         return {0: dataclasses.replace(inputs[0], data=inputs[0].data.copy())}
@@ -901,7 +901,6 @@ def test_postprocess_filters_without_and_with_measurements():
                 [(0, 1), (0, 2), (1, 2)], names=['frame_i', 'Cell_ID']
             ),
         ),
-        measured=segm,
     )
     no_filters = dict.fromkeys(kwargs)
     card = _postprocess_card({
@@ -912,9 +911,6 @@ def test_postprocess_filters_without_and_with_measurements():
     out = runner.run(card, {0: segm, 1: metrics}, None, context)[0].data
     assert set(np.unique(out[0])) == {0, 1} and not out[1].any()
 
-    other = execution_data.WorkflowData('segm', original.copy())
-    with pytest.raises(execution_data.WorkflowError, match='another segmentation'):
-        runner.run(card, {0: other, 1: metrics}, None, context)
     card.content['selected_features_range'] = {'Size/cell_vol_fl': [1, None]}
     with pytest.raises(execution_data.WorkflowError, match='"Size/cell_vol_fl"'):
         runner.run(card, {0: segm, 1: metrics}, None, context)
@@ -1209,7 +1205,7 @@ def test_set_measurements_keeps_the_tracker_table(tmp_path):
     context = execution_engine.RunContext(logger_func=lambda text: None)
     outputs = runner.run(card, {0: segm_data, 1: image}, position, context)
     metrics = outputs[0]
-    assert metrics.kind == 'metrics' and metrics.measured is segm_data
+    assert metrics.kind == 'metrics' and metrics.SizeT == 2
     assert metrics.crop == CROP
     assert metrics.data.index.names == ['frame_i', 'Cell_ID']
     assert metrics.data['generation_num_tree'].tolist() == [1, 2, 1, 2]
@@ -1343,7 +1339,6 @@ def test_set_measurements_of_a_segmentation_without_objects(tmp_path, crop):
         segm = execution_data.WorkflowData(
             'segm', np.zeros((2, 1, 12, 14), np.uint32)
         )
-        metrics = dataclasses.replace(metrics, measured=segm)
     card = execution_engine.CardSpec(
         '3', 'save_segmentation', 'Save segmentation', {'end_name': 'empty'},
         None, {}

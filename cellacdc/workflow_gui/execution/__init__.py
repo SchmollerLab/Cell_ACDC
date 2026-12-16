@@ -6,18 +6,22 @@ Both run the saved workflow folder (`main.json` and the card files, see the
 Qt at module level (`acdc -p` runs without a GUI):
 
 - `engine.py`: `Workflow` (the saved folder: cards, their content and
-  connections, experiment folders), `CardRunner` (base of the card types'
-  execution) and `WorkflowExecution` (prepare models once, then run every
-  card on every Position, upstream cards first, keeping each output only
-  until the last card that reads it ran), and the files of the Save
+  connections, experiment folders, card signatures), `CardRunner` (base
+  of the card types' execution), `WorkflowExecution` (prepare models
+  once, then evaluate the cards on the Positions: whole runs and regions
+  of outputs, see "Evaluation" below), `PreviewSession` (cards prepared
+  for previews) and the files of the Save
   cards (`SAVE_CARD_FILENAMES`): `Workflow.existingSaveFiles` (the GUI asks
   before overwriting them, `acdc -p` logs them), `duplicateSaveNames`
   (Save cards that would write the same files) and `measuredOtherSegm`
   (measurements of another segmentation than the one they are saved or
   filtered with), both refused by `Workflow`.
-- `data.py`: `WorkflowData` (what flows between cards) and `Position` (a
+- `data.py`: `WorkflowData` (what flows between cards, whole or a part),
+  `Region` (a part of an output: frames and z-slices), `Meta` (kind and
+  sizes of an output known without computing it) and `Position` (a
   Position loaded with the shared loader `load.loadData`: basename, paths,
   metadata, segmInfo, data prep ROIs).
+- `cache.py`: `ResultCache` (card outputs kept between evaluations).
 - one module of `CardRunner`s per theme: `inputs.py` (input cards),
   `images.py` (combine channels, pre-processing, z-stack, crop),
   `segmentation.py` (segment, post-process, track), `measurements.py` (set
@@ -55,4 +59,46 @@ Conventions of the runners:
   data) and stop the run: nothing is skipped silently. A segmentation
   without objects is valid data: Set measurements logs it and outputs a
   table without rows, which Save segmentation writes.
+
+Evaluation (`WorkflowExecution.plan` / `execute`, used by runs and
+previews):
+
+- Regions: a request asks a `Region` of a card's output (`Region.ALL` =
+  everything; frames are Position frames, z-slices those of the output's
+  own Z axis). Each runner tells what its inputs must hold for a region of
+  its outputs (`CardRunner.input_regions`: all by default, narrower only
+  where the result equals that part of the whole result, e.g. a
+  projection needs every z-slice of the frames asked) from the inputs'
+  `Meta`s (`CardRunner.output_meta`, cheap: the input cards read file
+  headers). A `WorkflowData` holding a part keeps the whole output's
+  `SizeT`/`SizeZ` (`full_tz`) and tells what it holds (`region`);
+  `subset` cuts it (views of the arrays where possible).
+- Plan: downstream first, each card is asked the union of what its readers
+  and the requests ask, so an output read by several cards is computed
+  once; a card whose asked outputs the cache holds is not computed and
+  asks nothing upstream. A run asks every card to run whole
+  (`(card_id, None)`): with a cache, cards whose readers find all they
+  need in it are not computed again; Save cards always run.
+- Execute: upstream first, only the computed cards, each once, with their
+  inputs cut to what they asked; each output is stored in the cache (if
+  given) and kept only until its last reader ran, except the requested
+  ones. Every card of the plan gets a `NodeInfo` (computed, cached, error,
+  aborted; regions, output shapes, time) in `WorkflowExecution.nodeInfo`
+  ({(images_path, card_id): latest}); runs log and report progress per
+  card as before.
+- Signatures (`Workflow.signatures`): a hash of each card (type, choice,
+  content, connected ports: `own_signature`), of the signatures of its
+  inputs, of its `file_dependencies` (`file_stat`: content of small
+  files, else mtime and size) and of the Position. Results are cached by (signature, output port): a changed
+  card changes its signature and those downstream, so their results are
+  never used again (invalidation), and `ResultCache.retain` frees them.
+- Cache (`ResultCache`): thread-safe, least recently used results dropped
+  beyond its byte budget (a quarter of the RAM), stored arrays read-only
+  (a runner writing into its input fails loudly). The headless run uses
+  none.
+- Previews (`PreviewSession`): on the GUI thread `cardsToPrepare` (the
+  cards the plan computes that are not prepared) and `prepare`; in a
+  worker `evaluate` (raises `CardsNotPrepared` if the cache dropped
+  results meanwhile); `update` takes a new snapshot of the workflow and
+  releases only the prepared cards whose own signature changed.
 """

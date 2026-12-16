@@ -36,6 +36,13 @@ def _imageOrSegm(card, inputs, port):
     return engine.CardRunner.input(card, inputs, port, kind)
 
 
+def _imageOrSegmMeta(card, input_metas, port):
+    """The `data.Meta` of the image or segmentation of input `port`."""
+    meta = input_metas.get(port)
+    kind = 'segm' if meta is not None and meta.kind == 'segm' else 'img'
+    return engine.CardRunner.inputMeta(card, input_metas, port, kind)
+
+
 def _withoutAnnotations(source, card, position, context, **changes):
     """`source` (input data) with `changes`, without its annotation table
     and tracked lost centroids, which the card makes wrong (it changes the
@@ -71,16 +78,28 @@ class CombineChannelsRunner(engine.CardRunner):
     @staticmethod
     def _steps(card):
         """{step number: step} in step order."""
-        return dict(sorted(
+        steps = dict(sorted(
             (int(key), step) for key, step in card.content.items()
             if key not in _COMBINE_OPTIONS
         ))
+        if not steps:
+            raise WorkflowError(f'{card.label} has no steps.')
+        return steps
+
+    def output_meta(self, card, input_metas, position):
+        metas = [
+            _imageOrSegmMeta(card, input_metas, step_n - 1)
+            for step_n in self._steps(card)
+        ]
+        z_sizes = {meta.SizeZ for meta in metas}
+        kind = 'segm' if card.content['save_as_segm'] else 'img'
+        return {0: execution_data.Meta(
+            kind, metas[0].SizeT, None if None in z_sizes else max(z_sizes)
+        )}
 
     def prepare(self, card, context):
         # The formula comes from a file: checked before any Position
         steps = self._steps(card)
-        if not steps:
-            raise WorkflowError(f'{card.label} has no steps.')
         formula = card.content['formula']
         if formula:
             names = [step['name'] for step in steps.values()]
@@ -92,7 +111,7 @@ class CombineChannelsRunner(engine.CardRunner):
                 ) from err
         return True
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         content = card.content
         steps = self._steps(card)
         data = {
@@ -148,6 +167,9 @@ class PreprocessImageRunner(engine.CardRunner):
     def read_content(self, path):
         return core_preprocessing.read_recipe_ini(path)
 
+    def output_meta(self, card, input_metas, position):
+        return {0: self.inputMeta(card, input_metas, 0, 'img')}
+
     def prepare(self, card, context):
         if not card.content['recipe']:
             raise WorkflowError(f'{card.label} has no pre-processing steps.')
@@ -159,7 +181,7 @@ class PreprocessImageRunner(engine.CardRunner):
                 init['function'](**step['kwargs'])
         return True
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         image = self.input(card, inputs, 0, 'img')
         arr = image.data
         video = arr[:, 0] if image.SizeZ == 1 else arr
@@ -232,7 +254,27 @@ class ZStackManipulationRunner(engine.CardRunner):
     """
     card_key = 'zstack_manipulation'
 
-    def run(self, card, inputs, position, context):
+    def output_meta(self, card, input_metas, position):
+        meta = _imageOrSegmMeta(card, input_metas, 0)
+        content = card.content
+        collapses = content['collapse_3d_to_2d'] != 'none'
+        expands = content['expand_2d_to_3d'] != 'none'
+        SizeZ = meta.SizeZ
+        if SizeZ is None:
+            # 2D whatever the input is
+            SizeZ = 1 if collapses and not expands else None
+        elif SizeZ == 1 and expands:
+            SizeZ = content['num_expand_slices']
+        elif SizeZ > 1 and collapses:
+            SizeZ = 1
+        return {0: dataclasses.replace(meta, SizeZ=SizeZ)}
+
+    def file_dependencies(self, card, position):
+        if card.content['collapse_3d_to_2d'] == 'single_plane_data_prep_loaded':
+            return [position.posData.segmInfo_df_csv_path]
+        return []
+
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         data = _imageOrSegm(card, inputs, 0)
         content = card.content
         arr = data.data
@@ -308,6 +350,17 @@ class CropImagesRunner(engine.CardRunner):
     """
     card_key = 'crop_images'
 
+    def output_meta(self, card, input_metas, position):
+        return {0: _imageOrSegmMeta(card, input_metas, 0)}
+
+    def file_dependencies(self, card, position):
+        mode = card.content['crop_images_mode']
+        if mode == 'crop_data_browse':
+            return [card.content['crop_browse_source']]
+        if mode == 'crop_data_prep_loaded':
+            return [position.posData.dataPrepROI_coords_path]
+        return []
+
     def _roiTable(self, card, position):
         if card.content['crop_images_mode'] == 'crop_data_browse':
             csv_path = card.content['crop_browse_source']
@@ -338,7 +391,7 @@ class CropImagesRunner(engine.CardRunner):
             'or select another crop source.'
         )
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         data = _imageOrSegm(card, inputs, 0)
         content = card.content
         mode = content['crop_images_mode']

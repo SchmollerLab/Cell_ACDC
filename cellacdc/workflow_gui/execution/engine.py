@@ -1,7 +1,13 @@
-"""Engine of the workflow execution: read a saved workflow (`Workflow`) and
-run its cards on every Position (`WorkflowExecution`)."""
+"""Engine of the workflow execution: read a saved workflow (`Workflow`),
+evaluate its cards on the Positions (`WorkflowExecution`: whole runs and
+regions of outputs, with a `cache.ResultCache`) and keep the cards
+prepared for previews (`PreviewSession`)."""
+import dataclasses
+import functools
+import hashlib
 import json
 import os
+import time
 
 from cellacdc import config
 from cellacdc.myutils import filesystem
@@ -16,6 +22,7 @@ INI_FILENAME = 'workflow.ini'
 INI_TYPE = 'workflow GUI'
 
 WorkflowError = execution_data.WorkflowError
+Region = execution_data.Region
 
 # The files that each Save card writes into a Position, after the basename
 # (`<basename>_`), as `saving.py` names them
@@ -49,8 +56,8 @@ def duplicateSaveNames(cards):
 def measuredOtherSegm(card_keys, lines):
     """Save segmentation and Post-process cards whose measurements (input
     2, from a Set measurements card) were not computed on their
-    segmentation (input 1): their runners refuse them (`metrics.measured
-    is not segm`), after every card upstream ran.
+    segmentation (input 1): `Workflow` refuses them, before any card
+    runs (the runners trust it).
 
     shortcut: a card that passes its input on unchanged (e.g. Crop with
     "Do not crop") counts as another segmentation; follow pass-throughs if
@@ -76,6 +83,39 @@ def measuredOtherSegm(card_keys, lines):
         if measured is not None and measured != sources.get((card_id, 0)):
             issues.append((card_id, metrics[0]))
     return issues
+
+
+# Files up to this size are recorded in signatures by their content
+SMALL_FILE_BYTES = 2**20
+
+
+def file_stat(path):
+    """What a card signature records of a file: (path, None) if it is
+    missing, (path, content hash) for small files (loading a Position
+    rewrites its metadata.csv and segmInfo.csv with the same content,
+    `load.parse_metadata_csv_file`, `loadData.loadOtherFiles`), else
+    (path, mtime in ns, size)."""
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        return (path, None)
+    if stat.st_size <= SMALL_FILE_BYTES:
+        with open(path, 'rb') as file:
+            return (path, hashlib.sha1(file.read()).hexdigest())
+    return (path, stat.st_mtime_ns, stat.st_size)
+
+
+def _sha1(obj):
+    text = json.dumps(obj, sort_keys=True, default=repr)
+    return hashlib.sha1(text.encode('utf-8')).hexdigest()
+
+
+def own_signature(card):
+    """Hash of what a card is by itself (type, choice, content, connected
+    input ports), without its inputs: what its `prepare` depends on."""
+    return _sha1(
+        [card.card_key, card.choice, card.content, sorted(card.inputs)]
+    )
 
 
 def card_file_candidates(save_dir, save_path):
@@ -151,8 +191,9 @@ class CardSpec:
 
 class CardRunner:
     """Execution of one card type. Subclasses (one per `card_key`, in the
-    modules of `runner_modules`) implement `run` and, if needed,
-    `read_content`, `prepare` and `release`."""
+    modules of `runner_modules`) implement `run` and `output_meta` and, if
+    needed, `read_content`, `prepare`, `release`, `input_regions` and
+    `file_dependencies`."""
     card_key = None
 
     def read_content(self, path):
@@ -180,15 +221,51 @@ class CardRunner:
             position (data.Position): The Position.
         """
 
-    def run(self, card, inputs, position, context):
+    def output_meta(self, card, input_metas, position):
+        """{output port: data.Meta} of the card's outputs on `position`
+        (prepared), without computing them (input cards read file headers
+        only); {} for cards without outputs.
+
+        Args:
+            card (CardSpec): The card.
+            input_metas (dict): {input port: data.Meta} of the connected
+                inputs.
+            position (data.Position): The Position.
+        """
+        raise NotImplementedError
+
+    def input_regions(self, card, region, input_metas, position):
+        """{input port: Region} that the connected inputs must hold for
+        `run` to compute `region` of the outputs. Default: all of every
+        input, always right; narrower only where the result for `region`
+        equals that part of the whole result.
+
+        Args:
+            card (CardSpec): The card.
+            region (Region): Part of the outputs asked (not `Region.ALL`).
+            input_metas (dict): {input port: data.Meta}.
+            position (data.Position): The Position.
+        """
+        return dict.fromkeys(card.inputs, Region.ALL)
+
+    def file_dependencies(self, card, position):
+        """Paths of the files (also missing ones) whose content the card's
+        outputs depend on besides its inputs and content (for the cache
+        signatures)."""
+        return []
+
+    def run(self, card, inputs, position, context, region=Region.ALL):
         """Run the card on one Position.
 
         Args:
             card (CardSpec): The card.
             inputs (dict): {input port: WorkflowData} of the connected
-                inputs.
+                inputs, holding the regions that `input_regions` asked.
             position (data.Position): The Position.
             context (RunContext): Logger and the factories of the run.
+            region (Region): Part of the outputs needed: they must hold at
+                least it (more is fine) and keep the whole output's sizes
+                (`WorkflowData.full_tz`).
 
         Returns:
             dict: {output port: WorkflowData}.
@@ -208,6 +285,17 @@ class CardRunner:
             raise WorkflowError(f'{label} is not connected.')
         execution_data.validate_kind(inputs[port], kind, label)
         return inputs[port]
+
+    @staticmethod
+    def inputMeta(card, input_metas, port, kind=None):
+        """The `data.Meta` of input `port` of `card` (0-based), checked to
+        be of `kind` if given."""
+        label = f'Input {port + 1} of {card.label}'
+        if port not in input_metas:
+            raise WorkflowError(f'{label} is not connected.')
+        if kind is not None:
+            execution_data.validate_kind(input_metas[port], kind, label)
+        return input_metas[port]
 
 
 def runner_modules():
@@ -336,6 +424,46 @@ class Workflow:
             pending = [card_id for card_id in pending if card_id not in done]
         return order
 
+    def signatures(self, position):
+        """{card_id: signature} on `position` (prepared): a hash of the
+        card (`own_signature`), the signatures of the outputs connected to
+        its inputs, its `file_dependencies` (`file_stat`) and the Position
+        (Images folder, SizeT, SizeZ, metadata.csv). A changed card changes
+        its signature and those of every card downstream: their cached
+        results are never used again."""
+        posData = position.posData
+        position_key = [
+            position.images_path, posData.SizeT, posData.SizeZ,
+            file_stat(posData.metadata_csv_path),
+        ]
+        signatures = {}
+        for card_id in self.order:
+            card = self.cards[card_id]
+            runner = self.runners[card.card_key]
+            signatures[card_id] = _sha1([
+                own_signature(card),
+                sorted(
+                    (port, signatures[source_id], source_port)
+                    for port, (source_id, source_port) in card.inputs.items()
+                ),
+                [
+                    file_stat(path)
+                    for path in runner.file_dependencies(card, position)
+                ],
+                position_key,
+            ])
+        return signatures
+
+    def downstream(self, card_id):
+        """IDs of the cards that read the outputs of `card_id`, directly
+        or through other cards."""
+        found = set()
+        for other_id in self.order:
+            sources = {source_id for source_id, _ in self.cards[other_id].inputs.values()}
+            if sources & (found | {card_id}):
+                found.add(other_id)
+        return found
+
     def imagesPaths(self):
         """The Images folders of the workflow's Positions."""
         return [
@@ -401,8 +529,74 @@ class WorkflowAborted(Exception):
     """The user stopped the run."""
 
 
+@dataclasses.dataclass
+class NodeInfo:
+    """What an evaluation did with a card on a Position.
+
+    Attributes:
+        card_id (str): The card.
+        status (str): 'computed', 'cached' (outputs taken from the cache),
+            'error' or 'aborted'.
+        region (Region): Part of the outputs asked (union over its outputs
+            and their readers; `Region.ALL` for the cards of a run).
+        outputs (dict): {output port: (kind, shape, dtype, Region held)};
+            for 'metrics' shape is the table's and dtype None.
+        duration (float): Seconds the card ran (0 if cached).
+        error (str): The error of a card that failed.
+    """
+    card_id: str
+    status: str
+    region: Region
+    outputs: dict = dataclasses.field(default_factory=dict)
+    duration: float = 0.0
+    error: str = None
+
+
+def _outputsSummary(outputs):
+    return {
+        port: (
+            data.kind, tuple(data.data.shape),
+            None if data.kind == 'metrics' else str(data.data.dtype),
+            data.region,
+        )
+        for port, data in outputs.items()
+    }
+
+
+@dataclasses.dataclass
+class Plan:
+    """Which cards an evaluation computes (`WorkflowExecution.plan`).
+
+    Attributes:
+        requests (dict): {(card_id, port or None): Region} asked.
+        asked (dict): {(card_id, port or None): Region}: the requests and
+            the union of what the readers of each output ask.
+        input_regions (dict): {(card_id, input port): Region} that each
+            computed card reads.
+        computed (list): Card IDs to compute, upstream first.
+        cached (dict): {(card_id, port): WorkflowData} taken from the cache
+            (holding `asked`).
+        signatures (dict): {card_id: signature}, None without cache.
+    """
+    requests: dict
+    asked: dict
+    input_regions: dict
+    computed: list
+    cached: dict
+    signatures: dict
+
+
+class CardsNotPrepared(WorkflowError):
+    """A preview would compute cards that are not prepared (`card_ids`)."""
+    def __init__(self, card_ids):
+        super().__init__(f'Cards {card_ids} are not prepared.')
+        self.card_ids = card_ids
+
+
 class WorkflowExecution:
-    """Run a `Workflow` on its Positions.
+    """Evaluate a `Workflow` on its Positions: whole runs (`run`) and
+    regions of outputs (`evaluate`, previews), with an optional
+    `cache.ResultCache`.
 
     Call `prepare()` (on the GUI thread in the GUI: models may ask
     questions), then `run()` (in a worker thread in the GUI), and
@@ -413,11 +607,16 @@ class WorkflowExecution:
         context (RunContext): Logger, model factory, abort check.
         progress_func (callable): `progress_func(done, total)` after each
             card of each Position.
+
+    Attributes:
+        nodeInfo (dict): {(images_path, card_id): NodeInfo} of the latest
+            evaluation of each card on each Position.
     """
     def __init__(self, workflow, context=None, progress_func=None):
         self.workflow = workflow
         self.context = RunContext() if context is None else context
         self.progress_func = progress_func
+        self.nodeInfo = {}
         self._prepared = []
 
     def _runner(self, card):
@@ -439,8 +638,14 @@ class WorkflowExecution:
             card = self._prepared.pop()
             self._runner(card).release(card, self.context)
 
-    def run(self, images_paths=None):
+    def run(self, images_paths=None, caches=None):
         """Run every card on every Position (default: the workflow's).
+
+        Args:
+            images_paths (list): Images folders of the Positions.
+            caches (dict): {images_path: cache.ResultCache} of the
+                Positions whose results to cache (cards whose whole
+                outputs are cached do not run again).
 
         Raises:
             WorkflowError: The first problem met (the run stops there).
@@ -450,61 +655,360 @@ class WorkflowExecution:
             images_paths = self.workflow.imagesPaths()
         if not images_paths:
             raise WorkflowError('The workflow has no Positions to run on.')
+        caches = caches or {}
 
         total = len(images_paths) * len(self.workflow.order)
         done = 0
+
+        def cardDone(card):
+            nonlocal done
+            done += 1
+            if self.progress_func is not None:
+                self.progress_func(done, total)
+
         for pos_i, images_path in enumerate(images_paths):
             self.context.logger_func(
                 f'Running the workflow on Position {pos_i + 1} of '
                 f'{len(images_paths)} ({images_path})...'
             )
             position = execution_data.Position(images_path)
-            for _ in self.runPosition(position):
-                done += 1
-                if self.progress_func is not None:
-                    self.progress_func(done, total)
+            self.runPosition(
+                position, cache=caches.get(images_path), on_card=cardDone
+            )
         self.context.logger_func('Workflow run completed.')
 
-    def runPosition(self, position):
-        """Run the cards on `position`, upstream cards first; yield after
-        each card."""
-        lastReader = {}
+    def runPosition(self, position, cache=None, on_card=None):
+        """Run every card on `position` (`evaluate` with every card asked
+        whole); return the `NodeInfo`s. `on_card(card)` after each card."""
+        requests = dict.fromkeys(
+            ((card_id, None) for card_id in self.workflow.order), Region.ALL
+        )
+        return self.evaluate(position, requests, cache, on_card)[1]
+
+    def preparePosition(self, position):
+        """`preparePosition` of every card, upstream first."""
         for card_id in self.workflow.order:
             card = self.workflow.cards[card_id]
             self._runner(card).preparePosition(card, position)
-            for source in card.inputs.values():
-                lastReader[source] = card_id
-        # Only outputs that a later card reads, until its last reader ran
-        # (peak memory: a few arrays of the Position, not every step's)
-        outputs = {}
-        for card_id in self.workflow.order:
-            if self.context.is_aborted():
-                raise WorkflowAborted('The workflow run was stopped.')
+
+    def evaluate(self, position, requests, cache=None, on_card=None):
+        """Compute the `requests` on `position`: `plan`, then `execute`.
+
+        Returns:
+            tuple: ({(card_id, port): WorkflowData holding the region
+                asked} of the requests with a port, [NodeInfo]).
+        """
+        self.preparePosition(position)
+        plan = self.plan(position, requests, cache)
+        return self.execute(position, plan, cache, on_card)
+
+    def _metasFunc(self, position, signatures, cache):
+        """`metas(card_id)` -> {port: Meta} of the card's outputs,
+        computed once (also stored in the cache by signature)."""
+        @functools.cache
+        def metas(card_id):
+            if cache is not None:
+                stored = cache.get_meta(signatures[card_id])
+                if stored is not None:
+                    return stored
             card = self.workflow.cards[card_id]
-            inputs = {
-                port: outputs[source]
-                for port, source in card.inputs.items()
-                if source in outputs
+            card_metas = self._runner(card).output_meta(
+                card, self._inputMetas(card, metas), position
+            )
+            if cache is not None:
+                cache.put_meta(signatures[card_id], card_metas)
+            return card_metas
+        return metas
+
+    def _inputMetas(self, card, metas):
+        input_metas = {}
+        for port, (source_id, source_port) in card.inputs.items():
+            source_metas = metas(source_id)
+            if source_port not in source_metas:
+                raise WorkflowError(
+                    f'Input {port + 1} of {card.label} is connected to an '
+                    f'output that {self.workflow.cards[source_id].label} '
+                    'does not have.'
+                )
+            input_metas[port] = source_metas[source_port]
+        return input_metas
+
+    def outputMetas(self, position, card_id, cache=None):
+        """{port: data.Meta} of the outputs of `card_id` on `position`."""
+        self.preparePosition(position)
+        signatures = None if cache is None else self.workflow.signatures(position)
+        return self._metasFunc(position, signatures, cache)(card_id)
+
+    def plan(self, position, requests, cache=None):
+        """Which cards compute what for `requests` on `position` (prepared).
+
+        Downstream first, each card is asked the union of what its readers
+        and the requests ask of each output. A card whose asked outputs the
+        cache holds is not computed and asks nothing of its inputs; the
+        other cards ask their inputs `CardRunner.input_regions` (all of
+        them for `Region.ALL`), so an output read by several cards is
+        computed once, for all of them.
+
+        Args:
+            requests (dict): {(card_id, output port): Region} to compute;
+                (card_id, None) asks the card to run whole (a run): it is
+                taken from the cache only if it has readers and the cache
+                holds all they ask.
+
+        Returns:
+            Plan: The plan.
+        """
+        signatures = None if cache is None else self.workflow.signatures(position)
+        metas = self._metasFunc(position, signatures, cache)
+        asked = dict(requests)
+        input_regions, computed, cached = {}, [], {}
+        for card_id in reversed(self.workflow.order):
+            card = self.workflow.cards[card_id]
+            ports = {
+                port: region for (asked_id, port), region in asked.items()
+                if asked_id == card_id
             }
+            if not ports:
+                continue
+            output_ports = {
+                port: region for port, region in ports.items() if port is not None
+            }
+            if cache is not None and output_ports:
+                hits = {
+                    port: cache.get(signatures[card_id], port, region)
+                    for port, region in output_ports.items()
+                }
+                if None not in hits.values():
+                    cached.update({
+                        (card_id, port): hit for port, hit in hits.items()
+                    })
+                    continue
+            computed.insert(0, card_id)
+            region = functools.reduce(Region.union, ports.values())
+            if region == Region.ALL:
+                card_input_regions = dict.fromkeys(card.inputs, Region.ALL)
+            else:
+                card_input_regions = self._runner(card).input_regions(
+                    card, region, self._inputMetas(card, metas), position
+                )
+            for port, input_region in card_input_regions.items():
+                input_regions[(card_id, port)] = input_region
+                source = card.inputs[port]
+                asked[source] = (
+                    asked[source].union(input_region) if source in asked
+                    else input_region
+                )
+        return Plan(requests, asked, input_regions, computed, cached, signatures)
+
+    def _cardRegion(self, plan, card_id):
+        return functools.reduce(Region.union, [
+            region for (asked_id, _), region in plan.asked.items()
+            if asked_id == card_id
+        ])
+
+    def _record(self, position, infos, info):
+        infos.append(info)
+        self.nodeInfo[(position.images_path, info.card_id)] = info
+
+    def execute(self, position, plan, cache=None, on_card=None):
+        """Run the computed cards of `plan` on `position`, upstream first,
+        each once, with their inputs (from this evaluation or the cache)
+        cut to the regions they asked; store their outputs in the cache
+        (if given). Outputs are kept only until their last reader ran,
+        except the requested ones. Records a `NodeInfo` per card of the
+        plan (`nodeInfo`); `on_card(card)` after each.
+
+        Returns:
+            tuple: As `evaluate`.
+
+        Raises:
+            WorkflowError, WorkflowAborted: As `run`; the runner's errors.
+        """
+        computed = set(plan.computed)
+        cached_ids = {card_id for card_id, _ in plan.cached}
+        results = dict(plan.cached)
+        lastReader = {}
+        for card_id in plan.computed:
+            for port, source in self.workflow.cards[card_id].inputs.items():
+                if (card_id, port) in plan.input_regions:
+                    lastReader[source] = card_id
+        infos = []
+        for card_id in self.workflow.order:
+            if card_id not in computed and card_id not in cached_ids:
+                continue
+            card = self.workflow.cards[card_id]
+            region = self._cardRegion(plan, card_id)
+            if card_id not in computed:
+                self.context.logger_func(f'  {card.label}: cached result.')
+                self._record(position, infos, NodeInfo(
+                    card_id, 'cached', region, _outputsSummary({
+                        port: data for (cached_id, port), data in plan.cached.items()
+                        if cached_id == card_id
+                    })
+                ))
+                if on_card is not None:
+                    on_card(card)
+                continue
+            if self.context.is_aborted():
+                self._record(position, infos, NodeInfo(card_id, 'aborted', region))
+                raise WorkflowAborted('The workflow run was stopped.')
+            ports = [
+                port for port in card.inputs if (card_id, port) in plan.input_regions
+            ]
             missing = [
-                port + 1 for port, source in card.inputs.items()
-                if source not in outputs
+                port + 1 for port in ports if card.inputs[port] not in results
             ]
             if missing:
                 raise WorkflowError(
                     f'Input(s) {missing} of {card.label} are connected to '
                     'outputs that the cards upstream do not have.'
                 )
+            inputs = {
+                port: results[card.inputs[port]].subset(
+                    plan.input_regions[(card_id, port)]
+                )
+                for port in ports
+            }
             self.context.logger_func(f'  {card.label}...')
-            card_outputs = self._runner(card).run(
-                card, inputs, position, self.context
-            )
-            outputs.update({
-                (card_id, port): data for port, data in card_outputs.items()
-                if (card_id, port) in lastReader
-            })
-            del inputs, card_outputs
+            start = time.perf_counter()
+            try:
+                outputs = self._runner(card).run(
+                    card, inputs, position, self.context, region
+                )
+                for port, output in outputs.items():
+                    asked = plan.asked.get((card_id, port))
+                    if asked is not None and not output.region.covers(asked):
+                        raise WorkflowError(
+                            f'{card.label} computed {output.region} of '
+                            f'output {port + 1}, but {asked} was asked.'
+                        )
+            except Exception as err:
+                status = 'aborted' if isinstance(err, WorkflowAborted) else 'error'
+                self._record(position, infos, NodeInfo(
+                    card_id, status, region, duration=time.perf_counter() - start,
+                    error=str(err)
+                ))
+                raise
+            self._record(position, infos, NodeInfo(
+                card_id, 'computed', region, _outputsSummary(outputs),
+                time.perf_counter() - start
+            ))
+            for port, output in outputs.items():
+                if cache is not None:
+                    cache.put(plan.signatures[card_id], port, output)
+                if (card_id, port) in lastReader or (card_id, port) in plan.requests:
+                    results[(card_id, port)] = output
+            # Only what later cards or the requests read (peak memory: a
+            # few arrays of the Position, not every step's)
+            inputs = outputs = output = None
             for source in card.inputs.values():
-                if lastReader[source] == card_id:
-                    outputs.pop(source, None)
-            yield card
+                if lastReader.get(source) == card_id and source not in plan.requests:
+                    results.pop(source, None)
+            if on_card is not None:
+                on_card(card)
+        requested = {
+            key: results[key].subset(region)
+            for key, region in plan.requests.items() if key[1] is not None
+        }
+        return requested, infos
+
+
+class PreviewSession:
+    """Cards prepared for previews of a workflow, and their evaluation
+    with a cache (Qt-free part of the GUI's preview).
+
+    On the GUI thread: `cardsToPrepare` then `prepare` (models may ask
+    questions), `update` at each new snapshot of the workflow and
+    `release` at the end; in a worker thread: `evaluate` (never at the
+    same time as the others).
+
+    Args:
+        workflow (Workflow): Snapshot of the workflow.
+        cache (cache.ResultCache): The results kept between previews.
+        context (RunContext): Logger, model factory, abort check.
+    """
+    def __init__(self, workflow, cache, context=None):
+        self.cache = cache
+        self.execution = WorkflowExecution(workflow, context)
+        # {card_id: (own_signature, CardSpec)}
+        self._prepared = {}
+
+    @property
+    def workflow(self):
+        return self.execution.workflow
+
+    @property
+    def context(self):
+        return self.execution.context
+
+    def _plan(self, position, card_id, port, region):
+        self.execution.preparePosition(position)
+        return self.execution.plan(
+            position, {(card_id, port): region}, self.cache
+        )
+
+    def cardsToPrepare(self, position, card_id, port, region):
+        """IDs of the cards that previewing `region` of output `port` of
+        `card_id` computes and that are not prepared yet."""
+        plan = self._plan(position, card_id, port, region)
+        return [
+            computed_id for computed_id in plan.computed
+            if computed_id not in self._prepared
+        ]
+
+    def prepare(self, card_ids):
+        """Prepare the cards (`CardRunner.prepare`). Return False if the
+        user cancelled."""
+        for card_id in card_ids:
+            card = self.workflow.cards[card_id]
+            self._prepared[card_id] = (own_signature(card), card)
+            if not self.workflow.runners[card.card_key].prepare(card, self.context):
+                return False
+        return True
+
+    def evaluate(self, position, card_id, port, region):
+        """`region` of output `port` of `card_id` on `position`.
+
+        Returns:
+            tuple: (WorkflowData holding `region`, [NodeInfo]).
+
+        Raises:
+            CardsNotPrepared: The evaluation needs cards not prepared
+                (e.g. the cache dropped results since `cardsToPrepare`).
+        """
+        plan = self._plan(position, card_id, port, region)
+        missing = [
+            computed_id for computed_id in plan.computed
+            if computed_id not in self._prepared
+        ]
+        if missing:
+            raise CardsNotPrepared(missing)
+        outputs, infos = self.execution.execute(position, plan, self.cache)
+        return outputs[(card_id, port)], infos
+
+    def _releaseCard(self, card_id):
+        _, card = self._prepared.pop(card_id)
+        self.workflow.runners[card.card_key].release(card, self.context)
+
+    def update(self, workflow, positions=()):
+        """Use the new snapshot `workflow`: release the prepared cards that
+        are gone or whose own content changed (`own_signature`) and drop
+        the cached results that no card of `positions` has anymore
+        (`ResultCache.retain`)."""
+        for card_id, (signature, _) in list(self._prepared.items()):
+            card = workflow.cards.get(card_id)
+            if card is None or own_signature(card) != signature:
+                self._releaseCard(card_id)
+        nodeInfo = self.execution.nodeInfo
+        self.execution = WorkflowExecution(workflow, self.context)
+        self.execution.nodeInfo = nodeInfo
+        signatures = set()
+        for position in positions:
+            self.execution.preparePosition(position)
+            signatures.update(workflow.signatures(position).values())
+        self.cache.retain(signatures)
+
+    def release(self):
+        """Release every prepared card."""
+        for card_id in list(self._prepared):
+            self._releaseCard(card_id)
