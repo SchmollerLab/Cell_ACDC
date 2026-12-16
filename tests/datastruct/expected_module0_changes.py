@@ -305,6 +305,9 @@ def _s02_log(old, new) -> bool:
 
 _S02_RUN = {
     'exceptions': _main_crash_fixed,
+    # The total follows each file's channel count (2, 3, 2) and ends at the
+    # sum of the steps (main set it once, from file 1)
+    'pbar/init': lambda old, new: old == [6] and new == [6, 8, 7],
     'pbar/step_sum': lambda old, new: new == 2 + 3 + 2,
     'signals': _s02_log,
     'task_ended': _now_ends,

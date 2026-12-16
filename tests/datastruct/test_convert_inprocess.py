@@ -368,8 +368,9 @@ def test_interactive_trust_converts_files_with_other_channels(tmp_path):
         ('A',), ('A',), ('GFP', 'mCherry', 'Cy5')
     ]
     assert [w.output_number for w in result.written] == [1, 2, 3]
-    # GUI total of the first file (numPos * SizeC), one step per position
-    assert recorder.inits == [6] and recorder.steps == [2, 2, 3]
+    # GUI total of the first file (numPos * SizeC), one step per position;
+    # the 3-channel file raises the total to the sum of the steps
+    assert recorder.inits == [6, 7] and recorder.steps == [2, 2, 3]
 
 
 def test_interactive_trust_keeps_the_confirmed_names_after_other_channels(
@@ -381,11 +382,15 @@ def test_interactive_trust_keeps_the_confirmed_names_after_other_channels(
     dialog = ScriptedDialog(('trust', {
         'chNames': ['A', 'B'], 'saveChannels': [True, False]
     }))
-    result, _ = run(interactive(src, dst, LAYOUT1, files), confirm=dialog)
+    result, recorder = run(
+        interactive(src, dst, LAYOUT1, files), confirm=dialog
+    )
     assert dialog.filenames == ['pos1.czi']
     assert [tuple(c.name for c in job.channels) for job in result.jobs] == [
         ('A',), ('GFP', 'mCherry', 'Cy5'), ('A',)
     ]
+    # 2, 3, 2 channels: the total follows each file, ending at the steps' sum
+    assert recorder.inits == [6, 8, 7] and sum(recorder.steps) == 7
 
 
 def test_interactive_trust_reopens_for_unnamed_channels(tmp_path):
