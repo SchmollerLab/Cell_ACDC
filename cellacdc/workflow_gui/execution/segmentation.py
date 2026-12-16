@@ -90,6 +90,25 @@ class SegmentRunner(engine.CardRunner):
     def read_content(self, path):
         return read_ini(path)
 
+    def output_meta(self, card, input_metas, position):
+        meta = self.inputMeta(card, input_metas, 0, 'img')
+        if card.choice not in THRESHOLDING_CHOICES:
+            # Models give 2D or 3D labels of z-stacks
+            SizeZ = 1 if meta.SizeZ == 1 else None
+        else:
+            section = 'thresholding.segment'
+            if section not in card.content:
+                raise WorkflowError(
+                    f'The settings of {card.label} have no section '
+                    f'"[{section}]".'
+                )
+            # The model's default if not saved
+            segment_3D_volume = config.text_to_value(
+                card.content[section].get('segment_3D_volume', 'False')
+            )
+            SizeZ = meta.SizeZ if segment_3D_volume else 1
+        return {0: execution_data.Meta('segm', meta.SizeT, SizeZ)}
+
     def prepare(self, card, context):
         if card.choice in THRESHOLDING_CHOICES:
             # No environment: thresholding needs only scikit-image
@@ -137,7 +156,7 @@ class SegmentRunner(engine.CardRunner):
         resource.segment3DT = has_segment3DT and not reduce_memory
         return True
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         image = self.input(card, inputs, 0, 'img')
         second = None
         if 1 in card.inputs:
@@ -214,7 +233,10 @@ class PostProcessSegmentationRunner(engine.CardRunner):
     list removed cells: a log line tells that they are not passed on)."""
     card_key = 'postprocess_segmentation'
 
-    def run(self, card, inputs, position, context):
+    def output_meta(self, card, input_metas, position):
+        return {0: self.inputMeta(card, input_metas, 0, 'segm')}
+
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         segm = self.input(card, inputs, 0, 'segm')
         features_range = self._columnsRange(card, inputs, segm)
         kept_index = None
@@ -261,13 +283,8 @@ class PostProcessSegmentationRunner(engine.CardRunner):
                 f'{card.label} filters by measurements, but no measurements '
                 'are connected to its input 2.'
             )
+        # Of the segmentation of input 0: `engine.measuredOtherSegm`
         metrics = self.input(card, inputs, 1, 'metrics')
-        if metrics.measured is not segm:
-            raise WorkflowError(
-                f'The measurements connected to input 2 of {card.label} were '
-                'computed on another segmentation than the one connected to '
-                'input 1: connect the segmentation that was measured.'
-            )
         columns_range = {}
         for name, (low, high) in features_range.items():
             column = name.split('/', 1)[-1]
@@ -300,6 +317,9 @@ class TrackRunner(engine.CardRunner):
         if path.lower().endswith('.ini'):
             return read_ini(path)
         return super().read_content(path)
+
+    def output_meta(self, card, input_metas, position):
+        return {0: self.inputMeta(card, input_metas, 0, 'segm')}
 
     @staticmethod
     def _trackerName(card):
@@ -348,7 +368,7 @@ class TrackRunner(engine.CardRunner):
         )
         return True
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         segm = self.input(card, inputs, 0, 'segm')
         if segm.SizeT == 1:
             return {0: segm}
