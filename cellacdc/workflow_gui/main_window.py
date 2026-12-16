@@ -420,25 +420,25 @@ class WorkflowGui(QMainWindow):
         self.newAction.triggered.connect(self._onNewWorkflowTriggered)
 
         self.loadWorkflowAction = QAction(
-            QIcon(":folder-open.svg"), "&Load Workflow...", self
+            QIcon(":file-open.svg"), "&Load Workflow...", self
         )
         self.loadWorkflowAction.setShortcut('Ctrl+O')
         self.loadWorkflowAction.triggered.connect(self._onLoadWorkflowTriggered)
 
         self.saveAction = QAction(
-            QIcon(":file-save.svg"), "&Save Workflow...", self
+            QIcon(":cog.svg"), "&Save Workflow...", self
         )
         self.saveAction.setShortcut('Ctrl+S')
         self.saveAction.triggered.connect(self._onSaveWorkflowTriggered)
 
         self.saveNewAction = QAction(
-            QIcon(":file_new_save.svg"), "Save Workflow &As...", self
+            QIcon(":edit-copy.svg"), "Save Workflow &As...", self
         )
         self.saveNewAction.setShortcut('Ctrl+Shift+S')
         self.saveNewAction.triggered.connect(self._onSaveWorkflowAsTriggered)
 
         self.openImagesAction = QAction(
-            QIcon(":image.svg"), "Open New Image Folder...", self
+            QIcon(":folder-open.svg"), "Open New Image Folder...", self
         )
         self.openImagesAction.triggered.connect(self._onLoadImagesTriggered)
 
