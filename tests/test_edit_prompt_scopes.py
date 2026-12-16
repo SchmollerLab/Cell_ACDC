@@ -24,7 +24,7 @@ data helpers are Mocks, unknown attributes are unchecked widgets (`_Off`).
 """
 import inspect
 from types import MethodType, SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -1096,6 +1096,30 @@ def test_next_frame_tracking_keeps_the_locked_ids(app, lock_tool_on):
     host.trackingKeepLockedIDs.assert_called_once_with()
     host.tracking.assert_not_called()
     assert host.manualAnnotState['last_tool_i'] == (2 if lock_tool_on else 1)
+
+
+@pytest.mark.parametrize('mode, never_visited, renamed', [
+    (SEGM, True, True), (SEGM, False, False),
+    ('Cell cycle analysis', True, False),
+])
+def test_next_frame_renames_hidden_ids_after_tracking_a_new_frame(
+        app, mode, never_visited, renamed
+    ):
+    """The deletion ROIs hide the objects of a frame visited the first
+    time with their segmentation IDs, before tracking: tracking can give
+    one of them to a shown object (merged when the ROI moves away)."""
+    host, calls = _navigation_host('next_frame')
+    host.modeComboBox = _Mode(mode)
+    host.get_data = Mock(return_value=(True, never_visited))
+    steps = Mock()
+    host.trackingKeepLockedIDs = steps.track
+    host.renameHiddenIDsTakenByTracking = steps.rename
+    host.manualAnnotPastButton = SimpleNamespace(isChecked=lambda: False)
+
+    host.next_frame()
+
+    expected = [call.track(), call.rename()] if renamed else [call.track()]
+    assert steps.mock_calls == expected
 
 
 def test_saving_asks_about_unapplied_preview_before_storing(app):

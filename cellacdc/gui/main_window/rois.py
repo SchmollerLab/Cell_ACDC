@@ -654,6 +654,10 @@ class DeleteRoisGuiElements:
         if update_key:
             new_roi = self._createROIfromState(curr_state, new_key)
             self.setDelRoiState(new_roi, curr_state)
+            # Shared with the ROI of the earlier frames (`renameHiddenIDsTaken`)
+            if not hasattr(roi, 'renamedHiddenIDs'):
+                roi.renamedHiddenIDs = {}
+            new_roi.renamedHiddenIDs = roi.renamedHiddenIDs
             for i in range(posData.frame_i, posData.SizeT):
                 frame_delROIs_info = posData.allData_li[i]['delROIs_info']
                 try:
@@ -670,7 +674,9 @@ class DeleteRoisGuiElements:
             curr_delROIs_info = posData.allData_li[posData.frame_i]['delROIs_info']
             curr_idx = curr_delROIs_info['rois'].index(roi)
 
-        prevDelIDs = set(curr_delROIs_info['delIDsROI'][curr_idx])
+        # Shown objects, not hidden IDs: `renameHiddenIDsTaken` can rename
+        # those without any change of the labels
+        prevShownIDs = set(posData.IDs)
         self.applyDelROI(roi)
         curr_delROIs_info['state'][curr_idx] = curr_state
 
@@ -679,8 +685,7 @@ class DeleteRoisGuiElements:
         )
 
         # The moved ROI deleted other objects (or restored some)
-        delIDs = set(curr_delROIs_info['delIDsROI'][curr_idx])
-        if delIDs == prevDelIDs:
+        if set(posData.IDs) == prevShownIDs:
             return
         if self.isSnapshot:
             self.fixCcaDfAfterEdit('Delete IDs using ROI')
@@ -709,9 +714,11 @@ class DeleteRoisGuiElements:
         This happens when tracking (on the first visit, after the ROIs hid
         the objects with their segmentation IDs), Separate, Edit ID or data
         saved before `maxDelROIsHiddenID` give their ID to another object.
-        The new IDs are kept on the ROI, so that the same hidden object
-        gets the same ID in every frame where its new ID is free. The list
-        of hidden IDs is renamed in place (no change of the labels).
+        The new IDs are kept on the ROI (`renamedHiddenIDs`, shared with the
+        ROI that a move on a later frame splits off; not saved), so that the
+        same hidden object gets the same ID in the frames where its new ID
+        is free. The list of hidden IDs is renamed in place (no change of
+        the labels).
         """
         delIDs = delROIs_info['delIDsROI'][delROIs_info['rois'].index(roi)]
         if not hasattr(roi, 'renamedHiddenIDs'):

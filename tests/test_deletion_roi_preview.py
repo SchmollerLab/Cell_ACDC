@@ -21,11 +21,16 @@ from cellacdc import regionprops as acdc_regionprops
 from cellacdc.gui.main_window import (
     exports as gui_main_exports,
     frame_data as gui_main_frame_data,
+    drawing_tools as gui_main_drawing_tools,
     frame_navigation as gui_main_frame_navigation,
     object_editing as gui_main_object_editing,
     rois as gui_main_rois,
     segmentation as gui_main_segmentation,
+    tracking as gui_main_tracking,
     window as gui_window,
+)
+from cellacdc.gui.workers import (
+    segmentation_tracking as gui_workers_segmentation_tracking,
 )
 from cellacdc.shared.widgets import plot_items as widgets_plot_items
 
@@ -33,8 +38,10 @@ pytestmark = pytest.mark.gui
 
 # Modules of the tested methods (`tests/related_tests.py`)
 COVERED_MODULES = (
-    gui_main_exports, gui_main_frame_data, gui_main_frame_navigation,
-    gui_main_object_editing, gui_main_rois, gui_main_segmentation,
+    gui_main_drawing_tools, gui_main_exports, gui_main_frame_data,
+    gui_main_frame_navigation, gui_main_object_editing, gui_main_rois,
+    gui_main_segmentation, gui_main_tracking,
+    gui_workers_segmentation_tracking,
 )
 
 G = gui_window.guiWin
@@ -506,7 +513,6 @@ def test_changing_position_shows_its_deletion_rois(app):
     assert host.ax1.isDelRoiItemPresent(roi)
 
 
-
 HIDDEN = np.s_[0:3, 13:15]  # under `_roi`
 HIDDEN_2 = np.s_[1:3, 15:16]  # also under `_roi`
 TAKEN = np.s_[15:18, 2:5]
@@ -632,3 +638,71 @@ def test_ids_given_by_tracking_to_shown_objects_are_renamed_when_hidden(app):
 
     info = host.posData.allData_li[0]['delROIs_info']
     assert info['delIDsROI'][0] == [3]
+
+
+def test_object_hidden_by_the_same_move_keeps_its_id(app):
+    """The ROI moves off the hidden object 2 and onto the shown object that
+    got ID 2: the one coming back gets a new ID, the one hidden keeps 2."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    _take(host, TAKEN, 2)
+
+    roi.setPos((2, 15))  # over TAKEN only
+
+    assert host.applyDelROI(roi, update_img=False) == [2]
+    assert (host.posData.lab[HIDDEN] == 3).all()
+
+
+def test_move_that_only_renames_hidden_ids_is_no_edit(app, monkeypatch):
+    """Renaming a hidden ID taken by another object changes no label: the
+    move asked to remove the data of the next frames."""
+    monkeypatch.setattr(gui_main_rois, 'QTimer', Mock())
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    _take(host, TAKEN, 2)
+    host.warnEditingWithCca_df = Mock()
+    host.updateAllImages = Mock()
+    host.delROImovingFinished = MethodType(G.delROImovingFinished, host)
+    host.draggingDelROI = True
+    host.delROIoriginalLab = host.currentLab2D.copy()
+
+    roi.setPos((12, 1))  # still over the hidden object
+    host.delROImovingFinished(roi)
+
+    assert host.posData.allData_li[0]['delROIs_info']['delIDsROI'][0] == [3]
+    host.warnEditingWithCca_df.assert_not_called()
+
+
+def test_custom_real_time_trackers_get_ids_above_the_hidden_ones(app):
+    """`unique_ID` was None (`setBrushID()` without `return_val`)."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    host.track_frame_params = {}
+    host.realTimeTracker_kwargs = {'unique_ID'}
+    host.realTimeTracker = Mock()
+    trackFrameCustomTracker = MethodType(G.trackFrameCustomTracker, host)
+
+    trackFrameCustomTracker(None, None, None, None)
+
+    kwargs = host.realTimeTracker.track_frame.call_args.kwargs
+    assert kwargs == {'unique_ID': 3}
+
+
+def test_repeat_tracking_new_ids_skip_the_hidden_ones(app, monkeypatch):
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    retrack = Mock(side_effect=lambda video, lab, uniqueID: video)
+    monkeypatch.setattr(
+        gui_workers_segmentation_tracking.transformation,
+        'retrack_based_on_untracked_first_frame', retrack
+    )
+    host.posData.allIDs = {1}
+    host.setAllIDs = Mock()
+    worker = SimpleNamespace(
+        mainWin=host, posData=host.posData,
+        _get_first_untracked_lab=lambda: host.posData.lab,
+    )
+    relabel = (
+        gui_workers_segmentation_tracking.trackingWorker
+        ._relabel_first_frame_labels
+    )
+
+    relabel(worker, np.ones((1, *SHAPE), np.uint32))
+
+    assert retrack.call_args.kwargs['uniqueID'] == 3
