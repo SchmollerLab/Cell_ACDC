@@ -301,7 +301,7 @@ cellacdc/                                    the package root; library modules (
     model_modules.py                   290   Qt-free model module introspection (its own ArgSpec), import acdcSegment
     segm_models.py                     790   model/tracker registry and discovery, ArgSpec, import/init models and trackers
     segm_progress.py                   370   step and frame times of a segmentation run and their texts (SegmRunClock; no Qt, also acdc -p)
-    table_utils.py                    1.0k   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df, data families that segmentation edits make wrong (acdc_df_data_families, blank_data_families_from_frames)
+    table_utils.py                    1.0k   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df, data families that segmentation edits make wrong (acdc_df_data_families, blank_data_families_from_frames), rows of the single mother-bud pair tool (outdated_moth_bud_pairs_IDs, add_moth_bud_pairs_cca)
     terminal_line.py                   140   live line at the bottom of the terminal under all other output (segmentation step clock)
     torch_utils.py                     650   PyTorch install, wheel discovery, version checks, get_torch_device
   napari_utils/                              napari plugins integration

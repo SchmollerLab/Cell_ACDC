@@ -972,6 +972,8 @@ class AnnotationsGuiElements:
             return obj_centroid
 
     def drawAllMothBudLines(self):
+        # Drawing adds points: clear the lines of the previous annotations
+        self.clearAllCellToCellLines()
         posData = self.data[self.pos_i]
         for obj in posData.rp:
             for ax in self.annotatedAxesIndices():
@@ -1011,7 +1013,12 @@ class AnnotationsGuiElements:
         scatterItem = self.getMothBudLineScatterItem(ax, isNew)
         relative_ID = cca_df_ID['relative_ID']
 
-        relative_ID_obj = posData.rp.get_obj_from_ID(relative_ID)
+        relative_ID_obj = posData.rp.get_obj_from_ID(relative_ID, warn=False)
+        if relative_ID_obj is None:
+            # Bud without a mother (-1) in this frame, e.g. set back to
+            # known history after unknown history (`annotateIsHistoryKnown`)
+            return
+
         obj_centroid = posData.rp.get_centroid(ID)
         rel_obj_centroid = posData.rp.get_centroid(relative_ID)
         y1, x1 = self.getObjCentroid(obj_centroid)
