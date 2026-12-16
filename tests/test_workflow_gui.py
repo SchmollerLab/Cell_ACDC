@@ -2774,10 +2774,12 @@ def test_input_card_reads_its_sizes_again_unless_edited(
         loadedWin, expPath, monkeypatch
     ):
     """Metadata... opens the metadata editor of Cell-ACDC (SizeT and SizeZ;
-    SizeY and SizeX come from the image): the edited sizes are kept when
-    the folder is loaded again, while an option not edited reads its
-    changed metadata.csv (the first sizes were kept for good)."""
+    SizeY and SizeX come from the image): the sizes edited for data
+    without metadata.csv are kept when the folder is loaded again, while
+    an option not edited reads its changed metadata.csv (the first sizes
+    were kept for good)."""
     win = loadedWin
+    win.posData.metadataFound = False
     imgCard = _addCard(win, 'input_image')
     segmCard = _addCard(win, 'input_segmentation', x=250)
     editors = []
@@ -3051,9 +3053,11 @@ def test_open_ends_are_issues(loadedWin, monkeypatch):
 
 
 def test_save_cards_with_the_same_name_are_issues(loadedWin):
-    """Save cards of the same type with the same end name (ignoring the
-    case) are issues: the last one would overwrite the files of the others
-    (they passed the validation, every Save dialog proposes "workflow")."""
+    """Save cards of the same type with the same confirmed end name
+    (ignoring the case) are issues: the last one would overwrite the files
+    of the others (they passed the validation, every Save dialog proposes
+    "workflow"). The text of an open dialog is no issue: the run saves the
+    confirmed name."""
     win = loadedWin
     imgCard = _addCard(win, 'input_image')
     first = _addCard(win, 'save_image', x=250)
@@ -3063,6 +3067,7 @@ def test_save_cards_with_the_same_name_are_issues(loadedWin):
     _connect(win, imgCard, 0, first, 0)
     _connect(win, imgCard, 0, second, 0)
     second.dialog.setContent({'end_name': 'Workflow'})
+    _clickOk(second.dialog)
     errors, issueCards, _lines = win._analyzeWorkflowGraphIssues()
     assert [error for error in errors if 'same name' in error] == [
         f"Cards ID={first.card_id} ('Save image'), ID={second.card_id} "
@@ -3077,10 +3082,37 @@ def test_save_cards_with_the_same_name_are_issues(loadedWin):
     ) == [[1, 3]]
 
     second.dialog.setContent({'end_name': 'other'})
+    _clickOk(second.dialog)
+    second._openDialog()
+    second.dialog.setContent({'end_name': 'workflow'})
     assert win.validateWorkflowGraph(log_errors=False)[1] == [
         f"Card ID={segmSave.card_id} ('Save segmentation') has missing "
         "required input port(s): 1."
     ]
+    second.dialog.close()
+
+
+def test_measurements_of_another_segmentation_are_issues(loadedWin):
+    """Measurements connected to input 2 of a Save segmentation card are
+    an issue when they were computed on another segmentation than its
+    input 1 (the run refused them only after the cards upstream ran)."""
+    win = loadedWin
+    measured = _addCard(win, 'input_segmentation')
+    other = _addCard(win, 'input_segmentation', y=100)
+    measCard = _addCard(win, 'set_measurements', x=250)
+    saveCard = _addCard(win, 'save_segmentation', x=500)
+    _connect(win, measured, 0, measCard, 0)
+    _connect(win, other, 0, saveCard, 0)
+    _connect(win, measCard, 0, saveCard, 1)
+    errors, issueCards, _lines = win._analyzeWorkflowGraphIssues()
+    assert [error for error in errors if 'another segmentation' in error] == [
+        f"The measurements connected to input 2 of card "
+        f"ID={saveCard.card_id} ('Save segmentation') are computed by card "
+        f"ID={measCard.card_id} ('Set measurements') on another "
+        "segmentation than the one connected to input 1: connect input 1 "
+        "of both cards to the same output."
+    ]
+    assert {saveCard.card_id, measCard.card_id} <= issueCards
 
 
 def _waitForRun(win, timeout_s=30):
@@ -3133,6 +3165,19 @@ def test_run_workflow_saves_the_image(loadedWin, expPath, tmp_path, monkeypatch)
     assert win._runExecution is None and win.isEnabled()
     with open(saved_path, 'rb') as file:
         assert file.read() == saved
+
+    # Closing the window while a prompt of the run is open (not modal) is
+    # refused: the run would start on a closed window
+    closed = []
+
+    def closeAndCancel(paths):
+        closed.append(win.close())
+        return False
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(win, '_askOverwriteExistingFiles', closeAndCancel)
+        win._onRunWorkflowTriggered()
+    assert closed == [False] and not win.closeGUI
 
     os.remove(os.path.join(images_path, f'{BASENAME}phase.tif'))
     shown = _record(monkeypatch, answers=('Overwrite',))
@@ -3326,6 +3371,7 @@ def test_closing_the_metadata_editor_after_a_refused_ok_is_a_cancel(
     """Sizes that do not fit the image shape ("Let me correct") and then
     closing the editor (X) keep the card's sizes (the refused ones were
     stored as edited: `QDialogMetadata.cancel` was already False)."""
+    loadedWin.posData.metadataFound = False
     card = _addCard(loadedWin, 'input_image')
 
     def closeAfterOk(editor):
@@ -3349,6 +3395,7 @@ def test_metadata_editor_disables_the_input_dialog(loadedWin, monkeypatch):
     is open, and an editor still open when the dialog was closed (X: a
     Cancel) changes nothing (its sizes went to the selection seen when it
     opened, also downstream)."""
+    loadedWin.posData.metadataFound = False
     card = _addCard(loadedWin, 'input_image')
     dialog = card.dialog
     enabled = []
@@ -3373,7 +3420,9 @@ def test_input_options_have_the_sizes_of_their_own_file(
     """The sizes edited for `mGFP` are not those of `GFP`: an option's file
     is matched exactly (`GFP` found `mGFP.tif`, both shared one cached
     entry). `getContent()['edited_sizes']` gives the run the edited sizes
-    of the current selection; contents without it (older files) load."""
+    of the current selection; contents without it (older files) load. An
+    Ok without changes edits nothing (the sizes of the first Position were
+    kept for good, and the run refused Positions with other sizes)."""
     images_path = tmp_path / 'Images'
     os.makedirs(images_path)
     for channel in ('GFP', 'mGFP'):
@@ -3384,16 +3433,21 @@ def test_input_options_have_the_sizes_of_their_own_file(
     posData = SimpleNamespace(
         images_path=str(images_path), basename=BASENAME, SizeT=2, SizeZ=1,
         SizeY=10, SizeX=10, img_data_shape=(2, 10, 10), metadata_df=None,
+        metadataFound=False,
     )
     dialog = workflow_dialogs_input_data.WorkflowInputDataDialog(
         ['GFP', 'mGFP'], 'image', posData=posData
     )
     outputs = []
     dialog.sigSetOutputs.connect(outputs.append)
-    _clickEditorOk(monkeypatch, SizeT=1, SizeZ=2)
+    _clickEditorOk(monkeypatch)
     try:
         dialog.show()
         dialog.selection_widget.setCurrentText('mGFP')
+        dialog.editSelectionMetadata()
+        assert dialog.getContent()['edited_sizes'] is None
+
+        _clickEditorOk(monkeypatch, SizeT=1, SizeZ=2)
         dialog.editSelectionMetadata()
         assert dialog.getContent()['edited_sizes'] == {'SizeT': 1, 'SizeZ': 2}
 
@@ -3412,12 +3466,13 @@ def test_input_options_have_the_sizes_of_their_own_file(
         dialog.deleteLater()
 
 
-def test_segmentation_option_saved_as_2d_is_checked_without_z(
+def test_options_of_data_with_metadata_csv_are_not_edited(
         loadedWin, expPath, monkeypatch
     ):
-    """The metadata editor of a segmentation of z-stack data saved as 2D
-    checks its sizes against the image shape without the z axis (the 4D
-    image shape refused every Ok: "the number of z-slices MUST be 3")."""
+    """Metadata... does not edit an option of data with a metadata.csv:
+    the run reads each Position's metadata.csv and refused the edited
+    sizes (e.g. an unchanged Ok on a segmentation of z-stack data saved as
+    2D sent SizeZ 1)."""
     skimage.io.imsave(
         os.path.join(expPath, 'Position_1', 'Images', f'{BASENAME}phase.tif'),
         np.zeros((2, 3, 10, 10), dtype=np.uint16), check_contrast=False
@@ -3433,9 +3488,9 @@ def test_segmentation_option_saved_as_2d_is_checked_without_z(
     shown = _answerPrompts(monkeypatch)
     card._openDialog()
     card.dialog.editSelectionMetadata()
-    assert shown == []
-    assert shapes == [(2, 10, 10)]
-    assert card.dialog.getContent()['edited_sizes'] == {'SizeT': 2, 'SizeZ': 1}
+    assert [title for title, _ in shown] == ['Sizes from metadata.csv']
+    assert shapes == []
+    assert card.dialog.getContent()['edited_sizes'] is None
     _clickOk(card.dialog)
 
 

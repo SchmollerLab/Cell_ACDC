@@ -42,8 +42,11 @@ Modules (paths relative to this package):
 The workflow validation (toolbar button, also before a run) reports invalid
 selections, required inputs not connected, outputs not connected (open ends:
 only the save cards save results), connections between incompatible types,
-stale feature selections, Save cards of the same type with the same end name
-(ignoring the case: they would write the same files) and loops.
+stale feature selections, Save cards of the same type with the same confirmed
+end name (ignoring the case: they would write the same files), measurements
+of another segmentation than input 1 of a Save segmentation or Post-process
+card (`execution.engine.measuredOtherSegm`, also refused by `acdc -p`) and
+loops.
 
 "Run workflow..." (toolbar, File menu, Ctrl+R) refuses a workflow with
 issues and asks to save unsaved changes first: a run reads the saved folder,
@@ -54,7 +57,8 @@ loaded workflow or new data), it asks once whether to overwrite them (Cancel
 stops the run; `acdc -p` logs each one). The cards are prepared on the GUI
 thread (models may ask questions; a cancel stops the run), run in a worker
 thread with a progress window (Ctrl+Alt+C stops the run after the current
-card) and released at the end, also after errors; the end of the run is
+card) and released at the end, also after errors; the window refuses to
+close from Run workflow... until the run ended; the end of the run is
 reported in a message (the problem of the workflow or its data, or the
 error, whose traceback is logged).
 

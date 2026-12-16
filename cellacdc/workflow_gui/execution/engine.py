@@ -46,6 +46,38 @@ def duplicateSaveNames(cards):
     return [card_ids for card_ids in groups.values() if len(card_ids) > 1]
 
 
+def measuredOtherSegm(card_keys, lines):
+    """Save segmentation and Post-process cards whose measurements (input
+    2, from a Set measurements card) were not computed on their
+    segmentation (input 1): their runners refuse them (`metrics.measured
+    is not segm`), after every card upstream ran.
+
+    shortcut: a card that passes its input on unchanged (e.g. Crop with
+    "Do not crop") counts as another segmentation; follow pass-throughs if
+    users need such wiring.
+
+    Args:
+        card_keys (dict): {card_id: card_key} of the workflow's cards.
+        lines (iterable): ((from_card_id, from_port), (to_card_id,
+            to_port)) of the connections (0-based ports).
+
+    Returns:
+        list: [(card_id, Set measurements card_id)].
+    """
+    sources = {end: start for start, end in lines}
+    issues = []
+    for card_id, card_key in card_keys.items():
+        if card_key not in ('save_segmentation', 'postprocess_segmentation'):
+            continue
+        metrics = sources.get((card_id, 1))
+        if metrics is None or card_keys[metrics[0]] != 'set_measurements':
+            continue
+        measured = sources.get((metrics[0], 0))
+        if measured is not None and measured != sources.get((card_id, 0)):
+            issues.append((card_id, metrics[0]))
+    return issues
+
+
 def card_file_candidates(save_dir, save_path):
     """Paths the settings file of a card saved as `save_path` (main.json,
     relative to `save_dir`, usually without extension) can have."""
@@ -244,6 +276,22 @@ class Workflow:
         self.selectedExpPaths = main_data.get('selectedExpPaths') or {}
         self.order = self._upstreamFirst()
         self._checkSaveNames()
+        lines = [
+            (source, (card_id, port))
+            for card_id, card in self.cards.items()
+            for port, source in card.inputs.items()
+        ]
+        card_keys = {
+            card_id: card.card_key for card_id, card in self.cards.items()
+        }
+        for card_id, measure_id in measuredOtherSegm(card_keys, lines):
+            raise WorkflowError(
+                f'The measurements connected to input 2 of '
+                f'{self.cards[card_id].label} are computed by '
+                f'{self.cards[measure_id].label} on another segmentation '
+                'than the one connected to input 1: connect input 1 of both '
+                'cards to the same output.'
+            )
 
     def _checkSaveNames(self):
         """Raise `WorkflowError` if two save cards of the same type write

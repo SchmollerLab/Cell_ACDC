@@ -1050,10 +1050,12 @@ class WorkflowGui(QMainWindow):
 
     def closeEvent(self, event):
         """Ask to save unsaved changes, then emit `sigClosed`."""
-        # A run ends first (its models are released when it finishes)
+        # A run ends first (its models are released when it finishes), an
+        # I/O action too (e.g. the prompts of Run workflow, not modal)
         if (
                 self._isAskingSaveBeforeClosing or self.closeGUI
                 or self._runExecution is not None
+                or self._io_actions_lock_depth
             ):
             event.ignore()
             return
@@ -1507,7 +1509,8 @@ class WorkflowGui(QMainWindow):
         not connected, outputs not connected (open ends: only the save
         cards save results), connections between incompatible types, stale
         feature selections, Save cards writing the same files
-        (`execution.engine.duplicateSaveNames`) and loops.
+        (`execution.engine.duplicateSaveNames`), measurements of another
+        segmentation (`execution.engine.measuredOtherSegm`) and loops.
 
         Returns:
             tuple: (errors, issue_card_ids, issue_line_keys)
@@ -1599,22 +1602,38 @@ class WorkflowGui(QMainWindow):
                 )
                 issue_card_ids.add(card_id)
 
-        # Save cards writing the same files (the last one would win)
+        # Save cards writing the same files (the last one would win); the
+        # run saves the confirmed names, not the text of an open dialog
         save_cards = [
-            (card_id, card.functions.card_key, card.dialog.getContent()['end_name'])
+            (card_id, card.functions.card_key, card._confirmed_content['end_name'])
             for card_id, card in cards.items()
             if card.functions.card_key
             in workflow_execution_engine.SAVE_CARD_FILENAMES
         ]
         for group in workflow_execution_engine.duplicateSaveNames(save_cards):
             labels = ', '.join(self._formatCardLabel(card_id) for card_id in group)
-            end_name = cards[group[0]].dialog.getContent()['end_name']
+            end_name = cards[group[0]]._confirmed_content['end_name']
             errors.append(
                 f'Cards {labels} save files with the same name "{end_name}": '
                 'each one would overwrite the files of the others. Give each '
                 'card its own name.'
             )
             issue_card_ids.update(group)
+
+        card_keys = {
+            card_id: card.functions.card_key for card_id, card in cards.items()
+        }
+        for card_id, measure_id in workflow_execution_engine.measuredOtherSegm(
+                card_keys, self.dropZone.lines
+            ):
+            errors.append(
+                f'The measurements connected to input 2 of card '
+                f'{self._formatCardLabel(card_id)} are computed by card '
+                f'{self._formatCardLabel(measure_id)} on another '
+                'segmentation than the one connected to input 1: connect '
+                'input 1 of both cards to the same output.'
+            )
+            issue_card_ids.update((card_id, measure_id))
 
         # Loops, by depth-first search (each back edge closes one loop)
         visit_state = dict.fromkeys(card_ids, 0)  # 0=unvisited, 1=visiting, 2=done
@@ -1771,7 +1790,8 @@ class WorkflowGui(QMainWindow):
                 self.logger.info('Workflow run cancelled.')
                 return
 
-        self._startWorkflowRun(self.loadedWorkflowPath)
+            # Locked: `closeEvent` refuses while its prompts are open
+            self._startWorkflowRun(self.loadedWorkflowPath)
 
     def _saveBeforeRun(self):
         """Return True once the workflow is saved with its current changes
