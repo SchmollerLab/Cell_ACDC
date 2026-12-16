@@ -4,9 +4,13 @@
 imported. For the programs listed here that parse is skipped entirely, so
 their own ``-h``, ``-i``, ``-p`` ... are not taken (or rejected) by the
 ``acdc`` parser.
+
+``acdc-data`` also exits with 130 on a ``Ctrl+C`` during its startup
+(``exit_on_ctrl_c_during_data_cli_startup``).
 """
 from __future__ import annotations
 
+import signal
 import sys
 from typing import Iterator, Sequence
 
@@ -56,13 +60,45 @@ def parses_own_args(
     ``sys.orig_argv``; empty or missing values are tolerated.
     (Known harmless false positive: ``python -c "..." -m cellacdc.data_cli``.)
     """
+    return _runs(OWN_PARSER_SCRIPTS, OWN_PARSER_MODULES, argv, orig_argv)
+
+
+def _runs(scripts, modules, argv=None, orig_argv=None) -> bool:
+    """True when ``script_name(argv[0])`` is in ``scripts`` or ``orig_argv``
+    runs one of ``modules`` with ``-m`` (defaults as in
+    ``parses_own_args``)."""
     if argv is None:
         argv = getattr(sys, 'argv', None) or []
     if orig_argv is None:
         orig_argv = getattr(sys, 'orig_argv', None) or []
-    if argv and script_name(str(argv[0])) in OWN_PARSER_SCRIPTS:
+    if argv and script_name(str(argv[0])) in scripts:
         return True
     return any(
-        module in OWN_PARSER_MODULES
+        module in modules
         for module in _dash_m_modules([str(arg) for arg in orig_argv])
     )
+
+
+def _exit_interrupted(signum, frame):
+    sys.stderr.write('ERROR: Interrupted (Ctrl+C).\n')
+    raise SystemExit(130)
+
+
+def exit_on_ctrl_c_during_data_cli_startup() -> None:
+    """In ``acdc-data`` (console script or ``python -m cellacdc.data_cli``),
+    make ``Ctrl+C`` exit with 130 and data_cli's message until
+    ``restore_ctrl_c`` (called by ``data_cli`` once a command runs).
+
+    Called first thing by ``cellacdc/__init__.py``: importing the package
+    takes seconds, and an unhandled KeyboardInterrupt exits with
+    0xC000013A on Windows (-SIGINT on POSIX).
+    """
+    if _runs({'acdc-data'}, {OWN_PARSER_SCRIPTS['acdc-data']}):
+        signal.signal(signal.SIGINT, _exit_interrupted)
+
+
+def restore_ctrl_c() -> None:
+    """Make ``Ctrl+C`` raise KeyboardInterrupt again if
+    ``exit_on_ctrl_c_during_data_cli_startup`` changed it."""
+    if signal.getsignal(signal.SIGINT) is _exit_interrupted:
+        signal.signal(signal.SIGINT, signal.default_int_handler)

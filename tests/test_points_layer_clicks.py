@@ -475,3 +475,20 @@ def test_second_level_toolbar_stays_visible_with_control_toolbars(app):
     assert magicPromptsToolbar.isVisible()
     assert not otherToolbar.isVisible()
     window.close()
+
+
+def test_magic_prompts_unchecks_the_other_tools(app):
+    """Turning Magic prompts on left the tools that are not left-click
+    buttons checked (fill holes, move mask, Edit ID, separate, exclude from
+    analysis, annotate as dead: `checkableQButtonsGroup`), but re-checks the
+    points button of its points layer."""
+    host = _PromptsHost()
+    host.magicPromptsToolButton.setChecked(True)
+    host.pointsButton.setChecked(True)
+    host.magicPromptsToolButton.setChecked(False)
+    host.editIDButton.setChecked(True)
+
+    host.magicPromptsToolButton.setChecked(True)
+
+    assert not host.editIDButton.isChecked()
+    assert host.pointsButton.isChecked()

@@ -1110,6 +1110,8 @@ class MagicPromptsToolbar(widgets_toolbars.ToolBar):
             z-slice).<br>
             Points, boxes, scribbles and lassos with the same ID are
             combined (after drawing, its ID is set as "Right-click ID").
+            <b>Hover</b> a scribble or a lasso to see its ID next to the
+            cursor and in the status bar.
             Then click "<b>Compute on zoomed area</b>" or "<b>Compute on
             whole image</b>" as for points.<br><br>
 

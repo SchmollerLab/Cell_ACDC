@@ -24,17 +24,20 @@ def test_acdc_model_flags_set_up_the_environments(monkeypatch):
     monkeypatch.setattr(environment, 'get_or_create_model_env', setup)
     monkeypatch.setattr(_run, '_download_model_weights', weights)
     _parse_acdc_args(
-        monkeypatch, ['-y', '--cellpose_v3', '--StarDist', '--cpModelsDownload']
+        monkeypatch, [
+            '-y', '--cellpose_v3', '--StarDist', '--cpModelsDownload',
+            '--cpv4ModelsDownload',
+        ]
     )
     _run.download_model_params()
     assert [call.args[0] for call in setup.call_args_list] == [
-        'cellpose_v3', 'StarDist',
+        'cellpose_v3', 'StarDist', 'cellpose_v4',
     ]
     handler = setup.call_args.kwargs['prompt_func'].__self__
     assert handler.__class__.__name__ == 'AutoHandler'
     # Only the old flags download the weights
     assert [call.args for call in weights.call_args_list] == [
-        ('cellpose_v3', 'model-python'),
+        ('cellpose_v3', 'model-python'), ('cellpose_v4', 'model-python'),
     ]
 
 
@@ -85,6 +88,32 @@ def test_acdc_model_flag_failures_and_unknown_options_are_reported(
             ('model_path', 'nuclei'), ('size_model_path', 'nuclei'),
             ('model_path', 'denoise_cyto3'),
         ],
+    ),
+    (
+        # cellpose >= 4.2 without dinov3: the cpdino models are skipped
+        'cellpose_v4',
+        {'cellpose.models': {
+            'MODEL_NAMES': ['cpsam_v2', 'cpdino', 'cpdino-vitb', 'cpsam'],
+            'cache_model_path': None, 'model_path': None,
+        }},
+        [('cache_model_path', 'cpsam_v2'), ('cache_model_path', 'cpsam')],
+    ),
+    (
+        'cellpose_v4',
+        {'cellpose.models': {
+            'MODEL_NAMES': ['cpsam_v2', 'cpdino', 'cpsam'],
+            'cache_model_path': None, 'CPDINO': object,
+        }},
+        [
+            ('cache_model_path', 'cpsam_v2'), ('cache_model_path', 'cpdino'),
+            ('cache_model_path', 'cpsam'),
+        ],
+    ),
+    (
+        # cellpose 4.0-4.1
+        'cellpose_v4',
+        {'cellpose.models': {'MODEL_NAMES': ['cpsam'], 'model_path': None}},
+        [('model_path', 'cpsam')],
     ),
 ])
 def test_old_flags_download_the_weights_in_the_model_environment(

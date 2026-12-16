@@ -36,6 +36,9 @@ class MagicPromptsGuiElements:
             self.disconnectLeftClickButtons()
             self.uncheckLeftClickButtons(self.magicPromptsToolButton)
             self.connectLeftClickButtons()
+            # Also the tools that are not left-click buttons (fill holes,
+            # Edit ID, annotate as dead, ...)
+            self.uncheckQButton(self.magicPromptsToolButton)
             self.magicPromptsToolbar.setVisible(True)
             isModelInit = (
                 self.magicPromptsToolbar.viewModelParamsAction.isEnabled()
