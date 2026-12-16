@@ -135,11 +135,9 @@ class WorkflowPreview(QObject):
         self._imagesPath = None
         # The snapshot is older than the workflow
         self._dirty = True
-        # Latest request not started, request evaluated: (card_id, port,
-        # frame, z)
+        # Latest request not started: (card_id, port, frame, z); request
+        # evaluated: (frame, z)
         self._pending = self._running = None
-        # The session's NodeInfos when the evaluation started
-        self._knownInfos = {}
         # Preparing cards or evaluating (`_startNext` waits)
         self._busy = False
         self._aborted = False
@@ -270,21 +268,26 @@ class WorkflowPreview(QObject):
 
         self._busy = True
         try:
-            meta = self.session.execution.outputMetas(
-                self._position, card_id, self.cache
-            )[port]
-            frame = min(frame, meta.SizeT - 1)
-            # Unknown number of z-slices: all of them (sizes of the result)
-            z_slices = None if meta.SizeZ is None else (min(z, meta.SizeZ - 1),)
-            self.window.setSizes(meta.SizeT, meta.SizeZ)
-            region = Region((frame,), z_slices)
-            to_prepare = self.session.cardsToPrepare(
-                self._position, card_id, port, region
-            )
-            if not self.session.prepare(to_prepare):
-                raise workflow_execution_engine.WorkflowAborted(
-                    'Preview cancelled.'
+            # Models may ask questions in nested event loops: no new data,
+            # workflow, run or closing the window meanwhile
+            with self.gui._lockIoActions():
+                meta = self.session.execution.outputMetas(
+                    self._position, card_id
+                )[port]
+                frame = min(frame, meta.SizeT - 1)
+                # Unknown number of z-slices: all of them (sizes of the
+                # result)
+                z_slices = (
+                    None if meta.SizeZ is None else (min(z, meta.SizeZ - 1),)
                 )
+                self.window.setSizes(meta.SizeT, meta.SizeZ)
+                plan = self.session.plan(
+                    self._position, card_id, port, Region((frame,), z_slices)
+                )
+                if not self.session.prepare(self.session.cardsToPrepare(plan)):
+                    raise workflow_execution_engine.WorkflowAborted(
+                        'Preview cancelled.'
+                    )
         except Exception as err:
             self._busy = False
             self._logError(err)
@@ -293,14 +296,15 @@ class WorkflowPreview(QObject):
             return
 
         self._aborted = False
-        self._running = (card_id, port, frame, z)
-        self._knownInfos = dict(self.session.execution.nodeInfo)
+        self._running = (frame, z)
+        # Only the NodeInfos of this evaluation (`_finished`)
+        self.session.execution.nodeInfo.clear()
         self._thread = QThread()
         # As Run workflow (`WorkflowGui._startWorkflowRun`): OpenBLAS needs
         # more than the 512 KiB of macOS
         self._thread.setStackSize(16 * 1024 * 1024)
         self._worker = workflow_workers.WorkflowPreviewWorker(
-            self.session, self._position, card_id, port, region
+            self.session, self._position, plan
         )
         self._worker.moveToThread(self._thread)
         self._worker.sigFinished.connect(self._finished)
@@ -311,22 +315,19 @@ class WorkflowPreview(QObject):
         if worker is not self._worker:
             return  # Stopped (`stop`)
         self._endThread()
-        new_infos = self._recordNodeInfo({
-            key: info for key, info in self.session.execution.nodeInfo.items()
-            if self._knownInfos.get(key) is not info
-        }, self.signatures)
+        new_infos = self._recordNodeInfo(self.session.execution.nodeInfo)
         error = worker.error
-        if isinstance(error, workflow_execution_engine.CardsNotPrepared):
-            # The cache dropped results since `cardsToPrepare`: again
-            self._pending = self._pending or self._running
-        elif error is not None:
+        if error is not None:
             self._logError(error)
-            self.window.showError(str(error))
-        else:
-            _, _, frame, z = self._running
-            self.window.showResult(
-                worker.result, frame, z, statusText(new_infos)
-            )
+        # Else superseded: the window keeps 'Computing...' of the new request
+        if self._pending is None:
+            if error is not None:
+                self.window.showError(str(error))
+            else:
+                frame, z = self._running
+                self.window.showResult(
+                    worker.result, frame, z, statusText(new_infos)
+                )
         self._refresh()
         self._startNext()
 
@@ -351,6 +352,7 @@ class WorkflowPreview(QObject):
         close the preview window (new data, new or loaded workflow,
         closing the workflow window)."""
         self.stop()
+        self._busy = False
         if self.session is not None:
             self.session.release()
             self.session = None
@@ -373,18 +375,18 @@ class WorkflowPreview(QObject):
         Position and preview again (the run filled the cache)."""
         if self._dirty and not self._busy and not self._dialogOpen():
             self._rebuild()
-        self._recordNodeInfo(execution.nodeInfo, self.signatures)
+        self._recordNodeInfo(execution.nodeInfo)
         if self.window is not None and self.window.isVisible():
             self.window.requestCurrent()
 
-    def _recordNodeInfo(self, infos, signatures):
+    def _recordNodeInfo(self, infos):
         """Record the `NodeInfo`s of the preview Position of `infos`
         ({(images_path, card_id): NodeInfo} of an evaluation) with the
-        cards' `signatures`; return them."""
+        cards' signatures of the snapshot; return them."""
         new_infos = []
         for (images_path, card_id), info in infos.items():
             if images_path == self.imagesPath():
-                self.nodeInfo[card_id] = (info, signatures.get(card_id))
+                self.nodeInfo[card_id] = (info, self.signatures.get(card_id))
                 new_infos.append(info)
         self._updateCardMarks()
         return new_infos

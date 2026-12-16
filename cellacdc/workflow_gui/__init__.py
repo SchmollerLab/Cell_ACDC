@@ -90,10 +90,13 @@ dialog is open (open dialogs hold edits not confirmed yet: the snapshot
 waits until the last one closes) and no preview evaluation runs. Only
 the frame and z-slice asked are computed where the cards allow it, in a
 worker thread, the latest request first (requests made meanwhile replace
-the waiting one); the cards to compute are prepared before on the GUI
-thread (models may ask questions) and released when data loads, a
-workflow is new or loaded, or the window closes (which waits for the
-card running). The results of the preview Position are kept in a cache
+the waiting one; a result superseded by a waiting request is not
+shown); the cards to compute are prepared before on the GUI thread
+(models may ask questions; New, Load, Open images, Run and closing the
+window are refused meanwhile), prepared again at the next preview if
+their preparation was cancelled or failed, and released when data
+loads, a workflow is new or loaded, or the window closes (which waits
+for the card running). The results of the preview Position are kept in a cache
 (`execution.cache.ResultCache`) by card signature, so a changed card
 recomputes only itself and the cards downstream; Run workflow fills it
 too (its results are then previewed without computing). Each card shows
@@ -112,8 +115,8 @@ recent workflows ask to save unsaved changes first; Open New Image Folder
 keeps the cards and marks the workflow as changed (main.json saves the
 folders).
 
-Undo and redo restore whole workflow states, which hold each card's
-confirmed content (set at each OK and when the workflow changes a closed
+Undo and redo restore whole workflow states (the cards keep their IDs),
+which hold each card's confirmed content (set at each OK and when the workflow changes a closed
 dialog), never the edits of an open dialog, and leave out the new cards
 whose first dialog is still open (Cancel removes them). An OK undoes back to
 when its dialog opened, with the connections and the dialogs downstream that

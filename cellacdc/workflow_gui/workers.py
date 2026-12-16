@@ -44,13 +44,13 @@ class WorkflowRunWorker(QObject):
 
 
 class WorkflowPreviewWorker(QObject):
-    """Evaluate `region` of output `port` of `card_id` on `position` with
-    `session` (its cards to compute prepared on the GUI thread) in the
+    """Evaluate `plan` (`PreviewSession.plan`, its cards to compute
+    prepared on the GUI thread) on `position` with `session` in the
     thread this worker is moved to.
 
     Attributes:
-        result (execution.data.WorkflowData): The output holding `region`,
-            None if the evaluation failed.
+        result (execution.data.WorkflowData): The output holding the region
+            asked, None if the evaluation failed.
         error (Exception): What stopped the evaluation, else None.
 
     Signals:
@@ -58,20 +58,16 @@ class WorkflowPreviewWorker(QObject):
     """
     sigFinished = Signal(object)
 
-    def __init__(self, session, position, card_id, port, region):
+    def __init__(self, session, position, plan):
         super().__init__()
         self.session = session
         self.position = position
-        self.card_id = card_id
-        self.port = port
-        self.region = region
+        self.plan = plan
         self.result = self.error = None
 
     def run(self):
         try:
-            self.result, _ = self.session.evaluate(
-                self.position, self.card_id, self.port, self.region
-            )
+            self.result, _ = self.session.evaluate(self.position, self.plan)
         except Exception as err:
             self.error = err
         # As `WorkflowRunWorker.run`

@@ -6,6 +6,7 @@ fan-out upstream is computed once, measurements show the rows of the
 frame, errors show in the window and on the cards, closing the window
 during a preview, and Run workflow filling the cache."""
 import os
+import threading
 import time
 
 import numpy as np
@@ -18,6 +19,7 @@ from cellacdc.core import segmentation as core_segmentation
 from cellacdc.workflow_gui import preview as workflow_preview
 from cellacdc.workflow_gui import widgets as workflow_widgets
 from cellacdc.workflow_gui.execution import data as execution_data
+from cellacdc.workflow_gui.execution import engine as execution_engine
 from cellacdc.workflow_gui.execution import inputs as execution_inputs
 from tests.test_workflow_gui import (  # noqa: F401 (fixtures)
     BASENAME, CARD_CONTENTS, _addCard, _clickOk, _connect, _record,
@@ -298,6 +300,85 @@ def test_closing_the_window_during_a_preview(zstackWin, monkeypatch):
     # The finished signal of the stopped worker is ignored
     QTest.qWait(20)
     assert win.preview.nodeInfo == {}
+
+
+def test_a_superseded_result_is_not_shown(zstackWin, monkeypatch):
+    """Frame 1 still computing when frame 3 is asked: frame 1 is never
+    shown (under the slider at 3, as computed), only frame 3."""
+    win = zstackWin
+    card = _addCard(win, 'input_image')
+    run = execution_inputs.InputImageRunner.run
+    started, release = threading.Event(), threading.Event()
+
+    def blocking(self, *args, **kwargs):
+        # In the worker thread
+        started.set()
+        release.wait(10)
+        return run(self, *args, **kwargs)
+
+    monkeypatch.setattr(execution_inputs.InputImageRunner, 'run', blocking)
+    shown = []
+    showResult = workflow_preview.WorkflowPreviewWindow.showResult
+
+    def recordShown(window, data, frame, z, status):
+        shown.append(frame)
+        showResult(window, data, frame, z, status)
+
+    monkeypatch.setattr(
+        workflow_preview.WorkflowPreviewWindow, 'showResult', recordShown
+    )
+    win.preview.showCard(card.card_id)
+    assert started.wait(10)
+    window = win.preview.window
+    window.frameSlider.setValue(3, emitSignal=True)
+    assert window.statusLabel.text() == 'Computing...'
+    release.set()
+    _waitForPreview(win)
+    assert shown == [2]
+    assert np.array_equal(window.imageItem.image, _phase(SizeZ=2)[2, 0])
+
+
+def test_io_actions_are_locked_while_preparing_cards(zstackWin, monkeypatch):
+    """Models may ask questions in nested event loops while they are
+    prepared: new data, workflow or run, or closing, would release the
+    session under the preparation."""
+    win = zstackWin
+    card = _addCard(win, 'input_image')
+    actions = (
+        win.newAction, win.loadWorkflowAction, win.openImagesAction,
+        win.runAction,
+    )
+    enabled = []
+    prepare = execution_engine.PreviewSession.prepare
+
+    def recordEnabled(session, card_ids):
+        enabled.append([action.isEnabled() for action in actions])
+        return prepare(session, card_ids)
+
+    monkeypatch.setattr(execution_engine.PreviewSession, 'prepare', recordEnabled)
+    _preview(win, card)
+    assert enabled == [[False] * len(actions)]
+    assert all(action.isEnabled() for action in actions)
+    assert win._io_actions_lock_depth == 0
+
+
+def test_undo_keeps_the_card_ids_of_the_preview(zstackWin):
+    """Undo/redo restore the cards with their IDs: the preview window and
+    the marks still refer to them."""
+    win = zstackWin
+    card = _addCard(win, 'input_image')
+    window = _preview(win, card)
+    _addCard(win, 'input_segmentation', x=250)
+    win._onUndoTriggered()
+    _waitForPreview(win)
+    assert list(win.dropZone.cards) == [card.card_id]
+    assert window.card_id == card.card_id
+    assert window.statusLabel.text() == f'Cached: card {card.card_id}.'
+    assert _marks(win) == {card.card_id: 'done'}
+    win._onRedoTriggered()
+    assert sorted(win.dropZone.cards) == [card.card_id, card.card_id + 1]
+    newCard = _addCard(win, 'input_image', x=500)
+    assert newCard.card_id == card.card_id + 2
 
 
 def test_run_workflow_fills_the_cache(zstackWin, inputCalls, tmp_path, monkeypatch):

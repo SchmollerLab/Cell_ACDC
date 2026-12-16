@@ -724,7 +724,12 @@ class WorkflowGui(QMainWindow):
                         show_initial_dialog=False,
                         preInitWorkflow_res=card_info.get('preInitWorkflow_res'),
                     )
-                    self.dropZone.addCard(card_widget, position['x'], position['y'])
+                    # Undo/redo keep the canvas IDs (the preview's node
+                    # infos and window refer to them)
+                    self.dropZone.addCard(
+                        card_widget, position['x'], position['y'],
+                        card_id=None if save_dir is not None else int(saved_card_id),
+                    )
                 except Exception as e:
                     # E.g. the preparation of the Segment card's model
                     # cancelled by the user

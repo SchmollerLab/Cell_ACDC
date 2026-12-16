@@ -562,13 +562,6 @@ class Plan:
     signatures: dict
 
 
-class CardsNotPrepared(WorkflowError):
-    """A preview would compute cards that are not prepared (`card_ids`)."""
-    def __init__(self, card_ids):
-        super().__init__(f'Cards {card_ids} are not prepared.')
-        self.card_ids = card_ids
-
-
 class WorkflowExecution:
     """Evaluate a `Workflow` on its Positions: whole runs (`run`) and
     regions of outputs (`evaluate`, previews), with an optional
@@ -678,22 +671,15 @@ class WorkflowExecution:
         plan = self.plan(position, requests, cache)
         return self.execute(position, plan, cache, on_card)
 
-    def _metasFunc(self, position, signatures, cache):
+    def _metasFunc(self, position):
         """`metas(card_id)` -> {port: Meta} of the card's outputs,
-        computed once (also stored in the cache by signature)."""
+        computed once."""
         @functools.cache
         def metas(card_id):
-            if cache is not None:
-                stored = cache.get_meta(signatures[card_id])
-                if stored is not None:
-                    return stored
             card = self.workflow.cards[card_id]
-            card_metas = self._runner(card).output_meta(
+            return self._runner(card).output_meta(
                 card, self._inputMetas(card, metas), position
             )
-            if cache is not None:
-                cache.put_meta(signatures[card_id], card_metas)
-            return card_metas
         return metas
 
     def _inputMetas(self, card, metas):
@@ -709,11 +695,10 @@ class WorkflowExecution:
             input_metas[port] = source_metas[source_port]
         return input_metas
 
-    def outputMetas(self, position, card_id, cache=None):
+    def outputMetas(self, position, card_id):
         """{port: data.Meta} of the outputs of `card_id` on `position`."""
         self.preparePosition(position)
-        signatures = None if cache is None else self.workflow.signatures(position)
-        return self._metasFunc(position, signatures, cache)(card_id)
+        return self._metasFunc(position)(card_id)
 
     def plan(self, position, requests, cache=None):
         """Which cards compute what for `requests` on `position` (prepared).
@@ -735,7 +720,7 @@ class WorkflowExecution:
             Plan: The plan.
         """
         signatures = None if cache is None else self.workflow.signatures(position)
-        metas = self._metasFunc(position, signatures, cache)
+        metas = self._metasFunc(position)
         asked = dict(requests)
         input_regions, computed, cached = {}, [], {}
         for card_id in reversed(self.workflow.order):
@@ -902,10 +887,11 @@ class PreviewSession:
     """Cards prepared for previews of a workflow, and their evaluation
     with a cache (Qt-free part of the GUI's preview).
 
-    On the GUI thread: `cardsToPrepare` then `prepare` (models may ask
-    questions), `update` at each new snapshot of the workflow and
-    `release` at the end; in a worker thread: `evaluate` (never at the
-    same time as the others).
+    On the GUI thread: `plan`, `cardsToPrepare` and `prepare` (models may
+    ask questions), `update` at each new snapshot of the workflow and
+    `release` at the end; in a worker thread: `evaluate` of the plan
+    (never at the same time as the others: the plan stays valid, its
+    cached results are its own references).
 
     Args:
         workflow (Workflow): Snapshot of the workflow.
@@ -926,50 +912,51 @@ class PreviewSession:
     def context(self):
         return self.execution.context
 
-    def _plan(self, position, card_id, port, region):
+    def plan(self, position, card_id, port, region):
+        """`Plan` of previewing `region` of output `port` of `card_id` on
+        `position`."""
         self.execution.preparePosition(position)
         return self.execution.plan(
             position, {(card_id, port): region}, self.cache
         )
 
-    def cardsToPrepare(self, position, card_id, port, region):
-        """IDs of the cards that previewing `region` of output `port` of
-        `card_id` computes and that are not prepared yet."""
-        plan = self._plan(position, card_id, port, region)
+    def cardsToPrepare(self, plan):
+        """IDs of the cards that `plan` computes and that are not prepared
+        yet."""
         return [
-            computed_id for computed_id in plan.computed
-            if computed_id not in self._prepared
+            card_id for card_id in plan.computed if card_id not in self._prepared
         ]
 
     def prepare(self, card_ids):
         """Prepare the cards (`CardRunner.prepare`). Return False if the
-        user cancelled."""
+        user cancelled. A card whose preparation was cancelled or failed
+        is released (prepared again at the next preview)."""
         for card_id in card_ids:
             card = self.workflow.cards[card_id]
+            # Before `prepare`: `_releaseCard` frees a half-made resource
             self._prepared[card_id] = (own_signature(card), card)
-            if not self.workflow.runners[card.card_key].prepare(card, self.context):
+            ok = False
+            try:
+                ok = self.workflow.runners[card.card_key].prepare(
+                    card, self.context
+                )
+            finally:
+                if not ok:
+                    self._releaseCard(card_id)
+            if not ok:
                 return False
         return True
 
-    def evaluate(self, position, card_id, port, region):
-        """`region` of output `port` of `card_id` on `position`.
+    def evaluate(self, position, plan):
+        """Execute `plan` (from `plan`, its computed cards prepared) on
+        `position`.
 
         Returns:
-            tuple: (WorkflowData holding `region`, [NodeInfo]).
-
-        Raises:
-            CardsNotPrepared: The evaluation needs cards not prepared
-                (e.g. the cache dropped results since `cardsToPrepare`).
+            tuple: (WorkflowData holding the region asked, [NodeInfo]).
         """
-        plan = self._plan(position, card_id, port, region)
-        missing = [
-            computed_id for computed_id in plan.computed
-            if computed_id not in self._prepared
-        ]
-        if missing:
-            raise CardsNotPrepared(missing)
         outputs, infos = self.execution.execute(position, plan, self.cache)
-        return outputs[(card_id, port)], infos
+        (key,) = plan.requests
+        return outputs[key], infos
 
     def _releaseCard(self, card_id):
         _, card = self._prepared.pop(card_id)
@@ -984,9 +971,7 @@ class PreviewSession:
             card = workflow.cards.get(card_id)
             if card is None or own_signature(card) != signature:
                 self._releaseCard(card_id)
-        nodeInfo = self.execution.nodeInfo
         self.execution = WorkflowExecution(workflow, self.context)
-        self.execution.nodeInfo = nodeInfo
         signatures = set()
         for position in positions:
             self.execution.preparePosition(position)
