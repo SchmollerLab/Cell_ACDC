@@ -1808,6 +1808,9 @@ class SegmentationGuiElements:
             if posData.allData_li[i]['labels'] is None:
                 break
             
+            if i >= len(posData.segm_data[i]):
+                break
+
             posData.segm_data[i] = posData.allData_li[i]['labels']
             stored = posData.allData_li[i]
             posData.allData_li[i] = table_utils.get_empty_stored_data_dict()
