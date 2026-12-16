@@ -42,7 +42,9 @@ test_sources). GV-16 also covers raw files whose names differ only in case
 ('Pos1.czi' and 'pos1.czi' in a source folder on a case-sensitive file
 system): with "Move raw microscopy files" the conversion stops before
 anything is moved or written and an `errors.PlanError` naming both files
-reaches the error dialog (`createDataStructWin.workerCritical`), also when
+reaches `createDataStructWin.workerCritical` (a polite warning for every
+`UsageError`, the error dialog for other errors, then the window closes;
+#1387 review), also when
 the destination would keep both files, because `raw_microscopy_files` can
 be on a file system that ignores case (network share, exFAT, macOS), where
 main moved the second file over the first and converted both Positions

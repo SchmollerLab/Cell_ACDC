@@ -2,7 +2,8 @@
 
 `data_structure.dialogs.metadata.QDialogMetadataXML` delegates to the
 shared core: unit conversion (GV-03), channel-name validation after
-sanitizing and ignoring case (GV-04), checks of the time range, the position
+sanitizing and ignoring case (GV-04), the time range selector bounded by
+SizeT, checks of the time range, the position
 selection, the saved channels and the one-file-per-channel SizeC in `ok_cb`
 (GV-05, GV-05b, GV-05c; a hidden time range is never checked) and
 `metadata.settings_from_dialog_values`; the "Include image name" checkbox
@@ -197,8 +198,7 @@ def test_saved_names_are_sanitized(make_dialog):
 
 # ------------------------------------------------------------------ GV-05
 @pytest.mark.parametrize('time_range, valid', [
-    ((1, 5), True), ((2, 4), True), ((3, 3), True),
-    ((0, 3), False), ((2, 6), False), ((4, 2), False),
+    ((1, 5), True), ((2, 4), True), ((3, 3), True), ((4, 2), False),
 ])
 def test_time_range_is_checked_while_visible(
         make_dialog, boxes, time_range, valid):
@@ -211,6 +211,27 @@ def test_time_range_is_checked_while_visible(
     else:
         assert titles(boxes) == ['Invalid time range']
         assert 'frame' in boxes.calls[0]['text']
+
+
+def test_time_range_selector_is_bounded_by_size_t(make_dialog, boxes):
+    """The time range selects frames 1 to SizeT, also after SizeT was
+    edited (a z-stack turned into a time-lapse): frames beyond SizeT
+    cannot be entered."""
+    dlg = make_dialog(SizeT=1, SizeZ=5)
+    assert not dlg.timeRangeToSaveWidget.isVisible()
+    dlg.SizeZ_SB.setValue(1)
+    dlg.SizeT_SB.setValue(5)
+    assert dlg.timeRangeToSaveWidget.isVisible()
+    dlg.timeRangeToSaveWidget.setRange(0, 9)
+    assert dlg.timeRangeToSaveWidget.range() == (1, 5)
+    dlg.SizeT_SB.setValue(3)
+    dlg.timeRangeToSaveWidget.setRange(2, 9)
+    assert dlg.timeRangeToSaveWidget.range() == (2, 3)
+    dlg.SizeT_SB.setValue(8)
+    dlg.timeRangeToSaveWidget.setRange(2, 9)
+    assert dlg.timeRangeToSaveWidget.range() == (2, 8)
+    assert press_ok(dlg), boxes.calls
+    assert tuple(dlg.timeRangeToSave) == (2, 8)
 
 
 def test_hidden_stale_time_range_is_accepted(make_dialog, boxes):

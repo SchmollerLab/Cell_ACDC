@@ -83,7 +83,8 @@ class ConfirmContext:
     previous: metadata.ConversionSettings | None
     read_sample: Callable[[int, int, int], list]
     """``read_sample(size_c, size_t, size_z)``: sample arrays of
-    ``raw_path`` (one backend task per call)."""
+    ``raw_path`` (one backend task per call). Raises ``SettingsError`` when
+    the sizes (e.g. edited in the dialog) do not fit the file."""
 
 
 @dataclass(frozen=True)
@@ -728,10 +729,15 @@ class _Conversion:
             previous: metadata.ConversionSettings | None
         ) -> ConfirmContext:
         def read_sample(size_c: int, size_t: int, size_z: int) -> list:
-            return self.backend.read_sample(
-                raw_path, size_c=size_c, size_t=size_t, size_z=size_z,
-                lazy_load=self.ctx.lazy_load
-            )
+            try:
+                return self.backend.read_sample(
+                    raw_path, size_c=size_c, size_t=size_t, size_z=size_z,
+                    lazy_load=self.ctx.lazy_load
+                )
+            except errors.DataStructError:
+                raise
+            except ValueError as err:
+                raise errors.SettingsError(str(err)) from err
 
         return ConfirmContext(
             unit=unit, layout=self.ctx.layout, filename=unit.metadata_file,

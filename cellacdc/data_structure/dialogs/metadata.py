@@ -503,6 +503,8 @@ class QDialogMetadataXML(QDialog):
         
         row += 1
         self.timeRangeToSaveWidget = widgets_numeric_inputs.RangeSelector(integers=True)
+        # Frames 1 to SizeT (bounds updated when SizeT is edited)
+        self.timeRangeToSaveWidget.setBounds(1, SizeT)
         self.timeRangeToSaveWidget.setRange(1, SizeT)
         txt = 'Time range to save:  '
         label = QLabel(txt)
@@ -952,6 +954,7 @@ class QDialogMetadataXML(QDialog):
             self.TimeIncrement_Label.show()
             self.timeRangeToSaveWidget.show()
             self.timeRangeToSaveWidget.label.show()
+            self.timeRangeToSaveWidget.setBounds(1, value)
             self.timeRangeToSaveWidget.setRange(1, value)
         else:
             self.TimeIncrement_DSB.hide()

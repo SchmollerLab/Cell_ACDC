@@ -1629,6 +1629,14 @@ class segmWin(QMainWindow):
         worker.loop.exit()
         # Not behind the error dialog
         self.stepsWidget.endRun(failed=True)
+        if isinstance(error, cli.MasksNot2DError):
+            # A choice of the user, not a bug: no error dialog
+            self.logger.warning(str(error))
+            msg = widgets_message_box.myMessageBox()
+            msg.warning(
+                self, 'Segmentation stopped', html_utils.paragraph(str(error))
+            )
+            return
         raise error
 
     def segmWorkerProgress(self, text):

@@ -504,6 +504,27 @@ def test_interactive_log_order_and_sample_data(tmp_path):
     assert plane_origins(sample[1]) == expected_origins(1, 1, range(4))
 
 
+def test_sample_sizes_beyond_the_file_are_a_settings_error(tmp_path):
+    """The eye re-read with sizes edited beyond the file (a z-stack turned
+    into a time-lapse): `ctx.read_sample` raises a SettingsError naming the
+    size and the file (the GUI shows it politely) and nothing is
+    written."""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    files = layout1_inputs(src, count=1, T=1, Z=3)
+
+    def confirm(ctx):
+        ctx.read_sample(ctx.resolved.size_c, 3, 1)
+
+    with pytest.raises(errors.SettingsError) as info:
+        run(interactive(src, dst, LAYOUT1, files), confirm=confirm)
+    assert info.value.message == (
+        f'SizeT=3 does not fit "{src / files[0]}" (series 0), which has 1 '
+        'frame(s).'
+    )
+    assert type(info.value.__cause__) is ValueError
+    assert not dst.exists() or os.listdir(dst) == []
+
+
 def test_default_warn_logs_the_gui_lines(tmp_path):
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     files = layout1_inputs(src, count=1)
