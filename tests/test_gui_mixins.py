@@ -1330,6 +1330,7 @@ class _LockIdFramesHost:
     REAL_METHODS = (
         'manualAnnotRestoreLastTrackedFrame', 'trackingKeepLockedIDs',
         'updateLastCheckedFrameWidgets', 'isFirstTimeOnNextFrame',
+        'maxDelROIsHiddenID',
     )
 
     def __init__(self):
@@ -1337,7 +1338,10 @@ class _LockIdFramesHost:
             2: _lab_2d({7: np.s_[0:4, 0:4], 3: np.s_[6:9, 6:9]}),
             3: _lab_2d({7: np.s_[1:5, 1:5]}),
         }
-        self.delROIs = [{'rois': [object()], 'state': [{}]} for _ in range(5)]
+        self.delROIs = [
+            {'rois': [object()], 'state': [{}], 'delIDsROI': [[]]}
+            for _ in range(5)
+        ]
         allData_li = []
         for i in range(5):
             data = table_utils.get_empty_stored_data_dict()
