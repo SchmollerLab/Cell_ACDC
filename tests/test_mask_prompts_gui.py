@@ -5,9 +5,10 @@ fill is also the one of the free-hand ROIs, `PlotCurveItem.mask`), the
 erasing and undoing them (`MaskPromptsGuiElements` methods on a fake
 `self`), and the masks the worker sends to the model.
 """
+import collections
 import os
 from types import MethodType, SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, call
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from qtpy.QtWidgets import QApplication
 
+from cellacdc.gui.main_window import hover_cursors as gui_main_hover_cursors
 from cellacdc.gui.main_window import prompt_annotations
 from cellacdc.gui.main_window import window as gui_window
 from cellacdc.gui.widgets import (
@@ -185,6 +187,30 @@ def test_render_mask_prompts():
     assert tuple(rgba[0, 0]) == (255, 0, 0, 230)
 
 
+def test_mask_prompt_at_is_the_prompt_shown_on_top():
+    lasso = {
+        'type': 'lasso', 'id': 0, 'z': 0, 'y0': 1, 'x0': 1,
+        'mask': np.ones((4, 6), bool)
+    }
+    scribble = {
+        'type': 'scribble', 'id': 1, 'z': 0, 'y0': 2, 'x0': 2,
+        'mask': np.ones((1, 4), bool)
+    }
+    later = {**scribble, 'id': 2, 'x0': 4}
+    other_z = {**scribble, 'id': 3, 'z': 1, 'y0': 0, 'x0': 0}
+    # Drawn after the scribbles, but lassos are drawn below them
+    prompts = [scribble, later, other_z, lasso]
+    at = prompt_utils.mask_prompt_at
+    assert at(prompts, 2, 2, z=0) is scribble
+    # The later scribble is drawn on top
+    assert at(prompts, 2, 5, z=0) is later
+    # Inside of the lasso
+    assert at(prompts, 3, 3, z=0) is lasso
+    assert at(prompts, 0, 0, z=0) is None
+    assert at(prompts, 0, 0, z=None) is other_z
+    assert at(prompts, 5, 7, z=None) is None
+
+
 # ---------------------------------------------------------------------------
 # MagicPromptsToolbar
 # ---------------------------------------------------------------------------
@@ -295,6 +321,9 @@ _MASK_PROMPTS_METHODS = (
     'isPointIdAlreadyNew', 'warnAddingPointWithExistingId',
     'getBrushStrokesDiskMask', 'isMagicPromptsZsliceView',
     'isMagicPrompts2DmasksOfZstack',
+    # ID of the hovered prompt
+    'isMagicPromptsMaskPromptsDisplayed', 'hoveredMagicPromptsMaskPrompt',
+    'updateMaskPromptHoverID',
 )
 
 
@@ -355,7 +384,7 @@ def _make_window(
         ),
         maskPromptsLayerImg1=Mock(), maskPromptsLassoItem=Mock(),
         getBrushStrokesDepthAxes=Mock(return_value='z'),
-        isMasksUndoAvailable=Mock(return_value=False),
+        isMasksUndoAvailable=Mock(return_value=False), ax1=Mock(),
         magicPromptsPointsLayerButton=Mock(return_value=button),
         setBrushID=Mock(return_value=5),
     )
@@ -654,6 +683,83 @@ def test_prompts_for_model_skip_unsupported_types():
     assert window.getMagicPromptsMaskPromptsForModel(
         window.magicPromptsToolbar
     ) is None
+
+
+def test_hovered_scribble_shows_its_id(app):
+    """The ID of a scribble or lasso was not shown anywhere: the hovered
+    one is named in the status bar and next to the cursor."""
+    window = _make_window(shape=(3, 12, 16), SizeZ=3, z=1)
+    _drag(window, [(2, 3), (8, 3)])
+    window.magicPromptsToolbar.promptType.return_value = 'lasso'
+    _drag(window, [(2, 8), (8, 8), (8, 11), (2, 11)], negative=True)
+
+    assert window.updateMaskPromptHoverID(5, 3) == '<b>Scribble</b>: ID 5'
+    textItem = window.maskPromptHoverTextItem
+    window.ax1.addItem.assert_called_once_with(textItem)
+    assert textItem.isVisible()
+    assert textItem.textItem.toPlainText() == 'Scribble ID 5'
+    assert (textItem.pos().x(), textItem.pos().y()) == (5, 3)
+    assert window.updateMaskPromptHoverID(5, 9) == '<b>Lasso</b>: negative'
+    assert textItem.textItem.toPlainText() == 'Lasso negative'
+
+    # Not on a prompt, outside of the image, prompts of another z-slice
+    assert window.updateMaskPromptHoverID(12, 6) is None
+    assert not textItem.isVisible()
+    window.updateMaskPromptHoverID(5, 3)
+    assert window.updateMaskPromptHoverID(None, None) is None
+    assert not textItem.isVisible()
+    window.zSliceScrollBar.sliderPosition.return_value = 2
+    assert window.updateMaskPromptHoverID(5, 3) is None
+    # All the z-slices in z-projections
+    window.zProjComboBox.currentText.return_value = 'max z-projection'
+    assert window.updateMaskPromptHoverID(5, 3) is not None
+
+    # Updated when the prompts change under the still mouse (e.g., undo)
+    window.zProjComboBox.currentText.return_value = 'single z-slice'
+    window.zSliceScrollBar.sliderPosition.return_value = 1
+    window.updateMaskPromptHoverID(5, 3)
+    del window.getMagicPromptsMaskPrompts()[0]
+    window.drawMagicPromptsMaskPrompts()
+    assert not textItem.isVisible()
+
+    # Hidden with the prompts (e.g., Magic prompts turned off)
+    window.updateMaskPromptHoverID(5, 9)
+    assert textItem.isVisible()
+    window.magicPromptsToolButton.isChecked.return_value = False
+    window.drawMagicPromptsMaskPrompts()
+    assert not textItem.isVisible()
+    assert window.updateMaskPromptHoverID(5, 3) is None
+
+
+@pytest.mark.parametrize('isHoverImg1, isExit', [
+    (True, False), (False, False), (True, True)
+])
+def test_hover_event_shows_the_hovered_prompt_id(isHoverImg1, isExit):
+    """The status bar names the scribble or lasso under the mouse on the
+    left image; the label next to the cursor is hidden elsewhere."""
+    host = MagicMock()
+    host.img1.image = np.zeros((10, 10))
+    host.currentLab2D = np.zeros((10, 10), np.uint32)
+    host.gui_setCursor.return_value = collections.defaultdict(bool)
+    host.hoverValuesFormatted.return_value = 'x=3, y=4'
+    host.updateMaskPromptHoverID.return_value = '<b>Scribble</b>: ID 5'
+    event = MagicMock(isExit=MagicMock(return_value=isExit))
+    event.pos.return_value = (3, 4)
+
+    gui_main_hover_cursors.HoverEventsGuiElements.gui_hoverEventImg1(
+        host, event, isHoverImg1=isHoverImg1
+    )
+
+    calls = host.updateMaskPromptHoverID.call_args_list
+    if isHoverImg1 and not isExit:
+        assert calls == [call(3, 4)]
+        host.wcLabel.setText.assert_called_with(
+            'x=3, y=4 | <b>Scribble</b>: ID 5'
+        )
+        return
+    assert calls == [call(None, None)]
+    if not isExit:
+        host.wcLabel.setText.assert_called_with('x=3, y=4')
 
 
 def test_mask_prompts_hidden_without_magic_prompts_or_other_types():

@@ -854,6 +854,8 @@ class ImageDisplayGuiElements:
     def removeAllItems(self):
         self.ax1.clear()
         self.ax2.clear()
+        # Created again (on the cleared plot) when a prompt is hovered
+        self.maskPromptHoverTextItem = None
         try:
             self.chNamesQActionGroup.removeAction(self.userChNameAction)
         except Exception as e:
