@@ -93,6 +93,10 @@ def test_leaving_segmentation_mode_unchecks_every_tool(app):
         win.setEnabledEditToolbarButton(enabled=True)
         assert win.addCustomModelFrameAction.isEnabled()
         assert win.addCustomModelVideoAction.isEnabled()
+        # Snapshots only: on time-lapses (manual test of #1416) it was shown
+        # but could not be checked
+        assert not win.isSnapshot
+        assert not win.manualBackgroundAction.isVisible()
 
         # Snapshots never call `setEnabledEditToolbarButton(enabled=True)`
         win.setEnabledEditToolbarButton(enabled=False)
