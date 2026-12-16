@@ -291,3 +291,129 @@ def test_warnings_do_not_block_runs_but_ask_first(
     win._onRunWorkflowTriggered()
     assert [title for title, _ in shown] == ['Run anyway?']
     assert saves == [1]
+
+
+def _zstackWindow(buildWin, tmp_path):
+    """Window with image input -> z-stack -> Save image on Positions with
+    SizeZ 5 and 3 (a z-slice 4 is an issue)."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path, pos=1, SizeZ=5)
+    write_position(exp_path, pos=2, SizeZ=3)
+    win = _loadedWindow(buildWin, {exp_path: ['Position_1', 'Position_2']})
+    imgCard = _addCard(win, 'input_image')
+    zCard = _addCard(win, 'zstack_manipulation', x=250)
+    saveCard = _addCard(win, 'save_image', x=500)
+    _connect(win, imgCard, 0, zCard, 0)
+    _connect(win, zCard, 0, saveCard, 0)
+    return win, zCard
+
+
+def _zSlice(z_slice):
+    return zstack_content(
+        collapse_3d_to_2d='single_plane_z_slice', single_plane_z_slice=z_slice
+    )
+
+
+def test_run_is_refused_while_a_card_dialog_is_open(
+        buildWin, tmp_path, monkeypatch
+    ):
+    """The checks of Run read the content of open dialogs, the run the saved
+    files: refused as Save (a valid z-slice typed without OK hid the saved
+    z-slice 4, and the run stopped at Position_2 after saving Position_1)."""
+    win, zCard = _zstackWindow(buildWin, tmp_path)
+    zCard._openDialog()
+    zCard.dialog.setContent(_zSlice(4))
+    _clickOk(zCard.dialog)
+    win.loadedWorkflowPath = str(tmp_path / 'workflow')
+    win.setUnsavedWork(False)
+    zCard._openDialog()
+    zCard.dialog.setContent(_zSlice(1))
+    runs = []
+    monkeypatch.setattr(win, '_startWorkflowRun', runs.append)
+    shown = _answerPrompts(monkeypatch)
+    win._onRunWorkflowTriggered()
+    assert runs == []
+    assert [title for title, _ in shown] == ['Save blocked']
+    zCard.dialog.cancel_clicked()
+
+
+def test_cancel_refreshes_the_validation_label(buildWin, tmp_path):
+    """The label counts the content of open dialogs (refreshed by changes
+    elsewhere): Cancel restores the confirmed content and the label."""
+    win, zCard = _zstackWindow(buildWin, tmp_path)
+    zCard._openDialog()
+    zCard.dialog.setContent(_zSlice(4))
+    # E.g. a card moved meanwhile
+    win._refreshWorkflowValidationLabel()
+    assert win.validationStatusLabel.text() == '1 issue(s) in Workflow'
+    zCard.dialog.cancel_clicked()
+    assert not zCard.dialog.isVisible()
+    assert win.validationStatusLabel.text() == 'Looking good!'
+
+
+def test_metadata_read_again_reaches_the_preview_and_the_table(
+        buildWin, tmp_path
+    ):
+    """A click on the label reads the metadata again (the user may have
+    written metadata.csv as the prompt asked): changed, the preview loads
+    its Position again and the open table shows the new values. Run stops
+    a pending rebuild of the preview (the run fills its cache)."""
+    selectedExpPaths = _experiment(tmp_path, metadata=False)
+    win = _loadedWindow(buildWin, selectedExpPaths)
+    imgCard = _addCard(win, 'input_image')
+    saveCard = _addCard(win, 'save_image', x=250)
+    _connect(win, imgCard, 0, saveCard, 0)
+    win.preview.setImagesPath(win.data[1])
+    QTest.qWait(0)
+    posData = win.preview._position.posData
+    # 2 frames without metadata.csv: a z-stack
+    assert (posData.SizeT, posData.SizeZ) == (1, 2)
+    win._showPositionsMetadata()
+    dialog = win._positionsMetadataDialog
+
+    images_path = os.path.join(next(iter(selectedExpPaths)), '{}', 'Images')
+    shutil.copy(
+        os.path.join(images_path.format('Position_1'), f'{BASENAME}metadata.csv'),
+        images_path.format('Position_2')
+    )
+    assert win._checkWorkflowIssues()
+    QTest.qWait(0)
+    posData = win.preview._position.posData
+    assert (posData.SizeT, posData.SizeZ) == (2, 1)
+    newDialog = win._positionsMetadataDialog
+    assert newDialog is not dialog and newDialog.isVisible()
+    assert 'missing' not in newDialog.mismatchesText.toPlainText()
+    newDialog.close()
+
+    win.preview.workflowChanged()
+    win.preview.runStarting()
+    assert not win.preview._refreshTimer.isActive()
+
+
+def test_run_asks_about_positions_that_cannot_be_read(
+        buildWin, tmp_path, monkeypatch
+    ):
+    """A run stops at a Position that cannot be read, after running and
+    saving the Positions before it: a warning (label, "Run anyway?")."""
+    selectedExpPaths = _experiment(tmp_path)
+    images_path = os.path.join(
+        next(iter(selectedExpPaths)), 'Position_2', 'Images'
+    )
+    for file in os.listdir(images_path):
+        if file.endswith('.tif'):
+            with open(os.path.join(images_path, file), 'w') as tif:
+                tif.write('not a tif')
+    win = _loadedWindow(buildWin, selectedExpPaths)
+    imgCard = _addCard(win, 'input_image')
+    saveCard = _addCard(win, 'save_image', x=250)
+    _connect(win, imgCard, 0, saveCard, 0)
+    assert win.validationStatusLabel.text() == '1 warning(s) in Workflow'
+
+    saves = []
+    monkeypatch.setattr(win, '_saveBeforeRun', lambda: saves.append(1))
+    shown = _answerPromptsWithDetails(monkeypatch, 'Cancel')
+    win._onRunWorkflowTriggered()
+    ((title, _, details),) = shown
+    assert title == 'Run anyway?'
+    assert details.startswith('exp/Position_2 cannot be read: ')
+    assert saves == []

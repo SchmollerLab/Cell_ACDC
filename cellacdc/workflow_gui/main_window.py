@@ -426,8 +426,15 @@ class WorkflowGui(QMainWindow):
         """Validate the workflow; show and highlight its issues (with
         `showWarnings` also its warnings, which do not block runs). Return
         True if it has no issues. The metadata of the Positions is read
-        again: the user may have fixed the files as the issues say."""
+        again: the user may have fixed the files as the issues say (if it
+        changed, the preview loads its Position again and an open table of
+        the metadata is shown again)."""
+        old_records = self.positionsMetadata
         self.positionsMetadata = workflow_execution_metadata.collect(self.data)
+        if self.positionsMetadata != old_records:
+            self.preview.workflowChanged()
+            if self._positionsMetadataDialog is not None:
+                self._showPositionsMetadata()
         is_valid, errors = self.validateWorkflowGraph(log_errors=True)
         warnings = self._workflowWarnings() if showWarnings else []
         self._refreshWorkflowValidationLabel()
@@ -1848,7 +1855,8 @@ class WorkflowGui(QMainWindow):
     def _workflowMetadataIssues(self):
         """`execution.metadata.workflow_issues` of the window's workflow
         (written into a temporary folder as a save and read back, as the
-        previews read it) on the loaded Positions; [] without Positions or
+        previews read it) on the loaded Positions, after the warnings of
+        the Positions that cannot be read; [] without Positions or
         cards, or when the workflow cannot be read (its other validation
         issues or its save tell why). Computed again only when the data or
         what is written changed: every card (also those whose first dialog
@@ -1884,7 +1892,10 @@ class WorkflowGui(QMainWindow):
             # A dialog that cannot save its content: saving reports it
             self.logger.info(traceback.format_exc())
         issues = [] if workflow is None else (
-            workflow_execution_metadata.workflow_issues(
+            # Warnings: a run stops there, after the Positions before
+            workflow_execution_metadata.unreadable_positions(
+                self.positionsMetadata
+            ) + workflow_execution_metadata.workflow_issues(
                 workflow, self.positionsMetadata
             )
         )
@@ -2023,15 +2034,19 @@ class WorkflowGui(QMainWindow):
                 )
 
     def _onRunWorkflowTriggered(self):
-        """Run the workflow on its Positions: refused while it has issues,
-        saved first (the run reads the saved folder, as `acdc -p` does),
-        then `_startWorkflowRun`."""
+        """Run the workflow on its Positions: refused while a card dialog is
+        open (the checks would read its unconfirmed content, the run the
+        saved files) or while it has issues, saved first (the run reads the
+        saved folder, as `acdc -p` does), then `_startWorkflowRun`."""
         # Qt5 triggers disabled actions too (disabled until data is loaded
         # and while a run disables the window)
         if not self.data_loaded or self._runExecution is not None:
             return
 
         with self._lockIoActions():
+            if not self._canSaveWorkflow():
+                return
+
             if not self._checkWorkflowIssues(showWarnings=False):
                 self.logger.info(
                     'The workflow cannot run before its issues are fixed.'

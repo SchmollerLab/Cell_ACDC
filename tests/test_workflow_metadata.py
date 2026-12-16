@@ -472,6 +472,39 @@ def test_raw_files_linked_by_symlink_ini_are_not_read(tmp_path, monkeypatch):
     ]
 
 
+def test_zstack_checks_find_the_channel_file_once(tmp_path, monkeypatch):
+    """The workflow GUI checks the workflow at every change: the z-slices of
+    the data prep find the channel file of each Position once per
+    collection (not compared), not by listing its folder at every check."""
+    exp_path = str(tmp_path / 'exp')
+    write_segm_info(write_position(exp_path, SizeZ=3))
+    cards = {
+        0: image_input('phase'),
+        1: ('zstack_manipulation', zstack_content(
+            collapse_3d_to_2d='single_plane_data_prep_loaded'
+        )),
+        2: ('save_image', {'end_name': 'one'}),
+    }
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'), cards, [((0, 0), (1, 0)), ((1, 0), (2, 0))],
+        {exp_path: ['Position_1']}
+    )
+    workflow = execution_engine.Workflow(save_dir)
+    records = execution_metadata.collect(workflow.imagesPaths())
+    assert execution_metadata.workflow_issues(workflow, records) == []
+    assert execution_metadata.collect(workflow.imagesPaths()) == records
+    listed = []
+    listdir = os.listdir
+
+    def counting_listdir(path='.'):
+        listed.append(path)
+        return listdir(path)
+
+    monkeypatch.setattr(os, 'listdir', counting_listdir)
+    assert execution_metadata.workflow_issues(workflow, records) == []
+    assert listed == []
+
+
 def test_collect_lists_each_folder_a_few_times(tmp_path, monkeypatch):
     """Collecting runs on every load and validation: each Images folder is
     listed at most 6 times (9 before, also for the channel file)."""

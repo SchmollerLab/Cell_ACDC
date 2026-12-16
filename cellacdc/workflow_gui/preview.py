@@ -426,6 +426,8 @@ class WorkflowPreview(QObject):
         """Stop the previews for Run workflow; return its `caches`: this
         cache for the preview Position."""
         self.stop()
+        # No rebuild while the run fills the cache: `runFinished` rebuilds
+        self._refreshTimer.stop()
         images_path = self.imagesPath()
         return {} if images_path is None else {images_path: self.cache}
 

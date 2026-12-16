@@ -118,6 +118,9 @@ class PositionMetadata:
         segm_info (set): Names of the image files that segmInfo.csv has
             rows of (`inputs.segm_info_name`), None without segmInfo.csv.
         aligned (bool): The data prep aligned the images.
+        channel_files (dict): {channel: its file (None if missing)} found
+            by the workflow checks (`_zstackIssues`), so that they list the
+            folder once per collection (not compared).
     """
     images_path: str
     error: str = None
@@ -135,6 +138,7 @@ class PositionMetadata:
     free_roi: bool = False
     segm_info: set = None
     aligned: bool = False
+    channel_files: dict = dataclasses.field(default_factory=dict, compare=False)
 
     @property
     def name(self):
@@ -215,7 +219,7 @@ def _collectPosition(images_path, last_entered):
     # read, so its shape is read (from the pixels) only to guess the sizes
     # without metadata.csv; read the dims of bioio if its checks are wanted
     if ';;' not in image_file or record.metadata_csv is None:
-        record.image_shape = execution_inputs.file_shape(image_file)
+        record.image_shape = execution_data.file_shape(image_file)
     if record.metadata_csv is not None:
         for field in ('SizeT', 'SizeZ'):
             _setValue(record, field, rows, last_entered)
@@ -264,7 +268,7 @@ def _collectPosition(images_path, last_entered):
         endname = os.path.splitext(file)[0][len(basename):]
         if endname in record.segmentations:
             continue
-        ndim = len(execution_inputs.file_shape(os.path.join(images_path, file)))
+        ndim = len(execution_data.file_shape(os.path.join(images_path, file)))
         record.segmentations[endname] = execution_data.segm_SizeZ(
             ndim, SizeT, SizeZ
         )
@@ -365,6 +369,18 @@ def cell_source(record, column):
     return 'Files of the Images folder'
 
 
+def unreadable_positions(records):
+    """Warnings of the Positions of `records` (`collect`) that cannot be
+    read (runs stop there)."""
+    return [
+        Mismatch(
+            'warning', f'{record.name} cannot be read: {record.error}',
+            (record.images_path,), (METADATA_COLUMN,)
+        )
+        for record in records if record.error is not None
+    ]
+
+
 def data_mismatches(records):
     """Mismatches of the metadata of the Positions of `records`
     (`collect`): Positions that cannot be read, without metadata.csv or
@@ -375,14 +391,8 @@ def data_mismatches(records):
     channels and segmentations missing in some Positions or 2D in some and
     3D in others. PhysicalSizeZ counts only for z-stacks and TimeIncrement
     only for time-lapses (`_isUsed`). Levels: 'warning' or 'info'."""
-    issues = []
+    issues = unreadable_positions(records)
     readable = [record for record in records if record.error is None]
-    for record in records:
-        if record.error is not None:
-            issues.append(Mismatch(
-                'warning', f'{record.name} cannot be read: {record.error}',
-                (record.images_path,), (METADATA_COLUMN,)
-            ))
 
     no_csv = tuple(
         record.images_path for record in readable if record.metadata_csv is None
@@ -573,9 +583,11 @@ def _zstackIssues(card, positions, execution):
             return issues
         missing = []
         for record, position, _ in zstacks:
-            filepath = load.get_filename_from_channel(
-                position.images_path, channel, basename=position.basename
-            )
+            if channel not in record.channel_files:
+                record.channel_files[channel] = load.get_filename_from_channel(
+                    position.images_path, channel, basename=position.basename
+                )
+            filepath = record.channel_files[channel]
             # No file: reported by the input card
             if record.segm_info is None or not filepath:
                 continue

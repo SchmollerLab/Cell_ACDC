@@ -58,14 +58,17 @@ of a Save segmentation or Post-process card
 and the errors of the workflow on the loaded Positions
 (`execution.metadata.workflow_issues`: the run would stop there, e.g. a
 z-slice beyond a Position's SizeZ). Its warnings (model parameters named
-like a metadata.csv row that differ from a Position's) are shown too (the
+like a metadata.csv row that differ from a Position's, Positions that
+cannot be read: the run stops there) are shown too (the
 toolbar button counts them when there are no issues) but do not block:
 Run asks "Run anyway?" first (the messages in its details). The issues are
 computed again only when the data or what a save writes changed (every
 card, also one whose first dialog is open, with its dialog's content, and
-the connections); the label is refreshed after every change, OK of a
-dialog and data load, and Run and a click on the label read the metadata
-of the Positions again (the user may have fixed the files meanwhile).
+the connections); the label is refreshed after every change, OK and
+Cancel of a dialog and data load, and Run and a click on the label read
+the metadata of the Positions again (the user may have fixed the files
+meanwhile; if it changed, the preview loads its Position again and an
+open table of the metadata is shown again).
 
 Metadata of the Positions: the dialogs take their sizes and defaults from
 the first Position, while every Position runs with its own metadata.
@@ -79,8 +82,10 @@ Positions) shows a read-only table, Positions by fields (value per cell,
 its source in the tool tip, mismatching cells highlighted), with the
 mismatches below it; loading other data closes it.
 
-"Run workflow..." (toolbar, File menu, Ctrl+R) refuses a workflow with
-issues and asks to save unsaved changes first: a run reads the saved folder,
+"Run workflow..." (toolbar, File menu, Ctrl+R) refuses while a card dialog
+is open (as Save does: the checks would read its unconfirmed content) and a
+workflow with issues, and asks to save unsaved changes first: a run reads
+the saved folder,
 with the same code as `acdc -p <workflow folder>/workflow.ini` (`_run.run_cli`)
 runs it without the GUI. If files that the Save cards write already exist in
 any Position (`execution.engine.Workflow.existingSaveFiles`, also for a

@@ -671,6 +671,9 @@ class WorkflowCardZoneWidget(QWidget):
             return
 
         self.dialog.setContent(copy.deepcopy(self._confirmed_content))
+        # The label may count issues of the discarded content (refreshed
+        # meanwhile by changes elsewhere)
+        self.workflowGui._refreshWorkflowValidationLabel()
         # The Preview card keeps the image it shows (content: {})
         if not self.functions.previews_input:
             self.updatePreview()

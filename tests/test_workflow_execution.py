@@ -389,6 +389,26 @@ def test_input_segmentation_keeps_its_table(tmp_path):
     assert table['my_annot'].tolist() == [1, 0, 0, 1]
 
 
+def test_position_reads_only_the_header_with_metadata(tmp_path, monkeypatch):
+    """The preview loads its Position at every workflow change: with
+    metadata.csv the first channel file (here the aligned .npz of the data
+    prep, which every module reads instead of the .tif) is read only for
+    its header."""
+    images_path = write_position(str(tmp_path / 'exp'), SizeT=3)
+    np.savez_compressed(
+        os.path.join(images_path, f'{BASENAME}phase_aligned.npz'),
+        np.zeros((3, 12, 14), np.uint16)
+    )
+
+    def loadImgData(self, *args, **kwargs):
+        raise AssertionError('The pixels were read')
+
+    monkeypatch.setattr(load.loadData, 'loadImgData', loadImgData)
+    position = execution_data.Position(images_path)
+    assert position.posData.ext == '.npz'
+    assert tuple(position.posData.img_data_shape) == (12, 14)
+
+
 def test_positions_load_in_a_worker_thread_without_prompts(tmp_path, monkeypatch):
     """Runs load their Positions in a worker thread (GUI) or without Qt
     (`acdc -p`): a file not sharing the basename (no channel names in

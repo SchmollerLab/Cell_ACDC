@@ -141,7 +141,7 @@ previews):
 Metadata of the Positions (`metadata.py`, without Qt):
 
 - `collect` reads, for every Position, its metadata.csv and the headers of
-  its files (never the pixels; `inputs.file_shape`): SizeT, SizeZ, SizeY,
+  its files (never the pixels; `data.file_shape`): SizeT, SizeZ, SizeY,
   SizeX, PhysicalSizeX/Y/Z and TimeIncrement with where each value comes
   from (metadata.csv; the image: SizeY, SizeX, which the runs read there
   also when metadata.csv has them, and SizeT, SizeZ guessed without
@@ -184,6 +184,8 @@ Metadata of the Positions (`metadata.py`, without Qt):
 - Nothing here blocks a run: the window shows the data mismatches after
   loading, the workflow errors as validation issues (which block Run, as
   the run would stop there) and the warnings in the validation (Run asks
-  "Run anyway?"); `acdc -p` logs all of them (`report_lines`) before
-  running as before.
+  "Run anyway?"), also the Positions that cannot be read
+  (`unreadable_positions`: a run stops there, after the Positions before
+  them); `acdc -p` logs all of them (`report_lines`) before running as
+  before.
 """

@@ -143,7 +143,7 @@ def test_input_cards_browsed_file_formats(tmp_path, ext):
     image_path = str(tmp_path / f'image{ext}')
     _write_array(segm_path, segm)
     _write_array(image_path, image)
-    assert input_runners.file_shape(segm_path) == (3, 12, 14)
+    assert execution_data.file_shape(segm_path) == (3, 12, 14)
     save_dir = write_workflow(
         str(tmp_path / 'workflow'),
         {

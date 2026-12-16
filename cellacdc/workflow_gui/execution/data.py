@@ -5,7 +5,10 @@ import dataclasses
 import hashlib
 import os
 import stat
+import zipfile
 
+import h5py
+import numpy as np
 import tifffile
 
 from cellacdc import load
@@ -306,12 +309,40 @@ def first_channel_file(images_path, basename=None, chNames=None):
     )
 
 
+def file_shape(filepath):
+    """Shape of the array in an image or segmentation file, read from its
+    header where the format has one (.npz, .npy, .tif, .h5), else from the
+    whole file; squeezed as `load.load_image_file` returns it."""
+    if filepath.endswith('.npz'):
+        with zipfile.ZipFile(filepath) as archive:
+            with archive.open(archive.namelist()[0]) as file:
+                # Versions 2 and 3 have the same header layout
+                read_header = (
+                    np.lib.format.read_array_header_1_0
+                    if np.lib.format.read_magic(file) == (1, 0)
+                    else np.lib.format.read_array_header_2_0
+                )
+                shape = read_header(file)[0]
+    elif filepath.endswith('.npy'):
+        shape = np.load(filepath, mmap_mode='r').shape
+    elif filepath.endswith(('.tif', '.tiff')):
+        with tifffile.TiffFile(filepath) as tif:
+            shape = tif.series[0].shape
+    elif filepath.endswith('.h5'):
+        with h5py.File(filepath, 'r') as h5f:
+            shape = h5f['data'].shape
+    else:
+        shape = load.load_image_file(filepath).shape
+    return tuple(size for size in shape if size != 1)
+
+
 class Position:
     """A Position of the workflow's experiment folders, loaded as the
     segmentation module and the workflow window load a Position: its first
     channel file (`first_channel_file`; the image gives SizeY/SizeX and,
-    without metadata.csv, SizeT/SizeZ; a .tif with metadata.csv is read
-    only for its header), basename, file paths (`buildPaths`), metadata
+    without metadata.csv, SizeT/SizeZ; a file with a header (.tif, .npz,
+    .npy, .h5: `file_shape`) with metadata.csv is read only for its
+    header), basename, file paths (`buildPaths`), metadata
     (SizeT, SizeZ, physical sizes), segmInfo.csv and the data prep ROIs.
     The input cards read its images (the pixels of the first channel are
     not kept: `posData.img_data_shape` stays).
@@ -337,10 +368,9 @@ class Position:
         posData.getBasenameAndChNames()
         posData.buildPaths()
         hasMetadata = os.path.exists(posData.metadata_csv_path)
-        if hasMetadata and posData.ext in ('.tif', '.tiff'):
+        if hasMetadata and posData.ext in ('.tif', '.tiff', '.npz', '.npy', '.h5'):
             # Only Y, X are needed: the header, not the whole stack
-            with tifffile.TiffFile(filePath) as tif:
-                posData.img_data_shape = tif.series[0].shape[-2:]
+            posData.img_data_shape = file_shape(filePath)[-2:]
         else:
             posData.loadImgData()
         posData.loadOtherFiles(

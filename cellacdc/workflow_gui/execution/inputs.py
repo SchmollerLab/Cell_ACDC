@@ -4,7 +4,6 @@ A part of the file (`Region`) is read alone where the format allows it
 (`read_tzyx`)."""
 import contextlib
 import os
-import zipfile
 
 import h5py
 import numpy as np
@@ -23,33 +22,6 @@ def _selection(card):
     if not selection:
         raise WorkflowError(f'Nothing is selected in {card.label}.')
     return selection
-
-
-def file_shape(filepath):
-    """Shape of the array in an image or segmentation file, read from its
-    header where the format has one (.npz, .npy, .tif, .h5), else from the
-    whole file; squeezed as `load.load_image_file` returns it."""
-    if filepath.endswith('.npz'):
-        with zipfile.ZipFile(filepath) as archive:
-            with archive.open(archive.namelist()[0]) as file:
-                # Versions 2 and 3 have the same header layout
-                read_header = (
-                    np.lib.format.read_array_header_1_0
-                    if np.lib.format.read_magic(file) == (1, 0)
-                    else np.lib.format.read_array_header_2_0
-                )
-                shape = read_header(file)[0]
-    elif filepath.endswith('.npy'):
-        shape = np.load(filepath, mmap_mode='r').shape
-    elif filepath.endswith(('.tif', '.tiff')):
-        with tifffile.TiffFile(filepath) as tif:
-            shape = tif.series[0].shape
-    elif filepath.endswith('.h5'):
-        with h5py.File(filepath, 'r') as h5f:
-            shape = h5f['data'].shape
-    else:
-        shape = load.load_image_file(filepath).shape
-    return tuple(size for size in shape if size != 1)
 
 
 @contextlib.contextmanager
@@ -286,7 +258,9 @@ class InputSegmRunner(_InputRunner):
 
     def output_meta(self, card, input_metas, position):
         posData = position.posData
-        ndim = len(file_shape(self._checkedFilepath(card, position)))
+        ndim = len(execution_data.file_shape(
+            self._checkedFilepath(card, position)
+        ))
         SizeZ = execution_data.segm_SizeZ(ndim, posData.SizeT, posData.SizeZ)
         selection = _selection(card)
         csv_path = None if os.path.isabs(selection) else _tablePath(position, selection)
