@@ -712,11 +712,15 @@ def run_workflow_gui_workflow(workflow_dir, logger):
     the code of its Run workflow action, without prompts. Errors are logged
     and exit the process with code 1."""
     from cellacdc.workflow_gui.execution import (
-        engine as workflow_execution_engine
+        engine as workflow_execution_engine,
+        metadata as workflow_execution_metadata,
     )
     logger.info(f'Running the workflow saved in "{workflow_dir}"...')
     try:
         workflow = workflow_execution_engine.Workflow(workflow_dir)
+        # The GUI shows them after loading the data and in its validation
+        for line in workflow_execution_metadata.report_lines(workflow):
+            logger.info(line)
         # The GUI asks before overwriting them
         for path in workflow.existingSaveFiles():
             logger.info(f'[WARNING]: The Save cards overwrite "{path}".')

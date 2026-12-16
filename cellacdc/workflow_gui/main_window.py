@@ -37,8 +37,10 @@ from . import data_types as workflow_data_types
 from . import preview as workflow_preview
 from . import widgets as workflow_widgets
 from . import workers as workflow_workers
+from .dialogs import metadata as workflow_dialogs_metadata
 from .execution import data as workflow_execution_data
 from .execution import engine as workflow_execution_engine
+from .execution import metadata as workflow_execution_metadata
 
 
 FUNCTIONS_TO_ADD = [
@@ -130,6 +132,10 @@ class WorkflowGui(QMainWindow):
         img_channels_any_pos, segm_channels_any_pos (list): The image
             channels and segmentation end names of any Position (the names
             that the Save cards warn about).
+        positionsMetadata (list): `execution.metadata.PositionMetadata`
+            of each loaded Position (metadata.csv and file headers): the
+            prompt after loading, "Metadata of the Positions..." and the
+            validation of the workflow on every Position.
         sidebar (WorkflowSidebar): The available cards.
         dropZone (WorkflowZone): The canvas.
 
@@ -161,6 +167,11 @@ class WorkflowGui(QMainWindow):
         self._validationErrorsMsgBox = None
         self.data_loaded = False
         self.data = []
+        self.positionsMetadata = []
+        self._positionsMetadataDialog = None
+        # (positionsMetadata, workflow state, issues) of the last
+        # `_workflowMetadataIssues`
+        self._metadataIssuesCache = None
         # The running workflow (`_startWorkflowRun`), else None
         self._runExecution = None
         self._runThread = None
@@ -177,7 +188,8 @@ class WorkflowGui(QMainWindow):
 
         Only the first Position is loaded (`_loadFirstPosition`): it gives
         the sizes and defaults of the dialogs, the others are only needed
-        to run the workflow."""
+        to run the workflow. The metadata of every Position is read from
+        its metadata.csv and file headers (`positionsMetadata`)."""
         images_paths = [
             os.path.join(path, pos, 'Images')
             for path, positions in self.selectedExpPaths.items()
@@ -212,6 +224,7 @@ class WorkflowGui(QMainWindow):
         self.img_channels, self.segm_channels = img_channels, segm_channels
         self.img_channels_any_pos = list(img_channels_any_pos)
         self.segm_channels_any_pos = list(segm_channels_any_pos)
+        self.positionsMetadata = workflow_execution_metadata.collect(images_paths)
 
     def _loadFirstPosition(self, images_path):
         """posData of the Position in `images_path`, loaded as the
@@ -364,9 +377,13 @@ class WorkflowGui(QMainWindow):
         return legend_widget
 
     def _refreshWorkflowValidationLabel(self):
-        """Show the number of workflow issues on the toolbar button."""
+        """Show the number of workflow issues (else of warnings, which do
+        not block runs) on the toolbar button."""
         is_valid, errors = self.validateWorkflowGraph(log_errors=False)
-        if is_valid:
+        warnings = self._workflowWarnings() if is_valid else []
+        if warnings:
+            text, color = f'{len(warnings)} warning(s) in Workflow', '#b8860b'
+        elif is_valid:
             text, color = 'Looking good!', '#1f7a1f'
         else:
             text, color = f'{len(errors)} issue(s) in Workflow', '#b22222'
@@ -379,15 +396,18 @@ class WorkflowGui(QMainWindow):
         """Re-run validation and show current issues when toolbar label is clicked."""
         self._checkWorkflowIssues()
 
-    def _checkWorkflowIssues(self):
-        """Validate the workflow; show and highlight its issues. Return
-        True if it has none."""
+    def _checkWorkflowIssues(self, showWarnings=True):
+        """Validate the workflow; show and highlight its issues (with
+        `showWarnings` also its warnings, which do not block runs). Return
+        True if it has no issues."""
         is_valid, errors = self.validateWorkflowGraph(log_errors=True)
+        warnings = self._workflowWarnings() if showWarnings else []
         self._refreshWorkflowValidationLabel()
         if not is_valid:
             _errors, issue_card_ids, issue_line_keys = self._analyzeWorkflowGraphIssues()
             self._highlightWorkflowIssues(issue_card_ids, issue_line_keys)
-            self._showWorkflowValidationErrors(errors)
+        if errors or warnings:
+            self._showWorkflowValidationErrors(errors, warnings)
         return is_valid
 
     def _highlightWorkflowIssues(self, issue_card_ids, issue_line_keys):
@@ -445,6 +465,13 @@ class WorkflowGui(QMainWindow):
         )
         self.openImagesAction.triggered.connect(self._onLoadImagesTriggered)
 
+        self.positionsMetadataAction = QAction(
+            'Metadata of the Positions...', self
+        )
+        self.positionsMetadataAction.triggered.connect(
+            self._showPositionsMetadata
+        )
+
         self.runAction = QAction(
             QIcon(":cog_play.svg"), "&Run workflow...", self
         )
@@ -488,6 +515,7 @@ class WorkflowGui(QMainWindow):
         fileMenu.addAction(self.saveNewAction)
         fileMenu.addSeparator()
         fileMenu.addAction(self.openImagesAction)
+        fileMenu.addAction(self.positionsMetadataAction)
         fileMenu.addSeparator()
         fileMenu.addAction(self.runAction)
 
@@ -626,7 +654,7 @@ class WorkflowGui(QMainWindow):
             action.setEnabled(unlocked)
         data_actions = (
             self.saveAction, self.saveNewAction, self.openImagesAction,
-            self.runAction,
+            self.runAction, self.positionsMetadataAction,
         )
         for action in data_actions:
             action.setEnabled(unlocked and self.data_loaded)
@@ -962,6 +990,7 @@ class WorkflowGui(QMainWindow):
         self.data_loaded = True
         self._setWorkflowUIEnabled(True)
         self._updateIoActionsEnabledState()
+        self._warnPositionsMetadata()
         return True
 
     def _warnExperimentDataNotLoaded(
@@ -989,6 +1018,67 @@ class WorkflowGui(QMainWindow):
             commands=list(selectedExpPaths), buttonsTexts=buttonsTexts,
         )
         return offerWithoutImages and not msg.cancel
+
+    def _warnPositionsMetadata(self):
+        """Log the mismatches of the metadata of the loaded Positions
+        (`execution.metadata.data_mismatches`) and show the warnings in one
+        prompt, which can open the table of the metadata
+        (`_showPositionsMetadata`)."""
+        mismatches = workflow_execution_metadata.data_mismatches(
+            self.positionsMetadata
+        )
+        if not mismatches:
+            return
+        self._logErrors('Metadata of the Positions:', [
+            f'[{issue.level.upper()}]: {issue.message}' for issue in mismatches
+        ])
+        warnings = [issue for issue in mismatches if issue.level == 'warning']
+        if not warnings:
+            return
+
+        max_items = 10
+        items = '<br>'.join(
+            f'- {html.escape(issue.message, quote=False)}'
+            for issue in warnings[:max_items]
+        )
+        if len(warnings) > max_items:
+            items += (
+                f'<br>... and {len(warnings) - max_items} more (listed in '
+                'the log).'
+            )
+        txt = html_utils.paragraph(
+            'The metadata of the loaded Positions has <b>mismatches</b> that '
+            f'may give wrong results:<br><br>{items}<br><br>'
+            'The workflow reads the sizes of each Position as listed in '
+            '"Metadata of the Positions..." (File menu). Please, check them '
+            'and correct the metadata.csv files if needed.<br><br>'
+            'Thank you for your patience!'
+        )
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
+        showButton, _okButton = msg.warning(
+            self, 'Metadata of the Positions', txt,
+            buttonsTexts=('Show metadata table...', 'Ok')
+        )
+        if msg.clickedButton is showButton:
+            self._showPositionsMetadata()
+
+    def _showPositionsMetadata(self):
+        """Show the table of the metadata of the loaded Positions with their
+        mismatches (`dialogs.metadata.PositionsMetadataDialog`, not
+        modal)."""
+        # Qt5 triggers disabled actions too (disabled until data is loaded)
+        if not self.data_loaded:
+            return
+        if self._positionsMetadataDialog is not None:
+            self._positionsMetadataDialog.close()
+        records = self.positionsMetadata
+        self._positionsMetadataDialog = (
+            workflow_dialogs_metadata.PositionsMetadataDialog(
+                records, workflow_execution_metadata.data_mismatches(records),
+                parent=self
+            )
+        )
+        self._positionsMetadataDialog.show()
 
     def _loadExperimentData(self):
         """Ask for the experiment folders and load them (an empty selection
@@ -1532,7 +1622,9 @@ class WorkflowGui(QMainWindow):
         cards save results), connections between incompatible types, stale
         feature selections, Save cards writing the same files
         (`execution.engine.duplicateSaveNames`), measurements of another
-        segmentation (`execution.engine.measuredOtherSegm`) and loops.
+        segmentation (`execution.engine.measuredOtherSegm`), loops and the
+        errors of the workflow on the loaded Positions
+        (`_workflowMetadataIssues`: the run would stop there).
 
         Returns:
             tuple: (errors, issue_card_ids, issue_line_keys)
@@ -1685,6 +1777,14 @@ class WorkflowGui(QMainWindow):
             errors.append(f"Workflow loop detected: {cycle_labels}.")
             issue_card_ids.update(cycle)
 
+        for issue in self._workflowMetadataIssues():
+            if issue.level != 'error':
+                continue
+            errors.append(issue.message)
+            # None: sizes of the input cards (the message names them)
+            if issue.card_id is not None:
+                issue_card_ids.add(int(issue.card_id))
+
         return errors, issue_card_ids, issue_line_keys
 
     def validateWorkflowGraph(self, log_errors=True):
@@ -1700,19 +1800,101 @@ class WorkflowGui(QMainWindow):
             self._logErrors('Workflow validation failed:', errors)
         return not errors, errors
 
-    def _showWorkflowValidationErrors(self, errors):
-        """Show the first 12 validation `errors` in a non-blocking warning
-        (the cards with issues blink behind it)."""
-        max_errors_to_show = 12
-        bullet_list = '<br>'.join(
-            f'- {html.escape(error)}' for error in errors[:max_errors_to_show]
+    def _workflowMetadataIssues(self):
+        """`execution.metadata.workflow_issues` of the window's workflow
+        (written into a temporary folder as a save and read back, as the
+        previews read it) on the loaded Positions; [] without Positions or
+        cards, or when the workflow cannot be read (its other validation
+        issues or its save tell why). Computed again only when the data or
+        the workflow (`_captureWorkflowState` without the card positions)
+        changed."""
+        if not self.positionsMetadata or not self.dropZone.cards:
+            return []
+        state = self._captureWorkflowState()
+        for card in state['cards'].values():
+            del card['position']
+        key = repr(state)
+        cache = self._metadataIssuesCache
+        # The validation asks several times per change: a snapshot takes
+        # tens of ms (files)
+        if cache is not None and cache[0] is self.positionsMetadata:
+            if cache[1] == key:
+                return cache[2]
+        workflow = None
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                self.writeWorkflowFolder(folder)
+                workflow = workflow_execution_engine.Workflow(folder)
+        except workflow_execution_engine.WorkflowError:
+            # A loop, Save cards with the same name, ...: validation issues
+            pass
+        except Exception:
+            # A dialog that cannot save its content: saving reports it
+            self.logger.info(traceback.format_exc())
+        issues = [] if workflow is None else (
+            workflow_execution_metadata.workflow_issues(
+                workflow, self.positionsMetadata
+            )
         )
-        hidden_count = len(errors) - max_errors_to_show
-        if hidden_count > 0:
-            bullet_list += f'<br>... and {hidden_count} more issue(s).'
+        self._metadataIssuesCache = (self.positionsMetadata, key, issues)
+        return issues
+
+    def _workflowWarnings(self):
+        """Messages of the warnings of the workflow on the loaded Positions
+        (`_workflowMetadataIssues`): they do not block runs."""
+        return [
+            issue.message for issue in self._workflowMetadataIssues()
+            if issue.level == 'warning'
+        ]
+
+    def _askRunWithWarnings(self):
+        """Return True if the workflow has no warnings on the loaded
+        Positions (`_workflowWarnings`) or the user chose to run it
+        anyway."""
+        warnings = self._workflowWarnings()
+        if not warnings:
+            return True
+
+        self._logErrors('Workflow warnings:', warnings)
+        max_items = 10
+        items = '<br>'.join(
+            f'- {html.escape(warning, quote=False)}'
+            for warning in warnings[:max_items]
+        )
+        if len(warnings) > max_items:
+            items += (
+                f'<br>... and {len(warnings) - max_items} more (listed in '
+                'the log).'
+            )
+        msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         txt = html_utils.paragraph(
-            f'Workflow validation issues:<br><br>{bullet_list}'
+            'The workflow has <b>warnings</b> on the loaded Positions:'
+            f'<br><br>{items}<br><br>'
+            'Do you want to <b>run</b> it anyway?'
         )
+        msg.warning(
+            self, 'Run anyway?', txt, buttonsTexts=('Cancel', 'Run anyway')
+        )
+        return not msg.cancel
+
+    def _showWorkflowValidationErrors(self, errors, warnings=()):
+        """Show the first 12 validation `errors` and `warnings` in a
+        non-blocking warning (the cards with issues blink behind it)."""
+        max_errors_to_show = 12
+        sections = []
+        for header, items in (
+                ('Workflow validation issues', errors),
+                ('Warnings (they do not block runs)', warnings)):
+            if not items:
+                continue
+            bullet_list = '<br>'.join(
+                f'- {html.escape(item)}' for item in items[:max_errors_to_show]
+            )
+            hidden_count = len(items) - max_errors_to_show
+            if hidden_count > 0:
+                bullet_list += f'<br>... and {hidden_count} more.'
+            sections.append(f'{header}:<br><br>{bullet_list}')
+        txt = html_utils.paragraph('<br><br>'.join(sections))
         if self._validationErrorsMsgBox is not None:
             try:
                 self._validationErrorsMsgBox.close()
@@ -1722,7 +1904,8 @@ class WorkflowGui(QMainWindow):
 
         msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         msg.setAttribute(Qt.WA_DeleteOnClose, True)
-        msg.warning(self, 'Invalid workflow', txt, showDialog=False)
+        title = 'Invalid workflow' if errors else 'Workflow warnings'
+        msg.warning(self, title, txt, showDialog=False)
         self._validationErrorsMsgBox = msg
         msg.show()
         msg.raise_()
@@ -1802,10 +1985,14 @@ class WorkflowGui(QMainWindow):
             return
 
         with self._lockIoActions():
-            if not self._checkWorkflowIssues():
+            if not self._checkWorkflowIssues(showWarnings=False):
                 self.logger.info(
                     'The workflow cannot run before its issues are fixed.'
                 )
+                return
+
+            if not self._askRunWithWarnings():
+                self.logger.info('Workflow run cancelled.')
                 return
 
             if not self._saveBeforeRun():

@@ -1508,6 +1508,16 @@ def get_editable_metadata_values(df_metadata):
 
     return values
 
+def guess_SizeT_SizeZ(shape):
+    """(SizeT, SizeZ) of an image of (squeezed) `shape` in a Position
+    without metadata.csv (`loadData.setNotFoundData`): a 3D stack of more
+    than 49 images is a time-lapse, else a z-stack; 4D is (T, Z, Y, X)."""
+    if len(shape) == 3:
+        return (shape[0], 1) if shape[0] > 49 else (1, shape[0])
+    if len(shape) == 4:
+        return tuple(shape[:2])
+    return 1, 1
+
 def is_pos_prepped(images_path):
     filenames = filesystem.listdir(images_path)
     for filename in filenames:
@@ -2972,15 +2982,7 @@ class loadData:
             return
 
         if hasattr(self, 'img_data'):
-            if self.img_data.ndim == 3:
-                if len(self.img_data) > 49:
-                    self.SizeT, self.SizeZ = len(self.img_data), 1
-                else:
-                    self.SizeT, self.SizeZ = 1, len(self.img_data)
-            elif self.img_data.ndim == 4:
-                self.SizeT, self.SizeZ = self.img_data.shape[:2]
-            else:
-                self.SizeT, self.SizeZ = 1, 1
+            self.SizeT, self.SizeZ = guess_SizeT_SizeZ(self.img_data.shape)
         else:
             self.SizeT, self.SizeZ = 1, 1
         

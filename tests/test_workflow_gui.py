@@ -74,6 +74,17 @@ def noAutoAnsweredDialogs(_auto_answer_blocking_dialogs):
     assert _auto_answer_blocking_dialogs.answered == []
 
 
+@pytest.fixture(autouse=True)
+def noMetadataPrompt(monkeypatch):
+    """No prompt about the metadata of the Positions after loading (the
+    test data has minimal metadata.csv files): tested in
+    test_workflow_metadata_gui.py."""
+    monkeypatch.setattr(
+        workflow_main_window.WorkflowGui, '_warnPositionsMetadata',
+        lambda self: None
+    )
+
+
 class _Records(logging.Handler):
     def __init__(self):
         super().__init__(logging.DEBUG)
