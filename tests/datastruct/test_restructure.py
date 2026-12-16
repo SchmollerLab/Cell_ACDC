@@ -791,7 +791,7 @@ def test_missing_channel_file_is_named_in_the_hint(tmp_path, missing,
         f"No input TIFFs matched channel {missing!r} for position 'exp_2'."
     )
     assert info.value.hint == (
-        f'The file exp_2_{missing}.tif is missing (found for position '
+        f'The file exp_2_{missing}.tif is missing (in position '
         f"'exp_2': exp_2_{present}.tif). Please, add it to the source "
         'folder, or move the other files of this position out of it.'
     )
@@ -816,7 +816,7 @@ def test_hint_names_every_missing_file_of_per_file_timepoints(tmp_path):
         ))
     assert info.value.hint == (
         'The files exp_2_GFP2_t0.tif, exp_2_GFP2_t1.tif, exp_2_GFP2_t2.tif '
-        "and 1 more are missing (found for position 'exp_2': "
+        "and 1 more are missing (in position 'exp_2': "
         'exp_2_GFP_t0.tif, exp_2_GFP_t1.tif, exp_2_GFP_t2.tif and 1 more). '
         'Please, add them to the source folder, or move the other files of '
         'this position out of it.'
