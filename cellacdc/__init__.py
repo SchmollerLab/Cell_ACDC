@@ -124,6 +124,11 @@ def _warn_ask_install_package(
         '$answer is not a valid answer. '
         'Type "1" to run the commands now or "q" to quit.'
     )
+    if RUNNING_AS_SERVER:
+        # Model environment processes never ask: the client captures their
+        # output, so the question would wait unseen on the console's stdin
+        print(open_str)
+        sys.exit(message_on_exit)
     try:
         while True:
             answer = input(question)

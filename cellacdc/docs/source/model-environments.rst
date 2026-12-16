@@ -683,11 +683,14 @@ returns the ``ModelClient`` and stops the worker at the end.
 
 The integration test installs and runs models on a sample image. Specify 
 ``"MyModel"`` to test only that model, or remove ``-k "MyModel"`` to test all 
-models. Specify the sample image with the ``IMAGE_PATH`` variable inside
-``tests\test_all_model_environments.py`` file to set target image. Do not forget
-to activate your ``acdc`` environment.
+models. Specify the sample image (a single 2D frame) with the environment
+variable ``ACDC_TEST_IMAGE_PATH``, or with the ``IMAGE_PATH`` variable inside the
+``tests\test_all_model_environments.py`` file, which wins over the environment
+variable. Without either, the test is skipped. Do not forget to activate your
+``acdc`` environment.
 It is opt-in because it downloads a lot of data::
 
+    $env:ACDC_TEST_IMAGE_PATH = "C:\path\to\single_2D_frame.tif"
     python -X faulthandler -m pytest .\tests\test_all_model_environments.py -v -s  -rs --full-trace -k "MyModel"
 
 If your model needs special test arguments (for example a model file that

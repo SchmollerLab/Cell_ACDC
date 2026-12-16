@@ -421,6 +421,51 @@ def test_isolated_tensorflow_resolves_in_same_batch(monkeypatch):
     special.assert_not_called()
 
 
+def test_isolated_batch_keeps_pins_of_satisfied_packages(monkeypatch):
+    """typing-extensions>=4.16 was satisfied before the batch, so it was left
+    out and TF 2.12.1 downgraded it to 4.5 (pydantic of the worker broke)."""
+    from unittest.mock import Mock
+    from cellacdc.myutils import installs
+
+    satisfied = {"typing-extensions", "natsort"}
+    monkeypatch.setattr(
+        installs, "_check_single_package",
+        lambda spec, *a: (spec["pkg_name"] in satisfied, False),
+    )
+    batch = Mock()
+    monkeypatch.setattr(installs, "_install_pip_package", batch)
+    installs.check_install_package(
+        [{"pkg_name": "tensorflow", "min_version": "2.12",
+          "include_lower_version": True, "max_version": "2.13"},
+         {"pkg_name": "typing-extensions", "min_version": "4.16",
+          "include_lower_version": True},
+         "natsort", {"pkg_name": "baby", "pypi_name": "baby-seg"}],
+        python_exec="model-python", auto_install=True, is_cli=True,
+    )
+    batch.assert_called_once()
+    assert [arg.strip('"') for arg in batch.call_args.args[0]] == [
+        "tensorflow>=2.12,<2.13", "baby-seg", "typing-extensions>=4.16",
+    ]
+
+
+def test_server_mode_import_prompt_exits_without_asking(monkeypatch):
+    """Model environment processes (`--server`) run with captured output:
+    asking on the console's stdin hung the spec query of a broken env."""
+    from unittest.mock import Mock
+    import builtins
+    import cellacdc
+
+    ask = Mock(side_effect=EOFError)
+    monkeypatch.setattr(builtins, "input", ask)
+    monkeypatch.setattr(cellacdc, "RUNNING_AS_SERVER", True)
+    with pytest.raises(SystemExit) as exited:
+        cellacdc._warn_ask_install_package(
+            ["pip install --upgrade pydantic"], caller="Cell-ACDC",
+        )
+    ask.assert_not_called()
+    assert "pip install --upgrade pydantic" in str(exited.value.code)
+
+
 @pytest.mark.parametrize("installed, minimum, maximum, lower, upper, expected", [
     ("4.5", "4.16", "", True, False, False),
     ("4.16", "4.16", "", True, False, True),
