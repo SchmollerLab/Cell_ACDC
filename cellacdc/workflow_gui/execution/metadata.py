@@ -72,6 +72,18 @@ def _format(value):
     return f'{value:g}' if isinstance(value, float) else str(value)
 
 
+def _isUsed(record, field):
+    """Whether the value of `field` of `record` is known and used:
+    PhysicalSizeZ only for z-stacks, TimeIncrement only for time-lapses."""
+    if field not in record.values:
+        return False
+    if field == 'PhysicalSizeZ':
+        return record.values['SizeZ'] > 1
+    if field == 'TimeIncrement':
+        return record.values['SizeT'] > 1
+    return True
+
+
 @dataclasses.dataclass
 class PositionMetadata:
     """What the files of a Position tell (`collect`).
@@ -84,14 +96,17 @@ class PositionMetadata:
         metadata_csv (str): Path of its metadata.csv, None if missing.
         metadata_rows (dict): {row: value text} of its metadata.csv.
         values (dict): {field of `FIELDS`: value}, as the runs read them
-            (`load.loadData`).
+            (`load.loadData`; without SizeY, SizeX when `image_shape` is
+            not read).
         sources (dict): {field: where its value comes from}: `METADATA_CSV`,
-            `IMAGE` (SizeY, SizeX without them in metadata.csv), `GUESSED`
-            (SizeT, SizeZ without metadata.csv), `LAST_ENTERED` or
-            `DEFAULT`.
+            `IMAGE` (SizeY, SizeX: the runs read them from the image, also
+            when metadata.csv has them), `GUESSED` (SizeT, SizeZ without
+            metadata.csv), `LAST_ENTERED` or `DEFAULT`.
         image_file (str): The first channel file
             (`data.first_channel_file`).
-        image_shape (tuple): Its shape (squeezed), from the file header.
+        image_shape (tuple): Its shape (squeezed), from the file header;
+            None for a raw file linked by symlink.ini of a Position with
+            metadata.csv (only its pixels would tell).
         shape_problems (list): Why SizeT, SizeZ (or the SizeY, SizeX of
             metadata.csv) do not fit `image_shape`.
         channels (tuple): The channel names.
@@ -100,7 +115,8 @@ class PositionMetadata:
         roi_ids (tuple): IDs of the ROIs of the data prep ROI table, None
             without the table.
         free_roi (bool): The data prep has a free-hand ROI.
-        segm_info (bool): The data prep has a segmInfo.csv.
+        segm_info (set): Names of the image files that segmInfo.csv has
+            rows of (`inputs.segm_info_name`), None without segmInfo.csv.
         aligned (bool): The data prep aligned the images.
     """
     images_path: str
@@ -111,13 +127,13 @@ class PositionMetadata:
     values: dict = dataclasses.field(default_factory=dict)
     sources: dict = dataclasses.field(default_factory=dict)
     image_file: str = None
-    image_shape: tuple = ()
+    image_shape: tuple = None
     shape_problems: list = dataclasses.field(default_factory=list)
     channels: tuple = ()
     segmentations: dict = dataclasses.field(default_factory=dict)
     roi_ids: tuple = None
     free_roi: bool = False
-    segm_info: bool = False
+    segm_info: set = None
     aligned: bool = False
 
     @property
@@ -178,11 +194,12 @@ def _collectPosition(images_path, last_entered):
     """`PositionMetadata` of a Position (raises on unreadable files)."""
     basename, channels = filesystem.getBasenameAndChNames(images_path)
     files = filesystem.listdir(images_path)
-    image_file, _ = execution_data.first_channel_file(images_path)
-    shape = execution_inputs.file_shape(image_file)
+    image_file, channel = execution_data.first_channel_file(
+        images_path, basename, channels
+    )
     record = PositionMetadata(
         images_path, basename=basename, image_file=image_file,
-        image_shape=shape, channels=tuple(channels),
+        channels=tuple(channels),
     )
     # As `loadData.loadOtherFiles` finds it (the last one wins)
     metadata_files = [
@@ -194,43 +211,49 @@ def _collectPosition(images_path, last_entered):
         record.metadata_csv = os.path.join(images_path, metadata_files[-1])
         rows = _rows(load.read_metadata_csv(record.metadata_csv))
         record.metadata_rows = rows
+    # shortcut: a raw file linked by symlink.ini has no header that we
+    # read, so its shape is read (from the pixels) only to guess the sizes
+    # without metadata.csv; read the dims of bioio if its checks are wanted
+    if ';;' not in image_file or record.metadata_csv is None:
+        record.image_shape = execution_inputs.file_shape(image_file)
+    if record.metadata_csv is not None:
         for field in ('SizeT', 'SizeZ'):
             _setValue(record, field, rows, last_entered)
     else:
         # loadData reads no pixels of .h5 files, so it guesses nothing
         SizeTZ = (
             (1, 1) if image_file.endswith('.h5')
-            else load.guess_SizeT_SizeZ(shape)
+            else load.guess_SizeT_SizeZ(record.image_shape)
         )
         for field, value in zip(('SizeT', 'SizeZ'), SizeTZ):
             record.values[field], record.sources[field] = int(value), GUESSED
-    if 'SizeY' in rows:
-        for field in ('SizeY', 'SizeX'):
-            record.values[field] = int(float(rows[field]))
-            record.sources[field] = METADATA_CSV
-    else:
-        for field, value in zip(('SizeY', 'SizeX'), shape[-2:]):
-            record.values[field], record.sources[field] = int(value), IMAGE
     for field in PHYSICAL_FIELDS:
         _setValue(record, field, rows, last_entered)
 
     SizeT, SizeZ = record.values['SizeT'], record.values['SizeZ']
-    filename = os.path.basename(image_file.split(';;')[0])
-    try:
-        execution_data.to_tzyx(
-            np.broadcast_to(np.uint8(0), shape), SizeT, SizeZ,
-            name=f'The image "{filename}"'
-        )
-    except WorkflowError as err:
-        record.shape_problems.append(str(err))
-    image_YX = tuple(int(size) for size in shape[-2:])
-    metadata_YX = (record.values['SizeY'], record.values['SizeX'])
-    if metadata_YX != image_YX:
-        record.shape_problems.append(
-            f'Its metadata.csv has SizeY = {metadata_YX[0]} and SizeX = '
-            f'{metadata_YX[1]}, but the image "{filename}" has '
-            f'{image_YX[0]} x {image_YX[1]} pixels.'
-        )
+    if record.image_shape is not None:
+        shape = record.image_shape
+        # The runs read them from the image: those of metadata.csv may be
+        # stale (the crop of the data prep does not update them)
+        image_YX = tuple(int(size) for size in shape[-2:])
+        for field, value in zip(('SizeY', 'SizeX'), image_YX):
+            record.values[field], record.sources[field] = value, IMAGE
+        filename = os.path.basename(image_file.split(';;')[0])
+        try:
+            execution_data.to_tzyx(
+                np.broadcast_to(np.uint8(0), shape), SizeT, SizeZ,
+                name=f'The image "{filename}"'
+            )
+        except WorkflowError as err:
+            record.shape_problems.append(str(err))
+        if 'SizeY' in rows:
+            metadata_YX = (int(float(rows['SizeY'])), int(float(rows['SizeX'])))
+            if metadata_YX != image_YX:
+                record.shape_problems.append(
+                    f'Its metadata.csv has SizeY = {metadata_YX[0]} and SizeX '
+                    f'= {metadata_YX[1]}, but the image "{filename}" has '
+                    f'{image_YX[0]} x {image_YX[1]} pixels.'
+                )
 
     # The .npz first, as the input card reads them
     segm_files = sorted(
@@ -246,7 +269,7 @@ def _collectPosition(images_path, last_entered):
             ndim, SizeT, SizeZ
         )
 
-    # As `loadData.loadOtherFiles` finds them
+    # As `loadData.loadOtherFiles` finds them (the last one wins)
     roi_files = [file for file in files if file.endswith('dataPrepROIs_coords.csv')]
     if roi_files:
         roi_df = load.read_dataprep_roi_coords_csv(
@@ -257,7 +280,14 @@ def _collectPosition(images_path, last_entered):
                 int(roi_id) for roi_id in roi_df.index.get_level_values(0)
             }))
     record.free_roi = f'{basename}dataPrepFreeRoi.npz' in files
-    record.segm_info = any(file.endswith('segmInfo.csv') for file in files)
+    segm_info_files = [file for file in files if file.endswith('segmInfo.csv')]
+    if segm_info_files:
+        segm_info_df = load.read_segm_info_csv(
+            os.path.join(images_path, segm_info_files[-1]),
+            # Of old tables without file names, as `loadData` reads them
+            execution_inputs.segm_info_name(image_file, channel)
+        )
+        record.segm_info = set(segm_info_df.index.get_level_values(0))
     record.aligned = any(
         file.endswith(('_aligned.npz', '_aligned.h5', 'align_shift.npy'))
         for file in files
@@ -291,8 +321,10 @@ def cell_text(record, column):
     if column == METADATA_COLUMN:
         return 'no' if record.metadata_csv is None else 'yes'
     if column in FIELDS:
-        return _format(record.values[column])
+        return _format(record.values[column]) if column in record.values else ''
     if column == SHAPE_COLUMN:
+        if record.image_shape is None:
+            return ''
         return ' x '.join(str(size) for size in record.image_shape)
     if column == CHANNELS_COLUMN:
         return ', '.join(record.channels)
@@ -307,7 +339,7 @@ def cell_text(record, column):
             parts.append(f'ROIs {", ".join(map(str, record.roi_ids))}')
         for has, text in (
                 (record.free_roi, 'free-hand ROI'),
-                (record.segm_info, 'segmInfo.csv'),
+                (record.segm_info is not None, 'segmInfo.csv'),
                 (record.aligned, 'aligned')):
             if has:
                 parts.append(text)
@@ -322,8 +354,10 @@ def cell_source(record, column):
         return f'The Position cannot be read: {record.error}'
     if column == METADATA_COLUMN:
         return record.metadata_csv or 'The Position has no metadata.csv'
-    if column in FIELDS:
+    if column in FIELDS and column in record.sources:
         return SOURCE_TEXTS[record.sources[column]]
+    if column in (*FIELDS, SHAPE_COLUMN) and record.image_shape is None:
+        return 'Not read: the image is a raw file linked by symlink.ini'
     if column == SHAPE_COLUMN:
         return f'From the header of {os.path.basename(record.image_file)}'
     if column == DATA_PREP_COLUMN:
@@ -336,9 +370,11 @@ def data_mismatches(records):
     (`collect`): Positions that cannot be read, without metadata.csv or
     with values from fallbacks (last metadata entered, defaults), sizes
     not fitting the image, values that differ between the Positions
-    (SizeT only 'info': video lengths often differ), channels and
-    segmentations missing in some Positions or 2D in some and 3D in
-    others. Levels: 'warning' or 'info'."""
+    (SizeT only 'info': video lengths often differ; values from the
+    fallbacks are reported as such; compared as shown, `_format`),
+    channels and segmentations missing in some Positions or 2D in some and
+    3D in others. PhysicalSizeZ counts only for z-stacks and TimeIncrement
+    only for time-lapses (`_isUsed`). Levels: 'warning' or 'info'."""
     issues = []
     readable = [record for record in records if record.error is None]
     for record in records:
@@ -365,7 +401,7 @@ def data_mismatches(records):
         for source in (LAST_ENTERED, DEFAULT):
             items = tuple(
                 (field, record.values[field]) for field in FIELDS
-                if record.sources[field] == source
+                if _isUsed(record, field) and record.sources[field] == source
             )
             if items:
                 fallbacks.setdefault((source, items), []).append(
@@ -393,17 +429,22 @@ def data_mismatches(records):
             ))
 
     for field in FIELDS:
+        # {value as shown: Images folders}
         by_value = {}
         for record in readable:
-            by_value.setdefault(record.values[field], []).append(
+            # Fallback values: reported above
+            if not _isUsed(record, field):
+                continue
+            if record.sources[field] in (LAST_ENTERED, DEFAULT):
+                continue
+            by_value.setdefault(_format(record.values[field]), []).append(
                 record.images_path
             )
         if len(by_value) < 2:
             continue
         common = max(by_value, key=lambda value: len(by_value[value]))
         groups = '; '.join(
-            f'{_format(value)} in {_names(paths)}'
-            for value, paths in by_value.items()
+            f'{value} in {_names(paths)}' for value, paths in by_value.items()
         )
         issues.append(Mismatch(
             'info' if field == 'SizeT' else 'warning',
@@ -448,6 +489,11 @@ def data_mismatches(records):
     return issues
 
 
+# `_MetadataPosition.relPath`: the messages of `preparePosition` name it,
+# then the Positions with the same message (`workflow_issues`)
+_POSITIONS = '\x00'
+
+
 class _MetadataPosition:
     """A Position as `CardRunner.preparePosition` and the `output_meta` of
     the cards read it (sizes, paths), from its `PositionMetadata` (no image
@@ -455,7 +501,7 @@ class _MetadataPosition:
     def __init__(self, record):
         self.images_path = record.images_path
         self.basename = record.basename
-        self.relPath = record.name
+        self.relPath = _POSITIONS
         self.sizesSetBy = None
         self.posData = types.SimpleNamespace(
             SizeT=record.values['SizeT'], SizeZ=record.values['SizeZ'],
@@ -463,24 +509,24 @@ class _MetadataPosition:
         )
 
 
-def _inputSizeZ(execution, card, position):
-    """SizeZ of input 1 of `card` on `position`, None if unknown (not
-    connected, known only once computed, or a problem that the runs and
-    the other checks report)."""
+def _inputMeta(execution, card, position):
+    """`data.Meta` of input 1 of `card` on `position`, None if not
+    connected or for a problem that the runs and the other checks report."""
     if 0 not in card.inputs:
         return None
     source_id, port = card.inputs[0]
     try:
-        return execution.outputMetas(position, source_id)[port].SizeZ
+        return execution.outputMetas(position, source_id)[port]
     except WorkflowError:
         return None
 
 
 def _sameValue(first, second):
     """Whether two texts of values (card parameter, metadata.csv) are the
-    same number, or the same text."""
+    same number to the 6 decimals that the dialogs keep (`FloatLineEdit`:
+    a pixel size of 0.1083333 becomes 0.108333), or the same text."""
     try:
-        return float(first) == float(second)
+        return round(float(first), 6) == round(float(second), 6)
     except ValueError:
         return first == second
 
@@ -492,6 +538,86 @@ def _issue(level, card, items, message):
     if not paths:
         return []
     return [Mismatch(level, message(_names(paths)), paths, (), card.card_id)]
+
+
+def _zstackIssues(card, positions, execution):
+    """Problems of the z-stack card `card` on `positions` ([(record,
+    prepared _MetadataPosition)]) that its `run` refuses: z-slices beyond
+    the input's SizeZ, browsed z-slices that are not one per frame,
+    segmInfo.csv missing or without the rows of the input channel."""
+    content = card.content
+    mode = content['collapse_3d_to_2d']
+    # Only z-stacks are collapsed: [(record, position, input meta)]
+    zstacks = []
+    for record, position in positions:
+        meta = _inputMeta(execution, card, position)
+        if meta is not None and meta.SizeZ is not None and meta.SizeZ > 1:
+            zstacks.append((record, position, meta))
+    issues = []
+    if mode == 'single_plane_data_prep_loaded':
+        issues += _issue('error', card, [
+            item for item in zstacks if item[0].segm_info is None
+        ], lambda names: (
+            f'{card.label} uses the z-slices of the data prep, but '
+            f'segmInfo.csv is missing in {names}: run the data prep '
+            'module there or select another mode.'
+        ))
+        if not zstacks:
+            return issues
+        # The rows of the channel file: known only for input cards
+        source = execution.workflow.cards[card.inputs[0][0]]
+        if source.card_key != 'input_image':
+            return issues
+        channel = source.content['selected_value']
+        if not channel or os.path.isabs(channel):
+            return issues
+        missing = []
+        for record, position, _ in zstacks:
+            filepath = load.get_filename_from_channel(
+                position.images_path, channel, basename=position.basename
+            )
+            # No file: reported by the input card
+            if record.segm_info is None or not filepath:
+                continue
+            name = execution_inputs.segm_info_name(filepath, channel)
+            if name not in record.segm_info:
+                missing.append((record,))
+        issues += _issue('error', card, missing, lambda names: (
+            f'{card.label} uses the z-slices of the data prep, but '
+            f'segmInfo.csv has none of the channel "{channel}" in {names}: '
+            'run the data prep module on this channel there or select '
+            'another mode.'
+        ))
+        return issues
+
+    if mode == 'single_plane_z_slice':
+        # 0-based
+        z_slices = [content['single_plane_z_slice'] - 1]
+    elif mode == 'single_plane_data_prep_browse':
+        z_slices = content['single_plane_browse_values'] or []
+        source = content['single_plane_browse_source']
+        SizeTs = {meta.SizeT for *_, meta in zstacks} - {len(z_slices), None}
+        for SizeT in sorted(SizeTs):
+            issues += _issue('error', card, [
+                item for item in zstacks if item[2].SizeT == SizeT
+            ], lambda names: (
+                f'{card.label} has {len(z_slices)} z-slices from "{source}", '
+                f'but the input has {SizeT} frames in {names}: browse a table '
+                'with one z-slice per frame.'
+            ))
+    else:
+        return []
+    for SizeZ in sorted({meta.SizeZ for *_, meta in zstacks}):
+        beyond = [z + 1 for z in z_slices if not 0 <= z < SizeZ]
+        if not beyond:
+            continue
+        issues += _issue('error', card, [
+            item for item in zstacks if item[2].SizeZ == SizeZ
+        ], lambda names: (
+            f'{card.label} uses z-slice {beyond[0]}, but the input has '
+            f'{SizeZ} z-slices in {names}.'
+        ))
+    return issues
 
 
 def _cardIssues(card, positions, execution):
@@ -515,31 +641,7 @@ def _cardIssues(card, positions, execution):
             f'The {what} "{selection}" of {card.label} is missing in {names}.'
         ))
     elif card.card_key == 'zstack_manipulation':
-        mode = content['collapse_3d_to_2d']
-        if mode not in ('single_plane_z_slice', 'single_plane_data_prep_loaded'):
-            return []
-        sizes = [
-            (record, _inputSizeZ(execution, card, position))
-            for record, position in positions
-        ]
-        zstacks = [(record, SizeZ) for record, SizeZ in sizes if SizeZ and SizeZ > 1]
-        if mode == 'single_plane_data_prep_loaded':
-            issues += _issue('error', card, [
-                item for item in zstacks if not item[0].segm_info
-            ], lambda names: (
-                f'{card.label} uses the z-slices of the data prep, but '
-                f'segmInfo.csv is missing in {names}: run the data prep '
-                'module there or select another mode.'
-            ))
-            return issues
-        z_slice = content['single_plane_z_slice']
-        for SizeZ in sorted({SizeZ for _, SizeZ in zstacks}):
-            issues += _issue('error', card, [
-                item for item in zstacks if item[1] == SizeZ < z_slice
-            ], lambda names: (
-                f'{card.label} uses z-slice {z_slice}, but the input has '
-                f'{SizeZ} z-slices in {names}.'
-            ))
+        issues += _zstackIssues(card, positions, execution)
     elif card.card_key == 'crop_images':
         if content['crop_images_mode'] != 'crop_data_prep_loaded':
             return []
@@ -596,15 +698,14 @@ def workflow_issues(workflow, records):
 
     Errors (level 'error', the run would stop there): sizes edited in the
     input cards that disagree with a Position's metadata.csv or with each
-    other (`CardRunner.preparePosition` of every card), and for the cards
-    that runs run (`Workflow.runOrder`): input channels and segmentations
-    missing in some Positions, a z-slice beyond a Position's SizeZ (z-stack
-    card, single plane), segmInfo.csv or the ROI table of the data prep
-    missing where the z-stack or crop mode reads them, and Save
-    segmentation in Positions without metadata.csv. Warnings: parameters
-    of the Segment and Track cards named like a metadata.csv row whose
-    value differs from a Position's (their default is the first
-    Position's value).
+    other (`CardRunner.preparePosition` of every card; one error per card
+    and message), and for the cards that runs run (`Workflow.runOrder`):
+    input channels and segmentations missing in some Positions, the
+    z-stack card's problems (`_zstackIssues`), the ROI table of the data
+    prep missing where the crop mode reads it, and Save segmentation in
+    Positions without metadata.csv. Warnings: parameters of the Segment
+    and Track cards named like a metadata.csv row whose value differs from
+    a Position's (their default is the first Position's value).
 
     Returns:
         list: [Mismatch] with the card IDs.
@@ -612,18 +713,25 @@ def workflow_issues(workflow, records):
     issues = []
     execution = engine.WorkflowExecution(workflow)
     positions = []
+    # {(card ID, message): [(record,)]} of the Positions that cannot be
+    # prepared (as `WorkflowExecution.preparePosition`)
+    unprepared = {}
     for record in records:
         if record.error is not None:
             continue
         position = _MetadataPosition(record)
         try:
-            execution.preparePosition(position)
+            for card_id in workflow.order:
+                card = workflow.cards[card_id]
+                workflow.runners[card.card_key].preparePosition(card, position)
         except WorkflowError as err:
-            issues.append(Mismatch(
-                'error', str(err), (record.images_path,), ('SizeT', 'SizeZ')
-            ))
+            unprepared.setdefault((card_id, str(err)), []).append((record,))
             continue
         positions.append((record, position))
+    for (card_id, message), items in unprepared.items():
+        issues += _issue('error', workflow.cards[card_id], items, lambda names: (
+            message.replace(_POSITIONS, names)
+        ))
     for card_id in workflow.runOrder:
         issues += _cardIssues(workflow.cards[card_id], positions, execution)
     return issues

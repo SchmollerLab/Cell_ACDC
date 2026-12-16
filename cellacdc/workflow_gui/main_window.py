@@ -399,7 +399,9 @@ class WorkflowGui(QMainWindow):
     def _checkWorkflowIssues(self, showWarnings=True):
         """Validate the workflow; show and highlight its issues (with
         `showWarnings` also its warnings, which do not block runs). Return
-        True if it has no issues."""
+        True if it has no issues. The metadata of the Positions is read
+        again: the user may have fixed the files as the issues say."""
+        self.positionsMetadata = workflow_execution_metadata.collect(self.data)
         is_valid, errors = self.validateWorkflowGraph(log_errors=True)
         warnings = self._workflowWarnings() if showWarnings else []
         self._refreshWorkflowValidationLabel()
@@ -654,10 +656,13 @@ class WorkflowGui(QMainWindow):
             action.setEnabled(unlocked)
         data_actions = (
             self.saveAction, self.saveNewAction, self.openImagesAction,
-            self.runAction, self.positionsMetadataAction,
+            self.runAction,
         )
         for action in data_actions:
             action.setEnabled(unlocked and self.data_loaded)
+        self.positionsMetadataAction.setEnabled(
+            unlocked and bool(self.positionsMetadata)
+        )
 
     @contextmanager
     def _lockIoActions(self):
@@ -832,6 +837,8 @@ class WorkflowGui(QMainWindow):
         self._updateUndoRedoActions()
         self.setUnsavedWork(True)
         self.preview.workflowChanged()
+        # E.g. a z-slice confirmed in a dialog
+        self._refreshWorkflowValidationLabel()
 
     def _resetHistory(self):
         """Clear undo/redo stacks."""
@@ -984,6 +991,8 @@ class WorkflowGui(QMainWindow):
             return False
 
         self._unloadedExpPaths = {}
+        # It shows the previous Positions
+        self._closePositionsMetadataDialog()
         # New data, a new or loaded workflow: models released, cache emptied
         self.preview.reset()
         self._rebuildSidebarCards(build_widgets=True)
@@ -1036,19 +1045,11 @@ class WorkflowGui(QMainWindow):
         if not warnings:
             return
 
-        max_items = 10
-        items = '<br>'.join(
-            f'- {html.escape(issue.message, quote=False)}'
-            for issue in warnings[:max_items]
-        )
-        if len(warnings) > max_items:
-            items += (
-                f'<br>... and {len(warnings) - max_items} more (listed in '
-                'the log).'
-            )
+        # The messages name up to 10 Positions: listed in the details
         txt = html_utils.paragraph(
-            'The metadata of the loaded Positions has <b>mismatches</b> that '
-            f'may give wrong results:<br><br>{items}<br><br>'
+            'The metadata of the loaded Positions has '
+            f'<b>{len(warnings)} mismatch(es)</b> that may give wrong '
+            'results (listed below and in the log).<br><br>'
             'The workflow reads the sizes of each Position as listed in '
             '"Metadata of the Positions..." (File menu). Please, check them '
             'and correct the metadata.csv files if needed.<br><br>'
@@ -1057,7 +1058,11 @@ class WorkflowGui(QMainWindow):
         msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         showButton, _okButton = msg.warning(
             self, 'Metadata of the Positions', txt,
-            buttonsTexts=('Show metadata table...', 'Ok')
+            buttonsTexts=('Show metadata table...', 'Ok'),
+            # Read as HTML
+            detailsText='\n\n'.join(
+                html.escape(issue.message, quote=False) for issue in warnings
+            ),
         )
         if msg.clickedButton is showButton:
             self._showPositionsMetadata()
@@ -1066,11 +1071,10 @@ class WorkflowGui(QMainWindow):
         """Show the table of the metadata of the loaded Positions with their
         mismatches (`dialogs.metadata.PositionsMetadataDialog`, not
         modal)."""
-        # Qt5 triggers disabled actions too (disabled until data is loaded)
-        if not self.data_loaded:
+        # Qt5 triggers disabled actions too (disabled without Positions)
+        if not self.positionsMetadata:
             return
-        if self._positionsMetadataDialog is not None:
-            self._positionsMetadataDialog.close()
+        self._closePositionsMetadataDialog()
         records = self.positionsMetadata
         self._positionsMetadataDialog = (
             workflow_dialogs_metadata.PositionsMetadataDialog(
@@ -1079,6 +1083,15 @@ class WorkflowGui(QMainWindow):
             )
         )
         self._positionsMetadataDialog.show()
+
+    def _closePositionsMetadataDialog(self):
+        """Close and delete the table of the metadata of the Positions, if
+        any."""
+        if self._positionsMetadataDialog is None:
+            return
+        self._positionsMetadataDialog.close()
+        self._positionsMetadataDialog.deleteLater()
+        self._positionsMetadataDialog = None
 
     def _loadExperimentData(self):
         """Ask for the experiment folders and load them (an empty selection
@@ -1112,6 +1125,8 @@ class WorkflowGui(QMainWindow):
             return False
 
         self._notifyDialogsNewImageLoaded()
+        # The workflow on the new Positions
+        self._refreshWorkflowValidationLabel()
         if selectedExpPaths:
             self.logger.info(f'Loaded data from {len(self.data)} positions.')
         else:
@@ -1806,14 +1821,21 @@ class WorkflowGui(QMainWindow):
         previews read it) on the loaded Positions; [] without Positions or
         cards, or when the workflow cannot be read (its other validation
         issues or its save tell why). Computed again only when the data or
-        the workflow (`_captureWorkflowState` without the card positions)
-        changed."""
+        what is written changed: every card (also those whose first dialog
+        is open) with the live content of its dialog, and the
+        connections."""
         if not self.positionsMetadata or not self.dropZone.cards:
             return []
-        state = self._captureWorkflowState()
-        for card in state['cards'].values():
-            del card['position']
-        key = repr(state)
+        key = repr((
+            self._linesState(),
+            [
+                (
+                    card_id, {**self._cardState(proxy), 'position': None},
+                    proxy.widget().dialog.getContent(),
+                )
+                for card_id, proxy in self.dropZone.cards.items()
+            ],
+        ))
         cache = self._metadataIssuesCache
         # The validation asks several times per change: a snapshot takes
         # tens of ms (files)
@@ -1856,24 +1878,18 @@ class WorkflowGui(QMainWindow):
             return True
 
         self._logErrors('Workflow warnings:', warnings)
-        max_items = 10
-        items = '<br>'.join(
-            f'- {html.escape(warning, quote=False)}'
-            for warning in warnings[:max_items]
-        )
-        if len(warnings) > max_items:
-            items += (
-                f'<br>... and {len(warnings) - max_items} more (listed in '
-                'the log).'
-            )
         msg = widgets_message_box.myMessageBox(wrapText=False, parent=self)
         txt = html_utils.paragraph(
-            'The workflow has <b>warnings</b> on the loaded Positions:'
-            f'<br><br>{items}<br><br>'
+            f'The workflow has <b>{len(warnings)} warning(s)</b> on the '
+            'loaded Positions (listed below and in the log).<br><br>'
             'Do you want to <b>run</b> it anyway?'
         )
         msg.warning(
-            self, 'Run anyway?', txt, buttonsTexts=('Cancel', 'Run anyway')
+            self, 'Run anyway?', txt, buttonsTexts=('Cancel', 'Run anyway'),
+            # Read as HTML
+            detailsText='\n\n'.join(
+                html.escape(warning, quote=False) for warning in warnings
+            ),
         )
         return not msg.cancel
 

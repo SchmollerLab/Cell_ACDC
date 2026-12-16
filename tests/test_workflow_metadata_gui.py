@@ -3,17 +3,21 @@ package docstring): the prompt after loading data, the table "Metadata of
 the Positions..." and the validation of the workflow on every Position
 (errors block Run, warnings ask "Run anyway?")."""
 import os
+import shutil
 
 import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QColor
 from qtpy.QtTest import QTest
 
+from cellacdc.shared.widgets import message_box as widgets_message_box
 from cellacdc.workflow_gui.dialogs import metadata as workflow_dialogs_metadata
 from cellacdc.workflow_gui.execution import metadata as execution_metadata
-from tests.test_workflow_execution import BASENAME, write_position
+from tests.test_workflow_execution import (
+    BASENAME, write_position, zstack_content,
+)
 from tests.test_workflow_gui import (  # noqa: F401 (fixtures)
-    _addCard, _answerPrompts, _connect, _selectExperimentFolders,
+    _addCard, _answerPrompts, _clickOk, _connect, _selectExperimentFolders,
     answeredPreInit, app, buildWin, noAutoAnsweredDialogs,
 )
 from tests.test_workflow_metadata import set_metadata
@@ -21,11 +25,13 @@ from tests.test_workflow_metadata import set_metadata
 pytestmark = [pytest.mark.gui, pytest.mark.slow]
 
 
-def _experiment(tmp_path, PhysicalSizeX=0.5, GFP=True, metadata=True):
-    """Experiment folder with two Positions (phase, segm, full metadata);
-    the second with `PhysicalSizeX`, without GFP if not `GFP` and without
-    metadata.csv if not `metadata`."""
-    exp_path = str(tmp_path / 'exp')
+def _experiment(
+        tmp_path, PhysicalSizeX=0.5, GFP=True, metadata=True, name='exp'
+    ):
+    """Experiment folder `name` with two Positions (phase, segm, full
+    metadata); the second with `PhysicalSizeX`, without GFP if not `GFP`
+    and without metadata.csv if not `metadata`."""
+    exp_path = str(tmp_path / name)
     write_position(exp_path, pos=1, channels={'phase': None, 'GFP': None})
     second = write_position(
         exp_path, pos=2,
@@ -36,6 +42,25 @@ def _experiment(tmp_path, PhysicalSizeX=0.5, GFP=True, metadata=True):
     else:
         os.remove(os.path.join(second, f'{BASENAME}metadata.csv'))
     return {exp_path: ['Position_1', 'Position_2']}
+
+
+def _answerPromptsWithDetails(monkeypatch, answer):
+    """Record the (title, text, details) of the message boxes shown and
+    click the button with the text `answer`."""
+    shown = []
+
+    def exec_(self):
+        shown.append((
+            self.windowTitle(), ' '.join(label.text() for label in self.labels),
+            self.detailsTextWidget.toPlainText(),
+        ))
+        next(
+            button for button in self.buttons
+            if button.text().strip() == answer
+        ).click()
+
+    monkeypatch.setattr(widgets_message_box.myMessageBox, 'exec_', exec_)
+    return shown
 
 
 def _loadedWindow(buildWin, selectedExpPaths):
@@ -58,17 +83,24 @@ def test_loading_positions_with_mismatches_shows_one_prompt(
     the tool tips), also from the File menu once data is loaded."""
     selectedExpPaths = _experiment(tmp_path, PhysicalSizeX=0.25, GFP=False)
     _selectExperimentFolders(monkeypatch, selectedExpPaths)
-    shown = _answerPrompts(monkeypatch, answer='Show metadata table...')
+    shown = _answerPromptsWithDetails(monkeypatch, 'Show metadata table...')
     win = buildWin()
     assert not win.positionsMetadataAction.isEnabled()
     win._onNewWorkflowTriggered()
     # The window is raised after 50 ms
     QTest.qWait(100)
 
-    ((title, text),) = shown
+    # The messages (up to 10 Positions each) only in the details: a box as
+    # wide as the screen, force-wrapped, with long folder names
+    ((title, text, details),) = shown
     assert title == 'Metadata of the Positions'
-    assert 'PhysicalSizeX differs between the Positions' in text
-    assert 'The channel "GFP" is missing in exp/Position_2.' in text
+    assert '<b>2 mismatch(es)</b>' in text
+    assert 'differs' not in text
+    assert details == (
+        'PhysicalSizeX differs between the Positions: 0.5 in exp/Position_1; '
+        '0.25 in exp/Position_2.\n\n'
+        'The channel "GFP" is missing in exp/Position_2.'
+    )
     assert (
         ' - [WARNING]: PhysicalSizeX differs between the Positions: 0.5 in '
         'exp/Position_1; 0.25 in exp/Position_2.'
@@ -133,6 +165,91 @@ def test_validation_reports_the_errors_on_every_position(
     assert win._analyzeWorkflowGraphIssues()[1] == {saveCard.card_id}
     assert win.validationStatusLabel.text() == '1 issue(s) in Workflow'
 
+    # Fixed as the error says: Run reads the metadata again
+    images_path = os.path.join(next(iter(win.selectedExpPaths)), '{}', 'Images')
+    shutil.copy(
+        os.path.join(images_path.format('Position_1'), f'{BASENAME}metadata.csv'),
+        images_path.format('Position_2')
+    )
+    assert win._checkWorkflowIssues()
+    assert win.validationStatusLabel.text() == 'Looking good!'
+
+
+def test_validation_of_a_cancelled_new_card(buildWin, tmp_path):
+    """The issues of a new card whose first dialog is open are dropped when
+    it is cancelled (they were cached under a key without the card: an
+    issue on a removed card, KeyError when highlighting it)."""
+    win = _loadedWindow(buildWin, _experiment(tmp_path, metadata=False))
+    segmCard = _addCard(win, 'input_segmentation')
+    saveCard = _addCard(win, 'save_segmentation', x=250, ok=False)
+    _connect(win, segmCard, 0, saveCard, 0)
+    assert win.validationStatusLabel.text() == '1 issue(s) in Workflow'
+
+    saveCardId = saveCard.card_id
+    saveCard.dialog.close()
+    assert list(win.dropZone.cards) == [segmCard.card_id]
+    errors, issue_card_ids, _ = win._analyzeWorkflowGraphIssues()
+    assert not [error for error in errors if 'Save segmentation' in error]
+    assert saveCardId not in issue_card_ids
+
+
+def test_validation_label_after_ok_and_after_loading_other_positions(
+        buildWin, tmp_path, monkeypatch
+    ):
+    """The toolbar label shows the issues of a content confirmed with OK
+    and of the workflow on newly loaded Positions; the table of the
+    previous Positions is closed."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path, pos=1, SizeZ=5)
+    write_position(exp_path, pos=2, SizeZ=3)
+    win = _loadedWindow(buildWin, {exp_path: ['Position_1', 'Position_2']})
+    imgCard = _addCard(win, 'input_image')
+    zCard = _addCard(win, 'zstack_manipulation', x=250)
+    saveCard = _addCard(win, 'save_image', x=500)
+    _connect(win, imgCard, 0, zCard, 0)
+    _connect(win, zCard, 0, saveCard, 0)
+    assert win.validationStatusLabel.text() == 'Looking good!'
+
+    zCard._openDialog()
+    zCard.dialog.setContent(zstack_content(
+        collapse_3d_to_2d='single_plane_z_slice', single_plane_z_slice=4
+    ))
+    _clickOk(zCard.dialog)
+    assert win.validationStatusLabel.text() == '1 issue(s) in Workflow'
+
+    zCard._openDialog()
+    zCard.dialog.setContent(zstack_content())
+    _clickOk(zCard.dialog)
+    assert win.validationStatusLabel.text() == 'Looking good!'
+    win._showPositionsMetadata()
+    dialog = win._positionsMetadataDialog
+
+    _selectExperimentFolders(
+        monkeypatch, _experiment(tmp_path, metadata=False, name='other')
+    )
+    _answerPrompts(monkeypatch, answer='Ok')
+    for card in (imgCard, zCard, saveCard):
+        win.dropZone.removeCard(card)
+    segmCard = _addCard(win, 'input_segmentation')
+    saveSegmCard = _addCard(win, 'save_segmentation', x=250)
+    _connect(win, segmCard, 0, saveSegmCard, 0)
+    assert win.validationStatusLabel.text() == 'Looking good!'
+    assert win._loadExperimentData()
+    assert not dialog.isVisible()
+    assert win._positionsMetadataDialog is None
+    assert win.validationStatusLabel.text() == '1 issue(s) in Workflow'
+    # The window is raised after 50 ms
+    QTest.qWait(100)
+
+
+def test_metadata_table_only_with_positions(buildWin):
+    """Without Positions ("continue without images") there is no table to
+    show."""
+    win = buildWin()
+    assert win._setExperimentData({})
+    assert win.data_loaded
+    assert not win.positionsMetadataAction.isEnabled()
+
 
 def test_warnings_do_not_block_runs_but_ask_first(
         buildWin, tmp_path, monkeypatch
@@ -161,9 +278,13 @@ def test_warnings_do_not_block_runs_but_ask_first(
 
     saves = []
     monkeypatch.setattr(win, '_saveBeforeRun', lambda: saves.append(1))
-    shown = _answerPrompts(monkeypatch, answer='Cancel')
+    shown = _answerPromptsWithDetails(monkeypatch, 'Cancel')
     win._onRunWorkflowTriggered()
-    assert [title for title, _ in shown] == ['Run anyway?']
+    # The messages only in the details (they name up to 10 Positions)
+    assert [(title, details) for title, _, details in shown] == [
+        ('Run anyway?', 'Check the pixel size.')
+    ]
+    assert 'Check the pixel size.' not in shown[0][1]
     assert saves == []
 
     shown = _answerPrompts(monkeypatch, answer='Run anyway')

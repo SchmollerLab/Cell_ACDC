@@ -87,7 +87,7 @@ Read `CODEMAP.md` first to find where code lives: package tree (one line per mod
  `FunctionParamsDialog` emits every edit live (step kwargs, preview);
  `PreProcessingSelector.askSetParams` re-emits `original_function_kwargs` on cancel.
  `myMessageBox` (`shared/widgets/message_box.py`) buttons given as text get their icon from `getPushButton` (`shared/widgets/push_buttons.py`) by keyword, first match wins (cancel/abort, yes/ok/continue, "set" anywhere, no/"do not "/"don't ", delete, "add ", 3D/2D, overwrite or text starting with "save", rename, try again): word the button text accordingly instead of building buttons by hand.
- Commands and paths of `myMessageBox(commands=)`, `<copiable>` blocks and `CopiableCommandWidget` are plain text (escaped for display, copied as given): never pre-escape them (`&gt;` was shown literally, #1366).
+ Commands and paths of `myMessageBox(commands=)`, `<copiable>` blocks and `CopiableCommandWidget` are plain text (escaped for display, copied as given): never pre-escape them (`&gt;` was shown literally, #1366). Its `detailsText` is the opposite: HTML (`setDetailedText` only turns newlines into `<br>`), so escape plain text there (`html.escape`).
  `QDialogListbox` (`shared/widgets/item_views.py`):
  Ctrl+Click empties even a single-choice list (Escape now cancels single choices, it clears multi-selections), so pass `allowEmptySelection=False` wherever an answer is required (viewer `selectItem`, the `gui/mixins/overlay.py` channel/segmentation pickers): an empty OK otherwise returns nothing and the calling flow ends silently (happened with the premade base layer).
  The flag refuses only an empty OK: additional buttons (segmentation module "Do not track", utils/concat.py "No, do not copy") answer without a selection.

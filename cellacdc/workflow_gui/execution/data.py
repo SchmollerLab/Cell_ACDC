@@ -276,15 +276,18 @@ def squeeze_tzyx(arr):
     return arr
 
 
-def first_channel_file(images_path):
+def first_channel_file(images_path, basename=None, chNames=None):
     """(file path, channel name) of the first channel of the Position in
     `images_path` that has a file, in the order of `getBasenameAndChNames`
-    (the file of the channel as every module finds it).
+    (the file of the channel as every module finds it). `basename` and
+    `chNames`: those of `getBasenameAndChNames` if known (it lists the
+    folder several times).
 
     Raises:
         FileNotFoundError: The Position has no channel file.
     """
-    basename, chNames = filesystem.getBasenameAndChNames(images_path)
+    if chNames is None:
+        basename, chNames = filesystem.getBasenameAndChNames(images_path)
     for chName in chNames:
         # basename: the channel `GFP` must not find `mGFP.tif`
         filePath = load.get_filename_from_channel(

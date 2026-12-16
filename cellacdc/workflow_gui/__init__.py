@@ -60,19 +60,24 @@ and the errors of the workflow on the loaded Positions
 z-slice beyond a Position's SizeZ). Its warnings (model parameters named
 like a metadata.csv row that differ from a Position's) are shown too (the
 toolbar button counts them when there are no issues) but do not block:
-Run asks "Run anyway?" first. The issues are computed again only when the
-workflow or the data changed.
+Run asks "Run anyway?" first (the messages in its details). The issues are
+computed again only when the data or what a save writes changed (every
+card, also one whose first dialog is open, with its dialog's content, and
+the connections); the label is refreshed after every change, OK of a
+dialog and data load, and Run and a click on the label read the metadata
+of the Positions again (the user may have fixed the files meanwhile).
 
 Metadata of the Positions: the dialogs take their sizes and defaults from
 the first Position, while every Position runs with its own metadata.
 Loading data (New, Load Workflow with its folders, Open New Image Folder)
 reads the metadata.csv and file headers of every Position
 (`execution.metadata.collect`, spec: the `execution` package docstring),
-logs the mismatches and shows the warnings in one prompt ("Show metadata
-table..." opens the table). "Metadata of the Positions..." (File menu)
-shows a read-only table, Positions by fields (value per cell, its source
-in the tool tip, mismatching cells highlighted), with the mismatches below
-it.
+logs the mismatches and shows the warnings in one prompt (their number in
+the text, the messages in its details; "Show metadata table..." opens the
+table). "Metadata of the Positions..." (File menu, enabled with loaded
+Positions) shows a read-only table, Positions by fields (value per cell,
+its source in the tool tip, mismatching cells highlighted), with the
+mismatches below it; loading other data closes it.
 
 "Run workflow..." (toolbar, File menu, Ctrl+R) refuses a workflow with
 issues and asks to save unsaved changes first: a run reads the saved folder,

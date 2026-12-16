@@ -8,6 +8,7 @@ import os
 import numpy as np
 import pandas as pd
 import pytest
+import skimage.io
 
 from cellacdc import _run, load
 from cellacdc.workflow_gui.execution import data as execution_data
@@ -33,6 +34,16 @@ def set_metadata(images_path, drop=(), **rows):
     for name, value in rows.items():
         df.at[name, 'values'] = value
     df.to_csv(path)
+
+
+def write_segm_info(images_path, channel='phase', frames=(0, 1)):
+    """segmInfo.csv of the data prep with z-slice 1 (0-based) of `frames` of
+    the file of `channel`."""
+    pd.DataFrame({
+        'filename': [f'{BASENAME}{channel}'] * len(frames),
+        'frame_i': list(frames), 'z_slice_used_dataPrep': [1] * len(frames),
+        'which_z_proj': ['single z-slice'] * len(frames),
+    }).to_csv(os.path.join(images_path, f'{BASENAME}segmInfo.csv'), index=False)
 
 
 def image_input(selection='phase', edited_sizes=None):
@@ -86,7 +97,7 @@ def test_collect_reads_metadata_csv_and_file_headers(tmp_path, monkeypatch):
         os.path.join(images_path, f'{BASENAME}dataPrepROIs_coords.csv'),
         {0: (0, 14, 0, 12, 0), 3: (2, 9, 1, 6, 0)}
     )
-    open(os.path.join(images_path, f'{BASENAME}segmInfo.csv'), 'w').close()
+    write_segm_info(images_path)
 
     def no_pixels(*args, **kwargs):
         raise AssertionError('The pixels were read')
@@ -105,7 +116,8 @@ def test_collect_reads_metadata_csv_and_file_headers(tmp_path, monkeypatch):
     assert record.channels == ('phase',)
     assert record.segmentations == {'segm': 1, 'segm_3D': 3}
     assert record.roi_ids == (0, 3)
-    assert record.segm_info and not record.free_roi and not record.aligned
+    assert record.segm_info == {f'{BASENAME}phase'}
+    assert not record.free_roi and not record.aligned
     assert execution_metadata.data_mismatches([record]) == []
     texts = {
         column: execution_metadata.cell_text(record, column)
@@ -194,19 +206,21 @@ def test_mismatches_of_the_positions(tmp_path):
     assert issue('exp/Position_5 cannot be read: ').level == 'warning'
     no_csv = issue('metadata.csv is missing in exp/Position_3: SizeT and')
     assert no_csv.positions == (third,)
+    # 2D and a single frame: PhysicalSizeZ and TimeIncrement are not used
     assert issue(
-        'exp/Position_3: PhysicalSizeX = 1, PhysicalSizeY = 1, PhysicalSizeZ '
-        '= 1, TimeIncrement = 1 come from the default values'
-    ).fields == execution_metadata.PHYSICAL_FIELDS
+        'exp/Position_3: PhysicalSizeX = 1, PhysicalSizeY = 1 come from the '
+        'default values'
+    ).fields == ('PhysicalSizeX', 'PhysicalSizeY')
     assert issue('exp/Position_2: PhysicalSizeZ = 1 comes from the default')
     assert 'does not fit' in issue('exp/Position_4: The image').message
     sizeT = issue('SizeT differs between the Positions: ')
     assert sizeT.level == 'info'
     sizeZ = issue('SizeZ differs between the Positions: ')
     assert sizeZ.level == 'warning' and sizeZ.positions == (second,)
+    # Without the default of Position_3 (reported above)
     assert issue(
         'PhysicalSizeX differs between the Positions: 0.5 in exp/Position_1, '
-        'exp/Position_4; 0.25 in exp/Position_2; 1 in exp/Position_3.'
+        'exp/Position_4; 0.25 in exp/Position_2.'
     ).fields == ('PhysicalSizeX',)
     assert issue('The channel "GFP" is missing in ').positions == (
         second, third, fourth
@@ -226,6 +240,7 @@ def test_workflow_errors_are_the_problems_that_stop_runs(tmp_path):
     exp_path = str(tmp_path / 'exp')
     first = write_position(exp_path, pos=1)
     second = write_position(exp_path, pos=2, metadata=False, channels={'GFP': None})
+    third = write_position(exp_path, pos=3)
     cards = {
         0: image_input(edited_sizes={'SizeT': 3, 'SizeZ': 1}),
         1: ('save_image', {'end_name': 'copy'}),
@@ -233,12 +248,20 @@ def test_workflow_errors_are_the_problems_that_stop_runs(tmp_path):
         3: ('save_segmentation', {'end_name': 'copy'}),
     }
     issues, save_dir = issues_of(
-        tmp_path, cards, [((0, 0), (1, 0)), ((2, 0), (3, 0))], [first, second]
+        tmp_path, cards, [((0, 0), (1, 0)), ((2, 0), (3, 0))],
+        [first, second, third]
     )
     assert [(issue.level, issue.card_id) for issue in issues] == [
-        ('error', None), ('error', '0'), ('error', '3')
+        ('error', '0'), ('error', '0'), ('error', '3')
     ]
-    assert 'metadata.csv of exp/Position_1 has SizeT = 2' in issues[0].message
+    # One error for the Positions with the same sizes, on the card
+    assert issues[0].positions == (first, third)
+    assert issues[0].message == (
+        'card 0 ("Input image") reads the data with SizeT = 3 and SizeZ = 1, '
+        'but the metadata.csv of exp/Position_1, exp/Position_3 has SizeT = 2 '
+        'and SizeZ = 1: correct the sizes in the card (Metadata...) or in the '
+        'metadata.csv file.'
+    )
     assert issues[1].message == (
         'The channel "phase" of card 0 ("Input image") is missing in '
         'exp/Position_2.'
@@ -265,7 +288,7 @@ def test_workflow_errors_of_the_zstack_and_crop_cards(tmp_path):
         os.path.join(second, f'{BASENAME}dataPrepROIs_coords.csv'),
         {2: (0, 14, 0, 12, 0)}
     )
-    open(os.path.join(first, f'{BASENAME}segmInfo.csv'), 'w').close()
+    write_segm_info(first)
     cards = {
         0: image_input(),
         1: ('zstack_manipulation', zstack_content(
@@ -298,6 +321,173 @@ def test_workflow_errors_of_the_zstack_and_crop_cards(tmp_path):
     assert {issue.level for issue in issues} == {'error'}
 
 
+def test_zstack_card_browsed_z_slices_on_every_position(tmp_path):
+    """Browsed z-slices (one per frame, 0-based): Positions whose input has
+    another number of frames or fewer z-slices are errors, as the run
+    refuses them."""
+    exp_path = str(tmp_path / 'exp')
+    first = write_position(exp_path, pos=1, SizeZ=3)
+    second = write_position(exp_path, pos=2, SizeT=3, SizeZ=3)
+    cards = {
+        0: image_input(),
+        1: ('zstack_manipulation', zstack_content(
+            collapse_3d_to_2d='single_plane_data_prep_browse',
+            single_plane_browse_values=[0, 1]
+        )),
+        2: ('zstack_manipulation', zstack_content(
+            collapse_3d_to_2d='single_plane_data_prep_browse',
+            single_plane_browse_values=[2, 3]
+        )),
+        3: ('save_image', {'end_name': 'one'}),
+        4: ('save_image', {'end_name': 'two'}),
+    }
+    lines = [((0, 0), (1, 0)), ((0, 0), (2, 0)), ((1, 0), (3, 0)), ((2, 0), (4, 0))]
+    issues, save_dir = issues_of(tmp_path, cards, lines, [first, second])
+    assert [(issue.card_id, issue.message) for issue in issues] == [
+        ('1', 'card 1 ("Zstack manipulation") has 2 z-slices from "", but '
+         'the input has 3 frames in exp/Position_2: browse a table with one '
+         'z-slice per frame.'),
+        ('2', 'card 2 ("Zstack manipulation") has 2 z-slices from "", but '
+         'the input has 3 frames in exp/Position_2: browse a table with one '
+         'z-slice per frame.'),
+        ('2', 'card 2 ("Zstack manipulation") uses z-slice 4, but the input '
+         'has 3 z-slices in exp/Position_1, exp/Position_2.'),
+    ]
+    with pytest.raises(execution_data.WorkflowError, match='z-slice 4'):
+        run_workflow(save_dir)
+
+
+def test_zstack_card_needs_the_segm_info_rows_of_its_channel(tmp_path):
+    """The z-slices of the data prep are saved per channel file: a
+    segmInfo.csv without the rows of the input channel is an error, as the
+    run refuses it (checked for inputs straight from an input card)."""
+    images_path = write_position(
+        str(tmp_path / 'exp'), SizeZ=3, channels={'phase': None, 'GFP': None}
+    )
+    write_segm_info(images_path, channel='phase')
+    cards = {
+        0: image_input('GFP'),
+        1: image_input('phase'),
+        2: ('zstack_manipulation', zstack_content(
+            collapse_3d_to_2d='single_plane_data_prep_loaded'
+        )),
+        3: ('zstack_manipulation', zstack_content(
+            collapse_3d_to_2d='single_plane_data_prep_loaded'
+        )),
+        4: ('save_image', {'end_name': 'one'}),
+        5: ('save_image', {'end_name': 'two'}),
+        6: ('zstack_manipulation', zstack_content()),
+        7: ('zstack_manipulation', zstack_content(
+            collapse_3d_to_2d='single_plane_data_prep_loaded'
+        )),
+        8: ('save_image', {'end_name': 'three'}),
+    }
+    lines = [
+        ((0, 0), (2, 0)), ((1, 0), (3, 0)), ((2, 0), (4, 0)), ((3, 0), (5, 0)),
+        ((0, 0), (6, 0)), ((6, 0), (7, 0)), ((7, 0), (8, 0)),
+    ]
+    issues, save_dir = issues_of(tmp_path, cards, lines, [images_path])
+    assert [(issue.card_id, issue.message) for issue in issues] == [(
+        '2', 'card 2 ("Zstack manipulation") uses the z-slices of the data '
+        'prep, but segmInfo.csv has none of the channel "GFP" in '
+        'exp/Position_1: run the data prep module on this channel there or '
+        'select another mode.'
+    )]
+    with pytest.raises(execution_data.WorkflowError, match='has no z-slice'):
+        run_workflow(save_dir)
+
+
+def test_values_are_compared_as_shown_and_where_used(tmp_path):
+    """Pixel sizes that differ only beyond the shown digits are the same;
+    PhysicalSizeZ of 2D data and TimeIncrement of single frames are not
+    used: no mismatches."""
+    exp_path = str(tmp_path / 'exp')
+    first = write_position(exp_path, pos=1, SizeT=1)
+    second = write_position(exp_path, pos=2, SizeT=1)
+    # Data structure (7 decimals) and metadata dialog (6 decimals)
+    set_metadata(first, PhysicalSizeX=0.1083333)
+    set_metadata(second, PhysicalSizeX=0.108333, PhysicalSizeZ=0.35)
+    set_metadata(second, TimeIncrement=180, drop=('PhysicalSizeY',))
+    issues = execution_metadata.data_mismatches(
+        execution_metadata.collect([first, second])
+    )
+    assert [issue.message for issue in issues] == [
+        'exp/Position_2: PhysicalSizeY = 1 comes from the default values, not '
+        'from metadata.csv.'
+    ]
+
+
+def test_size_YX_are_those_of_the_image(tmp_path):
+    """Runs read SizeY, SizeX from the image: a stale metadata.csv (the data
+    prep crop does not update them) gives the shape warning only, not a
+    difference with Positions of the same image size."""
+    exp_path = str(tmp_path / 'exp')
+    first = write_position(exp_path, pos=1)
+    second = write_position(exp_path, pos=2)
+    set_metadata(first, SizeY=512, SizeX=512)
+    records = execution_metadata.collect([first, second])
+    assert (records[0].values['SizeY'], records[0].values['SizeX']) == (12, 14)
+    assert records[0].sources['SizeY'] == execution_metadata.IMAGE
+    assert [issue.message for issue in execution_metadata.data_mismatches(
+        records
+    )] == [
+        'exp/Position_1: Its metadata.csv has SizeY = 512 and SizeX = 512, but '
+        f'the image "{BASENAME}phase.tif" has 12 x 14 pixels.'
+    ]
+
+
+def test_raw_files_linked_by_symlink_ini_are_not_read(tmp_path, monkeypatch):
+    """A Position whose image is a raw file linked by symlink.ini (the
+    pixels only tell its shape) and that has metadata.csv: the image is not
+    read, its shape and SizeY, SizeX are unknown and not compared."""
+    raw_path = str(tmp_path / 'raw.tif')
+    skimage.io.imsave(
+        raw_path, np.zeros((2, 12, 14), np.uint16), check_contrast=False
+    )
+    exp_path = str(tmp_path / 'exp')
+    first = write_position(exp_path, pos=1)
+    second = write_position(exp_path, pos=2, channels={})
+    load.save_symlink_ini_from_image_filepath(
+        raw_path, second, 'phase', basename=BASENAME
+    )
+
+    def no_pixels(*args, **kwargs):
+        raise AssertionError('The pixels were read')
+
+    monkeypatch.setattr(load, 'load_image_file', no_pixels)
+    records = execution_metadata.collect([first, second])
+    record = records[1]
+    assert record.error is None
+    assert record.image_file.endswith('symlink.ini;;phase')
+    assert record.image_shape is None
+    assert 'SizeY' not in record.values and record.values['SizeT'] == 2
+    assert execution_metadata.cell_text(record, 'SizeY') == ''
+    assert execution_metadata.cell_text(record, 'Image shape') == ''
+    assert execution_metadata.cell_source(record, 'SizeY') == (
+        'Not read: the image is a raw file linked by symlink.ini'
+    )
+    assert not [
+        issue for issue in execution_metadata.data_mismatches(records)
+        if 'Size' in issue.message
+    ]
+
+
+def test_collect_lists_each_folder_a_few_times(tmp_path, monkeypatch):
+    """Collecting runs on every load and validation: each Images folder is
+    listed at most 6 times (9 before, also for the channel file)."""
+    paths = [write_position(str(tmp_path / 'exp'), pos=pos) for pos in (1, 2)]
+    listed = []
+    listdir = os.listdir
+
+    def counting_listdir(path='.'):
+        listed.append(path)
+        return listdir(path)
+
+    monkeypatch.setattr(os, 'listdir', counting_listdir)
+    execution_metadata.collect(paths)
+    assert len(listed) <= 6 * len(paths)
+
+
 def test_model_parameters_named_like_metadata_rows_warn(tmp_path):
     """Segment card parameters named like a metadata.csv row (their default
     is the first Position's value) that differ from a Position's value:
@@ -305,11 +495,13 @@ def test_model_parameters_named_like_metadata_rows_warn(tmp_path):
     exp_path = str(tmp_path / 'exp')
     first = write_position(exp_path, pos=1)
     second = write_position(exp_path, pos=2)
+    # 7 decimals (data structure); the dialog keeps 6 (FloatLineEdit)
+    set_metadata(first, PhysicalSizeX=0.1083333)
     set_metadata(second, PhysicalSizeX=0.25)
     cards = {
         0: image_input(),
         1: ('segment', (
-            '[fake.init]\nPhysicalSizeX = 0.5\n\n'
+            '[fake.init]\nPhysicalSizeX = 0.108333\n\n'
             '[fake.segment]\nTimeIncrement = 60\ndiameter = 30\n'
         ), 'fake'),
         2: ('save_segmentation', {'end_name': 'fake'}),
@@ -322,8 +514,8 @@ def test_model_parameters_named_like_metadata_rows_warn(tmp_path):
         'warning', '1', (second,)
     )
     assert issue.message == (
-        'The parameter "PhysicalSizeX" = 0.5 of card 1 ("Segment") differs '
-        'from the metadata.csv of exp/Position_2 (0.25).'
+        'The parameter "PhysicalSizeX" = 0.108333 of card 1 ("Segment") '
+        'differs from the metadata.csv of exp/Position_2 (0.25).'
     )
 
 
