@@ -1,7 +1,11 @@
 r"""Opt-in integration tests that install and run every public segmentation model.
 
 PowerShell:
+    $env:ACDC_TEST_IMAGE_PATH = "C:\path\to\single_2D_frame.tif"
     python -X faulthandler -m pytest .\tests\test_all_model_environments.py -v -s --tb=short
+
+The sample image is `IMAGE_PATH` below or, if that is not set, the environment
+variable ACDC_TEST_IMAGE_PATH. Without either the tests are skipped.
 
 These tests can download large dependencies and model weights. They use isolated
 model environments only, never fall back to the main interpreter, and default to
@@ -31,14 +35,18 @@ MODEL_NAMES = sorted(
     path.parent.name for path in MODEL_ROOT.glob("*/acdcSegment.py")
     if not path.parent.name.startswith("_")
 )
+# A path set here wins over the environment variable
 IMAGE_PATH = (
-    # r'/home/stegosaurus/Downloads/JA E#15.10 B7_001_001_s01_DAPI.tif'
-)
+    # r"C:\path\to\single_2D_frame.tif"
+) or os.environ.get("ACDC_TEST_IMAGE_PATH", "")
 pytestmark = [
     pytest.mark.models,
     pytest.mark.skipif(
         not IMAGE_PATH,
-        reason="Set IMAGE_PATH to enable dependency/weight downloads and inference.",
+        reason=(
+            "Set IMAGE_PATH or the environment variable ACDC_TEST_IMAGE_PATH "
+            "to enable dependency/weight downloads and inference."
+        ),
     ),
 ]
 
