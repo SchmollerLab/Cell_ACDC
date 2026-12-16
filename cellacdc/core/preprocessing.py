@@ -6,7 +6,6 @@ GUI's pre-processing cards (`read_recipe_ini`). The steps themselves live
 in preprocess.py.
 """
 import inspect
-import re
 from typing import List, Dict, Any, Iterable, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
@@ -41,21 +40,10 @@ def read_recipe_ini(ini_path):
     cp = config.ConfigParser()
     with open(ini_path, encoding='utf-8') as file:
         cp.read_file(file)
-    sections = sorted(
-        (
-            section for section in cp.sections()
-            if section.startswith('acdc.preprocess.step')
-        ),
-        key=lambda section: int(re.findall(r'step(\d+)', section)[0])
-    )
-    recipe = []
-    for section in sections:
-        kwargs = dict(cp[section])
-        method = kwargs.pop('method')
-        recipe.append({
-            'method': method,
-            'kwargs': config.cast_preprocess_kwargs(method, kwargs),
-        })
+    recipe = config.preprocess_ini_items_to_recipe({
+        section.removeprefix('acdc.'): cp[section]
+        for section in cp.sections()
+    }) or []
     return {
         'recipe': recipe,
         'keep_input_data_type': cp.getboolean(

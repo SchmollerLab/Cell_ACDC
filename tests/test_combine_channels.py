@@ -79,14 +79,54 @@ def test_every_formula_function_runs():
               'max_val': 0.9}
         for key in arrays
     }
-    two_args = {'Min', 'Max', 'min', 'max', 'Mod', 'root', 'atan2', 'arctan2'}
+    two_args = {
+        'Min', 'Max', 'min', 'max', 'Mod', 'root', 'atan2', 'arctan2', 'hypot'
+    }
     for name in core_combine_channels.FORMULA_FUNCTIONS:
         args = 'img1, img2' if name in two_args else 'img1'
+        if name == 'clip':
+            args = 'img1, 0.3, 0.5'
         output, _ = core_combine_channels.combine_arrays(
-            steps, arrays, {1: False, 2: False}, f'{name}({args}) + img2',
+            steps, dict(arrays), {1: False, 2: False}, f'{name}({args}) + img2',
             keep_input_data_type=False,
         )
         assert output.shape == (2, 4, 5), name
+
+
+@pytest.mark.parametrize('formula, expected', [
+    ('log2(img1)', np.log2), ('exp2(img1)', np.exp2),
+    ('square(img1)', np.square), ('hypot(img1, img1)', lambda x: np.hypot(x, x)),
+    ('clip(img1, 0.3, 0.5)', lambda x: np.clip(x, 0.3, 0.5)),
+])
+def test_numpy_functions_of_old_formulas_still_run(formula, expected):
+    """numpy functions that formulas used before the allowlist (unknown to
+    sympy, evaluated by numpy) are still allowed and give numpy's values."""
+    image = np.array([[0.25, 0.4, 0.75]])
+    steps = {1: {'name': 'img1', 'binarize': 'No', 'min_val': 0, 'max_val': 1}}
+    combine = core_combine_channels.combine_arrays
+    # The output is rescaled to (0, 1): compare with the rescaled values
+    output, _ = combine(
+        steps, {1: image}, {1: False}, formula, keep_input_data_type=False
+    )
+    assert np.allclose(output, skimage.exposure.rescale_intensity(
+        expected(image), out_range=(0, 1)
+    ))
+
+
+def test_subtracting_segmentations_sets_negatives_to_zero():
+    """A segmentation result below 0 is 0, not wrapped to huge IDs."""
+    s1 = np.array([[1, 0, 0, 0]], np.uint32)
+    s2 = np.array([[0, 2, 0, 0]], np.uint32)
+    steps = {
+        key: {'name': f's{key}', 'binarize': 'No', 'min_val': 0, 'max_val': 1}
+        for key in (1, 2)
+    }
+    output, _ = core_combine_channels.combine_arrays(
+        steps, {1: s1, 2: s2}, {1: True, 2: True}, 's1 - s2',
+        keep_input_data_type=False, output_as_segm=True,
+    )
+    assert output.dtype == np.uint32
+    assert np.array_equal(output, [[1, 0, 0, 0]])
 
 
 @pytest.mark.parametrize('dtype', [np.uint32, np.int16])

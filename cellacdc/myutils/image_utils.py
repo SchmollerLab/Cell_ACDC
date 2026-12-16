@@ -315,8 +315,12 @@ def convert_to_dtype_or_cast(data: np.ndarray, dtype):
     )
     if is_float_scale and np.issubdtype(dtype, np.integer):
         info = np.iinfo(dtype)
-        scaled = np.round(data.astype(np.float64) * info.max)
-        return np.clip(scaled, info.min, info.max).astype(dtype)
+        # In place: one float64 copy of the stack, not two
+        scaled = data.astype(np.float64)
+        scaled *= info.max
+        np.round(scaled, out=scaled)
+        np.clip(scaled, info.min, info.max, out=scaled)
+        return scaled.astype(dtype)
     return data.astype(dtype)
 
 

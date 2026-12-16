@@ -1725,13 +1725,14 @@ def test_crop_sets_the_offset_and_drops_the_annotations(tmp_path):
     assert len(logs) == 1 and 'card 3 ("Card")' in logs[0]
     assert 'Position_1' in logs[0] and 'not passed on' in logs[0]
 
-    # Nested: the ROI is in the coordinates of the cropped input
-    write_roi_table(roi_path, {0: (1, 4, 2, 5, 0)})
+    # Nested: the ROI is in the Position's frame, as data prep ROIs
+    write_roi_table(roi_path, {0: (3, 6, 3, 6, 0)})
     nested = _run_image_runner(
         runner, 'crop_images',
         crop_content('crop_data_browse', roi_id=0, source=roi_path),
         {0: out}, logs,
     )
+    assert np.array_equal(nested.data, segm.data[..., 3:6, 3:6])
     assert nested.crop == {'y_top': 3, 'x_left': 3, 'SizeY': 12, 'SizeX': 14}
     assert len(logs) == 1
 

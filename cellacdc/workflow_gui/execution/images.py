@@ -300,9 +300,10 @@ class CropImagesRunner(engine.CardRunner):
     `crop_browse_source` ('crop_data_browse', the same for every Position;
     read by `load.read_dataprep_roi_coords_csv`). Images already cropped to
     the ROI by the data prep (Y, X sizes equal to the ROI's) are passed
-    through. The ROI is in the coordinates of the input; the output's
-    `crop` adds its offset to the input's (the frame size stays the
-    Position's). Segmentations keep their IDs, but not their annotations
+    through. The ROI is in the coordinates of the Position's frame, moved
+    by the `crop` of an input already cropped by another Crop card; the
+    output's `crop` adds its offset to the input's (the frame size stays
+    the Position's). Segmentations keep their IDs, but not their annotations
     (`_withoutAnnotations`: objects may be cut).
     """
     card_key = 'crop_images'
@@ -354,6 +355,12 @@ class CropImagesRunner(engine.CardRunner):
                 f'{position.relPath}.'
             )
         coords = load.dataprep_roi_coords(roi_df, roi_id)
+        if data.crop is not None:
+            # ROIs are in the Position's frame: into the cropped input's
+            for side in ('y_top', 'y_bottom'):
+                coords[side] -= data.crop['y_top']
+            for side in ('x_left', 'x_right'):
+                coords[side] -= data.crop['x_left']
         Y, X = data.data.shape[-2:]
         if (Y, X) == (coords['size_y'], coords['size_x']):
             # Cropped by the data prep (or the ROI is the whole image)
