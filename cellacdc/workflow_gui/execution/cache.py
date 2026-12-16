@@ -29,6 +29,7 @@ class ResultCache:
     least recently used first when they hold more than `max_bytes`; an
     entry larger than `max_bytes` is not stored. An entry whose array
     another entry holds (an output passed on unchanged) counts 0 bytes.
+    `regions` tells what is held for a signature (the GUI's cache marks).
 
     Args:
         max_bytes (int): Default: a quarter of the computer's RAM.
@@ -79,6 +80,16 @@ class ResultCache:
             self.nbytes += nbytes
             while self.nbytes > self.max_bytes:
                 self._pop(next(iter(self._entries)))
+
+    def regions(self, signature):
+        """{port: [Region]} held for the outputs of the card with
+        `signature` (least recently used first), {} for none."""
+        held = {}
+        with self._lock:
+            for entry_signature, port, region in self._entries:
+                if entry_signature == signature:
+                    held.setdefault(port, []).append(region)
+        return held
 
     def _pop(self, key):
         self.nbytes -= self._entries.pop(key)[1]

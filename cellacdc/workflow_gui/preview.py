@@ -2,22 +2,22 @@
 docstring, "Previews"): `WorkflowPreview` keeps a snapshot of the window's
 workflow, the preview session and the result cache of the preview
 Position, evaluates the previews in a worker thread and shows each card's
-node info on the card; `WorkflowPreviewWindow` shows a frame and z-slice
-of a card's output (or the rows of a frame of a measurements table)."""
+cache state on the card; `WorkflowPreviewWindow` shows a frame and z-slice
+of a card's output (or the rows of a frame of a measurements table) in the
+image viewer of `plot.imshow` (`ImShow`), whose scroll bars ask them."""
 import os
 import tempfile
 import traceback
 
 import numpy as np
-from qtpy.QtCore import QObject, Qt, QThread
+from qtpy.QtCore import QObject, Qt, QThread, QTimer
 from qtpy.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QLabel, QTableWidget, QTableWidgetItem,
-    QVBoxLayout,
+    QWIDGETSIZE_MAX, QComboBox, QDialog, QFormLayout, QLabel, QTableWidget,
+    QTableWidgetItem, QVBoxLayout,
 )
 
 from cellacdc import _palettes, colors, plot, qutils
 from cellacdc.shared.widgets import imshow_window as widgets_imshow_window
-from cellacdc.shared.widgets import numeric_inputs as widgets_numeric_inputs
 from . import cards as workflow_cards
 from . import workers as workflow_workers
 from .execution import cache as workflow_execution_cache
@@ -61,12 +61,23 @@ def statusText(infos):
     return ' '.join(parts)
 
 
-def nodeInfoTooltip(info, stale, images_path):
-    """Tool tip of a card with its `NodeInfo` on the preview Position;
-    `stale`: the card or a card upstream changed since."""
-    status = f'{info.status} (outdated: the workflow changed)' if stale else info.status
+def regionText(region):
+    """A `Region` as shown in the GUI (1-based): 'all', 'frames 1, 3',
+    'frames 1, z-slices 2', ..."""
+    if region == Region.ALL:
+        return 'all'
+    text = f'frames {_indicesText(region.frames)}'
+    if region.z_slices is not None:
+        text += f', z-slices {_indicesText(region.z_slices)}'
+    return text
+
+
+def nodeInfoLines(info, stale):
+    """Tool tip lines of the last evaluation (`NodeInfo`) of a card;
+    `stale`: of an older version of the card or of a card upstream."""
+    version = ' (older version)' if stale else ''
     lines = [
-        f'Preview of {_positionName(images_path)}: {status}',
+        f'Last evaluation{version}: {info.status}',
         f'Asked frames: {_indicesText(info.region.frames)}, '
         f'z-slices: {_indicesText(info.region.z_slices)}',
     ]
@@ -77,7 +88,24 @@ def nodeInfoTooltip(info, stale, images_path):
         lines.append(f'Time: {info.duration:.2f} s')
     if info.error is not None:
         lines.append(f'Error: {info.error}')
-    return qutils.wrap_tooltip('\n'.join(lines))
+    return lines
+
+
+# Tool tip texts of the cache marks (`WorkflowPreview.cacheState`)
+_CACHE_STATE_TEXTS = {
+    'none': 'nothing cached',
+    'cached': 'cached',
+    'stale': 'outdated (the card or a card upstream changed)',
+    'error': 'error',
+}
+
+
+def previewSource(zone, card_id):
+    """(card ID, output port) connected to the input of the Preview card
+    `card_id` on the canvas `zone`, None if none is."""
+    return next(
+        (start for start, end in zone.lines if end == (card_id, 0)), None
+    )
 
 
 def labelsLut(lab):
@@ -94,13 +122,18 @@ class WorkflowPreview(QObject):
 
     The snapshot is the window's workflow written into a temporary folder
     (`WorkflowGui.writeWorkflowFolder`) and read back
-    (`execution.engine.Workflow`, then the folder is removed). It is
-    rebuilt after each workflow change (`workflowChanged`) only while no
-    card dialog is open (open dialogs hold edits not confirmed yet: the
+    (`execution.engine.Workflow`, then the folder is removed) with the
+    signatures of its cards on the preview Position (no evaluation, no
+    model preparation). It is rebuilt after each workflow change
+    (`workflowChanged`, also new data; once the event that changed it
+    is handled) while data is loaded, no card
+    dialog is open (open dialogs hold edits not confirmed yet: the
     snapshot is rebuilt when the last one closes, `dialogHidden`) and no
-    evaluation runs, and only when needed: while the preview window is
-    open or the cards show node infos. A snapshot that cannot be built
-    (e.g. a `WorkflowError` such as a cycle) is the preview's error.
+    evaluation runs. A snapshot that cannot be built (e.g. a
+    `WorkflowError` such as a cycle) is the preview's error.
+
+    Each card shows its cache state on the preview Position
+    (`updateCardMarks`, `cacheState`), from the moment it is added.
 
     One `PreviewSession` and one `ResultCache` serve the preview Position
     (selected in the preview window, default the first loaded one): the
@@ -137,12 +170,17 @@ class WorkflowPreview(QObject):
         # The snapshot is older than the workflow
         self._dirty = True
         # Latest request not started: (card_id, port, frame, z); request
-        # evaluated: (frame, z)
+        # evaluated: (frame, z) (z None: all, the MAX projection)
         self._pending = self._running = None
         # Preparing cards or evaluating (`_startNext` waits)
         self._busy = False
         self._aborted = False
         self._thread = self._worker = None
+        # `_refresh` once the current event is handled: the changes made
+        # together (e.g. an OK and its dialog closing) rebuild once
+        self._refreshTimer = QTimer(self)
+        self._refreshTimer.setSingleShot(True)
+        self._refreshTimer.timeout.connect(self._refresh)
 
     def imagesPath(self):
         """Images folder of the preview Position (None without data)."""
@@ -152,10 +190,15 @@ class WorkflowPreview(QObject):
 
     def setImagesPath(self, images_path):
         """Preview the Position `images_path`: the cache keeps only its
-        results from its next request on."""
+        results from now on (from its next request while evaluating)."""
         self._imagesPath = images_path
         self.nodeInfo = {}
-        self._updateCardMarks()
+        if self.workflow is not None and not self._busy:
+            self._usePosition(self.workflow)
+        else:
+            # Known when the snapshot is used on the Position
+            self.signatures = {}
+        self.updateCardMarks()
 
     def showCard(self, card_id):
         """Open the preview window on the output of the card `card_id`."""
@@ -164,15 +207,15 @@ class WorkflowPreview(QObject):
         self.window.showCard(card_id)
 
     def workflowChanged(self):
-        """A change of the window's workflow: rebuild the snapshot when
-        possible (`_refresh`)."""
+        """A change of the window's workflow (also new data): rebuild the
+        snapshot when possible (`_refresh`)."""
         self._dirty = True
-        self._refresh()
+        self._refreshTimer.start()
 
     def dialogHidden(self):
         """A card dialog closed: the snapshot can be rebuilt if it was
         waiting for it."""
-        self._refresh()
+        self._refreshTimer.start()
 
     def _dialogOpen(self):
         return any(
@@ -180,18 +223,21 @@ class WorkflowPreview(QObject):
             for proxy in self.gui.dropZone.cards.values()
         )
 
+    def _canRebuild(self):
+        """The snapshot is outdated and can be rebuilt now."""
+        return (
+            self._dirty and not self._busy and self.imagesPath() is not None
+            and not self._dialogOpen()
+        )
+
     def _refresh(self):
-        """Rebuild an outdated snapshot if needed and possible, show the
-        card marks and preview again."""
-        if not self._dirty or self._busy or self._dialogOpen():
-            return
-        window_open = self.window is not None and self.window.isVisible()
-        if not (window_open or self.nodeInfo):
-            return
-        self._rebuild()
-        self._updateCardMarks()
-        if window_open:
-            self.window.requestCurrent()
+        """Rebuild an outdated snapshot if possible (then preview again if
+        the window is open) and show the card marks."""
+        if self._canRebuild():
+            self._rebuild()
+            if self.window is not None and self.window.isVisible():
+                self.window.requestCurrent()
+        self.updateCardMarks()
 
     def _rebuild(self):
         """New snapshot of the workflow (no dialog open), on the preview
@@ -240,24 +286,24 @@ class WorkflowPreview(QObject):
             self.gui.logger.info(''.join(traceback.format_exception(err)))
 
     def request(self, card_id, port, frame, z):
-        """Preview frame `frame` and z-slice `z` of output `port` of the
-        card `card_id` (str) in the window (replaces the pending
-        request)."""
+        """Preview frame `frame` and z-slice `z` (None: the MAX projection
+        of all z-slices of the frame) of output `port` of the card
+        `card_id` (str) in the window (replaces the pending request)."""
         self._pending = (card_id, port, frame, z)
         self._startNext()
 
     def _startNext(self):
         if self._busy or self._pending is None:
             return
-        if self._dirty and not self._dialogOpen():
+        if self._canRebuild():
             self._rebuild()
-            self._updateCardMarks()
+            self.updateCardMarks()
         elif (
                 self.workflow is not None
                 and self._position.images_path != self.imagesPath()
             ):
             self._usePosition(self.workflow)
-            self._updateCardMarks()
+            self.updateCardMarks()
         card_id, port, frame, z = self._pending
         self._pending = None
         if self.workflow is None:
@@ -279,7 +325,8 @@ class WorkflowPreview(QObject):
                 # Unknown number of z-slices: all of them (sizes of the
                 # result)
                 z_slices = (
-                    None if meta.SizeZ is None else (min(z, meta.SizeZ - 1),)
+                    None if meta.SizeZ is None or z is None
+                    else (min(z, meta.SizeZ - 1),)
                 )
                 self.window.setSizes(meta.SizeT, meta.SizeZ)
                 plan = self.session.plan(
@@ -353,6 +400,7 @@ class WorkflowPreview(QObject):
         close the preview window (new data, new or loaded workflow,
         closing the workflow window)."""
         self.stop()
+        self._refreshTimer.stop()
         self._busy = False
         if self.session is not None:
             self.session.release()
@@ -362,7 +410,7 @@ class WorkflowPreview(QObject):
         self.nodeInfo, self._imagesPath, self._dirty = {}, None, True
         if self.window is not None:
             self.window.close()
-        self._updateCardMarks()
+        self.updateCardMarks()
 
     def runStarting(self):
         """Stop the previews for Run workflow; return its `caches`: this
@@ -374,7 +422,7 @@ class WorkflowPreview(QObject):
     def runFinished(self, execution):
         """Show the node infos of the run (`execution`) on the preview
         Position and preview again (the run filled the cache)."""
-        if self._dirty and not self._busy and not self._dialogOpen():
+        if self._canRebuild():
             self._rebuild()
         self._recordNodeInfo(execution.nodeInfo)
         if self.window is not None and self.window.isVisible():
@@ -389,13 +437,56 @@ class WorkflowPreview(QObject):
             if images_path == self.imagesPath():
                 self.nodeInfo[card_id] = (info, self.signatures.get(card_id))
                 new_infos.append(info)
-        self._updateCardMarks()
+        self.updateCardMarks()
         return new_infos
 
-    def _updateCardMarks(self):
-        """Show the node info of the preview Position on each card: a
-        mark ('done', 'error', 'stale') and the tool tip."""
-        for card_id, proxy in self.gui.dropZone.cards.items():
+    def cacheState(self, card_id, ports):
+        """(mark, tool tip) of the cache state of the outputs `ports` of
+        the card `card_id` (str) on the preview Position: 'error' (the last
+        evaluation of its current version failed), 'cached' (the cache
+        holds results of its current version, listed in the tool tip),
+        'stale' (only an older version of the card or of a card upstream
+        was evaluated) or 'none' (nothing computed). The tool tip adds the
+        last evaluation (`NodeInfo`)."""
+        images_path = self.imagesPath()
+        if images_path is None:
+            return 'none', 'Preview: not computed (no images loaded)'
+        signature = self.signatures.get(card_id)
+        held = {} if signature is None else self.cache.regions(signature)
+        held = {port: held[port] for port in sorted(held) if port in ports}
+        info, info_signature = self.nodeInfo.get(card_id, (None, None))
+        current = (
+            info is not None and signature is not None
+            and info_signature == signature
+        )
+        if current and info.status in ('error', 'aborted'):
+            mark = 'error'
+        elif held:
+            mark = 'cached'
+        elif info is not None and not current:
+            mark = 'stale'
+        else:
+            mark = 'none'
+        lines = [
+            f'Preview of {_positionName(images_path)}: '
+            f'{_CACHE_STATE_TEXTS[mark]}'
+        ]
+        for port, regions in held.items():
+            lines.append(
+                f'Cached output {port + 1}: '
+                + '; '.join(regionText(region) for region in regions)
+            )
+        if info is not None:
+            lines.extend(nodeInfoLines(info, stale=not current))
+        return mark, qutils.wrap_tooltip('\n'.join(lines))
+
+    def updateCardMarks(self):
+        """Show the cache state of each card on the preview Position
+        (`cacheState`): cards without outputs only an error or an outdated
+        evaluation, Preview cards the state of the output connected to
+        their input."""
+        zone = self.gui.dropZone
+        for card_id, proxy in zone.cards.items():
             card = proxy.widget()
             if card.thumbnailSource is not None:
                 source_id, signature = card.thumbnailSource
@@ -403,35 +494,44 @@ class WorkflowPreview(QObject):
                     # Preview card: its image is not the source's output
                     # anymore
                     card.updatePreview()
-            entry = self.nodeInfo.get(str(card_id))
-            if entry is None:
+            if not card.functions.previews_input:
+                mark, tooltip = self.cacheState(str(card_id), card.output_types)
+                if not card.output_types and mark == 'none':
+                    # Nothing to cache: only its last evaluation (runs)
+                    mark = None
+                    if str(card_id) not in self.nodeInfo:
+                        tooltip = ''
+                card.setNodeInfo(mark, tooltip)
+                continue
+            source = previewSource(zone, card_id)
+            if source is None:
                 card.setNodeInfo(None, '')
                 continue
-            info, signature = entry
-            stale = signature != self.signatures.get(str(card_id))
-            if stale:
-                mark = 'stale'
-            elif info.status in ('error', 'aborted'):
-                mark = 'error'
-            else:
-                mark = 'done'
+            source_id, port = source
+            mark, tooltip = self.cacheState(str(source_id), (port,))
             card.setNodeInfo(
-                mark, nodeInfoTooltip(info, stale, self.imagesPath())
+                mark, f'Shows output {port + 1} of card {source_id}.\n{tooltip}'
             )
 
 
 class WorkflowPreviewWindow(QDialog):
     """Preview of a card's output (tool window of the workflow window,
     opened from a card's eye button or menu, "Preview output..."):
-    Position, output (if the card has several), frame and z-slice (hidden
-    for a single one), the image (gray, automatic levels) or the labels
-    (colored by ID) in the image viewer of `plot.imshow` (`ImShow`: pixel
-    values on hover, colormap menu), or the rows of the frame of a
-    measurements table, and a status line (cards computed and cached,
-    errors). The frame and z-slice come from the selectors, never the
-    viewer's scroll bars: only the one shown is computed. The Preview
-    cards connected to the output shown get the image shown as their
+    Position and output (if the card has several), and the image viewer
+    of `plot.imshow` (`ImShow`, embedded): the image (gray, automatic
+    levels) or the labels (colored by ID) with pixel values on hover, or
+    the rows of the frame of a measurements table, its scroll bars of the
+    frames and z-slices (hidden for a single one; MAX: the projection of
+    the z-slices of the frame) and its status bar (cards computed and
+    cached, errors). The scroll bars only ask the image
+    (`ImShow.imageProvider`): the frame and z-slice shown are computed
+    by `WorkflowPreview`, in its worker thread. The Preview cards
+    connected to the output shown get the image shown as their
     thumbnail.
+
+    The measurements are a `QTableWidget`: the only table of a DataFrame
+    in the repository (`DataFrameModel` of `gui/mixins/dialogs.py`)
+    belongs to the main GUI's part.
 
     Args:
         preview (WorkflowPreview): The window's previews.
@@ -450,43 +550,39 @@ class WorkflowPreviewWindow(QDialog):
         form.addRow('Position:', self.positionCombo)
         self.portCombo = QComboBox(self)
         self.portCombo.currentIndexChanged.connect(self.requestCurrent)
-        self.frameSlider = widgets_numeric_inputs.sliderWithSpinBox(self)
-        self.frameSlider.valueChanged.connect(self.requestCurrent)
-        self.zSlider = widgets_numeric_inputs.sliderWithSpinBox(self)
-        self.zSlider.valueChanged.connect(self.requestCurrent)
-        # {widget: its label} of the rows that are hidden when not needed
-        self._rowLabels = {}
-        for text, widget in (
-                ('Output:', self.portCombo), ('Frame:', self.frameSlider),
-                ('z-slice:', self.zSlider)
-            ):
-            self._rowLabels[widget] = QLabel(text, self)
-            form.addRow(self._rowLabels[widget], widget)
+        self.portLabel = QLabel('Output:', self)
+        form.addRow(self.portLabel, self.portCombo)
         layout.addLayout(form)
 
-        # Embedded (never its `show`, which makes it a window); a 2D image
-        # gets no scroll bars
-        self.viewer = widgets_imshow_window.ImShow(parent=self)
-        self.viewer.setWindowFlags(Qt.Widget)
-        self.viewer.setupMainLayout()
-        self.viewer.setupStatusBar()
-        self.viewer.setupGraphicLayout(
-            np.zeros((1, 1)), color_scheme=_palettes.get_color_scheme()
-        )
-        self.imageItem = self.viewer.ImageItems[0]
-        self._shownShape = None
-        layout.addWidget(self.viewer, 1)
         self.table = QTableWidget(self)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         layout.addWidget(self.table, 1)
         self.table.hide()
 
-        self.statusLabel = QLabel(self)
-        self.statusLabel.setWordWrap(True)
-        self.statusLabel.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        layout.addWidget(self.statusLabel)
-        for slider in (self.frameSlider, self.zSlider):
-            slider.setRange(1, 1, including_spinbox=True)
+        # Embedded (never its `show`, which makes it a window). A (T, Z)
+        # shape only: one scroll bar per axis, the images are asked
+        self.viewer = widgets_imshow_window.ImShow(parent=self, infer_rgb=False)
+        self.viewer.setWindowFlags(Qt.Widget)
+        self.viewer.setupMainLayout()
+        self.viewer.setupStatusBar()
+        self.viewer.setupGraphicLayout(
+            np.zeros((1, 1, 1, 1)), color_scheme=_palettes.get_color_scheme(),
+            scrollbar_labels=('Frame n.', 'z-slice n.')
+        )
+        # No figure title: its row would take space
+        self.viewer.titleLabel.hide()
+        self.imageItem = self.viewer.ImageItems[0]
+        self.frameScrollbar, self.zScrollbar = self.imageItem.ScrollBars
+        for scrollbar in self.imageItem.ScrollBars:
+            # Shown from 1 (the start value counts from the minimum)
+            scrollbar.setMinimum(0)
+            scrollbar.setStartValue(1)
+        # The projection of the frames would compute every frame
+        self.frameScrollbar.maxProjCheckbox.hide()
+        self.viewer.imageProvider = self.requestCurrent
+        self._shownShape = None
+        layout.addWidget(self.viewer, 1)
+        self.setSizes(1, 1)
 
     def showCard(self, card_id):
         """Show the output of the card `card_id` (canvas ID; of a Preview
@@ -515,7 +611,9 @@ class WorkflowPreviewWindow(QDialog):
         self.portCombo.addItems([f'Output {i + 1}' for i in card.output_types])
         self.portCombo.setCurrentIndex(port)
         self.portCombo.blockSignals(False)
-        self._setRowVisible(self.portCombo, len(card.output_types) > 1)
+        several = len(card.output_types) > 1
+        self.portCombo.setVisible(several)
+        self.portLabel.setVisible(several)
 
     def _positionChanged(self, index):
         self.preview.setImagesPath(self.positionCombo.itemData(index))
@@ -524,59 +622,79 @@ class WorkflowPreviewWindow(QDialog):
     def requestCurrent(self, *args):
         """Ask the preview of the card, output, frame and z-slice shown (a
         Preview card: of the output connected to its input, once there
-        is one)."""
+        is one); also `ImShow.imageProvider` of the viewer."""
         zone = self.preview.gui.dropZone
         if self.card_id not in zone.cards:
             self.showError('The card was removed from the workflow.')
             return
         if zone.cards[self.card_id].widget().functions.previews_input:
-            source = next(
-                (start for start, end in zone.lines
-                 if end == (self.card_id, 0)), None
-            )
+            source = previewSource(zone, self.card_id)
             if source is None:
-                self.viewer.setVisible(False)
-                self.table.hide()
-                self.statusLabel.setText(
+                self._setMode(None)
+                self.showStatus(
                     f'Connect an output to the input of card {self.card_id} '
                     'to preview it.'
                 )
                 return
             # Never a Preview card (no outputs)
             self._setCard(*source)
-        self.statusLabel.setText('Computing...')
+        frame, z = self.viewer.scrollbarIndices(self.imageItem)
+        self.showStatus('Computing...')
         self.preview.request(
-            str(self.card_id), self.portCombo.currentIndex(),
-            self.frameSlider.value() - 1, self.zSlider.value() - 1
+            str(self.card_id), self.portCombo.currentIndex(), frame, z
         )
 
     def setSizes(self, SizeT, SizeZ):
-        """Ranges of the frame and z-slice selectors (z hidden for a single
-        z-slice, None: unknown)."""
-        for slider, size in ((self.frameSlider, SizeT), (self.zSlider, SizeZ)):
-            if size is None:
-                continue
-            slider.blockSignals(True)
-            slider.setRange(1, size, including_spinbox=True)
-            if slider.value() > size:
-                slider.setValue(size)
-            slider.blockSignals(False)
-        self._setRowVisible(self.zSlider, SizeZ not in (None, 1))
+        """Ranges of the frames and z-slices scroll bars (hidden for a
+        single one; None: unknown, the z-slices hidden until known)."""
+        for scrollbar, size in (
+                (self.frameScrollbar, SizeT), (self.zScrollbar, SizeZ)
+            ):
+            if size is not None:
+                # Clamping the value asks nothing (the caller asks)
+                scrollbar.blockSignals(True)
+                scrollbar.setMaximum(size - 1)
+                scrollbar.blockSignals(False)
+            scrollbar.graphicsProxyWidget().setVisible(
+                size is not None and size > 1
+            )
 
-    def _setRowVisible(self, widget, visible):
-        widget.setVisible(visible)
-        self._rowLabels[widget].setVisible(visible)
+    def _setMode(self, mode):
+        """Show the image ('image'), the measurements table ('table', with
+        the frames scroll bar under it) or only the status bar (None)."""
+        graphicLayout = self.viewer.graphicLayout
+        self.table.setVisible(mode == 'table')
+        self.viewer.PlotItems[0].setVisible(mode == 'image')
+        if mode == 'table':
+            # Only as high as the frames scroll bar
+            _, top, _, bottom = graphicLayout.ci.layout.getContentsMargins()
+            graphicLayout.setFixedHeight(int(
+                self.frameScrollbar.graphicsProxyWidget().preferredHeight()
+                + top + bottom + 2 * graphicLayout.frameWidth()
+            ))
+        else:
+            graphicLayout.setMinimumHeight(0)
+            graphicLayout.setMaximumHeight(QWIDGETSIZE_MAX)
+        graphicLayout.setVisible(
+            mode == 'image'
+            or (mode == 'table' and self.frameScrollbar.maximum() > 0)
+        )
+        self.layout().setStretchFactor(self.viewer, 0 if mode == 'table' else 1)
 
     def showResult(self, data, frame, z, status):
         """Show frame `frame`, z-slice `z` (the last one if `data` has
-        fewer) of `data` (`WorkflowData`) and `status`."""
+        fewer; None: the MAX projection) of `data` (`WorkflowData`) and
+        `status`."""
         self.setSizes(data.SizeT, data.SizeZ)
         if data.kind == 'metrics':
             table = data.data.reset_index()
             self._showTable(table[table['frame_i'] == frame])
         else:
-            z = min(z, data.SizeZ - 1)
-            image = data.subset(Region((frame,), (z,))).data[0, 0]
+            if z is None:
+                image = data.subset(Region((frame,))).data[0].max(axis=0)
+            else:
+                z = min(z, data.SizeZ - 1)
+                image = data.subset(Region((frame,), (z,))).data[0, 0]
             if data.kind == 'segm':
                 self.viewer.showImages(
                     image, luts=[labelsLut(image)], autoLevels=False
@@ -585,14 +703,13 @@ class WorkflowPreviewWindow(QDialog):
                 self.viewer.showImages(
                     image, luts=[plot.matplotlib_cmap_to_lut('gray')]
                 )
+            self._setMode('image')
             # Fitted to a new size only: the zoom stays across frames
             if image.shape != self._shownShape:
                 self._shownShape = image.shape
                 self.viewer.autoRange()
-            self.table.hide()
-            self.viewer.setVisible(True)
             self._showOnPreviewCards()
-        self.statusLabel.setText(status)
+        self.showStatus(status)
 
     def _showOnPreviewCards(self):
         """Show the image shown as the thumbnail of the Preview cards
@@ -615,8 +732,13 @@ class WorkflowPreviewWindow(QDialog):
         for row, values in enumerate(table.itertuples(index=False)):
             for col, value in enumerate(values):
                 self.table.setItem(row, col, QTableWidgetItem(str(value)))
-        self.viewer.setVisible(False)
-        self.table.show()
+        self._setMode('table')
+
+    def showStatus(self, text):
+        """Show `text` in the viewer's status bar (the whole text in its
+        tool tip: long errors do not fit)."""
+        self.viewer.statusbar.showMessage(text)
+        self.viewer.statusbar.setToolTip(qutils.wrap_tooltip(text))
 
     def showError(self, text):
-        self.statusLabel.setText(f'Error: {text}')
+        self.showStatus(f'Error: {text}')

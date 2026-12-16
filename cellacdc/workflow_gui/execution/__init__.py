@@ -116,7 +116,8 @@ previews):
 - Cache (`ResultCache`): thread-safe, least recently used results dropped
   beyond its byte budget (a quarter of the RAM; an array that a card
   passes on unchanged counts once), stored arrays read-only
-  (a runner writing into its input fails loudly). The headless run uses
+  (a runner writing into its input fails loudly); `regions` lists what it
+  holds for a signature (the GUI's cache marks). The headless run uses
   none.
 - Previews (`PreviewSession`): on the GUI thread `plan` (once per
   request), `cardsToPrepare` (the cards the plan computes that are not

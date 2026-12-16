@@ -1,5 +1,6 @@
 """``cellacdc.plot.imshow``: the debugging image viewer (``ImShow`` of
-``shared/widgets/imshow_window.py``) opens offscreen without blocking."""
+``shared/widgets/imshow_window.py``) opens offscreen without blocking, and
+its images given on demand (``ImShow.imageProvider``)."""
 import numpy as np
 import pytest
 from qtpy.QtWidgets import QApplication
@@ -26,3 +27,31 @@ def test_imshow_shows_images_without_blocking(app):
     finally:
         win.close()
         win.deleteLater()
+
+
+def test_image_provider_gets_the_scroll_bar_indices_instead_of_slices(app):
+    """With `imageProvider` the images of `setupGraphicLayout` only set the
+    scroll bars (a (T, Z) shape): a scroll bar change or a MAX toggle asks
+    the provider, which shows the image, instead of slicing them."""
+    win = imshow_window.ImShow()
+    win.setupMainLayout()
+    win.setupStatusBar()
+    win.setupGraphicLayout(
+        np.zeros((3, 2, 1, 1)), scrollbar_labels=('Frame n.', 'z-slice n.')
+    )
+    asked = []
+    win.imageProvider = lambda imageItem, indices: asked.append(
+        (imageItem, indices)
+    )
+    imageItem = win.ImageItems[0]
+    frames, zSlices = imageItem.ScrollBars
+    assert (frames.maximum(), zSlices.maximum()) == (2, 1)
+    assert frames.leftLabel.text() == 'Frame n.'
+
+    frames.setValue(2)
+    zSlices.maxProjCheckbox.setChecked(True)
+    assert asked == [(imageItem, [2, 0]), (imageItem, [2, None])]
+    # Nothing sliced from the shape-only array
+    assert imageItem.image is None
+    win.close()
+    win.deleteLater()

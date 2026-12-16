@@ -27,8 +27,15 @@ from . import data_types as workflow_data_types
 _logger = logging.getLogger(__name__)
 
 _SIZE_DIMS = 'ZTYX'
-# Colors of the node info marks of the cards (`setNodeInfo`)
-_NODE_MARK_COLORS = {'done': '#2e7d32', 'error': '#c62828', 'stale': '#9e9e9e'}
+# Cache marks of the cards (`setNodeInfo`, `preview.WorkflowPreview`):
+# {mark: (legend text, fill color; None: a ring of NODE_MARK_RING_COLOR)}
+NODE_MARKS = {
+    'none': ('not computed', None),
+    'cached': ('cached', '#2e7d32'),
+    'stale': ('outdated', '#9e9e9e'),
+    'error': ('error', '#c62828'),
+}
+NODE_MARK_RING_COLOR = '#9e9e9e'
 _SIZED_TYPES = (workflow_data_types.WfImageDC, workflow_data_types.WfSegmDC)
 
 
@@ -466,8 +473,8 @@ class WorkflowCardZoneWidget(QWidget):
     button opens its dialog, right-click shows its menu, middle-click
     deletes it.
 
-    The mark in the top-left corner and the tool tip show the card's node
-    info on the preview Position (`setNodeInfo`, set by
+    The mark in the top-left corner and the tool tip show the card's cache
+    state on the preview Position (`setNodeInfo`, set by
     `preview.WorkflowPreview`); the eye button and the menu open the
     preview of its output (Preview card: of the output connected to its
     input, whose image the preview window also shows as its thumbnail).
@@ -526,7 +533,7 @@ class WorkflowCardZoneWidget(QWidget):
         self._has_invalid_selection = False
         self._invalid_selection_value = None
         self._creation_aborted = False
-        # Node info mark ('done', 'error', 'stale', None: none)
+        # Cache mark (a key of NODE_MARKS, None: none)
         self._node_mark = None
         # Preview card: (card ID (str), signature) of the output whose image
         # the thumbnail shows (`preview.WorkflowPreviewWindow`), None: the
@@ -699,9 +706,9 @@ class WorkflowCardZoneWidget(QWidget):
         return super().eventFilter(obj, event)
 
     def setNodeInfo(self, mark, tooltip):
-        """Show the node info of the preview Position: `mark` ('done',
-        'error' or 'stale', None for none) as a dot in the top-left corner
-        and `tooltip` as the card's tool tip."""
+        """Show the cache state on the preview Position: `mark` (a key of
+        `NODE_MARKS`, None for none) as a dot in the top-left corner and
+        `tooltip` as the card's tool tip."""
         self._node_mark = mark
         self.setToolTip(tooltip)
         self.update()
@@ -762,8 +769,15 @@ class WorkflowCardZoneWidget(QWidget):
         painter.setPen(pen)
         painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 8, 8)
         if self._node_mark is not None:
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(_NODE_MARK_COLORS[self._node_mark]))
+            color = NODE_MARKS[self._node_mark][1]
+            if color is None:
+                ring = QPen(QColor(NODE_MARK_RING_COLOR))
+                ring.setWidth(2)
+                painter.setPen(ring)
+                painter.setBrush(Qt.NoBrush)
+            else:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(color))
             painter.drawEllipse(5, 5, 8, 8)
         painter.end()
         super().paintEvent(event)

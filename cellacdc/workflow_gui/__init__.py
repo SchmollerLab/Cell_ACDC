@@ -86,16 +86,22 @@ in its menu, once data is loaded; on the Preview card they open the
 output connected to its input, or say that none is until one is
 connected) show a frame and
 z-slice of a card's output on a loaded Position (default: the first
-one): the image (gray, automatic levels) or the labels (colored by ID)
-in the image viewer of `plot.imshow` (`ImShow`, embedded), or the rows of
-the frame of a measurements table, with the cards computed and taken from
-the cache, and the error (`WorkflowError` text; other errors also log
-their traceback). They evaluate (`execution.engine.PreviewSession`) a
-snapshot of the workflow:
+one) in the image viewer of `plot.imshow` (`ImShow`, embedded): the
+image (gray, automatic levels) or the labels (colored by ID), with the
+pixel values on hover, or the rows of the frame of a measurements table
+(above the viewer's frames scroll bar). The viewer's scroll bars choose
+the frame and z-slice (numbered from 1, hidden for a single one; its MAX
+checkbox shows the maximum projection of the z-slices of the frame,
+which asks all of them), and its status bar tells the cards computed and
+taken from the cache, and the error (`WorkflowError` text; other errors
+also log their traceback). They evaluate
+(`execution.engine.PreviewSession`) a snapshot of the workflow:
 the window's workflow written as a save into a temporary folder (never
-the saved folder) and read back, rebuilt after each change while no card
-dialog is open (open dialogs hold edits not confirmed yet: the snapshot
-waits until the last one closes) and no preview evaluation runs. Only
+the saved folder) and read back with the signatures of its cards on the
+preview Position (no evaluation, no model preparation), rebuilt after
+each change (also new data) while data is loaded, no card dialog is open
+(open dialogs hold edits not confirmed yet: the snapshot waits until the
+last one closes) and no preview evaluation runs. Only
 the frame and z-slice asked are computed where the cards allow it, in a
 worker thread, the latest request first (requests made meanwhile replace
 the waiting one; a result superseded by a waiting request is not
@@ -107,11 +113,17 @@ loads, a workflow is new or loaded, or the window closes (which waits
 for the card running). The results of the preview Position are kept in a cache
 (`execution.cache.ResultCache`) by card signature, so a changed card
 recomputes only itself and the cards downstream; Run workflow fills it
-too (its results are then previewed without computing). Each card shows
-its last evaluation on the preview Position: a mark (green: computed or
-cached, red: error, gray: outdated, the card or a card upstream changed
-since) and a tool tip (status, frames and z-slices asked, outputs,
-time, error). The thumbnail of a Preview card shows the image (or labels)
+too (its results are then previewed without computing). From the moment
+it is added, each card shows its cache state on the preview Position
+(toolbar legend "Preview:"), read from what the cache holds for its
+current signature: a mark (gray ring: not computed, nothing cached;
+green: cached; gray: outdated, only an older version of the card or of a
+card upstream was evaluated; red: the last evaluation of its current
+version failed) and a tool tip (what is cached: frames and z-slices or
+all; the last evaluation: status, frames and z-slices asked, outputs,
+time, error). Cards without outputs (Save cards) show only errors and
+outdated runs, Preview cards the state of the output connected to their
+input. The thumbnail of a Preview card shows the image (or labels)
 that the preview window last showed of the output connected to its input
 (the dialog again after a new connection, new data or a change of the
 output's card or of a card upstream, seen by the snapshot; not for

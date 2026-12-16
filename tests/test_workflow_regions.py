@@ -1,9 +1,9 @@
 """Regions, result cache, signatures and the evaluator of the workflow
 execution (`cellacdc.workflow_gui.execution`, spec: package docstring):
-`data.Region`, `WorkflowData.subset`, `cache.ResultCache`,
-`engine.Workflow.signatures`, `WorkflowExecution.plan/evaluate`,
-`NodeInfo`, `PreviewSession` and runs skipping the Preview cards, mostly
-with instrumented fake runners."""
+`data.Region`, `WorkflowData.subset`, `cache.ResultCache` (also what it
+holds: `regions`), `engine.Workflow.signatures`,
+`WorkflowExecution.plan/evaluate`, `NodeInfo`, `PreviewSession` and runs
+skipping the Preview cards, mostly with instrumented fake runners."""
 import dataclasses
 import os
 import types
@@ -107,12 +107,15 @@ def test_cache_coverage_lru_and_read_only_arrays():
     cache = execution_cache.ResultCache(max_bytes=int(2.5 * nbytes))
     frame1 = image.subset(Region(frames=(1,)))
     cache.put('a', 0, frame1)
+    assert cache.regions('a') == {0: [Region(frames=(1,))]}
+    assert cache.regions('b') == {}
     assert cache.get('a', 0, Region(frames=(1,), z_slices=(2,))).data[0, 0, 0, 0] == 12
     assert cache.get('a', 0, Region(frames=(0,))) is None
     assert cache.get('a', 1, Region(frames=(1,))) is None
     assert cache.get('b', 0, Region(frames=(1,))) is None
     # Covered entries of the same output are dropped
     cache.put('a', 0, image)
+    assert cache.regions('a') == {0: [Region.ALL]}
     assert cache.nbytes == nbytes
     assert cache.get('a', 0, Region.ALL) is image
 

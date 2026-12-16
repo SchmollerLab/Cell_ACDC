@@ -1,11 +1,13 @@
 """Previews of the workflow GUI (`cellacdc.workflow_gui.preview`, spec:
 package docstring "Previews"): the preview window shows the frame and
-z-slice asked of a card's output, the cache serves what was computed
-before, a changed card recomputes only itself and the cards downstream, a
-fan-out upstream is computed once, measurements show the rows of the
-frame, errors show in the window and on the cards, closing the window
-during a preview, Run workflow filling the cache, and the Preview card
-(the output connected to its input, its thumbnail)."""
+z-slice asked with the scroll bars of its image viewer (`ImShow`) of a
+card's output, the MAX projection, the cache serves what was computed
+before, the cache marks of the cards (from their creation), a changed card
+recomputes only itself and the cards downstream, a fan-out upstream is
+computed once, measurements show the rows of the frame, errors show in the
+window and on the cards, closing the window during a preview, Run workflow
+filling the cache, and the Preview card (the output connected to its
+input, its thumbnail)."""
 import os
 import threading
 import time
@@ -16,6 +18,7 @@ import pytest
 import tifffile
 from qtpy.QtGui import QColor
 from qtpy.QtTest import QTest
+from qtpy.QtWidgets import QLabel
 
 from cellacdc.core import segmentation as core_segmentation
 from cellacdc.workflow_gui import cards as workflow_cards
@@ -105,6 +108,8 @@ def inputCalls(monkeypatch):
 
 
 def _waitForPreview(win, timeout_s=30):
+    # The snapshot of the changes made (`WorkflowPreview.workflowChanged`)
+    QTest.qWait(0)
     deadline = time.monotonic() + timeout_s
     while win.preview._busy or win.preview._pending is not None:
         assert time.monotonic() < deadline, 'The preview did not end'
@@ -112,16 +117,37 @@ def _waitForPreview(win, timeout_s=30):
 
 
 def _preview(win, card, frame=None, z=None):
-    """Open the preview of `card` (or move its sliders) and wait for it."""
+    """Open the preview of `card` (or move the scroll bars of its viewer)
+    and wait for it."""
     if frame is None and z is None:
         win.preview.showCard(card.card_id)
     window = win.preview.window
     if frame is not None:
-        window.frameSlider.setValue(frame + 1, emitSignal=True)
+        window.frameScrollbar.setValue(frame)
     if z is not None:
-        window.zSlider.setValue(z + 1, emitSignal=True)
+        window.zScrollbar.setValue(z)
     _waitForPreview(win)
     return window
+
+
+def _setSigma(card, sigma):
+    """Change the sigma of the Pre-processing card `card` (OK), wait for
+    the snapshot of the change."""
+    card._openDialog()
+    content = CARD_CONTENTS['preprocess_image']
+    card.dialog.setContent({
+        **content, 'recipe': [{
+            **content['recipe'][0],
+            'kwargs': {**content['recipe'][0]['kwargs'], 'sigma': sigma},
+        }],
+    })
+    _clickOk(card.dialog)
+    QTest.qWait(0)
+
+
+def _status(window):
+    """The message in the status bar of the window's image viewer."""
+    return window.viewer.statusbar.currentMessage()
 
 
 def _statuses(win):
@@ -146,13 +172,18 @@ def test_preview_computes_the_frame_and_z_slice_asked_once(zstackWin, inputCalls
     window = _preview(win, card)
     assert isinstance(window, workflow_preview.WorkflowPreviewWindow)
     assert np.array_equal(window.imageItem.image, phase[0, 0])
-    assert window.zSlider.isVisible() and window.zSlider.maximum() == 2
-    assert window.frameSlider.maximum() == SizeT
+    # The scroll bars of the viewer, numbered from 1
+    assert window.zScrollbar.isVisible() and window.zScrollbar.maximum() == 1
+    assert window.zScrollbar.maxLabel.text() == '/2'
+    assert window.frameScrollbar.maximum() == SizeT - 1
+    assert window.frameScrollbar.spinbox.text() == '1'
     assert inputCalls == [('input_image', Region((0,), (0,)))]
-    assert 'Computed card' in window.statusLabel.text()
-    assert _marks(win) == {card.card_id: 'done'}
+    assert 'Computed card' in _status(window)
+    assert _marks(win) == {card.card_id: 'cached'}
     tooltip = card.toolTip()
-    assert 'Preview of exp/Position_1: computed' in tooltip
+    assert 'Preview of exp/Position_1: cached' in tooltip
+    assert 'Cached output 1: frames 1, z-slices 1' in tooltip
+    assert 'Last evaluation: computed' in tooltip
     assert 'Asked frames: 1, z-slices: 1' in tooltip
 
     _preview(win, card, frame=2)
@@ -168,8 +199,101 @@ def test_preview_computes_the_frame_and_z_slice_asked_once(zstackWin, inputCalls
         _preview(win, card, frame=frame, z=z)
     assert len(inputCalls) == 3
     assert np.array_equal(window.imageItem.image, phase[2, 1])
-    assert window.statusLabel.text() == f'Cached: card {card.card_id}.'
+    assert _status(window) == f'Cached: card {card.card_id}.'
     assert _statuses(win) == {card.card_id: 'cached'}
+
+
+def test_max_projection_asks_every_z_slice_of_the_frame_once(
+        zstackWin, inputCalls
+    ):
+    """The MAX checkbox of the viewer's z-slices scroll bar shows the
+    projection of the frame (all its z-slices computed once, then cached:
+    also the single z-slices); the status in the viewer's status bar, the
+    hover values next to it."""
+    win = zstackWin
+    card = _addCard(win, 'input_image')
+    window = _preview(win, card)
+    phase = _phase(SizeZ=2)
+    assert window.viewer.wcLabel.parent() is window.viewer.statusbar
+    # No projection of the frames (it would compute every frame)
+    assert window.frameScrollbar.maxProjCheckbox.isHidden()
+
+    window.frameScrollbar.setValue(1)
+    _waitForPreview(win)
+    window.zScrollbar.maxProjCheckbox.setChecked(True)
+    _waitForPreview(win)
+    assert np.array_equal(window.imageItem.image, phase[1].max(axis=0))
+    assert inputCalls[-1] == ('input_image', Region((1,)))
+    assert _status(window).startswith(f'Computed card {card.card_id} in ')
+    assert 'Cached output 1: frames 1, z-slices 1; frames 2' in card.toolTip()
+
+    calls = len(inputCalls)
+    window.zScrollbar.maxProjCheckbox.setChecked(False)
+    _waitForPreview(win)
+    window.zScrollbar.setValue(1)
+    _waitForPreview(win)
+    assert np.array_equal(window.imageItem.image, phase[1, 1])
+    window.zScrollbar.maxProjCheckbox.setChecked(True)
+    _waitForPreview(win)
+    assert len(inputCalls) == calls
+    assert _status(window) == f'Cached: card {card.card_id}.'
+
+
+def test_cards_show_their_cache_state_from_the_start(zstackWin, inputCalls):
+    """Every card shows its cache state on the preview Position from the
+    moment it is added (the snapshot is rebuilt at each change, nothing
+    evaluated): not computed, cached (what is in the tool tip), outdated
+    after a change upstream; the toolbar legend explains the marks."""
+    win = zstackWin
+    legend = ' '.join(label.text() for label in win.findChildren(QLabel))
+    for text in ('not computed', 'cached', 'outdated', 'error'):
+        assert text in legend
+
+    imgCard = _addCard(win, 'input_image', ok=False)
+    # First dialog open: not in the snapshot yet
+    assert _marks(win) == {imgCard.card_id: 'none'}
+    _clickOk(imgCard.dialog)
+    preprocessCard = _addCard(win, 'preprocess_image', x=250)
+    saveCard = _addCard(win, 'save_image', x=500)
+    previewCard = _addCard(win, 'preview', x=750)
+    _connect(win, imgCard, 0, preprocessCard, 0)
+    _connect(win, preprocessCard, 0, saveCard, 0)
+    _connect(win, preprocessCard, 0, previewCard, 0)
+    QTest.qWait(0)
+    # Without a preview window: the snapshot of every change, no evaluation
+    assert set(win.preview.signatures) == {
+        str(card.card_id)
+        for card in (imgCard, preprocessCard, saveCard, previewCard)
+    }
+    assert inputCalls == []
+    # The Save card has no outputs, the Preview card shows its source's
+    assert _marks(win) == {
+        imgCard.card_id: 'none', preprocessCard.card_id: 'none',
+        saveCard.card_id: None, previewCard.card_id: 'none',
+    }
+    assert 'Preview of exp/Position_1: nothing cached' in imgCard.toolTip()
+
+    window = _preview(win, preprocessCard)
+    _preview(win, preprocessCard, frame=2)
+    window.close()
+    assert _marks(win) == {
+        imgCard.card_id: 'cached', preprocessCard.card_id: 'cached',
+        saveCard.card_id: None, previewCard.card_id: 'cached',
+    }
+    # What the cache holds for its signature (all z-slices of the frames)
+    assert win.preview.cache.regions(
+        win.preview.signatures[str(preprocessCard.card_id)]
+    ) == {0: [Region((0,)), Region((2,))]}
+    assert 'Cached output 1: frames 1; frames 3' in preprocessCard.toolTip()
+
+    _setSigma(preprocessCard, 1.0)
+    assert _marks(win) == {
+        imgCard.card_id: 'cached', preprocessCard.card_id: 'stale',
+        saveCard.card_id: None, previewCard.card_id: 'stale',
+    }
+    tooltip = preprocessCard.toolTip()
+    assert 'Preview of exp/Position_1: outdated' in tooltip
+    assert 'Last evaluation (older version): computed' in tooltip
 
 
 def test_changed_card_recomputes_itself_and_downstream(zstackWin, inputCalls):
@@ -185,26 +309,21 @@ def test_changed_card_recomputes_itself_and_downstream(zstackWin, inputCalls):
     )
     assert window.imageItem.image.shape == (10, 10)
 
-    first._openDialog()
-    content = CARD_CONTENTS['preprocess_image']
-    first.dialog.setContent({
-        **content, 'recipe': [{
-            **content['recipe'][0],
-            'kwargs': {**content['recipe'][0]['kwargs'], 'sigma': 1.0},
-        }],
-    })
-    _clickOk(first.dialog)
+    # Closed: not previewed again at the change
+    window.close()
+    _setSigma(first, 1.0)
     # The new snapshot (taken when the dialog closed) changed them
     assert _marks(win) == {
-        imgCard.card_id: 'done', first.card_id: 'stale', second.card_id: 'stale'
+        imgCard.card_id: 'cached', first.card_id: 'stale',
+        second.card_id: 'stale'
     }
     assert 'outdated' in second.toolTip()
-    _waitForPreview(win)
+    _preview(win, second)
     assert _statuses(win) == {
         imgCard.card_id: 'cached', first.card_id: 'computed',
         second.card_id: 'computed',
     }
-    assert set(_marks(win).values()) == {'done'}
+    assert set(_marks(win).values()) == {'cached'}
     assert len(inputCalls) == 1
 
 
@@ -228,7 +347,7 @@ def test_fan_out_is_computed_once_and_measurements_show_the_frame_rows(
     assert _statuses(win) == dict.fromkeys(
         (segmCard.card_id, measCard.card_id, postCard.card_id), 'computed'
     )
-    assert not window.zSlider.isVisible()
+    assert not window.zScrollbar.isVisible()
     _preview(win, postCard, frame=1)
     expected = core_segmentation.post_process_segm(
         _segm()[1], **postCard.dialog.getContent()['kwargs']
@@ -238,7 +357,11 @@ def test_fan_out_is_computed_once_and_measurements_show_the_frame_rows(
 
     # The measurements of frame 2 (already computed: cached)
     window = _preview(win, measCard)
-    assert window.table.isVisible() and not window.viewer.isVisible()
+    assert window.table.isVisible()
+    assert not window.viewer.PlotItems[0].isVisible()
+    # The frames scroll bar of the viewer under the table, at frame 2
+    assert window.frameScrollbar.isVisible()
+    assert window.frameScrollbar.value() == 1
     headers = [
         window.table.horizontalHeaderItem(col).text()
         for col in range(window.table.columnCount())
@@ -248,7 +371,7 @@ def test_fan_out_is_computed_once_and_measurements_show_the_frame_rows(
         for row in range(window.table.rowCount())
     ]
     assert cell_ids == ['1', '2']
-    assert window.statusLabel.text() == f'Cached: card {measCard.card_id}.'
+    assert _status(window) == f'Cached: card {measCard.card_id}.'
     # Frame 1 needed frames 0 to 2 of the segmentation
     assert inputCalls[1:] == [('input_segmentation', Region((0, 1, 2)))]
 
@@ -258,8 +381,8 @@ def test_errors_show_in_the_window_and_on_the_card(zstackWin, monkeypatch):
     # Problem of the workflow: input 1 not connected
     preprocCard = _addCard(win, 'preprocess_image')
     window = _preview(win, preprocCard)
-    assert window.statusLabel.text().startswith('Error: ')
-    assert 'not connected' in window.statusLabel.text()
+    assert _status(window).startswith('Error: ')
+    assert 'not connected' in _status(window)
 
     imgCard = _addCard(win, 'input_image', x=250)
 
@@ -268,7 +391,7 @@ def test_errors_show_in_the_window_and_on_the_card(zstackWin, monkeypatch):
 
     monkeypatch.setattr(execution_inputs.InputImageRunner, 'run', broken)
     window = _preview(win, imgCard)
-    assert window.statusLabel.text() == 'Error: broken reader'
+    assert _status(window) == 'Error: broken reader'
     assert _marks(win)[imgCard.card_id] == 'error'
     assert 'Error: broken reader' in imgCard.toolTip()
     # Not a problem of the workflow: the traceback is in the log
@@ -333,8 +456,8 @@ def test_a_superseded_result_is_not_shown(zstackWin, monkeypatch):
     win.preview.showCard(card.card_id)
     assert started.wait(10)
     window = win.preview.window
-    window.frameSlider.setValue(3, emitSignal=True)
-    assert window.statusLabel.text() == 'Computing...'
+    window.frameScrollbar.setValue(2)
+    assert _status(window) == 'Computing...'
     release.set()
     _waitForPreview(win)
     assert shown == [2]
@@ -376,8 +499,8 @@ def test_undo_keeps_the_card_ids_of_the_preview(zstackWin):
     _waitForPreview(win)
     assert list(win.dropZone.cards) == [card.card_id]
     assert window.card_id == card.card_id
-    assert window.statusLabel.text() == f'Cached: card {card.card_id}.'
-    assert _marks(win) == {card.card_id: 'done'}
+    assert _status(window) == f'Cached: card {card.card_id}.'
+    assert _marks(win) == {card.card_id: 'cached'}
     win._onRedoTriggered()
     assert sorted(win.dropZone.cards) == [card.card_id, card.card_id + 1]
     newCard = _addCard(win, 'input_image', x=500)
@@ -400,11 +523,14 @@ def test_run_workflow_fills_the_cache(zstackWin, inputCalls, tmp_path, monkeypat
     assert _statuses(win) == dict.fromkeys(
         (imgCard.card_id, saveCard.card_id), 'computed'
     )
-    assert _marks(win) == dict.fromkeys((imgCard.card_id, saveCard.card_id), 'done')
+    # The Save card has no outputs to cache: its run in the tool tip
+    assert _marks(win) == {imgCard.card_id: 'cached', saveCard.card_id: None}
+    assert 'Cached output 1: all' in imgCard.toolTip()
+    assert 'Last evaluation: computed' in saveCard.toolTip()
 
     window = _preview(win, imgCard, frame=None)
     assert np.array_equal(window.imageItem.image, _phase(SizeZ=2)[0, 0])
-    assert window.statusLabel.text() == f'Cached: card {imgCard.card_id}.'
+    assert _status(window) == f'Cached: card {imgCard.card_id}.'
     assert len(inputCalls) == 1
 
 
@@ -496,8 +622,8 @@ def test_preview_card_previews_the_output_connected_to_its_input(
     previewCard.previewButton.click()
     _waitForPreview(win)
     window = win.preview.window
-    assert window.isVisible() and not window.viewer.isVisible()
-    assert window.statusLabel.text() == (
+    assert window.isVisible() and not window.viewer.graphicLayout.isVisible()
+    assert _status(window) == (
         f'Connect an output to the input of card {previewCard.card_id} '
         'to preview it.'
     )
@@ -518,7 +644,13 @@ def test_preview_card_previews_the_output_connected_to_its_input(
     right = _thumbnailColor(previewCard, 107, 55)
     assert len(set(left)) == 1 and len(set(right)) == 1 and left[0] < right[0]
     # The Preview card itself is never evaluated
-    assert _marks(win) == {imgCard.card_id: 'done', previewCard.card_id: None}
+    # It shows the cache state of the output connected to its input
+    assert _marks(win) == dict.fromkeys(
+        (imgCard.card_id, previewCard.card_id), 'cached'
+    )
+    assert previewCard.toolTip().startswith(
+        f'Shows output 1 of card {imgCard.card_id}.'
+    )
 
     # Another output connected: the dialog again until it is previewed
     win.dropZone.removeCardConnections(previewCard.card_id, remove_outgoing=False)
@@ -552,7 +684,7 @@ def test_preview_card_follows_its_source(zstackWin):
     previewCard.previewButton.click()
     _waitForPreview(win)
     window = win.preview.window
-    assert not window.viewer.isVisible()
+    assert not window.viewer.graphicLayout.isVisible()
 
     imgCard = _addCard(win, 'input_image')
     preprocessCard = _addCard(win, 'preprocess_image', x=250)
@@ -560,7 +692,7 @@ def test_preview_card_follows_its_source(zstackWin):
     _connect(win, preprocessCard, 0, previewCard, 0)
     _waitForPreview(win)
     assert window.card_id == preprocessCard.card_id
-    assert window.viewer.isVisible()
+    assert window.viewer.graphicLayout.isVisible()
     shown = previewCard.thumbnail.pixmap().toImage()
     assert shown != dialogThumbnail
 
@@ -574,17 +706,9 @@ def test_preview_card_follows_its_source(zstackWin):
 
     # The source changed (window closed: not previewed again)
     window.close()
-    preprocessCard._openDialog()
-    content = CARD_CONTENTS['preprocess_image']
-    preprocessCard.dialog.setContent({
-        **content, 'recipe': [{
-            **content['recipe'][0],
-            'kwargs': {**content['recipe'][0]['kwargs'], 'sigma': 1.0},
-        }],
-    })
-    _clickOk(preprocessCard.dialog)
+    _setSigma(preprocessCard, 1.0)
     assert _marks(win)[preprocessCard.card_id] == 'stale'
-    # (Its look changed since it was first shown)
-    assert previewCard.thumbnail.pixmap().toImage() == (
-        previewCard.functions.getDialogPreview(previewCard.dialog).toImage()
-    )
+    # The dialog again (rendered then: a render now may differ in details,
+    # e.g. the button states)
+    assert previewCard.thumbnailSource is None
+    assert previewCard.thumbnail.pixmap().toImage() != shown

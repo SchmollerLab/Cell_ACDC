@@ -1,6 +1,8 @@
 """The image preview window of imshow in plot.py (ImShow, QBaseWindow,
 ImShowPlotItem, _ImShowImageItem), also opened by the segmentation
-module, askZPlaneView and the data structure previews. plot.py imports
+module, askZPlaneView and the data structure previews, and embedded in
+the preview window of the workflow GUI (images on demand:
+`ImShow.imageProvider`). plot.py imports
 this module at module level under if GUI_INSTALLED, so plot.py stays
 importable without Qt.
 """
@@ -261,6 +263,19 @@ class _ImShowImageItem(pg.ImageItem):
             cursor.setData([x], [y])
 
 class ImShow(QBaseWindow):
+    """The image viewer of `plot.imshow`: the images in a grid, one scroll
+    bar per leading axis of each image (with a MAX projection checkbox),
+    pixel values on hover in the status bar.
+
+    Attributes:
+        imageProvider (callable): None: the scroll bars show slices of the
+            images of `setupGraphicLayout`. Else the images are given on
+            demand (e.g. computed in a thread), and those of
+            `setupGraphicLayout` only set the scroll bars (their shape):
+            a scroll bar change or MAX toggle calls
+            `imageProvider(imageItem, scrollbarIndices(imageItem))`, which
+            shows the 2D image (`showImages`), also later.
+    """
     def __init__(
             self, 
             parent=None, 
@@ -282,11 +297,15 @@ class ImShow(QBaseWindow):
         self.textItems = []
         self.group_to_idx_mapper = {'': 0}
         self._keepOnTopOfParents = win_stay_on_top
+        self.imageProvider = None
     
-    def _getGraphicsScrollbar(self, idx, image, imageItem, maximum):
+    def _getGraphicsScrollbar(
+            self, idx, image, imageItem, maximum, labelText=''
+        ):
         proxy = QGraphicsProxyWidget(imageItem)
         scrollbar = widgets_numeric_inputs.ScrollBarWithNumericControl(
-            orientation=Qt.Horizontal, add_max_proj_button=True
+            orientation=Qt.Horizontal, add_max_proj_button=True,
+            labelText=labelText
         )
         scrollbar.sigValueChanged.connect(self.OnScrollbarValueChanged)
         scrollbar.sigMaxProjToggled.connect(self.onMaxProjToggled)
@@ -298,11 +317,26 @@ class ImShow(QBaseWindow):
         proxy.scrollbar = scrollbar
         return proxy
     
+    def scrollbarIndices(self, imageItem):
+        """Index of each scroll bar of `imageItem` (None: MAX checked)."""
+        return [
+            None if scrollbar.maxProjCheckbox.isChecked() else scrollbar.value()
+            for scrollbar in imageItem.ScrollBars
+        ]
+
+    def _setScrolledImage(self, imageItem, image):
+        """Show the 2D image of the scroll bars of `imageItem`: from the
+        `imageProvider`, else the slice (or MAX projection) of `image`."""
+        if self.imageProvider is not None:
+            self.imageProvider(imageItem, self.scrollbarIndices(imageItem))
+            return
+        img = self._get2Dimg(imageItem, image)
+        imageItem.setImage(img) # , autoLevels=self._autoLevels)
+
     def OnScrollbarValueChanged(self, value):
         scrollbar = self.sender()
         imageItem = scrollbar.imageItem
-        img = self._get2Dimg(imageItem, scrollbar.image)
-        imageItem.setImage(img) # , autoLevels=self._autoLevels)
+        self._setScrolledImage(imageItem, scrollbar.image)
         
         overlayLab = self._get2DlabOverlay(imageItem)
         if overlayLab is not None:
@@ -404,8 +438,7 @@ class ImShow(QBaseWindow):
     
     def onMaxProjToggled(self, checked, scrollbar):
         imageItem = scrollbar.imageItem
-        img = self._get2Dimg(imageItem, scrollbar.image)
-        imageItem.setImage(img) # , autoLevels=self._autoLevels)
+        self._setScrolledImage(imageItem, scrollbar.image)
         overlayLab = self._get2DlabOverlay(imageItem)
         if overlayLab is not None:
             imageItem.labImageItem.setImage(overlayLab, autoLevels=False)
@@ -486,8 +519,12 @@ class ImShow(QBaseWindow):
         self.setCentralWidget(self._container)
     
     def setupGraphicLayout(
-            self, *images, hide_axes=True, max_ncols=4, color_scheme='light'
+            self, *images, hide_axes=True, max_ncols=4, color_scheme='light',
+            scrollbar_labels=None
         ):
+        """Lay out the `images` (also only shapes: see `imageProvider`);
+        `scrollbar_labels`: text left of each scroll bar of an image (one
+        per leading axis), default none."""
         self.graphicLayout = pg.GraphicsLayoutWidget()
         self._colorScheme = color_scheme
 
@@ -575,7 +612,10 @@ class ImShow(QBaseWindow):
                 for s in range(image.ndim-idx_image):
                     maximum = image.shape[s]-1
                     scrollbarProxy = self._getGraphicsScrollbar(
-                        s, image, imageItem, maximum
+                        s, image, imageItem, maximum,
+                        labelText=(
+                            scrollbar_labels[s] if scrollbar_labels else ''
+                        )
                     )
                     self.graphicLayout.addItem(
                         scrollbarProxy, row=row+s+1, col=col

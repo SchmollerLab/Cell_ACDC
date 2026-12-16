@@ -334,9 +334,12 @@ class WorkflowGui(QMainWindow):
 
         self.dropZone.addCard(card_widget, x, y)
         self._refreshWorkflowValidationLabel()
+        # Its first dialog is open: in the snapshot once confirmed
+        self.preview.updateCardMarks()
 
     def _createToolbarIoLegend(self):
-        """Create a compact legend for I/O port circle colors in the toolbar."""
+        """Create a compact legend for I/O port circle colors and the cache
+        marks of the cards in the toolbar."""
         legend_widget = QWidget(self)
         legend_layout = QHBoxLayout(legend_widget)
         legend_layout.setContentsMargins(6, 0, 0, 0)
@@ -359,6 +362,29 @@ class WorkflowGui(QMainWindow):
                 "}" % data_class.color
             )
             legend_layout.addWidget(circle)
+            legend_layout.addWidget(QLabel(text, legend_widget))
+
+        cacheLabel = QLabel('Preview:', legend_widget)
+        cacheLabel.setToolTip(
+            'Cache state of the cards on the preview\n'
+            'Position (details in the tool tip of each card)'
+        )
+        legend_layout.addSpacing(8)
+        legend_layout.addWidget(cacheLabel)
+        for text, color in workflow_widgets.NODE_MARKS.values():
+            mark = QLabel(legend_widget)
+            mark.setFixedSize(10, 10)
+            mark.setStyleSheet(
+                "QLabel {"
+                "border: 2px solid %s;"
+                "border-radius: 5px;"
+                "background-color: %s;"
+                "}" % (
+                    color or workflow_widgets.NODE_MARK_RING_COLOR,
+                    color or 'transparent'
+                )
+            )
+            legend_layout.addWidget(mark)
             legend_layout.addWidget(QLabel(text, legend_widget))
 
         return legend_widget
@@ -908,6 +934,7 @@ class WorkflowGui(QMainWindow):
                 if not card_widget.dialog.isVisible():
                     card_widget._confirmContent()
             card_widget.updatePreview()
+        self.preview.workflowChanged()
 
     def _raiseGuiToFront(self):
         """Bring workflow window in front of other windows after load actions."""
@@ -1738,6 +1765,7 @@ class WorkflowGui(QMainWindow):
                 return
 
             self._clearWorkflow()
+            self.preview.workflowChanged()
             self.loadedWorkflowPath = None
             self.setUnsavedWork(False)
             self._resetHistory()

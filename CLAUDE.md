@@ -93,7 +93,7 @@ Read `CODEMAP.md` first to find where code lives: package tree (one line per mod
  The flag refuses only an empty OK: additional buttons (segmentation module "Do not track", utils/concat.py "No, do not copy") answer without a selection.
  `QDialogListbox.ok_cb(checked=False, button=None)` never reads `sender()`:
  `clickedButton` is `okButton` (OK, item double-click, direct calls) or the `button` passed; string `additionalButtons` are connected with `partial(self.ok_cb, button=...)`, widget buttons must be connected that way by the caller (`utils/concat.py`), else they report OK.
- `test_single_choices_read_by_index_require_a_selection` (AST scan) requires the flag on every single-choice list whose `selectedItemsText` is indexed without a `not <dialog>.selectedItemsText` check.
+ `test_single_choices_read_by_index_require_a_selection` (AST scan) requires the flag on every single-choice list whose `selectedItemsText` is indexed without a `not <dialog>.selectedItemsText` check. `ScrollBarWithNumericControl.setStartValue(1)` (numbers from 1) needs `setMinimum(0)` first (its spin box minimum is -2**31 and the display offset counts from it) and corrects the `/max` label only when it has a `labelText` (as the workflow preview window's `ImShow` scroll bars, `scrollbar_labels`).
 
 - **Background work** — `QObject` workers run in `QThread`s with signals for progress/logging: infrastructure (`worker_exception_handler`, `workerLogger`, signals) in `shared/workers/base.py`, the workers next to their single user (`gui/workers/`, `<part>/workers.py`, `utils/<utility>.py`) or in `shared/workers/`.
  Do not destroy a worker in its own thread (`worker.signals.finished.connect(worker.deleteLater)` with a separate Python signals object):
