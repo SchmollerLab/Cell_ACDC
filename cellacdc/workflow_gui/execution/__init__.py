@@ -57,6 +57,10 @@ Conventions of the runners:
   several cards): copy before calling functions that do.
 - Files are read and written with the shared code of the other modules
   (`load.py`, `io.py`, `myutils/image_utils.py`) and their file names.
+  Only the Save cards write into the Positions: models and trackers get
+  their data in memory (the delta tracker its original images, input 2 of
+  the Track card, as `track(original_video=)`) and save none of their own
+  files.
 - Errors are raised (`WorkflowError` for problems of the workflow or of the
   data) and stop the run: nothing is skipped silently. A segmentation
   without objects is valid data: Set measurements logs it and outputs a

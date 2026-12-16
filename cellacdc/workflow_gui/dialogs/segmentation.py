@@ -220,10 +220,14 @@ class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_par
     def __init__(self, parent=None, posData=None):
         self.requiresInputImage = True
         super().__init__(posData=posData, parent=parent)
-        # The original images are the card's input
+        # The original images are the card's input (row 0); the workflow
+        # writes no files while it runs (rows 4-6: legacy, pickle, movie)
         params_layout = self.modelPathLineEdit.parentWidget().layout()
-        for col in range(3):
-            params_layout.itemAtPosition(0, col).widget().hide()
+        for row in (0, 4, 5, 6):
+            for col in range(params_layout.columnCount()):
+                item = params_layout.itemAtPosition(row, col)
+                if item is not None:
+                    item.widget().hide()
 
     def ok_cb(self, checked=False):
         # Not the base `ok_cb`: it requires the hidden images path to exist.
@@ -236,18 +240,12 @@ class DeltaTrackerDialogWorkflow(_BaseTrackerDialogWorkflow, dialogs_tracker_par
             'model_type': self.updateMethodCombobox.currentText(),
             'single_mothermachine_chamber': self.chamberToggle.isChecked(),
             'verbose': self.verboseToggle.isChecked(),
-            'legacy': self.legacyToggle.isChecked(),
-            'pickle': self.pickleToggle.isChecked(),
-            'movie': self.movieToggle.isChecked(),
         }
 
     def setContent(self, content):
         self.updateMethodCombobox.setCurrentText(content['model_type'])
         self.chamberToggle.setChecked(content['single_mothermachine_chamber'])
         self.verboseToggle.setChecked(content['verbose'])
-        self.legacyToggle.setChecked(content['legacy'])
-        self.pickleToggle.setChecked(content['pickle'])
-        self.movieToggle.setChecked(content['movie'])
 
 
 class ThresholdSegmDialogWorkflow(dialogs_model_params.QDialogAutomaticThresholding):
