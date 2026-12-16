@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import tifffile
 
-from cellacdc import load
+from cellacdc import config, load
 from . import data as execution_data
 from . import engine
 
@@ -168,7 +168,9 @@ class _InputRunner(engine.CardRunner):
 
 class InputImageRunner(_InputRunner):
     """Channel image (`selected_value`: channel name, as the data structure
-    names the files, or the path of a browsed file)."""
+    names the files, or the path of a browsed file). A channel of a
+    symlink.ini is read from its source file, which the output depends on
+    with the symlink.ini (`file_dependencies`)."""
     card_key = 'input_image'
 
     @staticmethod
@@ -189,8 +191,16 @@ class InputImageRunner(_InputRunner):
 
     def file_dependencies(self, card, position):
         filepath = self._filepath(card, position)
-        # symlink.ini paths end with ';;<channel>'
-        return [] if filepath is None else [filepath.split(';;')[0]]
+        if filepath is None:
+            return []
+        # symlink.ini paths end with ';;<channel>': the image is read from
+        # the channel's source file
+        ini_path, _, channel = filepath.partition(';;')
+        if not channel:
+            return [filepath]
+        cp = config.ConfigParser()
+        cp.read(ini_path)
+        return [ini_path, cp[f'channel_name.{channel}']['source_filepath']]
 
     def run(self, card, inputs, position, context, region=engine.Region.ALL):
         selection = _selection(card)

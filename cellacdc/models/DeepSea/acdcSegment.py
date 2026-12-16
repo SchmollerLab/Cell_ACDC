@@ -52,7 +52,7 @@ class Model:
         
     def _segment_2D_image(self, img: np.ndarray, grayscale_img_shape):
         try:
-            img = (255 * ((img - img.min()) / img.ptp())).astype(np.uint8)
+            img = (255 * ((img - img.min()) / np.ptp(img))).astype(np.uint8)
         except AttributeError as e:
             img = (255 * ((img - img.min()) / np.ptp(img))).astype(np.uint8)
         tensor_img = (

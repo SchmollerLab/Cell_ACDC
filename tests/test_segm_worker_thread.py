@@ -4,6 +4,7 @@ import sys
 import textwrap
 from collections import namedtuple
 
+import numpy as np
 import pytest
 
 pytestmark = pytest.mark.models
@@ -374,6 +375,26 @@ def test_parse_model_params_keeps_explicit_none():
         'model_type': None, 'model_path': 'model.pt', 'batch_size': 36,
         'augment': None,
     }
+
+
+def test_parse_model_params_casts_choices_to_their_type():
+    """Choices (a type with `values`) get the type of their values, as the
+    parameters dialog's combo box returns them: INI text of numeric
+    choices (TAPIR's `resize_to_square_with_size`) was passed as text."""
+    from cellacdc.myutils import segm_models
+
+    class Sizes:
+        values = np.arange(256, 1025, 128)
+
+    class Modes:
+        values = ['greedy', 'ilp']
+
+    parsed = segm_models.parse_model_params(
+        [ArgSpec('size', Sizes), ArgSpec('mode', Modes)],
+        {'size': '384', 'mode': 'ilp'},
+    )
+    assert parsed == {'size': 384, 'mode': 'ilp'}
+    assert isinstance(parsed['size'], np.integer)
 
 
 def test_workflow_config_roundtrip_keeps_model_type_none(tmp_path):

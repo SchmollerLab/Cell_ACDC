@@ -112,7 +112,7 @@ cellacdc/                                    the package root; library modules (
   __main__.py                          170   entry point run() of cellacdc/acdc/Cell-ACDC: launcher GUI, or headless CLI with --params
   _compat.py                           460   compat layer of old import paths: import hook OldPathFinder (install), MovedWarning, alias_module, moved_module, package_compat
   _compat_moves.py                    2.3k   GENERATED tables old module -> new home of every moved name (do not edit)
-  _equations.py                        170   input-token detection of pandas measurement equations (backtick names)
+  _equations.py                        190   input-token detection, safety check and evaluation (eval_equation) of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
   _palettes.py                         270   light/dark color palettes and text/highlight colors of the Qt app
   _run.py                              860   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
@@ -302,7 +302,7 @@ cellacdc/                                    the package root; library modules (
     misc.py                            310   standard-library-only helpers: text formatting, iteration, try_kwargs, time and length units
     model_installs.py                  670   check_install_<model> functions, Cellpose versions, GPU checks
     model_modules.py                   290   Qt-free model module introspection (its own ArgSpec), import acdcSegment
-    segm_models.py                     810   model/tracker registry and discovery, ArgSpec, import/init models and trackers
+    segm_models.py                     820   model/tracker registry and discovery, ArgSpec, import/init models and trackers
     segm_progress.py                   410   step and frame times of a segmentation run and their texts (SegmRunClock; no Qt, also acdc -p)
     table_utils.py                    1.1k   acdc_df helpers: base tables, checked_reset_index, df_ctc_to_acdc_df, data families that segmentation edits make wrong (acdc_df_data_families, blank_data_families_from_frames), rows of the single mother-bud pair tool (outdated_moth_bud_pairs_IDs, add_moth_bud_pairs_cca)
     terminal_line.py                   150   live line at the bottom of the terminal under all other output (segmentation step clock)
@@ -431,11 +431,11 @@ cellacdc/                                    the package root; library modules (
       data.py                          400   Data of a workflow run: what flows between cards (`WorkflowData`), the part of it a card computes (`Region`)...
       engine.py                       1.0k   Engine of the workflow execution: read a saved workflow (`Workflow`), evaluate its cards on the Positions...
       images.py                        580   Runners of the image cards: combine channels, pre-processing, z-stack manipulation and crop.
-      inputs.py                        310   Runners of the input cards: a channel image or a segmentation file of the Position (or a file chosen with...
+      inputs.py                        320   Runners of the input cards: a channel image or a segmentation file of the Position (or a file chosen with...
       measurements.py                  200   Runner of the Set measurements card: the measurements of the Compute measurements utility...
       preview.py                        14   Runner of the Preview card: never evaluated, whole runs skip it (CardRunner.runs)
       saving.py                        200   Runners of the save cards: write an image or a segmentation (with its acdc_output table) into the Position's...
-      segmentation.py                  480   Runners of the segmentation cards: segment (model or thresholding), post-process and track.
+      segmentation.py                  490   Runners of the segmentation cards: segment (model or thresholding), post-process and track.
 ```
 <!-- codemap:tree:end -->
 

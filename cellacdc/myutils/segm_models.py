@@ -690,12 +690,17 @@ def parse_model_params(model_argspecs, model_params):
             # `model_type='cpsam'` together with a custom `model_path`)
             parsed_model_params[argspec.name] = None
             continue
+        choices = getattr(argspec.type, 'values', None)
         if argspec.type == bool:
             value = _parse_bool_str(value)
         elif argspec.type == int:
             value = int(value)
         elif argspec.type == float:
             value = float(value)
+        elif isinstance(choices, (list, tuple, np.ndarray)) and len(choices):
+            # A choice: of the type of the choices, as the parameters
+            # dialog's combo box returns it (e.g. TAPIR's sizes are numbers)
+            value = type(choices[0])(value)
         parsed_model_params[argspec.name] = value
     return parsed_model_params
 

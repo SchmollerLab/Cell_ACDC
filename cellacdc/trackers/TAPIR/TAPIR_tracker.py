@@ -165,8 +165,8 @@ class tracker:
                 segm_IDs.append(segm_ID)
         df = pd.DataFrame({
             'frame_i': frames, 
-            'track_ID': segm_IDs,
-            'segm_ID': track_IDs,
+            'track_ID': track_IDs,
+            'segm_ID': segm_IDs,
             'y_point': yy, 
             'x_point': xx,
             'visible': visibles_li
