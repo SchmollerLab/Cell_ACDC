@@ -1,12 +1,14 @@
 """Runner of the Set measurements card: the measurements of the Compute
 measurements utility (`cli.ComputeMeasurementsKernel`), computed in memory."""
 import copy
+import glob
+import os
 import re
 
 import numpy as np
 import pandas as pd
 
-from cellacdc import cli
+from cellacdc import cli, measurements
 from . import data as execution_data
 from . import engine
 from . import segmentation as segmentation_runners
@@ -65,8 +67,11 @@ class SetMeasurementsRunner(engine.CardRunner):
     Only the frames asked are measured (`run(frames=)` of the kernel): the
     images of these frames, the segmentation also of the previous frame
     (velocity) and of the next one (`disappears_before_end`); a
-    segmentation whose table may have cell cycle annotations is measured
-    whole (their derived columns depend on every frame)."""
+    segmentation that may have a table is measured whole (the columns and
+    dtypes depend on which frames of the table are measured, the derived
+    cell cycle columns on every frame). `disappears_before_end` also
+    compares the frames before and after a frame without objects, unlike
+    the Compute measurements utility (which stops at the first one)."""
     card_key = 'set_measurements'
 
     def read_content(self, path):
@@ -78,11 +83,18 @@ class SetMeasurementsRunner(engine.CardRunner):
         return {0: execution_data.Meta('metrics', segm.SizeT, 1)}
 
     def file_dependencies(self, card, position):
-        return [position.posData.custom_combine_metrics_path]
+        # The combined measurement equations, read when the card runs: the
+        # Position's and the user's (`setCombineMetricsConfig`)
+        return [
+            position.posData.custom_combine_metrics_path,
+            *sorted(glob.glob(
+                os.path.join(measurements.acdc_metrics_path, '*.ini')
+            )),
+        ]
 
     def input_regions(self, card, region, input_metas, position):
         segm = self.inputMeta(card, input_metas, 0, 'segm')
-        if segm.cell_cycle:
+        if segm.table or segm.cell_cycle:
             return super().input_regions(card, region, input_metas, position)
         frames = region.frame_indices(segm.SizeT)
         regions = dict.fromkeys(card.inputs, execution_data.Region(frames))
@@ -115,12 +127,12 @@ class SetMeasurementsRunner(engine.CardRunner):
         _check_2D(card, 0, segm, position)
         segm_data = _by_frame(segm)
         frames = region.frame_indices(segm.SizeT)
-        if segm.table is not None and 'cell_cycle_stage' in segm.table.columns:
+        if segm.table is not None:
             if segm.is_partial:
                 raise WorkflowError(
-                    f'{card.label} got a part of a segmentation with cell '
-                    'cycle annotations: the output meta of a card upstream '
-                    'does not tell that it may have them.'
+                    f'{card.label} got a part of a segmentation with a '
+                    'table: the output meta of a card upstream does not '
+                    'tell that it may have one.'
                 )
             frames = segm.frame_indices
         images = {}

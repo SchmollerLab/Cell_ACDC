@@ -12,7 +12,7 @@ import pytest
 import skimage.measure
 import tifffile
 
-from cellacdc import cli, load
+from cellacdc import cli, load, measurements
 from cellacdc.core import segmentation as core_segmentation
 from cellacdc.workflow_gui.execution import data as execution_data
 from cellacdc.workflow_gui.execution import engine as execution_engine
@@ -267,10 +267,19 @@ def test_segment_and_postprocess_compute_the_frames_asked(tmp_path):
     assert set(np.unique(whole[0])) == {0, 1, 2}
 
 
-def test_segment_3d_volumes_asks_every_z_slice(tmp_path):
-    """Thresholding of z-stacks in 3D: a z-slice of a frame of the labels
-    reads every z-slice of the image of that frame."""
-    save_dir = _segment_workflow(tmp_path, SizeZ=3, segment_3D_volume=True)
+@pytest.mark.parametrize('segment_3D_volume', [True, False])
+def test_segment_3d_volumes_asks_every_z_slice(tmp_path, segment_3D_volume):
+    """Thresholding of z-stacks (in 3D or slice by slice, labelled in 3D
+    both ways): a z-slice of a frame of the labels reads every z-slice of
+    the image of that frame; the output meta tells its z-slices."""
+    save_dir = _segment_workflow(
+        tmp_path, SizeZ=3, segment_3D_volume=segment_3D_volume
+    )
+    card = execution_engine.Workflow(save_dir).cards['1']
+    meta = segmentation_runners.SegmentRunner().output_meta(
+        card, {0: execution_data.Meta('img', 3, 3)}, None
+    )[0]
+    assert meta.SizeZ == 3
     regions = [Region((1,), (2,)), Region((0, 2), (0,)), Region(None, (1,))]
     results = evaluate(save_dir, '1', regions)
     assert_equivalent(results)
@@ -410,21 +419,47 @@ def test_set_measurements_measures_the_frames_asked(tmp_path):
 
 
 def test_set_measurements_of_a_position_table(tmp_path):
-    """A table without cell cycle annotations: the measurements are of the
-    frames asked; Post-process asks every frame (whether it passes on the
-    table depends on all of them)."""
+    """A table (here of frame 0 only, as the main GUI saves the frames
+    visited): the columns and dtypes of the measurements depend on which
+    frames of it are measured, so the segmentation is measured whole."""
     table = pd.DataFrame({
-        'frame_i': [0, 0, 0, 1, 1, 1, 2, 2], 'Cell_ID': [1, 2, 3] * 2 + [1, 2],
-        'is_cell_excluded': [0] * 8, 'my_annotation': [1, 0, 1, 0, 1, 0, 1, 1],
+        'frame_i': [0, 0, 0], 'Cell_ID': [1, 2, 3],
+        'is_cell_excluded': [0] * 3, 'my_annotation': [1, 0, 1],
     })
     save_dir = _measurements_workflow(tmp_path, table=table)
-    results = evaluate(save_dir, '5', [Region((1,)), Region((2,))])
+    results = evaluate(save_dir, '5', [Region((0,)), Region((2,))])
     assert_equivalent(results)
-    assert 'my_annotation' in results[Region.ALL][0].data.columns
-    for region in (Region((1,)), Region((2,))):
+    whole = results[Region.ALL][0].data
+    assert {'my_annotation', 'x_centroid'} <= set(whole.columns)
+    for region in (Region((0,)), Region((2,))):
         infos = results[region][1]
-        assert infos['4'].region != Region.ALL
+        assert infos['5'].region == region
+        assert held(infos['5']) == (ALL_FRAMES, 8)
+        assert infos['4'].region == Region.ALL
         assert held(infos['3']) == (ALL_FRAMES, 3)
+
+
+def test_set_measurements_depends_on_the_user_combined_measurements(
+        tmp_path, monkeypatch
+    ):
+    """The equations of the user's combined measurements (.ini files of
+    `measurements.acdc_metrics_path`, read when the card runs) are in the
+    signature of Set measurements."""
+    metrics_path = tmp_path / 'acdc-metrics'
+    metrics_path.mkdir()
+    monkeypatch.setattr(measurements, 'acdc_metrics_path', str(metrics_path))
+    save_dir = _measurements_workflow(tmp_path)
+    workflow = execution_engine.Workflow(save_dir)
+    position = execution_data.Position(workflow.imagesPaths()[0])
+    signatures = workflow.signatures(position)
+    (metrics_path / 'combine_metrics.ini').write_text(
+        '[equations]\nratio = cell_area_pxl/2\n'
+    )
+    changed = workflow.signatures(position)
+    assert {
+        card_id for card_id in signatures
+        if signatures[card_id] != changed[card_id]
+    } == {'2', '5'}
 
 
 def test_set_measurements_of_cell_cycle_annotations_measures_every_frame(

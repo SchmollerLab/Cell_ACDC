@@ -116,11 +116,9 @@ class SegmentRunner(engine.CardRunner):
                     f'The settings of {card.label} have no section '
                     f'"[{section}]".'
                 )
-            # The model's default if not saved
-            segment_3D_volume = config.text_to_value(
-                card.content[section].get('segment_3D_volume', 'False')
-            )
-            SizeZ = meta.SizeZ if segment_3D_volume else 1
+            # 3D labels of z-stacks also without "Segment 3D volume" (each
+            # z-slice thresholded, the stack labelled in 3D)
+            SizeZ = meta.SizeZ
         return {0: execution_data.Meta('segm', meta.SizeT, SizeZ)}
 
     def input_regions(self, card, region, input_metas, position):
