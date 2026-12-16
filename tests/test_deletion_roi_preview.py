@@ -45,7 +45,7 @@ REAL_METHODS = (
     'applyDelROI', 'update_rp', 'changeIDfutureFrames', '_changeIDhelper',
     'delROIstartedMoving', 'delROImoving', 'updateROIpreview',
     '_getROIDelIDs', 'getRoiCoords', 'getRoiPixelCoords', 'rpCurr2D',
-    'get_2Dlab',
+    'get_2Dlab', 'setBrushID', 'maxDelROIsHiddenID',
 )
 
 
@@ -69,6 +69,7 @@ class _Host:
         posData = SimpleNamespace(
             frame_i=0, SizeT=len(labs), segm_data=np.array(labs),
             binnedIDs=set(), ripIDs=set(), allData_li=[],
+            whitelist=None, editID_info=[],
         )
         for i, lab in enumerate(labs):
             isVisited = visited is None or i in visited
@@ -80,6 +81,7 @@ class _Host:
                     'rois': [], 'state': [], 'delMasks': [],
                     'delMasksCoords': [], 'delIDsROI': []
                 },
+                'lockedIDs': set(),
             })
         self.data = [posData]
         self.pos_i = 0
@@ -501,3 +503,44 @@ def test_changing_position_shows_its_deletion_rois(app):
     host.updatePos()
 
     assert host.ax1.isDelRoiItemPresent(roi)
+
+
+def _hiding_host(frames):
+    """Frame 0 shown, with a ROI hiding object 2 (`_roi` covers it)."""
+    host = _Host(frames)
+    roi = _roi()
+    host.addRoiToDelRoiInfo(roi)
+    assert host.applyDelROI(roi, update_img=False) == [2]
+    return host, roi
+
+
+HIDDEN = np.s_[0:3, 13:15]  # under `_roi`
+
+
+def test_new_ids_skip_the_ids_hidden_by_deletion_rois(app):
+    """Manual test of #1413: an object drawn (or tracked as new) while the
+    object with the highest ID was hidden by a deletion ROI got its ID, and
+    the two merged when the ROI moved away."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+
+    assert host.setBrushID(return_val=True) == 3
+
+
+def test_hidden_object_whose_id_was_taken_comes_back_with_a_new_id(app):
+    """Data saved before the fix: another object has the hidden ID. Moving
+    the ROI away merged them; moving it back hid both."""
+    host, roi = _hiding_host([_lab({1: np.s_[5:8, 2:8], 2: HIDDEN})])
+    taken = np.s_[15:18, 2:5]
+    host.posData.lab[taken] = 2
+    host.update_rp()
+
+    roi.setPos((25, 15))  # over the background
+    host.applyDelROI(roi, update_img=False)
+
+    lab = host.posData.lab
+    assert (lab[taken] == 2).all() and (lab[HIDDEN] == 3).all()
+    assert set(np.unique(lab)) == {0, 1, 2, 3}
+
+    roi.setPos((12, 0))  # back over the restored object
+    assert host.applyDelROI(roi, update_img=False) == [3]
+    assert (host.posData.lab[taken] == 2).all()

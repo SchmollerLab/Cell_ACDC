@@ -618,7 +618,7 @@ class TrackingGuiElements:
             
         ):
         if unique_ID is None:
-            unique_ID = self.setBrushID()
+            unique_ID = self.setBrushID(return_val=True)
         
         if self.track_frame_params is None:
             self.initRealTimeTracker()

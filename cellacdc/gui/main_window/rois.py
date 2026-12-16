@@ -687,6 +687,17 @@ class DeleteRoisGuiElements:
                 'Delete IDs using ROI', update_images=False
             )
 
+    def maxDelROIsHiddenID(self, posData):
+        """Highest ID of the objects hidden by the deletion ROIs of any
+        frame (0 if none). They come back when their ROI moves away, so new
+        IDs must skip them: an object given such an ID was merged with the
+        hidden one when it came back."""
+        return max((
+            max(delIDs, default=0)
+            for storedData in posData.allData_li
+            for delIDs in storedData['delROIs_info']['delIDsROI']
+        ), default=0)
+
     def applyDelROI(self, roi, frame_i=None, update_img=True, removing_roi=False):
         posData = self.data[self.pos_i]
         
@@ -711,12 +722,12 @@ class DeleteRoisGuiElements:
         cutout = np.where(mask_roi, lab_2D[bbox_roi[0]:bbox_roi[1], bbox_roi[2]:bbox_roi[3]], 0)   # same shape as mask, non-roi pixels set to 0
             
         curr_lab = posData.lab
+        curr_deleted_IDs_new = []
         if not removing_roi:
             touching_IDs = set(self._acdc_regionprops.find_IDs(cutout))
             
             backed_up_masks_new = []
             backed_up_masks_coords_new = []
-            curr_deleted_IDs_new = []
                     
             for ID in touching_IDs:
                 obj = posData.rp.get_obj_from_ID(ID)
@@ -732,6 +743,10 @@ class DeleteRoisGuiElements:
         for delID, mask, coords in zip(curr_deleted_IDs, backed_up_masks, backed_up_masks_coords):
             # make new mask from binary mask and ensureing that there is no overlap with other IDs
             apply_mask = np.logical_and(mask, curr_lab[coords] == 0)
+            # Another object got the ID while this one was hidden (data
+            # from before `maxDelROIsHiddenID`): a new ID, else they merge
+            if np.any(curr_lab == delID) or delID in curr_deleted_IDs_new:
+                delID = self.setBrushID(return_val=True)
             curr_lab[coords] = np.where(apply_mask, delID, curr_lab[coords])
             
             # check if ID is still inside cutout and should not be readded
