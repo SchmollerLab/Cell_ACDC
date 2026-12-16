@@ -428,7 +428,7 @@ cellacdc/                                    the package root; library modules (
       cache.py                         100   ResultCache: card outputs by (signature, port, region), LRU byte budget, read-only arrays
       data.py                          370   WorkflowData (what flows between cards, whole or partial), Region, Meta, Position (shared loader), (T, Z, Y, X) helpers
       engine.py                       1.0k   Workflow (saved folder, signatures), CardRunner, WorkflowExecution (plan/execute: runs and previews, NodeInfo), PreviewSession, workflow.ini (acdc -p)
-      images.py                        460   runners: combine channels, pre-processing, z-stack manipulation, crop
+      images.py                        580   runners: combine channels, pre-processing, z-stack manipulation, crop
       inputs.py                        220   runners: input image and segmentation cards
       measurements.py                  140   runner: set measurements (ComputeMeasurementsKernel in memory)
       saving.py                        200   runners: save image (.tif) and save segmentation (segm npz, acdc_output)
