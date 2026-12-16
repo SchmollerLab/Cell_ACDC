@@ -52,7 +52,10 @@ class ConvertBackend(Protocol):
             self, path: str, *, size_c: int, size_t: int, size_z: int,
             lazy_load: bool
         ) -> list[np.ndarray]:
-        """Sample arrays of the metadata dialog, one per channel."""
+        """Sample arrays of the metadata dialog, one per channel.
+
+        Raises ``ValueError`` (the message of the task, naming the file)
+        when the sizes to read do not fit the file."""
         ...
 
     def check_positions(self, jobs: Sequence[planning.PositionJob]) -> None:
@@ -171,11 +174,18 @@ class SubprocessBackend:
             self, path: str, *, size_c: int, size_t: int, size_z: int,
             lazy_load: bool
         ) -> list[np.ndarray]:
-        return self._run(
-            'read_sample',
-            _sample_params(path, size_c, size_t, size_z, lazy_load),
-            collect=_load_arrays
-        )
+        """The child's ``ValueError`` (the sizes do not fit the file) is
+        raised again as a ``ValueError`` with the same message."""
+        try:
+            return self._run(
+                'read_sample',
+                _sample_params(path, size_c, size_t, size_z, lazy_load),
+                collect=_load_arrays
+            )
+        except runner.WorkerError as err:
+            if err.error_type != 'ValueError':
+                raise
+            raise ValueError(err.message) from err
 
     def check_positions(self, jobs: Sequence[planning.PositionJob]) -> None:
         """The child's ``ValueError`` (a job does not fit its files) is
