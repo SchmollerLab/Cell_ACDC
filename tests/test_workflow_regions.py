@@ -131,13 +131,9 @@ def test_cache_coverage_lru_and_read_only_arrays():
     cache.put('d', 0, large)
     assert cache.get('d', 0, Region.ALL) is None and large.data.flags.writeable
 
-    meta = execution_data.Meta('img', SizeT, SizeZ)
-    cache.put_meta('a', {0: meta})
-    cache.put_meta('x', {0: meta})
     cache.retain({'a'})
     assert cache.get('c', 0, Region.ALL) is None
     assert cache.get('a', 0, Region.ALL) is image and cache.nbytes == nbytes
-    assert cache.get_meta('a') == {0: meta} and cache.get_meta('x') is None
     cache.clear()
     assert cache.nbytes == 0 and cache.get('a', 0, Region.ALL) is None
 
@@ -385,20 +381,66 @@ def test_preview_session_prepares_only_the_cards_it_computes(tmp_path, calls):
     cache = execution_cache.ResultCache()
     session = execution_engine.PreviewSession(workflow(), cache)
     region = Region(frames=(0,), z_slices=(1,))
-    assert session.cardsToPrepare(position, '1', 0, region) == ['0', '1']
-    with pytest.raises(execution_engine.CardsNotPrepared) as error:
-        session.evaluate(position, '1', 0, region)
-    assert error.value.card_ids == ['0', '1']
+
+    def toPrepare(card_id):
+        return session.cardsToPrepare(session.plan(position, card_id, 0, region))
+
+    plan = session.plan(position, '1', 0, region)
+    assert session.cardsToPrepare(plan) == ['0', '1']
     assert session.prepare(['0', '1'])
-    data, infos = session.evaluate(position, '1', 0, region)
+    data, infos = session.evaluate(position, plan)
     assert data.data[0, 0, 0, 0] == 1 and len(infos) == 2
-    assert session.cardsToPrepare(position, '1', 0, region) == []
-    assert session.cardsToPrepare(position, '3', 0, region) == ['2', '3']
+    assert toPrepare('1') == []
+    assert toPrepare('3') == ['2', '3']
 
     # Card 2 changed: only it is released; card 1's results stay cached
     session.update(workflow(add2=1), positions=[position])
     assert sorted(_PreparedRunner.prepared) == ['0', '1']
-    assert session.cardsToPrepare(position, '1', 0, region) == []
+    assert toPrepare('1') == []
+    session.release()
+    assert _PreparedRunner.prepared == []
+
+
+@pytest.mark.parametrize('failure', ['cancel', 'error'])
+def test_preview_session_prepares_again_cards_whose_preparation_failed(
+        tmp_path, calls, failure
+    ):
+    """A card whose `prepare` was cancelled or raised is released (its
+    half-made resource freed) and prepared again at the next preview."""
+    _PreparedRunner.prepared = []
+    failing = {'1'}
+
+    class Runner(_PreparedRunner):
+        def prepare(self, card, context):
+            super().prepare(card, context)
+            if card.card_id not in failing:
+                return True
+            if failure == 'error':
+                raise RuntimeError('no model')
+            return False
+
+    runners = {key: Runner(key) for key in ('src', 'same', 'add', 'proj')}
+    workflow = execution_engine.Workflow(
+        _workflow(tmp_path).save_dir, runners=runners
+    )
+    position = _position(tmp_path)
+    session = execution_engine.PreviewSession(
+        workflow, execution_cache.ResultCache()
+    )
+    region = Region(frames=(0,), z_slices=(1,))
+    plan = session.plan(position, '1', 0, region)
+    if failure == 'error':
+        with pytest.raises(RuntimeError, match='no model'):
+            session.prepare(session.cardsToPrepare(plan))
+    else:
+        assert not session.prepare(session.cardsToPrepare(plan))
+    assert _PreparedRunner.prepared == ['0']
+    assert session.cardsToPrepare(plan) == ['1']
+
+    failing.clear()
+    assert session.prepare(session.cardsToPrepare(plan))
+    data, _ = session.evaluate(position, plan)
+    assert data.data[0, 0, 0, 0] == 1
     session.release()
     assert _PreparedRunner.prepared == []
 
@@ -442,9 +484,9 @@ def test_full_run_of_real_cards_with_a_cache_then_previews(tmp_path):
         0: execution_data.Meta('segm', 2, 1)
     }
     session = execution_engine.PreviewSession(workflow, cache)
-    region = Region(frames=(1,), z_slices=(0,))
-    assert session.cardsToPrepare(position, '3', 0, region) == []
-    data, infos = session.evaluate(position, '3', 0, region)
+    plan = session.plan(position, '3', 0, Region(frames=(1,), z_slices=(0,)))
+    assert session.cardsToPrepare(plan) == []
+    data, infos = session.evaluate(position, plan)
     assert data.data.shape == (1, 1, 12, 14) and data.data.any()
     assert [(info.card_id, info.status) for info in infos] == [('3', 'cached')]
 

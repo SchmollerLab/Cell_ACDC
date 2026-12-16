@@ -103,9 +103,12 @@ previews):
   beyond its byte budget (a quarter of the RAM), stored arrays read-only
   (a runner writing into its input fails loudly). The headless run uses
   none.
-- Previews (`PreviewSession`): on the GUI thread `cardsToPrepare` (the
-  cards the plan computes that are not prepared) and `prepare`; in a
-  worker `evaluate` (raises `CardsNotPrepared` if the cache dropped
-  results meanwhile); `update` takes a new snapshot of the workflow and
-  releases only the prepared cards whose own signature changed.
+- Previews (`PreviewSession`): on the GUI thread `plan` (once per
+  request), `cardsToPrepare` (the cards the plan computes that are not
+  prepared) and `prepare` (a card whose preparation is cancelled or fails
+  is released, so the next preview prepares it again); in a worker
+  `evaluate` of that plan (its cached results are its own references, so
+  the cache can drop them meanwhile); `update` takes a new snapshot of the
+  workflow and releases only the prepared cards whose own signature
+  changed.
 """

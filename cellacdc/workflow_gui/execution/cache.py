@@ -40,7 +40,6 @@ class ResultCache:
         self._lock = threading.Lock()
         # {(signature, port, region): (data, nbytes)}, least recent first
         self._entries = collections.OrderedDict()
-        self._metas = {}
 
     def get(self, signature, port, region):
         """The data of (signature, port) holding `region` (subset to it),
@@ -77,15 +76,6 @@ class ResultCache:
     def _pop(self, key):
         self.nbytes -= self._entries.pop(key)[1]
 
-    def get_meta(self, signature):
-        """The {port: Meta} stored for `signature`, else None."""
-        with self._lock:
-            return self._metas.get(signature)
-
-    def put_meta(self, signature, metas):
-        with self._lock:
-            self._metas[signature] = metas
-
     def retain(self, signatures):
         """Drop everything stored for signatures not in `signatures` (the
         cards changed: their results are never asked again)."""
@@ -94,10 +84,6 @@ class ResultCache:
             for key in list(self._entries):
                 if key[0] not in signatures:
                     self._pop(key)
-            self._metas = {
-                signature: metas for signature, metas in self._metas.items()
-                if signature in signatures
-            }
 
     def clear(self):
         self.retain(())

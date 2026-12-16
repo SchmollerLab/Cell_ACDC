@@ -1120,13 +1120,15 @@ class WorkflowZone(QGraphicsView):
         self.workflowGui._refreshWorkflowValidationLabel()
         self.workflowGui._registerWorkflowChange(previous_state)
 
-    def addCard(self, card_widget, x, y):
-        """Add a card to the canvas at the scene position (x, y)."""
+    def addCard(self, card_widget, x, y, card_id=None):
+        """Add a card to the canvas at the scene position (x, y), with the
+        ID `card_id` (int, not on the canvas; default: a new one)."""
         proxy = self.scene.addWidget(card_widget)
         proxy.setPos(QPointF(x, y))
         proxy.setCacheMode(proxy.CacheMode.DeviceCoordinateCache)
-        card_id = self.unique_card_id
-        self.unique_card_id += 1
+        if card_id is None:
+            card_id = self.unique_card_id
+        self.unique_card_id = max(self.unique_card_id, card_id + 1)
         card_widget.graphics_proxy = proxy
         card_widget.card_id = card_id
         card_widget.idLabel.setText(f"ID: {card_id}")
