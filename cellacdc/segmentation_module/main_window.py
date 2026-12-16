@@ -1435,21 +1435,34 @@ class segmWin(QMainWindow):
             return askNewName
 
     def askHowToHandle2DsegmOn3Ddata(self):
-        txt = html_utils.paragraph(
-            'How do you want to handle 3D data?'
-        )
+        # "All z-slices" works only for models that return 2D masks from a
+        # z-stack (BABY); the kernel refuses 3D masks (#1361).
+        txt = html_utils.paragraph(f"""
+            The data has <b>{self.posData.SizeZ} z-slices</b>, but you
+            selected <b>2D segmentation masks</b>.<br><br>
+            Which images should the model get?<br><br>
+            <b>One z-slice or a projection</b> (selected in the Data prep
+            module): works with every model.<br><br>
+            <b>All z-slices</b>: only for models that make 2D masks from
+            a whole z-stack, e.g., BABY. Other models return 3D masks, and
+            the run stops with an error after segmenting.<br><br>
+            To segment the whole z-stack with 3D masks, cancel and
+            activate "Work with 3D segmentation masks (z-stack)".
+        """)
         use3DButton = widgets_push_buttons.threeDPushButton(
-            'Pass all z-slices to the model'
+            'Pass all z-slices to the model (e.g., BABY)'
         )
         convertTo2DButton = widgets_push_buttons.twoDPushButton(
-            'Use or select z-slices or projection from Data prep'
+            'Use a z-slice or projection from Data prep'
         )
         buttons = (
             'Cancel', use3DButton, convertTo2DButton
         )
-        msg = widgets_message_box.myMessageBox(wrapText=False)
-        msg.question(self, 'How to handle 3D data', txt, buttonsTexts=buttons)
-        
+        msg = widgets_message_box.myMessageBox()
+        msg.question(
+            self, '2D masks of z-stack data', txt, buttonsTexts=buttons
+        )
+
         return msg.cancel, msg.clickedButton == use3DButton
     
     def selectSegmFile(self, segm_files, isOverwrite, msg, button):

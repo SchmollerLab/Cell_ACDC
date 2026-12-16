@@ -451,21 +451,22 @@ def test_eye_reread_shows_the_edited_values(tmp_path):
     assert sorted(os.listdir(images))[:2] == ['pos1_s1_A.tif', 'pos1_s1_B.tif']
 
 
-def test_trust_asks_again_for_a_file_with_other_channels(tmp_path):
-    """The "Trust metadata reader" button skips the dialog of a compatible
-    file and shows it again for a file with another number of channels."""
+def test_trust_skips_the_dialog_of_a_file_with_other_channels(tmp_path):
+    """The "Trust metadata reader" button skips the dialog of the next
+    files, also of a file with another number of channels (e.g. another
+    file type), which gets its own channel names and saves every channel."""
     src, dst = tmp_path / 'src', tmp_path / 'dst'
     files = one_per_pos_files(src, count=2) + [
         fake_file(src, 'pos3.czi', C=3, s_offset=2)
     ]
     run = WorkerRun(src, files, dst, backend=SpyBackend(),
                     answers=[{'trust': True}]).run()
-    assert [args['filename'] for args in run.confirm_args] == [
-        'pos1.czi', 'pos3.czi'
-    ]
+    assert [args['filename'] for args in run.confirm_args] == ['pos1.czi']
     assert run.task_ended == 'ended'
     assert written_positions(dst) == ['Position_1', 'Position_2',
                                        'Position_3']
+    images = sorted(os.listdir(dst / 'Position_3' / 'Images'))
+    assert len([name for name in images if name.endswith('.tif')]) == 3
 
 
 def test_reuse_with_the_full_range_writes_all_frames_of_later_files(
@@ -750,8 +751,9 @@ def replace_last_log_line(record, golden) -> None:
     progress[-1][1] = 'Traceback (most recent call last):'
 
 
-def drop_last_dialog(record, golden) -> None:
-    del record['dialogs'][-1]
+def ask_again_for_the_last_file(record, golden) -> None:
+    record['dialogs'].append({'accepted': True, 'button': 'ok',
+                              'title': f"Metadata for {record['files'][-1]}"})
 
 
 def first_dialog_shows_the_second_file(record, golden) -> None:
@@ -814,7 +816,8 @@ def pos(n: int, name: str) -> str:
     pytest.param('S02', drop(pos(2, 'Channel_0_2.tif')),
                  id='S02-third_channel_missing'),
     pytest.param('S02', replace_last_log_line, id='S02-log_changed'),
-    pytest.param('S02', drop_last_dialog, id='S02-dialog_of_file_3_missing'),
+    pytest.param('S02', ask_again_for_the_last_file,
+                 id='S02-dialog_of_file_3_shown'),
     pytest.param('S13', first_dialog_shows_the_second_file,
                  id='S13-first_dialog_path_changed'),
 ])

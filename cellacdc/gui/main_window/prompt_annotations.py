@@ -1075,6 +1075,57 @@ class MaskPromptsGuiElements:
             prompts, self.currentLab2D.shape, colors, z=z
         )
 
+    def isMagicPromptsMaskPromptsDisplayed(self):
+        try:
+            return (
+                self.areMagicPromptsMaskPromptsVisible()
+                and self.getBrushStrokesDepthAxes() == 'z'
+            )
+        except AttributeError:
+            return False
+
+    def hoveredMagicPromptsMaskPrompt(self, x, y):
+        """Scribble or lasso displayed on top at (`x`, `y`), or None"""
+        if not self.isMagicPromptsMaskPromptsDisplayed():
+            return None
+        z = None
+        if self.isMagicPromptsZsliceView():
+            z = self.magicPromptsBoxesZ()
+        return prompt_utils.mask_prompt_at(
+            self.getMagicPromptsMaskPrompts(), y, x, z=z
+        )
+
+    def updateMaskPromptHoverID(self, x, y):
+        """Show the ID of the scribble or lasso under the mouse at (`x`, `y`)
+        next to the cursor (hidden if `x` is None or no prompt is there).
+        Returns the text for the status bar (None if no prompt)."""
+        textItem = getattr(self, 'maskPromptHoverTextItem', None)
+        prompt = None
+        if x is not None:
+            prompt = self.hoveredMagicPromptsMaskPrompt(x, y)
+        if prompt is None:
+            if textItem is not None:
+                textItem.setVisible(False)
+            return None
+
+        if textItem is None:
+            # Above and right of the cursor
+            textItem = pg.TextItem(
+                anchor=(-0.15, 1.15), fill=pg.mkBrush(0, 0, 0, 150)
+            )
+            textItem.setZValue(1e9)
+            self.ax1.addItem(textItem)
+            self.maskPromptHoverTextItem = textItem
+        promptID = prompt['id']
+        label = 'negative' if promptID == 0 else f'ID {promptID}'
+        kind = prompt['type'].capitalize()
+        textItem.setText(
+            f'{kind} {label}', color=self.magicPromptsMaskPromptColor(promptID)
+        )
+        textItem.setPos(x, y)
+        textItem.setVisible(True)
+        return f'<b>{kind}</b>: {label}'
+
     def drawMagicPromptsMaskPrompts(self, rgba=None):
         """Display the scribbles and lassos of the current frame (`rgba` is
         the image to display, e.g., with the scribble being drawn)"""
@@ -1082,17 +1133,11 @@ class MaskPromptsGuiElements:
         if item is None:
             return
 
-        try:
-            isVisible = (
-                self.areMagicPromptsMaskPromptsVisible()
-                and self.getBrushStrokesDepthAxes() == 'z'
-            )
-        except AttributeError:
-            isVisible = False
-
-        if not isVisible:
+        if not self.isMagicPromptsMaskPromptsDisplayed():
             item.clear()
             item.setVisible(False)
+            # The hovered prompt is not shown anymore
+            self.updateMaskPromptHoverID(None, None)
             return
 
         if self.isMaskPromptActive():
@@ -1110,11 +1155,17 @@ class MaskPromptsGuiElements:
             if not self.getMagicPromptsMaskPrompts():
                 item.clear()
                 item.setVisible(False)
+                self.updateMaskPromptHoverID(None, None)
                 return
             rgba = self.renderMagicPromptsMaskPrompts()
 
         item.setImage(rgba, autoLevels=False, levels=(0, 255))
         item.setVisible(True)
+        # The prompts may have changed under the still mouse (undo, frame
+        # or z-slice changed with the keyboard)
+        textItem = getattr(self, 'maskPromptHoverTextItem', None)
+        if textItem is not None and textItem.isVisible():
+            self.updateMaskPromptHoverID(textItem.pos().x(), textItem.pos().y())
 
 
 class BrushStrokesPromptsGuiElements:

@@ -109,6 +109,12 @@ class ModesGuiElements:
             if button==self.binCellButton and not enabled and ccaON:
                 action.setVisible(True)
                 button.setEnabled(True)
+            elif action == self.manualBackgroundAction and not self.isSnapshot:
+                # Snapshots only: its mask is one per Position, not per frame
+                # (`setCheckable(False)` for time-lapses), so it was shown
+                # but could not be checked
+                action.setVisible(False)
+                button.setEnabled(False)
             else:
                 action.setVisible(enabled)
                 button.setEnabled(enabled)
@@ -420,16 +426,14 @@ class ModesGuiElements:
         if button != self.labelRoiButton:
             # self.labelRoiButton is disconnected so we manually call uncheck
             self.labelRoi_cb(False)
+        # Always shown (delete object action): the control toolbars are added
+        # next to it, else hiding the last toolbar of its row resized the
+        # image and zoomed it out (Magic prompts)
         self.secondLevelToolbar.setVisible(True)
         for toolbar in self.controlToolBars:
-            try:
-                toolbar.keepVisibleWhenActive
-                if toolbar.isVisible():
-                    self.secondLevelToolbar.setVisible(False)
-                    continue
-            except:
-                pass
-            toolbar.setVisible(False) 
+            if getattr(toolbar, 'keepVisibleWhenActive', False):
+                continue
+            toolbar.setVisible(False)
         
         self.enableSizeSpinbox(False)
         if sender is not None:

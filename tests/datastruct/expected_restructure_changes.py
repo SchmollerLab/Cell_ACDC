@@ -1,7 +1,7 @@
 """Expected behaviour changes of Re-structure compared with main.
 
 Registry used by `test_golden_restructure.py`: one `ExpectedChange` per
-change id (GV-R1 ... GV-R5) that the refactor makes visible in a golden
+change id (GV-R1 ... GV-R7) that the refactor makes visible in a golden
 case. `assert_golden` requires every golden diff to be claimed by an entry
 listed for that case and every listed entry to claim at least one diff.
 The predicates check the new values themselves (GV-R2 against the golden
@@ -141,6 +141,48 @@ def _keeps_y_or_x(diff: manifest.Diff) -> bool:
     )
 
 
+GV_R7_CHANNELS = ('GFP', 'GFP2')
+"""The channel identifiers of case RI, in the order of the channels."""
+
+
+def _nested_identifiers_converted(diff: manifest.Diff) -> bool:
+    """GV-R7: RI ('GFP' inside 'GFP2' in p1_GFP2.tif) converts instead of
+    failing: Position_1 holds each channel from its own file (the origins of
+    the synthetic pixels give the source channel)."""
+    if diff.key == 'exception':
+        return diff.old == [
+            'ValueError',
+            'Expected exactly one channel identifier in p1_GFP2.tif; found 2.'
+        ] and diff.new is None
+    if diff.key == 'dst/.':
+        return diff.old == {'kind': 'empty_dir'} and \
+            diff.new is manifest.ABSENT
+    if diff.key == 'result':
+        return diff.old is None and diff.new == {
+            'image_files': [f'<DST>/Position_1/Images/{name}.tif'
+                            for name in GV_R7_CHANNELS],
+            'position_folders': {'p1': '<DST>/Position_1'},
+        }
+    if diff.key == 'signals':
+        return diff.new == diff.old + [
+            ['initProgressBar', 1],
+            ['progress', 'Creating Position folder Position_1...', 'INFO'],
+            ['progressBar', 1],
+        ]
+    if diff.key == 'dst/Position_1/Images/metadata.csv':
+        return diff.new['rows'] == [
+            ['Description', 'values'], ['basename', ''], ['SizeT', '1'],
+            ['SizeZ', '1'],
+        ] + [[f'channel_{c}_name', name]
+             for c, name in enumerate(GV_R7_CHANNELS)]
+    for c, name in enumerate(GV_R7_CHANNELS):
+        if diff.key == f'dst/Position_1/Images/{name}.tif':
+            return (diff.old is manifest.ABSENT
+                    and diff.new['origins'] == [[0, 0, c, 0]]
+                    and diff.new['ome']['images'][0]['Name'] == name)
+    return False
+
+
 def _segmentation_warning_added(diff: manifest.Diff) -> bool:
     """GV-R4: one WARNING line, otherwise the same signals."""
     added = [s for s in diff.new if s not in diff.old]
@@ -154,7 +196,7 @@ CHANGES: list[ExpectedChange] = [
     ExpectedChange(
         gv='GV-R1',
         scenarios=(
-            'RE', 'RH', 'RI', 'RL', 'RN', 'extra_yx_mismatch',
+            'RE', 'RH', 'RL', 'RN', 'extra_yx_mismatch',
             'extra_overlap', 'extra_existing_later_position',
             'extra_create_new_collides_invalid_position',
             'extra_source_missing', 'extra_in_file_channel_count',
@@ -208,6 +250,18 @@ CHANGES: list[ExpectedChange] = [
         description=(
             'A warning is logged when a segmentation mask folder is selected '
             '(it is ignored, as before).'
+        ),
+    ),
+    ExpectedChange(
+        gv='GV-R7',
+        scenarios=('RI',),
+        key_glob=('exception', 'result', 'signals', 'dst/*'),
+        predicate=_nested_identifiers_converted,
+        description=(
+            'A channel identifier inside the match of a longer one (GFP in '
+            'p1_GFP2.tif with the identifiers GFP and GFP2) does not count: '
+            'the file is channel GFP2 instead of the error "Expected exactly '
+            'one channel identifier ... found 2" (main and #1309).'
         ),
     ),
 ]

@@ -1083,6 +1083,52 @@ def test_free_hand_region_released_outside_the_image_is_dropped(
     assert host.isMouseDragImg1 != dropped
 
 
+
+@pytest.mark.parametrize('points', [
+    [(4, 4)],  # click without dragging
+    [(1, 4), (3, 4), (6, 4)],  # straight drag
+])
+def test_label_roi_free_hand_region_without_area_is_not_segmented(
+        app, points
+    ):
+    # Manual test of #1410: a click with the free-hand label ROI sent a 1x1
+    # image to the model (cellpose: "array is 0-dimensional")
+    freeRoiItem = widgets_plot_items.PlotCurveItem()
+    for x, y in points:
+        freeRoiItem.addPoint(x, y)
+    unchecked = Mock(**{'isChecked.return_value': False})
+    checked = Mock(**{'isChecked.return_value': True})
+    host = SimpleNamespace(
+        isBrushStrokeDragImg1=False, isBoxPromptDragImg1=False,
+        isMaskPromptDragImg1=False, isMouseDragImg1=True,
+        isRightClickDragImg1=False, isMouseDragImg2=False, isSnapshot=False,
+        pos_i=0, data=[SimpleNamespace(lab=np.zeros((10, 10), np.uint32))],
+        modeComboBox=Mock(**{
+            'currentText.return_value': 'Segmentation and Tracking'
+        }),
+        whitelistIDsButton=unchecked, curvToolButton=unchecked,
+        eraserButton=unchecked, brushButton=unchecked,
+        wandToolButton=unchecked, labelRoiButton=checked,
+        labelRoiIsFreeHandRadioButton=checked,
+        get_2Dlab=lambda lab, force_z=True: lab,
+        freeRoiItem=freeRoiItem, app=Mock(), labelRoiCancelled=Mock(),
+        labelRoiCheckStartStopFrame=Mock(return_value=True),
+        getLabelRoiImage=Mock(),
+    )
+    event = Mock(**{
+        'button.return_value': Qt.MouseButton.LeftButton,
+        'pos.return_value': QPointF(*points[-1]),
+    })
+    release = (
+        gui_mouse_left_image.LeftImageMouseGuiElements
+        .gui_mouseReleaseEventImg1.__wrapped__
+    )
+
+    release(host, event)
+
+    host.labelRoiCancelled.assert_called_once()
+    host.getLabelRoiImage.assert_not_called()
+
 def test_merge_tip_is_cleared_by_the_next_region_and_after_a_while(app):
     # The tip about a region without fully enclosed objects stayed on the
     # merge toolbar after the next merges
@@ -1330,6 +1376,7 @@ class _LockIdFramesHost:
     REAL_METHODS = (
         'manualAnnotRestoreLastTrackedFrame', 'trackingKeepLockedIDs',
         'updateLastCheckedFrameWidgets', 'isFirstTimeOnNextFrame',
+        'maxDelROIsHiddenID',
     )
 
     def __init__(self):
@@ -1337,7 +1384,10 @@ class _LockIdFramesHost:
             2: _lab_2d({7: np.s_[0:4, 0:4], 3: np.s_[6:9, 6:9]}),
             3: _lab_2d({7: np.s_[1:5, 1:5]}),
         }
-        self.delROIs = [{'rois': [object()], 'state': [{}]} for _ in range(5)]
+        self.delROIs = [
+            {'rois': [object()], 'state': [{}], 'delIDsROI': [[]]}
+            for _ in range(5)
+        ]
         allData_li = []
         for i in range(5):
             data = table_utils.get_empty_stored_data_dict()

@@ -56,6 +56,83 @@ def test_whitelist_adds_the_new_IDs_of_3D_segmentations(monkeypatch):
     assert propagated['IDs_to_add'] == {6}
 
 
+
+def test_new_frames_keep_whitelisted_IDs_the_frame_does_not_have():
+    """A whitelisted cell that the tracker gives a new ID on the next frame
+    emptied that frame's whitelist (found in manual testing of #1419): its
+    ID stays whitelisted on that frame (an Edit ID back shows the cell),
+    then it is dropped (else every ID lost by the tracker stayed)."""
+    wl = whitelist.Whitelist(total_frames=4)
+    wl.whitelistIDs = {0: {2}}
+    wl.initialized_i = {0}
+    wl.originalLabsIDs = [{1, 2}, {1, 2}, {3, 4}, {3, 4}]
+
+    wl.initNewFrames(frame_i=2)
+    wl.whitelistIDs[2].add(4)  # the new ID of cell 2 (`addNewIDs`)
+    wl.initNewFrames(frame_i=3)
+
+    assert wl.whitelistIDs[1] == {2}
+    assert wl.whitelistIDs[2] == {2, 4}
+    assert wl.whitelistIDs[3] == {4}
+
+
+def test_kept_ID_the_frame_does_not_have_stays_after_an_edit():
+    """After an edit of the frame, the propagation on the next frame
+    change (`allow_only_current_IDs`) removed the kept ID."""
+    wl = whitelist.Whitelist(total_frames=3)
+    wl.whitelistIDs = {0: {2}, 1: {2}, 2: {2, 4}}
+    wl.initialized_i = {0, 1, 2}
+    wl.originalLabsIDs = [{1, 2}, {1, 2}, {3, 4}]
+
+    wl.propagateIDs(
+        frame_i=2, allData_li=None, IDs_curr={3, 4}, curr_frame_only=True
+    )
+
+    assert wl.whitelistIDs[2] == {2, 4}
+
+
+def _moved_cells_whitelist():
+    """Cells 2 (whitelisted) and 1 move too much for the tracker between
+    frames 0 and 1, keeping their IDs in the file; tracking gives them the
+    IDs 7 and 8, and splits 7 in two pieces (7 and 9)."""
+    frame_0 = np.zeros((3, 30, 60), dtype=np.uint16)
+    frame_0[1:3, 5:10, 2:7] = 2
+    frame_0[1:3, 20:25, 2:7] = 1
+    frame_1 = np.zeros_like(frame_0)
+    frame_1[1:3, 5:10, 6:25] = 2  # overlaps 2 of frame 0 by 0.2 < 0.4
+    frame_1[1:3, 20:25, 6:25] = 1
+    tracked_frame_1 = frame_1.copy()
+    tracked_frame_1[tracked_frame_1 == 2] = 7
+    tracked_frame_1[1:3, 5:10, 20:25] = 9
+    tracked_frame_1[tracked_frame_1 == 1] = 8
+    wl = whitelist.Whitelist(total_frames=2)
+    wl.whitelistIDs = {0: {2}}
+    wl.originalLabs = np.stack([frame_0, frame_1])
+    wl.originalLabsIDs = [{1, 2}, {1, 2}]
+    wl.create_new_centroids()
+    return wl, tracked_frame_1
+
+
+def test_whitelist_adds_the_whitelisted_cells_that_the_tracker_loses(
+        monkeypatch
+    ):
+    """"Add new IDs" found the new cells only by the IDs of the
+    segmentation file: a whitelisted cell that moved too much for the
+    tracker keeps its ID in the file but gets a new ID, and was hidden.
+    Cells not whitelisted stay hidden, also when the tracker loses them."""
+    wl, tracked_frame_1 = _moved_cells_whitelist()
+    assert not wl.new_centroids[1]  # not new by the file IDs
+    propagated = {}
+    monkeypatch.setattr(wl, 'propagateIDs', lambda **kwargs: (
+        propagated.update(kwargs)
+    ))
+
+    wl.addNewIDs(frame_i=1, allData_li=[{}, {'labels': tracked_frame_1}])
+
+    assert propagated['IDs_to_add'] == {7, 9}
+    assert wl.lost_whitelisted_IDs(0, tracked_frame_1) == set()
+
+
 def _objs(lab, IDs):
     """Regionprops objects of `lab` in the order of `IDs`."""
     rp = acdcRegionprops(lab, precache_centroids=False)

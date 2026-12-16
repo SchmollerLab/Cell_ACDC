@@ -459,6 +459,22 @@ def render_mask_prompts(
             region[local_mask] = (*rgb, scribble_alpha)
     return rgba
 
+def mask_prompt_at(prompts, y, x, z=None):
+    """The scribble or lasso prompt shown on top at pixel (`y`, `x`) by
+    `render_mask_prompts` (lassos first, each type in drawing order; the
+    inside of the lassos counts), or None. `z` as in `render_mask_prompts`.
+    """
+    ordered = sorted(prompts, key=lambda prompt: prompt['type'] != 'lasso')
+    for prompt in reversed(ordered):
+        if z is not None and prompt['z'] is not None and prompt['z'] != z:
+            continue
+        mask = np.asarray(prompt['mask'], dtype=bool)
+        row, col = int(y) - int(prompt['y0']), int(x) - int(prompt['x0'])
+        h, w = mask.shape
+        if 0 <= row < h and 0 <= col < w and mask[row, col]:
+            return prompt
+    return None
+
 def add_objects_to_brush_strokes(annot, lab, foreground_ids):
     """Add segmentation masks to the brush strokes annotation (in-place):
     the objects of `lab` with IDs in `foreground_ids` become foreground

@@ -422,12 +422,6 @@ def test_settings_for_next_unit_ask_and_reuse():
 @pytest.mark.parametrize('mode', ['trust', 'reuse'])
 def test_settings_for_next_unit_reasks(mode):
     previous = _settings(time_range=(2, 8))
-    # different number of channels
-    assert metadata.settings_for_next_unit(
-        mode, previous,
-        _resolved(size_c=3, channel_names=['a', 'b', 'c'],
-                  em_wavelens=[1.0, 2.0, 3.0])
-    ) is None
     # explicit time range ending after the file's last frame
     assert metadata.settings_for_next_unit(
         mode, previous, _resolved(size_t=7)
@@ -463,6 +457,32 @@ def test_settings_for_next_unit_trust_converts_units():
     assert metadata.settings_for_next_unit(
         'trust', previous, _resolved(physical_size_unit='inch')
     ) is None
+
+
+def test_settings_for_next_unit_other_channel_count():
+    """'trust' gives a file with another channel count its own channels,
+    all saved; 'reuse' asks for it."""
+    previous = _settings(
+        channel_names=('A', 'B'), save_channels=(True, False),
+        time_range=(2, 8)
+    )
+    resolved = _resolved(
+        size_c=3, channel_names=['GFP 1', 'mCherry', 'DAPI'],
+        em_wavelens=[1.0, 2.0, 3.0]
+    )
+    assert metadata.settings_for_next_unit(
+        'reuse', previous, resolved
+    ) is None
+    trusted = metadata.settings_for_next_unit('trust', previous, resolved)
+    assert trusted.channel_names == ('GFP_1', 'mCherry', 'DAPI')
+    assert trusted.save_channels == (True, True, True)
+    assert (trusted.size_c, trusted.em_wavelens) == (3, (1.0, 2.0, 3.0))
+    assert trusted.time_range == (2, 8) and trusted.errors() == []
+    # names the reader does not have, or that collide, are asked for
+    for names in (['GFP', '', 'DAPI'], ['GFP', 'gfp', 'DAPI']):
+        assert metadata.settings_for_next_unit('trust', previous, _resolved(
+            size_c=3, channel_names=names, em_wavelens=[1.0, 2.0, 3.0]
+        )) is None
 
 
 # --------------------------------------------------- command line overrides

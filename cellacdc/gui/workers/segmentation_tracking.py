@@ -756,7 +756,10 @@ class trackingWorker(QObject):
         self.mainWin.setAllIDs()
         max_allIDs = max(self.posData.allIDs, default=0)
         max_tracked_video = tracked_video.max()
-        overall_max = max(max_allIDs, max_tracked_video)
+        overall_max = max(
+            max_allIDs, max_tracked_video,
+            self.mainWin.maxDelROIsHiddenID(self.posData)
+        )
         uniqueID = overall_max + 1
         
         tracked_video = transformation.retrack_based_on_untracked_first_frame(

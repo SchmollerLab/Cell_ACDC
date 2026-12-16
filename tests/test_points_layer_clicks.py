@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (
-    QAction, QApplication, QButtonGroup, QToolBar, QToolButton
+    QAction, QApplication, QButtonGroup, QMainWindow, QToolBar, QToolButton
 )
 
 from cellacdc.gui.dialogs import warning_boxes as gui_dialogs_warning_boxes
@@ -334,7 +334,7 @@ class _PromptsHost:
         'uncheckLeftClickButtons', 'promptPointsLayerClickButtons',
         'uncheckMagicPromptsForOtherTool', 'uncheckQButton',
         'deactivatePromptPointsLayerClickButtons',
-        'reactivatePromptPointsLayerClickButtons',
+        'reactivatePromptPointsLayerClickButtons', 'pointsLayerToggled',
     )
 
     def __init__(self):
@@ -371,6 +371,20 @@ class _PromptsHost:
             func = getattr(func, '__wrapped__', func)
             setattr(self, name, MethodType(func, self))
         self.magicPromptsToolButton.toggled.connect(self.magicPrompts_cb)
+        # "Activate points layer" (shows the points layers toolbar)
+        self.togglePointsLayerAction = QAction()
+        self.togglePointsLayerAction.setCheckable(True)
+        self.togglePointsLayerAction.toggled.connect(self.pointsLayerToggled)
+        self.pointsLayersNeverToggled = False
+        # Points layers toolbar with a click-to-add layer
+        self.pointsLayersToolbar = Mock()
+        layerAction = QAction(self.promptSegmentPointsLayerToolbar)
+        layerAction.layerTypeIdx = 4
+        layerAction.button = QToolButton()
+        layerAction.button.setCheckable(True)
+        self.pointsLayersToolbar.actions.return_value = [layerAction]
+        self.layerClickButton = layerAction.button
+        self.leftClickButtons.append(self.layerClickButton)
 
     def __getattr__(self, name):
         if name.startswith('__'):
@@ -450,3 +464,83 @@ def test_unchecking_another_tool_keeps_magic_prompts_on(app):
 
     assert host.magicPromptsToolButton.isChecked()
     assert host.pointsButton.isChecked()
+
+
+def test_second_level_toolbar_stays_visible_with_control_toolbars(app):
+    """Turning Magic prompts on (its points button calls
+    `uncheckLeftClickButtons` while the Magic prompts toolbar is shown) hid
+    the second level toolbar (delete object action); turning Magic prompts
+    off then left the row empty and the image zoomed out."""
+    host = _PromptsHost()
+    window = QMainWindow()
+    host.secondLevelToolbar = QToolBar()
+    magicPromptsToolbar = QToolBar()
+    magicPromptsToolbar.keepVisibleWhenActive = True
+    otherToolbar = QToolBar()
+    window.addToolBar(host.secondLevelToolbar)
+    window.addToolBar(magicPromptsToolbar)
+    window.addToolBar(otherToolbar)
+    host.controlToolBars = [magicPromptsToolbar, otherToolbar]
+    window.show()
+
+    host.uncheckLeftClickButtons(host.pointsButton)
+
+    assert host.secondLevelToolbar.isVisible()
+    assert magicPromptsToolbar.isVisible()
+    assert not otherToolbar.isVisible()
+    window.close()
+
+
+def test_magic_prompts_unchecks_the_other_tools(app):
+    """Turning Magic prompts on left the tools that are not left-click
+    buttons checked (fill holes, move mask, Edit ID, separate, exclude from
+    analysis, annotate as dead: `checkableQButtonsGroup`), but re-checks the
+    points button of its points layer."""
+    host = _PromptsHost()
+    host.magicPromptsToolButton.setChecked(True)
+    host.pointsButton.setChecked(True)
+    host.magicPromptsToolButton.setChecked(False)
+    host.editIDButton.setChecked(True)
+
+    host.magicPromptsToolButton.setChecked(True)
+
+    assert not host.editIDButton.isChecked()
+    assert host.pointsButton.isChecked()
+
+
+@pytest.mark.parametrize('activated', ['points layer', 'magic prompts'])
+def test_magic_prompts_and_the_points_layer_turn_each_other_off(
+        app, monkeypatch, activated
+    ):
+    """With both on, a click added either a prompt or a point of a points
+    layer, and nothing showed which one (found in manual testing)."""
+    monkeypatch.setattr(gui_main_points_layers, 'QTimer', Mock())
+    host = _PromptsHost()
+    if activated == 'points layer':
+        host.magicPromptsToolButton.setChecked(True)
+        host.togglePointsLayerAction.setChecked(True)
+        assert not host.magicPromptsToolButton.isChecked()
+    else:
+        host.togglePointsLayerAction.setChecked(True)
+        host.magicPromptsToolButton.setChecked(True)
+        assert not host.togglePointsLayerAction.isChecked()
+        host.pointsLayersToolbar.setVisible.assert_called_with(False)
+
+
+def test_points_layer_click_button_is_checked_again_after_magic_prompts(
+        app, monkeypatch
+    ):
+    """Turning Magic prompts on unchecks the click-to-add button of the
+    points layers: turning the points layer on again checks it again, as
+    Magic prompts does with its own."""
+    monkeypatch.setattr(gui_main_points_layers, 'QTimer', Mock())
+    host = _PromptsHost()
+    host.togglePointsLayerAction.setChecked(True)
+    host.layerClickButton.setChecked(True)
+
+    host.magicPromptsToolButton.setChecked(True)
+    assert not host.layerClickButton.isChecked()
+    host.togglePointsLayerAction.setChecked(True)
+
+    assert host.layerClickButton.isChecked()
+    assert not host.magicPromptsToolButton.isChecked()

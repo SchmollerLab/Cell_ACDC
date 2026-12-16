@@ -33,9 +33,21 @@ class MagicPromptsGuiElements:
 
     def magicPrompts_cb(self, checked):
         if checked:
+            # Checked again when the points layer is turned on
+            self.pointsLayerButtonsToRecheck = [
+                action.button for action in self.pointsLayersToolbar.actions()
+                if getattr(action, 'layerTypeIdx', None) == 4
+                and action.button.isChecked()
+            ]
             self.disconnectLeftClickButtons()
             self.uncheckLeftClickButtons(self.magicPromptsToolButton)
             self.connectLeftClickButtons()
+            # Also the tools that are not left-click buttons (fill holes,
+            # Edit ID, annotate as dead, ...)
+            self.uncheckQButton(self.magicPromptsToolButton)
+            # One tool adds points by clicking (else unclear if a click adds
+            # a prompt or a point of a points layer)
+            self.togglePointsLayerAction.setChecked(False)
             self.magicPromptsToolbar.setVisible(True)
             isModelInit = (
                 self.magicPromptsToolbar.viewModelParamsAction.isEnabled()

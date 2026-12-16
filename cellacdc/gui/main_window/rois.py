@@ -33,6 +33,14 @@ from cellacdc import qutils
 from cellacdc import transformation
 
 
+def _clip_roi_start(start, size, length):
+    """Start of a ROI of `size` that keeps it inside an image side of
+    `length` (0 for a view range that is not finite)."""
+    if not np.isfinite(start):
+        return 0
+    return min(max(start, 0), max(length - size, 0))
+
+
 class DeleteRoisGuiElements:
     """Deletion ROIs (rectangle and poly-line): creation, preview,
     propagation to future frames and application.
@@ -254,6 +262,9 @@ class DeleteRoisGuiElements:
                 # objects deleted by a saved ROI: restore them in the
                 # segmentation data as `applyDelROI` does
                 lab = posData.segm_data[i]
+                self.renameHiddenIDsTaken(
+                    roi_to_del, delROIs_info, set(np.unique(lab).tolist())
+                )
                 deleted = zip(
                     delIDs, delROIs_info['delMasks'][idx],
                     delROIs_info['delMasksCoords'][idx]
@@ -429,11 +440,13 @@ class DeleteRoisGuiElements:
 
     def createDelROI(self, xl=None, yb=None, w=32, h=32, anchors=None, key=None):
         posData = self.data[self.pos_i]
-        if xl is None:
-            xRange, yRange = self.ax1.viewRange()
-            xl = 0 if xRange[0] < 0 else xRange[0]
-            yb = 0 if yRange[0] < 0 else yRange[0]
         Y, X = self.currentLab2D.shape
+        if xl is None:
+            # Top-left corner of the view, inside the image (also when the
+            # view shows no image, e.g. zoomed or panned out of it)
+            xRange, yRange = self.ax1.viewRange()
+            xl = _clip_roi_start(xRange[0], w, X)
+            yb = _clip_roi_start(yRange[0], h, Y)
         if anchors is None:
             roi = gui_widgets_main_window_items.DelROI(
                 [xl, yb], [w, h],
@@ -551,11 +564,6 @@ class DeleteRoisGuiElements:
                 rr, cc, val = skimage.draw.line_aa(r[0], c[0], r[1], c[1])
             else:
                 rr, cc = skimage.draw.polygon(r, c, shape=self.currentLab2D.shape)
-
-            Y, X = self.currentLab2D.shape
-            rr = rr[(rr>=0) & (rr<Y)]
-            cc = cc[(cc>=0) & (cc<X)]
-            return rr, cc
         elif isinstance(roi, pg.LineROI):
             (_, point1), (_, point2) = roi.getSceneHandlePositions()
             point1 = self.ax1.vb.mapSceneToView(point1)
@@ -563,12 +571,20 @@ class DeleteRoisGuiElements:
             x1, y1 = int(point1.x()), int(point1.y())
             x2, y2 = int(point2.x()), int(point2.y())
             rr, cc, val = skimage.draw.line_aa(y1, x1, y2, x2)
-            return rr, cc
         else:
             x0, y0 = [int(c) for c in roi.pos()]
             w, h = [int(c) for c in roi.size()]
-            rr, cc = np.mgrid[y0:y0+h, x0:x0+w]
+            # Only the pixels in the image (the mask of `getRoiCoords` must
+            # have the shape of the labels it cuts out)
+            Y, X = self.currentLab2D.shape
+            rr, cc = np.mgrid[max(y0, 0):min(y0+h, Y), max(x0, 0):min(x0+w, X)]
             return rr.ravel(), cc.ravel()
+
+        # Only the pixels in the image (lines can be dragged partly outside
+        # it): filter rows and columns of the same pixels
+        Y, X = self.currentLab2D.shape
+        inside = (rr>=0) & (rr<Y) & (cc>=0) & (cc<X)
+        return rr[inside], cc[inside]
 
 
     def getRoiCoords(self, roi, return_mask=False, z_slice=None):
@@ -651,6 +667,10 @@ class DeleteRoisGuiElements:
         if update_key:
             new_roi = self._createROIfromState(curr_state, new_key)
             self.setDelRoiState(new_roi, curr_state)
+            # Shared with the ROI of the earlier frames (`renameHiddenIDsTaken`)
+            if not hasattr(roi, 'renamedHiddenIDs'):
+                roi.renamedHiddenIDs = {}
+            new_roi.renamedHiddenIDs = roi.renamedHiddenIDs
             for i in range(posData.frame_i, posData.SizeT):
                 frame_delROIs_info = posData.allData_li[i]['delROIs_info']
                 try:
@@ -667,7 +687,9 @@ class DeleteRoisGuiElements:
             curr_delROIs_info = posData.allData_li[posData.frame_i]['delROIs_info']
             curr_idx = curr_delROIs_info['rois'].index(roi)
 
-        prevDelIDs = set(curr_delROIs_info['delIDsROI'][curr_idx])
+        # Shown objects, not hidden IDs: `renameHiddenIDsTaken` can rename
+        # those without any change of the labels
+        prevShownIDs = set(posData.IDs)
         self.applyDelROI(roi)
         curr_delROIs_info['state'][curr_idx] = curr_state
 
@@ -676,8 +698,7 @@ class DeleteRoisGuiElements:
         )
 
         # The moved ROI deleted other objects (or restored some)
-        delIDs = set(curr_delROIs_info['delIDsROI'][curr_idx])
-        if delIDs == prevDelIDs:
+        if set(posData.IDs) == prevShownIDs:
             return
         if self.isSnapshot:
             self.fixCcaDfAfterEdit('Delete IDs using ROI')
@@ -686,6 +707,61 @@ class DeleteRoisGuiElements:
             self.warnEditingWithCca_df(
                 'Delete IDs using ROI', update_images=False
             )
+
+    def maxDelROIsHiddenID(self, posData):
+        """Highest ID of the objects hidden by the deletion ROIs of any
+        frame (0 if none). They come back when their ROI moves away, so new
+        IDs must skip them: an object given such an ID was merged with the
+        hidden one when it came back."""
+        return max((
+            max(delIDs, default=0)
+            for storedData in posData.allData_li
+            for delIDs in storedData['delROIs_info']['delIDsROI']
+        ), default=0)
+
+    def renameHiddenIDsTaken(self, roi, delROIs_info, labIDs):
+        """Give a new ID to the objects hidden by `roi` (in the frame of
+        `delROIs_info`) whose ID an object of the frame (`labIDs`) or
+        another object hidden by `roi` has: restored, they would merge.
+
+        This happens when tracking (on the first visit, after the ROIs hid
+        the objects with their segmentation IDs), Separate, Edit ID or data
+        saved before `maxDelROIsHiddenID` give their ID to another object.
+        The new IDs are kept on the ROI (`renamedHiddenIDs`, shared with the
+        ROI that a move on a later frame splits off; not saved), so that the
+        same hidden object gets the same ID in the frames where its new ID
+        is free. The list of hidden IDs is renamed in place (no change of
+        the labels).
+        """
+        delIDs = delROIs_info['delIDsROI'][delROIs_info['rois'].index(roi)]
+        if not hasattr(roi, 'renamedHiddenIDs'):
+            roi.renamedHiddenIDs = {}
+        usedIDs = set(labIDs)
+        for i, ID in enumerate(delIDs):
+            if ID not in usedIDs:
+                usedIDs.add(ID)
+                continue
+            newID = roi.renamedHiddenIDs.get(ID)
+            if newID is None or newID in usedIDs or newID in delIDs:
+                # `setBrushID` skips the IDs of the shown frame (the frame
+                # edited), of the visited ones and the hidden IDs, renamed
+                # ones included: also those of an unvisited frame (`labIDs`)
+                newID = max(
+                    self.setBrushID(return_val=True), max(usedIDs) + 1
+                )
+                roi.renamedHiddenIDs[ID] = newID
+            delIDs[i] = newID
+            usedIDs.add(newID)
+
+    def renameHiddenIDsTakenByTracking(self):
+        """After tracking a frame visited the first time: the ROIs hid its
+        objects with their segmentation IDs, and tracking may have given
+        one of them to an object it shows."""
+        posData = self.data[self.pos_i]
+        delROIs_info = posData.allData_li[posData.frame_i]['delROIs_info']
+        labIDs = set(posData.IDs)
+        for roi in delROIs_info['rois']:
+            self.renameHiddenIDsTaken(roi, delROIs_info, labIDs)
 
     def applyDelROI(self, roi, frame_i=None, update_img=True, removing_roi=False):
         posData = self.data[self.pos_i]
@@ -711,12 +787,12 @@ class DeleteRoisGuiElements:
         cutout = np.where(mask_roi, lab_2D[bbox_roi[0]:bbox_roi[1], bbox_roi[2]:bbox_roi[3]], 0)   # same shape as mask, non-roi pixels set to 0
             
         curr_lab = posData.lab
+        curr_deleted_IDs_new = []
         if not removing_roi:
             touching_IDs = set(self._acdc_regionprops.find_IDs(cutout))
             
             backed_up_masks_new = []
             backed_up_masks_coords_new = []
-            curr_deleted_IDs_new = []
                     
             for ID in touching_IDs:
                 obj = posData.rp.get_obj_from_ID(ID)
@@ -729,6 +805,10 @@ class DeleteRoisGuiElements:
                 backed_up_masks_coords_new.append(coords)
                 curr_deleted_IDs_new.append(ID)
         
+        labIDs = set(np.unique(curr_lab).tolist())
+        self.renameHiddenIDsTaken(
+            roi, delROIs_info, labIDs.union(curr_deleted_IDs_new)
+        )
         for delID, mask, coords in zip(curr_deleted_IDs, backed_up_masks, backed_up_masks_coords):
             # make new mask from binary mask and ensureing that there is no overlap with other IDs
             apply_mask = np.logical_and(mask, curr_lab[coords] == 0)

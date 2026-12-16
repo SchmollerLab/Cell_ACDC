@@ -302,8 +302,7 @@ MODULE0_SCENARIOS = (
         'S02', 'layout 1, Trust on file 1 (file 2 SizeC=3, file 3 SizeT=5)',
         1, _one_per_pos(overrides={'pos2.tif': {'C': 3},
                                    'pos3.tif': {'T': 5}}),
-        answers={'pos1.tif': DialogAnswer('trust'),
-                 'pos2.tif': DialogAnswer('trust')},
+        answers={'pos1.tif': DialogAnswer('trust')},
     ),
     Module0Scenario(
         'S03', 'layout 1, "Use the above metadata" on file 1 with renamed '
@@ -587,7 +586,7 @@ _LETTER_CASES = (
          'z_slices': _NP},
     ),
     RestructureCase(
-        'RI', 'channel identifiers GFP and GFP2 clash in p1_GFP2.tif',
+        'RI', 'channel identifiers GFP and GFP2 (GFP inside p1_GFP2.tif)',
         _loose('p1_{ch}.tif', channels=('GFP', 'GFP2')),
         {'channels': _per_file_channels('GFP', 'GFP2'),
          'timepoints': _NP, 'z_slices': _NP},

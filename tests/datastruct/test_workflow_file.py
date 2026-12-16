@@ -347,6 +347,9 @@ def test_notes_on_differences_from_run_now(tmp_path):
     assert len(edited.notes) == 1
     assert 'stops the whole run' in edited.notes[0]
     assert '(channels, time-range)' in edited.notes[0]
+    assert 'gets its own channels' not in edited.notes[0]
+    trust_names = gui_workflow(request, 'trust', chNames=['A', 'B'])
+    assert 'gets its own channels instead' in trust_names.notes[-1]
     assert gui_workflow(request).notes == ()
 
     one = tmp_path / 'one'

@@ -93,6 +93,10 @@ def test_leaving_segmentation_mode_unchecks_every_tool(app):
         win.setEnabledEditToolbarButton(enabled=True)
         assert win.addCustomModelFrameAction.isEnabled()
         assert win.addCustomModelVideoAction.isEnabled()
+        # Snapshots only: on time-lapses (manual test of #1416) it was shown
+        # but could not be checked
+        assert not win.isSnapshot
+        assert not win.manualBackgroundAction.isVisible()
 
         # Snapshots never call `setEnabledEditToolbarButton(enabled=True)`
         win.setEnabledEditToolbarButton(enabled=False)
@@ -136,6 +140,8 @@ def test_hidden_deletion_roi_ignores_clicks(app):
     host = _Host(
         _lab({}), 'isMouseOnDelRoi', 'getRoiCoords', 'getRoiPixelCoords'
     )
+    # The ROI pixels are clipped to the shown labels
+    host.currentLab2D = host.data[0].lab
     roi = pg.RectROI((2, 2), (5, 5))
     plot = pg.PlotWidget()
     try:

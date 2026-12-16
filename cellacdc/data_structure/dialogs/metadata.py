@@ -756,7 +756,9 @@ class QDialogMetadataXML(QDialog):
                 "will be correct also for all the next positions.\n\n"
                 "Click this button to stop showing this dialog and use\n"
                 "the metadata from the reader for all the next files.\n"
-                "(except for channel names, I will use the manually entered)"
+                "(except for channel names, I will use the manually entered,\n"
+                "unless a file has another number of channels: then I will\n"
+                "use the names from the reader and save every channel)"
             )
             buttonsLayout.addWidget(trustButton, 1, 1)
             self.trustButton = trustButton
