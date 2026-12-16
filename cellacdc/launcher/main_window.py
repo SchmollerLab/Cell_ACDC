@@ -14,6 +14,7 @@ import pandas as pd
 from functools import partial
 
 import gc
+import html
 
 from qtpy import QtCore, QtWidgets
 from qtpy.QtWidgets import (
@@ -2075,7 +2076,28 @@ class mainWin(QMainWindow):
         except TypeError as err:
             error = out
 
-        raise error        
+        from cellacdc.acdc_datastruct import errors as datastruct_errors
+        if isinstance(error, datastruct_errors.UsageError):
+            self.warnWorkerRejected(error)
+            return
+
+        raise error
+
+    def warnWorkerRejected(self, error):
+        """A plain warning instead of the traceback for a run that the data
+        structure core refused before writing anything (e.g. a channel file
+        missing for a position)."""
+        hint = error.hint or 'Please, check the settings and try again.'
+        self.logger.warning(f'{error.message} {hint}')
+        txt = html_utils.paragraph(
+            f'{self.workerName} stopped before writing any file:<br><br>'
+            f'{html.escape(error.message)}<br><br>'
+            f'{html.escape(hint)}<br><br>'
+            'Thank you for your patience!'
+        )
+        msg = widgets_message_box.myMessageBox()
+        msg.warning(self, f'{self.workerName} stopped', txt)
+        self.restoreDefaultButtons()
     
     def workerUpdateProgressbar(self, step):
         if self.progressWin is None:

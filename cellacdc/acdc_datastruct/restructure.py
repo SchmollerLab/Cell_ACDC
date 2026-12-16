@@ -561,8 +561,51 @@ def _describe_pixel_types(records) -> str:
     )
 
 
+def _missing_channel_hint(positionIdentifier, records, channelSpecs,
+                          missingIndex):
+    """'The file exp_2_GFP2.tif is missing (found: exp_2_GFP.tif). ...':
+    the names of the found files of the position with their channel
+    identifier replaced by the missing channel's (one per timepoint and
+    z-slice file), for the names where that identifier occurs once."""
+    def shorten(names):
+        return ', '.join(names[:3]) + (
+            f' and {len(names) - 3} more' if len(names) > 3 else ''
+        )
+
+    found = [record['path'].name for record in records]
+    missingIdentifier = channelSpecs[missingIndex]['filename_identifier']
+    expected = []
+    for record in records:
+        identifier = channelSpecs[record['channel_index']][
+            'filename_identifier'
+        ]
+        name = record['path'].name
+        matches = list(re.finditer(re.escape(identifier), name, re.IGNORECASE))
+        if len(matches) != 1:
+            continue
+        start, end = matches[0].span()
+        expectedName = name[:start] + missingIdentifier + name[end:]
+        if expectedName not in expected:
+            expected.append(expectedName)
+    if len(expected) == 1:
+        what = f'The file {expected[0]} is missing'
+    elif expected:
+        what = f'The files {shorten(expected)} are missing'
+    else:
+        what = (
+            f'Files with the channel identifier {missingIdentifier!r} are '
+            'missing'
+        )
+    return (
+        f'{what} (found for position {positionIdentifier!r}: '
+        f'{shorten(found)}). Please, add '
+        f'{"it" if len(expected) == 1 else "them"} to the source folder, or '
+        'move the other files of this position out of it.'
+    )
+
+
 def _plan_position(positionIdentifier, records, number, folder, modes,
-                   channelNames):
+                   channelSpecs):
     """Phase-2 checks of one Position from the headers (Y/X, missing
     channel, out of bounds, overlaps, in the order of the legacy writer;
     then the output pixel type, which the legacy writer only rejected when
@@ -604,6 +647,7 @@ def _plan_position(positionIdentifier, records, number, folder, modes,
         minZ = 0
         outputZ = 1
 
+    channelNames = [spec['name'] for spec in channelSpecs]
     channels = []
     for channelOutputIndex, channelName in enumerate(channelNames):
         channelRecords = [
@@ -614,7 +658,11 @@ def _plan_position(positionIdentifier, records, number, folder, modes,
         if not channelRecords:
             raise errors.SourceError(
                 f'No input TIFFs matched channel {channelName!r} '
-                f'for position {positionIdentifier!r}.'
+                f'for position {positionIdentifier!r}.',
+                hint=_missing_channel_hint(
+                    positionIdentifier, records, channelSpecs,
+                    channelOutputIndex
+                ),
             )
 
         occupied = np.zeros((outputT, outputZ), dtype=bool)
@@ -761,7 +809,7 @@ def plan_restructure(
             )
         positions.append(_plan_position(
             positionIdentifier, recordsByPosition[positionIdentifier],
-            number, positionFolder, modes, channelNames,
+            number, positionFolder, modes, channelSpecs,
         ))
 
     toDelete = tuple(
