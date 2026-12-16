@@ -597,7 +597,7 @@ def _missing_channel_hint(positionIdentifier, records, channelSpecs,
             'missing'
         )
     return (
-        f'{what} (found for position {positionIdentifier!r}: '
+        f'{what} (in position {positionIdentifier!r}: '
         f'{shorten(found)}). Please, add '
         f'{"it" if len(expected) == 1 else "them"} to the source folder, or '
         'move the other files of this position out of it.'
