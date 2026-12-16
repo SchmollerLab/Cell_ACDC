@@ -160,11 +160,11 @@ cellacdc/                                    the package root; library modules (
     reader.py                          300   ImageReader and the OME metadata classes
   bioformats/                                vendored python-bioformats (contents not listed)
   core/                                      image analysis library by theme, imports without Qt (was core.py)
-    combine_channels.py                620   channel combination (combine_channels_func, the Combine channels utility)
+    combine_channels.py                630   channel combination (combine_channels_func, the Combine channels utility)
     images.py                          420   image alignment, apply_func_to_imgs, optics helpers, model input normalization
     labels.py                          730   label array operations: relabel, contours, nearest objects, 3D labels, hole filling, mask smoothing
     lineage.py                         860   LineageTree, CcaIntegrityChecker, acdc_df -> CTC tables, lineage helpers
-    preprocessing.py                   320   runs preprocessing recipes (steps in preprocess.py)
+    preprocessing.py                   310   runs preprocessing recipes (steps in preprocess.py)
     segmentation.py                    610   model segmentation and tracking calls, segmentation post-processing, overlap helpers
     split_ids.py                      1.5k   splitting merged objects (2D cuts, 3D convexity-defect planes, mother-bud line)
     tracking.py                        550   tracking helpers: sub-cellular objects, tracking from tables, tracked-ID mappers, velocities
@@ -229,7 +229,7 @@ cellacdc/                                    the package root; library modules (
       annotations.py                  1.7k   annotation layers: contours, masks, IDs, cca and lineage tree texts
       custom_annotations.py            940   custom annotations (CustomAnnotationsGuiElements) and their host hooks
       dialogs.py                      2.3k   dialogs opened only from these mixins (customAnnotationDialog, ShortcutEditorDialog, ...)
-      navigation.py                    850   frames, z-slices, zoom to object, recent paths, LutGuiElements (per-channel LUT SPEC)
+      navigation.py                    840   frames, z-slices, zoom to object, recent paths, LutGuiElements (per-channel LUT SPEC)
       object_info.py                   950   cca table, object counts, search ID, hover info, region properties
       overlay.py                      1.7k   overlay channels and overlay labels
       viewer_tools.py                  960   zoom, ruler, scale bar/timestamp, color scheme, labels cmap, slideshow, 3D viewer
@@ -410,7 +410,7 @@ cellacdc/                                    the package root; library modules (
     utils.py                            88   frame stacking, display scale, demo data download
     _demos/                                  demo scripts, not imported
   workflow_gui/                              PART workflow GUI (WorkflowGui): workflows built from cards on a canvas; SPEC: package docstring
-    __init__.py                         89   SPEC (docstring): cards, connections, saving, undo
+    __init__.py                         93   SPEC (docstring): cards, connections, saving, undo
     cards.py                           600   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
     data_types.py                       62   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
     main_window.py                    2.0k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
@@ -418,18 +418,18 @@ cellacdc/                                    the package root; library modules (
     workers.py                          38   WorkflowRunWorker: runs a prepared workflow in a QThread (Run workflow)
     dialogs/                                 dialogs of the workflow GUI cards, by theme
       content_files.py                  44   card settings files: saveContent/loadContent helpers (JsonContentFile, applyAndAccept)
-      input_data.py                    520   input image/segmentation selection dialog (sizes, QDialogMetadata editor)
+      input_data.py                    540   input image/segmentation selection dialog (sizes, QDialogMetadata editor)
       measurements.py                  110   set measurements card dialog
       preprocessing.py                1.0k   combine channels, pre-processing, z-stack and crop card dialogs
       saving.py                        140   save image / save segmentation card dialogs (end name, filenameDialog)
       segmentation.py                  410   segmentation, tracking and post-processing card dialogs
     execution/                               SPEC (docstring): running saved workflows, GUI (Run workflow) and headless (acdc -p workflow.ini)
-      __init__.py                       50   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
-      data.py                          200   WorkflowData (what flows between cards), Position (shared loader), (T, Z, Y, X) helpers
-      engine.py                        450   Workflow (saved folder), CardRunner, WorkflowExecution, workflow.ini (acdc -p)
+      __init__.py                       58   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
+      data.py                          210   WorkflowData (what flows between cards), Position (shared loader), (T, Z, Y, X) helpers
+      engine.py                        510   Workflow (saved folder), CardRunner, WorkflowExecution, workflow.ini (acdc -p)
       images.py                        400   runners: combine channels, pre-processing, z-stack manipulation, crop
       inputs.py                        140   runners: input image and segmentation cards
-      measurements.py                  120   runner: set measurements (ComputeMeasurementsKernel in memory)
+      measurements.py                  130   runner: set measurements (ComputeMeasurementsKernel in memory)
       saving.py                        200   runners: save image (.tif) and save segmentation (segm npz, acdc_output)
       segmentation.py                  410   runners: segment (ModelExecution), post-process, track
 ```
