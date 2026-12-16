@@ -53,7 +53,9 @@ options:
 
 When you set a channel count, the dialog displays one channel-name field per
 channel. If channels are stored in separate files, also provide the filename
-identifier that distinguishes each channel.
+identifier that distinguishes each channel. An identifier may be part of
+another one: with ``GFP`` and ``GFP2``, the file ``exp_1_GFP2.tif`` belongs
+to the channel ``GFP2``.
 
 Position identifier preview
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
