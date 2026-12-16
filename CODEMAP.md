@@ -171,13 +171,13 @@ cellacdc/                                    the package root; library modules (
   data_prep/                                 PART data prep module: z-slices, frames, crops, alignment, background ROIs
     dialogs.py                         310   data-prep-only dialogs (sub-crops paths, frame-range crop tool)
     main_window.py                    3.6k   dataPrepWin, the data prep window
-    workers.py                         270   WorkflowRunWorker: runs a prepared workflow in a QThread (Run workflow)
+    workers.py                         270   data prep workers: align, save background data, crop
   data_structure/                            PART data structure module: raw files or loose TIFFs -> Position folders
     _process.py                         42   script: runs comma-separated commands in a separate process (data_struct.py)
     data_restruct.py                   590   re-structuring loose TIFF files into Positions
     data_struct.py                    2.4k   createDataStructWin: raw microscopy files -> Positions (Bio-Formats)
     helpers.py                         450   Java/Bio-Formats/javabridge install and checks, git check
-    workers.py                          68   WorkflowRunWorker: runs a prepared workflow in a QThread (Run workflow)
+    workers.py                          68   data structure workers (symlinked Positions)
     dialogs/                                 dialogs of the data structure module only
       metadata.py                     1.5k   OME-XML metadata and Fiji macro conversion dialogs, installJavaDialog
       setup.py                        1.6k   setup dialogs of data structure and TIFF re-structuring
@@ -251,7 +251,7 @@ cellacdc/                                    the package root; library modules (
     dialogs.py                         220   launcher-only dialogs (user profile folder, sub-cellular tracking setup)
     main_window.py                    2.6k   mainWin: module buttons, Utilities menu actions and their launch* slots, self-update
     utils_info.py                      150   help texts: utilsInfo (key = utility action text)
-    workers.py                          78   WorkflowRunWorker: runs a prepared workflow in a QThread (Run workflow)
+    workers.py                          78   MigrateUserProfileWorker
   measurement_processing/                    measurement processing plugins, one folder per step (<Name>/acdcProcess.py)
     __init__.py                        250   plugin loading (_load_processors) and apply_recipe
   measurements_viewer/                       PART measurements viewer (MeasurementsViewerWin)
@@ -264,7 +264,7 @@ cellacdc/                                    the package root; library modules (
     undo_history.py                    200   undo/redo steps (changed cells of the viewer's columns) and per-position history
     viewer_utils.py                   1.9k   MeasurementsViewerUtils + module functions (load_position, signal_color, get_logger, ...)
     widgets.py                         560   _TimeCoursePlotItem, extra y-axis view boxes, time point lines, _ShortcutAwareAction
-    workers.py                          97   WorkflowRunWorker: runs a prepared workflow in a QThread (Run workflow)
+    workers.py                          97   _ThreadTaskWorker (runInThread), MeasurementProcessingWorkerGUI
     dialogs/                                 dialogs of the viewer only
       conditional_formatting.py        330   conditional formatting dialogs and relative colors
       phase_translator_dialogs.py      500   PhaseTranslatorDialog and its rule dialog
@@ -424,11 +424,11 @@ cellacdc/                                    the package root; library modules (
       saving.py                        140   save image / save segmentation card dialogs (end name, filenameDialog)
       segmentation.py                  410   segmentation, tracking and post-processing card dialogs
     execution/                               SPEC (docstring): running saved workflows, GUI (Run workflow) and headless (acdc -p workflow.ini)
-      __init__.py                       58   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
+      __init__.py                       59   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
       data.py                          210   WorkflowData (what flows between cards), Position (shared loader), (T, Z, Y, X) helpers
       engine.py                        510   Workflow (saved folder), CardRunner, WorkflowExecution, workflow.ini (acdc -p)
       images.py                        400   runners: combine channels, pre-processing, z-stack manipulation, crop
-      inputs.py                        140   runners: input image and segmentation cards
+      inputs.py                        150   runners: input image and segmentation cards
       measurements.py                  130   runner: set measurements (ComputeMeasurementsKernel in memory)
       saving.py                        200   runners: save image (.tif) and save segmentation (segm npz, acdc_output)
       segmentation.py                  410   runners: segment (ModelExecution), post-process, track
