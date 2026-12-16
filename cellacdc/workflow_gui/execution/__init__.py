@@ -73,7 +73,13 @@ previews):
   `Meta`s (`CardRunner.output_meta`, cheap: the input cards read file
   headers). A `WorkflowData` holding a part keeps the whole output's
   `SizeT`/`SizeZ` (`full_tz`) and tells what it holds (`region`);
-  `subset` cuts it (views of the arrays where possible).
+  `subset` cuts it (views of the arrays where possible). The input cards
+  read only the part asked where the file format allows it
+  (`inputs.read_tzyx`); Segment and Post-process compute the frames asked
+  (every z-slice of them), Track every frame, Set measurements the frames
+  asked (`cli.ComputeMeasurementsKernel.run(frames=)`); cards whose result
+  depends on every frame of the annotations of their input (`Meta.table`,
+  `Meta.cell_cycle`) ask it whole.
 - Plan: downstream first, each card is asked the union of what its readers
   and the requests ask, so an output read by several cards is computed
   once; a card whose asked outputs the cache holds is not computed and

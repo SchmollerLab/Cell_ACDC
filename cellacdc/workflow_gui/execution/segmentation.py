@@ -4,6 +4,10 @@ post-process and track.
 Models and trackers are prepared once per run (`prepare`, on the GUI thread
 in the GUI: environments and installs may ask questions) and run on every
 Position like the segmentation module runs them (`cli.SegmKernel`).
+
+Regions (`CardRunner.input_regions`): Segment and Post-process compute the
+frames asked from every z-slice of them, Track and the models that may
+segment the whole time-lapse at once read every frame.
 """
 import dataclasses
 import os
@@ -49,7 +53,8 @@ def parse_params(card, section, argspecs):
 
 def frames_tzyx(frames, image, card, position):
     """The per-frame labels of a model or tracker ((Y, X) or (Z, Y, X)
-    with the sizes of `image`) as a (T, Z, Y, X) uint32 segmentation."""
+    with the sizes of `image`, one per frame it holds) as a (T, Z, Y, X)
+    uint32 segmentation."""
     T, Z, Y, X = image.data.shape
     shapes = sorted({np.shape(lab) for lab in frames})
     if len(frames) != T or shapes not in ([(Y, X)], [(Z, Y, X)]):
@@ -70,6 +75,12 @@ def _squeezeZ(arr):
     return arr[:, 0] if arr.shape[1] == 1 else arr
 
 
+def _frames_of(region, card):
+    """{port: Region} asking every connected input for every z-slice of
+    the frames of `region`."""
+    return dict.fromkeys(card.inputs, execution_data.Region(region.frames))
+
+
 @dataclasses.dataclass
 class _SegmModel:
     execution: model_execution.ModelExecution
@@ -84,7 +95,10 @@ class SegmentRunner(engine.CardRunner):
     automatic thresholding ("Segment 3D volume" only for z-stacks: the card
     keeps the choice for 2D inputs). The segmentation keeps the input's
     `crop`; models running in this process get a copy of the image (they
-    may write into it)."""
+    may write into it). Frames are segmented one at a time (the model gets
+    the Position frame as `frame_i`), except 2D time-lapses given whole to
+    models with `segment3DT` (unless "Reduce memory usage"), which therefore
+    read every frame also for a part of the output."""
     card_key = 'segment'
 
     def read_content(self, path):
@@ -108,6 +122,21 @@ class SegmentRunner(engine.CardRunner):
             )
             SizeZ = meta.SizeZ if segment_3D_volume else 1
         return {0: execution_data.Meta('segm', meta.SizeT, SizeZ)}
+
+    def input_regions(self, card, region, input_metas, position):
+        meta = self.inputMeta(card, input_metas, 0, 'img')
+        # Known only once the model is prepared (`segment3DT`): thresholding
+        # has none
+        might_segment3DT = (
+            card.choice not in THRESHOLDING_CHOICES
+            and meta.SizeT > 1 and meta.SizeZ in (1, None)
+            and not config.text_to_value(card.content.get(
+                f'{card.choice}.additional_segm_params', {}
+            ).get('Reduce memory usage', 'False'))
+        )
+        if might_segment3DT:
+            return super().input_regions(card, region, input_metas, position)
+        return _frames_of(region, card)
 
     def prepare(self, card, context):
         if card.choice in THRESHOLDING_CHOICES:
@@ -199,19 +228,23 @@ class SegmentRunner(engine.CardRunner):
             ))
         else:
             frames = []
-            for frame_i, img in enumerate(video):
+            for i, (frame_i, img) in enumerate(zip(image.frame_indices, video)):
                 if context.is_aborted():
                     raise engine.WorkflowAborted('The workflow run was stopped.')
                 if second_video is not None:
-                    img = model.second_ch_img_to_stack(img, second_video[frame_i])
+                    img = model.second_ch_img_to_stack(img, second_video[i])
                 elif in_process:
                     img = img.copy()
                 frames.append(core_segmentation.segm_model_segment(
                     model, img, dict(segment_kwargs), frame_i=frame_i
                 ))
+        labels = frames_tzyx(frames, image, card, position)
         return {0: execution_data.WorkflowData(
-            'segm', frames_tzyx(frames, image, card, position),
-            crop=image.crop
+            'segm', labels, crop=image.crop, frames=image.frames,
+            # Every z-slice of the frames asked (`input_regions`)
+            full_tz=None if image.frames is None else (
+                image.SizeT, labels.shape[1]
+            )
         )}
 
     def release(self, card, context):
@@ -236,6 +269,12 @@ class PostProcessSegmentationRunner(engine.CardRunner):
     def output_meta(self, card, input_metas, position):
         return {0: self.inputMeta(card, input_metas, 0, 'segm')}
 
+    def input_regions(self, card, region, input_metas, position):
+        if self.inputMeta(card, input_metas, 0, 'segm').table:
+            # Whether the annotations are passed on depends on every frame
+            return super().input_regions(card, region, input_metas, position)
+        return _frames_of(region, card)
+
     def run(self, card, inputs, position, context, region=engine.Region.ALL):
         segm = self.input(card, inputs, 0, 'segm')
         features_range = self._columnsRange(card, inputs, segm)
@@ -248,7 +287,7 @@ class PostProcessSegmentationRunner(engine.CardRunner):
 
         labels = segm.data.copy()
         # Views of `labels`; 2D frames as 2D, the 3D filters count z-slices
-        for frame_i, lab in enumerate(_squeezeZ(labels)):
+        for frame_i, lab in zip(segm.frame_indices, _squeezeZ(labels)):
             lab[...] = core_segmentation.post_process_segm(
                 lab, **card.content['kwargs']
             )
@@ -319,7 +358,13 @@ class TrackRunner(engine.CardRunner):
         return super().read_content(path)
 
     def output_meta(self, card, input_metas, position):
-        return {0: self.inputMeta(card, input_metas, 0, 'segm')}
+        # The Cell-ACDC tracker makes no table; the others may (also cell
+        # cycle annotations)
+        annotated = self._trackerName(card) != 'CellACDC'
+        return {0: dataclasses.replace(
+            self.inputMeta(card, input_metas, 0, 'segm'),
+            table=annotated, cell_cycle=annotated
+        )}
 
     @staticmethod
     def _trackerName(card):
