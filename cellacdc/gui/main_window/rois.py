@@ -254,6 +254,9 @@ class DeleteRoisGuiElements:
                 # objects deleted by a saved ROI: restore them in the
                 # segmentation data as `applyDelROI` does
                 lab = posData.segm_data[i]
+                self.renameHiddenIDsTaken(
+                    roi_to_del, delROIs_info, set(np.unique(lab).tolist())
+                )
                 deleted = zip(
                     delIDs, delROIs_info['delMasks'][idx],
                     delROIs_info['delMasksCoords'][idx]
@@ -698,6 +701,48 @@ class DeleteRoisGuiElements:
             for delIDs in storedData['delROIs_info']['delIDsROI']
         ), default=0)
 
+    def renameHiddenIDsTaken(self, roi, delROIs_info, labIDs):
+        """Give a new ID to the objects hidden by `roi` (in the frame of
+        `delROIs_info`) whose ID an object of the frame (`labIDs`) or
+        another object hidden by `roi` has: restored, they would merge.
+
+        This happens when tracking (on the first visit, after the ROIs hid
+        the objects with their segmentation IDs), Separate, Edit ID or data
+        saved before `maxDelROIsHiddenID` give their ID to another object.
+        The new IDs are kept on the ROI, so that the same hidden object
+        gets the same ID in every frame where its new ID is free. The list
+        of hidden IDs is renamed in place (no change of the labels).
+        """
+        delIDs = delROIs_info['delIDsROI'][delROIs_info['rois'].index(roi)]
+        if not hasattr(roi, 'renamedHiddenIDs'):
+            roi.renamedHiddenIDs = {}
+        usedIDs = set(labIDs)
+        for i, ID in enumerate(delIDs):
+            if ID not in usedIDs:
+                usedIDs.add(ID)
+                continue
+            newID = roi.renamedHiddenIDs.get(ID)
+            if newID is None or newID in usedIDs or newID in delIDs:
+                # `setBrushID` skips the IDs of the shown frame (the frame
+                # edited), of the visited ones and the hidden IDs, renamed
+                # ones included: also those of an unvisited frame (`labIDs`)
+                newID = max(
+                    self.setBrushID(return_val=True), max(usedIDs) + 1
+                )
+                roi.renamedHiddenIDs[ID] = newID
+            delIDs[i] = newID
+            usedIDs.add(newID)
+
+    def renameHiddenIDsTakenByTracking(self):
+        """After tracking a frame visited the first time: the ROIs hid its
+        objects with their segmentation IDs, and tracking may have given
+        one of them to an object it shows."""
+        posData = self.data[self.pos_i]
+        delROIs_info = posData.allData_li[posData.frame_i]['delROIs_info']
+        labIDs = set(posData.IDs)
+        for roi in delROIs_info['rois']:
+            self.renameHiddenIDsTaken(roi, delROIs_info, labIDs)
+
     def applyDelROI(self, roi, frame_i=None, update_img=True, removing_roi=False):
         posData = self.data[self.pos_i]
         
@@ -740,13 +785,13 @@ class DeleteRoisGuiElements:
                 backed_up_masks_coords_new.append(coords)
                 curr_deleted_IDs_new.append(ID)
         
+        labIDs = set(np.unique(curr_lab).tolist())
+        self.renameHiddenIDsTaken(
+            roi, delROIs_info, labIDs.union(curr_deleted_IDs_new)
+        )
         for delID, mask, coords in zip(curr_deleted_IDs, backed_up_masks, backed_up_masks_coords):
             # make new mask from binary mask and ensureing that there is no overlap with other IDs
             apply_mask = np.logical_and(mask, curr_lab[coords] == 0)
-            # Another object got the ID while this one was hidden (data
-            # from before `maxDelROIsHiddenID`): a new ID, else they merge
-            if np.any(curr_lab == delID) or delID in curr_deleted_IDs_new:
-                delID = self.setBrushID(return_val=True)
             curr_lab[coords] = np.where(apply_mask, delID, curr_lab[coords])
             
             # check if ID is still inside cutout and should not be readded

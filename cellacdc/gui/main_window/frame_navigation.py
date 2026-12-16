@@ -370,6 +370,8 @@ class MainNavigationGuiElements:
         self.updateCombineChannelsPreview()
         self.postProcessing()
         self.trackingKeepLockedIDs()
+        if never_visited and mode == 'Segmentation and Tracking':
+            self.renameHiddenIDsTakenByTracking()
         notEnoughG1Cells, proceed = self.attempt_auto_cca()
         if notEnoughG1Cells or not proceed:
             posData.frame_i -= 1
