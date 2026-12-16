@@ -69,7 +69,6 @@ __all__ = ['CHANGES', 'ExpectedChange', 'assert_golden']
 _WARNING_SEPARATOR = '=' * 51
 _MAIN_INDEX_ERROR = ['IndexError', 'list index out of range']
 """Main's crash in S02 and S09 (type and first line)."""
-_SAMPLE_LOG = ['progress', 'Reading sample image data...']
 
 
 def _none_text_became_metadata(diff: manifest.Diff) -> bool:
@@ -292,44 +291,23 @@ _S02_FILES = {
         _S02_P1 + 'metadataXML.txt', xml_holds_metadata=True
     ),
 }
-_S02_ASKED_AGAIN = [
-    {'accepted': True, 'button': 'trust', 'title': 'Metadata for pos2.tif'},
-    {'accepted': True, 'button': 'ok', 'title': 'Metadata for pos3.tif'},
-]
-_CONFIRM_AS_FILE_1 = (
-    'LensNA', 'SizeZ', 'SizeS', 'TimeIncrement', 'TimeIncrementUnit',
-    'PhysicalSizeX', 'PhysicalSizeY', 'PhysicalSizeZ', 'PhysicalSizeUnit',
-    'ImageName',
-)
-
-
-def _s02_confirm(old, new) -> bool:
-    """The dialogs of files 2 and 3 show that file's sizes."""
-    return new[:1] == old and [
-        (args['filename'], args['SizeC'], args['SizeT']) for args in new[1:]
-    ] == [('pos2.tif', 3, 3), ('pos3.tif', 2, 5)] and all(
-        args[key] == old[0][key]
-        for args in new[1:] for key in _CONFIRM_AS_FILE_1
-    )
-
-
 def _s02_log(old, new) -> bool:
-    """Main's log up to its crash in file 2, then: the dialog of file 2
-    before its saving line, file 3 logged as file 2 was, 'finished'."""
+    """Main's log up to its crash in file 2, then file 3 logged as file 2
+    was (no dialog: "Trust" covers the files with another channel count),
+    'finished'."""
     end_1, end_2 = old.index(_saving_log(1, 3)), old.index(_saving_log(2, 3))
     file_3 = [[kind, text.replace('pos2.tif', 'pos3.tif')]
               for kind, text in old[end_1 + 1:end_2]]
     return old[end_2 + 1:] == [['critical', *_MAIN_INDEX_ERROR]] and new == (
-        old[:end_2] + [_SAMPLE_LOG, ['confirmMetadata', 1], old[end_2]]
-        + file_3 + [_SAMPLE_LOG, ['confirmMetadata', 2], _saving_log(3, 3),
-                    ['finished']]
+        old[:end_2 + 1] + file_3 + [_saving_log(3, 3), ['finished']]
     )
 
 
 _S02_RUN = {
-    'confirm': _s02_confirm,
-    'dialogs': lambda old, new: new == old + _S02_ASKED_AGAIN,
     'exceptions': _main_crash_fixed,
+    # The total follows each file's channel count (2, 3, 2) and ends at the
+    # sum of the steps (main set it once, from file 1)
+    'pbar/init': lambda old, new: old == [6] and new == [6, 8, 7],
     'pbar/step_sum': lambda old, new: new == 2 + 3 + 2,
     'signals': _s02_log,
     'task_ended': _now_ends,
@@ -399,10 +377,12 @@ _GV_06 = {
     'description': (
         '"Trust metadata reader for all next positions": TimeIncrement '
         'and pixel sizes of later files are converted to s/um; a later '
-        'file with a different channel count, or an explicit time range '
-        'that does not fit, shows the metadata dialog for that file; a '
-        'full time range (SizeT left at the file\'s value) means all '
-        'frames of each file.'
+        'file with a different channel count gets its own channel names '
+        'and saves every channel, without a dialog (main kept the names '
+        'of the first file and crashed); an explicit time range that does '
+        'not fit shows the metadata dialog for that file; a full time '
+        'range (SizeT left at the file\'s value) means all frames of each '
+        'file.'
     ),
 }
 _GV_08 = {

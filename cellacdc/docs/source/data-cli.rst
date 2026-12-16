@@ -870,7 +870,9 @@ What the GUI writes:
   channel names, emission wavelengths, channels to save or frames are
   written, a later file with another number of channels, other channel
   names or fewer frames stops the whole run before anything is written,
-  where **Run now** asks again for that file.
+  where **Run now** asks again for that file (with **Trust metadata
+  reader**, a file with another number of channels gets its own channel
+  names instead, and every channel is saved).
 
 The GUI refuses to save a conversion that ``convert`` cannot reproduce:
 SizeT, SizeZ, SizeC or SizeS changed in the dialog (``convert`` reads them

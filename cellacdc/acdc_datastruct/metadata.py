@@ -658,14 +658,20 @@ def settings_for_next_unit(
     reader's LensNA, sizes, TimeIncrement converted to s, pixel sizes
     converted to um and emission wavelengths, with the sticky user choices
     of ``previous`` (names, save flags, positions, h5, image name, time
-    range). Both return None (the caller asks for this file) when the
-    file's channel count differs from ``previous``, when an explicit time
-    range ends after the file's last frame, or (trust) when a unit is
-    unknown.
+    range). ``previous`` are the settings last confirmed in the dialog (the
+    caller keeps them over trusted files). With 'trust', a file with another
+    channel count than ``previous`` (e.g. another file type) gets the
+    reader's channel names (sanitized) and saves every channel. Both return
+    None (the caller asks for this file) when an explicit time range ends
+    after the file's last frame; 'reuse' also when the file's channel count differs from
+    ``previous``, 'trust' also when a unit is unknown or, for another
+    channel count, when the reader's channel names are empty or not unique
+    (ignoring case).
     """
     if mode == 'ask':
         return None
-    if resolved.size_c != len(previous.channel_names):
+    other_channels = resolved.size_c != len(previous.channel_names)
+    if other_channels and mode == 'reuse':
         return None
     if (
         previous.time_range is not None
@@ -687,8 +693,20 @@ def settings_for_next_unit(
         ]
     except errors.SettingsError:
         return None
+    channels = {}
+    if other_channels:
+        # The names and save flags confirmed in the dialog do not fit
+        names = tuple(
+            naming.sanitize_name(name) for name in resolved.channel_names
+        )
+        if naming.validate_channel_names(names):
+            return None
+        channels = dict(
+            channel_names=names, save_channels=(True,) * resolved.size_c
+        )
     return dataclasses.replace(
         previous,
+        **channels,
         lens_na=resolved.lens_na,
         size_t=resolved.size_t,
         size_z=resolved.size_z,

@@ -434,11 +434,14 @@ def convert(
     """Run the conversion described by ``request`` (see the module
     docstring for the two schedules).
 
-    Progress: ``progress_init`` once (the GUI total of the first unit,
-    ``num_positions * SizeC``, for 'interactive'; the sum of every
-    position's SizeC for 'upfront'), then one ``progress_step(SizeC)`` per
-    position, saved or skipped. Log lines of the backend go to
-    ``callbacks.log``.
+    Progress: ``progress_init`` with the total, then one
+    ``progress_step(SizeC)`` per position, saved or skipped. 'upfront':
+    once, the sum of every position's SizeC. 'interactive': the GUI total
+    of the first unit, ``num_positions * SizeC``, and again before the
+    steps of a later unit whose SizeC changes the total (steps done, plus
+    this unit's, plus the positions left times this unit's SizeC), so the
+    steps of the last unit end exactly at the total. Log lines of the
+    backend go to ``callbacks.log``.
 
     Returns the ``ConvertResult``; ``cancelled`` is True when ``confirm``
     returned None.
@@ -525,6 +528,9 @@ class _Conversion:
         mutations_pending = not ctx.mutations.is_empty()
         mode: metadata.ApplyToNext = 'ask'
         previous = None
+        # Base of Trust/Reuse: the settings of the last dialog, so the names
+        # confirmed there survive a trusted file with other channels
+        confirmed = None
         initialised = False
         for unit in self.units:
             self._check_cancelled()
@@ -538,7 +544,7 @@ class _Conversion:
             settings = None
             if mode != 'ask':
                 settings = metadata.settings_for_next_unit(
-                    mode, previous, resolved
+                    mode, confirmed, resolved
                 )
             if settings is None:
                 answer = callbacks.confirm(self._confirm_context(
@@ -548,6 +554,7 @@ class _Conversion:
                     self.result.cancelled = True
                     return
                 settings, mode = answer.settings, answer.apply_to_next
+                confirmed = settings
             jobs, skipped = self._plan(unit, raw, settings)
             planning.check_conflicts(jobs, ctx.existing, ctx.on_existing)
             if mutations_pending:
@@ -559,8 +566,22 @@ class _Conversion:
                     ctx.layout, settings, num_files=len(ctx.files),
                     one_per_channel=ctx.one_per_channel
                 )
-                callbacks.progress_init(num_positions * settings.size_c)
+                total = steps_done = positions_done = 0
                 initialised = True
+            # Files can have other channel counts: the Positions left are
+            # counted with this file's, so the last file ends the bar at 100%
+            unit_steps = (
+                sum(len(job.metadata_csv.channel_names) for job in jobs)
+                + sum(position.size_c for position in skipped)
+            )
+            positions_done += len(jobs) + len(skipped)
+            new_total = steps_done + unit_steps + settings.size_c * max(
+                0, num_positions - positions_done
+            )
+            if new_total != total:
+                total = new_total
+                callbacks.progress_init(total)
+            steps_done += unit_steps
             for position in skipped:
                 callbacks.progress_step(position.size_c)
             if jobs:
