@@ -689,6 +689,9 @@ def _run(args: argparse.Namespace,
     guard = _StdoutGuard(_payload_encoding(args.format))
     exit_code, payload = EXIT_FAILED, ''
     try:
+        # until here Ctrl+C exits with 130 (`_entry_points`)
+        from . import _entry_points
+        _entry_points.restore_ctrl_c()
         with guard:
             session = _Session(args, backend_factory)
             try:

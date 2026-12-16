@@ -324,9 +324,11 @@ def _exit_on_setup(caller_name='Cell-ACDC'):
     
 # Old `acdc --<name>ModelsDownload` flags: the model environments they set up
 # (their weights are downloaded too). `--cpModelsDownload` is the Windows
-# installer's "Cellpose v3" choice, so it sets up only cellpose_v3.
+# installer's "Cellpose v3" choice, so it sets up only cellpose_v3
+# (`--cpv4ModelsDownload` sets up cellpose_v4).
 _MODELS_DOWNLOAD_FLAGS = {
     'cpModelsDownload': ('cellpose_v3',),
+    'cpv4ModelsDownload': ('cellpose_v4',),
     'StarDistModelsDownload': ('StarDist',),
     'YeaZModelsDownload': ('YeaZ_v2',),
     'DeepSeaModelsDownload': ('DeepSea',),
@@ -347,6 +349,19 @@ _WEIGHTS_DOWNLOAD_CODE = {
         '    models.model_path(name)\n'
         '    if name in ("cyto", "cyto2", "cyto3", "nuclei"):\n'
         '        models.size_model_path(name)\n'
+    ),
+    # cellpose >= 4.2 has `cache_model_path(name)`, 4.0-4.1 `model_path`
+    # (only cpsam); both save to `models.MODEL_DIR`, where `CellposeModel`
+    # reads the built-in models. The cpdino models need dinov3, which is not
+    # installed (`models.CPDINO` is then missing).
+    'cellpose_v4': (
+        'from cellpose import models\n'
+        'names = [\n'
+        '    name for name in models.MODEL_NAMES\n'
+        '    if not name.startswith("cpdino") or hasattr(models, "CPDINO")\n'
+        ']\n'
+        'download = getattr(models, "cache_model_path", None) '
+        'or models.model_path\n'
     ),
     'StarDist': (
         'from stardist.models import StarDist2D\n'

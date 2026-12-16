@@ -17,7 +17,10 @@ output is a cp1252 pipe on Windows) unless stated,
 - `python -m cellacdc.data_cli metadata --format csv` with
   `PYTHONIOENCODING=cp1252` (on every platform): the CSV bytes are UTF-8,
   the encoding `convert --metadata-csv` reads, so a non-ASCII file stem and
-  channel name round-trip.
+  channel name round-trip;
+- the console-script bootstrap with a Ctrl+C (SIGINT) raised while the
+  `cellacdc` package imports or while `main` builds its parser: exit 130
+  and data_cli's message (unhandled, Windows gave 0xC000013A, POSIX -2).
 """
 from __future__ import annotations
 
@@ -139,3 +142,27 @@ def test_module_metadata_csv_round_trips_on_a_cp1252_stdout(tmp_path):
     csv_path.write_bytes(result.stdout)
     overrides, _ = metadata.overrides_from_metadata_csv(str(csv_path))
     assert overrides.channel_names == ('GFP\u03bc', 'mCherry')
+
+
+@pytest.mark.parametrize('module', [
+    'cellacdc._compat',  # imported by cellacdc/__init__.py
+    'cellacdc.acdc_datastruct.sources',  # imported by data_cli.build_parser
+])
+def test_ctrl_c_during_startup_exits_130(module):
+    code = (
+        "import signal, sys\n"
+        "sys.argv[0] = 'acdc-data'\n"
+        "class CtrlC:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        f"        if name == {module!r}:\n"
+        "            sys.meta_path.remove(self)\n"
+        "            signal.raise_signal(signal.SIGINT)\n"
+        "sys.meta_path.insert(0, CtrlC())\n"
+        "from cellacdc.data_cli import main\n"
+        "sys.exit(main())\n"
+    )
+    result = run_child('-c', code, 'convert', '--help', env=child_env())
+    err = text(result.stderr)
+    assert result.returncode == 130, err
+    assert err.splitlines()[-1] == 'ERROR: Interrupted (Ctrl+C).', err
+    assert result.stdout == b''
