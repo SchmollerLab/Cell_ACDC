@@ -424,15 +424,15 @@ cellacdc/                                    the package root; library modules (
       saving.py                        140   save image / save segmentation card dialogs (end name, filenameDialog)
       segmentation.py                  410   segmentation, tracking and post-processing card dialogs
     execution/                               SPEC (docstring): running saved workflows, GUI (Run workflow) and headless (acdc -p workflow.ini)
-      __init__.py                      100   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
+      __init__.py                      110   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
       cache.py                         100   ResultCache: card outputs by (signature, port, region), LRU byte budget, read-only arrays
       data.py                          370   WorkflowData (what flows between cards, whole or partial), Region, Meta, Position (shared loader), (T, Z, Y, X) helpers
       engine.py                       1.0k   Workflow (saved folder, signatures), CardRunner, WorkflowExecution (plan/execute: runs and previews, NodeInfo), PreviewSession, workflow.ini (acdc -p)
       images.py                        460   runners: combine channels, pre-processing, z-stack manipulation, crop
-      inputs.py                        220   runners: input image and segmentation cards
-      measurements.py                  140   runner: set measurements (ComputeMeasurementsKernel in memory)
+      inputs.py                        310   runners: input image and segmentation cards
+      measurements.py                  190   runner: set measurements (ComputeMeasurementsKernel in memory)
       saving.py                        200   runners: save image (.tif) and save segmentation (segm npz, acdc_output)
-      segmentation.py                  430   runners: segment (ModelExecution), post-process, track
+      segmentation.py                  480   runners: segment (ModelExecution), post-process, track
 ```
 <!-- codemap:tree:end -->
 

@@ -1,10 +1,14 @@
 """Runners of the input cards: a channel image or a segmentation file of the
-Position (or a file chosen with Browse..., the same for every Position)."""
+Position (or a file chosen with Browse..., the same for every Position).
+A part of the file (`Region`) is read alone where the format allows it
+(`read_tzyx`)."""
+import contextlib
 import os
 import zipfile
 
 import h5py
 import numpy as np
+import pandas as pd
 import tifffile
 
 from cellacdc import load
@@ -46,6 +50,78 @@ def file_shape(filepath):
     else:
         shape = load.load_image_file(filepath).shape
     return tuple(size for size in shape if size != 1)
+
+
+@contextlib.contextmanager
+def _open_array(filepath):
+    """The array of `filepath` (not squeezed), readable in parts without
+    reading the rest where the format allows it: .npy and uncompressed .tif
+    memory-mapped, the dataset of .h5 files; other formats (.npz,
+    symlink.ini, compressed .tif, ...) read whole."""
+    if filepath.endswith('.npy'):
+        yield np.load(filepath, mmap_mode='r')
+    elif filepath.endswith(('.tif', '.tiff')):
+        try:
+            arr = tifffile.memmap(filepath, mode='r')
+        except ValueError:
+            # Compressed or not contiguous
+            arr = load.load_image_file(filepath)
+        yield arr
+    elif filepath.endswith('.h5'):
+        with h5py.File(filepath, 'r') as h5f:
+            yield h5f['data']
+    else:
+        yield load.load_image_file(filepath)
+
+
+def read_tzyx(filepath, SizeT, SizeZ, region=engine.Region.ALL, segm=False):
+    """`region` of the (T, Z, Y, X) data in `filepath` of a Position with
+    `SizeT`, `SizeZ` (`data.to_tzyx`; `segm`: `data.segm_to_tzyx`), reading
+    only the frames and z-slices from the first to the last asked where the
+    format allows it (`_open_array`).
+
+    Returns:
+        tuple: (array in memory holding `region`, (SizeT, SizeZ) of the
+            whole data).
+    """
+    name = f'"{os.path.basename(filepath)}"'
+    to_tzyx = execution_data.segm_to_tzyx if segm else execution_data.to_tzyx
+    if region == engine.Region.ALL:
+        arr = to_tzyx(load.load_image_file(filepath), SizeT, SizeZ, name=name)
+        return arr, arr.shape[:2]
+    with _open_array(filepath) as source:
+        shape = tuple(size for size in source.shape if size != 1)
+        # Checks the shape: a broadcast array has no pixels
+        full_tz = to_tzyx(
+            np.broadcast_to(np.uint8(0), shape), SizeT, SizeZ, name=name
+        ).shape[:2]
+        wanted = (region.frame_indices(full_tz[0]), region.z_indices(full_tz[1]))
+        # The axes of size > 1 are T (if SizeT > 1), Z (if SizeZ > 1), Y, X
+        axes = iter(
+            axis for axis, size in enumerate(source.shape) if size != 1
+        )
+        index = [slice(None)] * len(source.shape)
+        for size, indices in zip(full_tz, wanted):
+            if size > 1:
+                index[next(axes)] = slice(indices[0], indices[-1] + 1)
+        block = np.asarray(source[tuple(index)])
+    block = block.reshape((
+        *(indices[-1] - indices[0] + 1 for indices in wanted), *shape[-2:]
+    ))
+    # Fancy indexing: a copy in memory, also of memory-mapped files
+    frames, z_slices = (np.subtract(indices, indices[0]) for indices in wanted)
+    return block[frames][:, z_slices], full_tz
+
+
+def _held(region, full_tz):
+    """`WorkflowData` fields of data holding `region` of an output of
+    sizes `full_tz` (none for the whole output)."""
+    if region == engine.Region.ALL:
+        return {}
+    return {
+        'frames': region.frames, 'z_slices': region.z_slices,
+        'full_tz': tuple(full_tz),
+    }
 
 
 class _InputRunner(engine.CardRunner):
@@ -130,11 +206,10 @@ class InputImageRunner(_InputRunner):
         if ext.startswith('.ini;;'):
             filename = f'{filename};;{selection}'
         posData = position.posData
-        img = execution_data.to_tzyx(
-            load.load_image_file(filepath), posData.SizeT, posData.SizeZ,
-            name=f'"{os.path.basename(filepath)}"'
-        )
-        return {0: execution_data.WorkflowData('img', img, filename=filename)}
+        img, full_tz = read_tzyx(filepath, posData.SizeT, posData.SizeZ, region)
+        return {0: execution_data.WorkflowData(
+            'img', img, filename=filename, **_held(region, full_tz)
+        )}
 
 
 def _tablePath(position, selection):
@@ -197,7 +272,16 @@ class InputSegmRunner(_InputRunner):
         posData = position.posData
         ndim = len(file_shape(self._checkedFilepath(card, position)))
         SizeZ = execution_data.segm_SizeZ(ndim, posData.SizeT, posData.SizeZ)
-        return {0: execution_data.Meta('segm', posData.SizeT, SizeZ)}
+        selection = _selection(card)
+        csv_path = None if os.path.isabs(selection) else _tablePath(position, selection)
+        has_table = csv_path is not None and os.path.isfile(csv_path)
+        return {0: execution_data.Meta(
+            'segm', posData.SizeT, SizeZ, table=has_table,
+            # The header only
+            cell_cycle=has_table and 'cell_cycle_stage' in pd.read_csv(
+                csv_path, nrows=0
+            ).columns
+        )}
 
     def file_dependencies(self, card, position):
         selection = _selection(card)
@@ -214,10 +298,13 @@ class InputSegmRunner(_InputRunner):
         if not os.path.isabs(selection):
             table = _existingTable(position, selection)
         posData = position.posData
-        segm = execution_data.segm_to_tzyx(
-            load.load_image_file(filepath), posData.SizeT, posData.SizeZ,
-            name=f'"{os.path.basename(filepath)}"'
+        segm, full_tz = read_tzyx(
+            filepath, posData.SizeT, posData.SizeZ, region, segm=True
         )
+        if table is not None and region.frames is not None:
+            frame_i = table.index.get_level_values('frame_i')
+            table = table[frame_i.isin(region.frames)]
         return {0: execution_data.WorkflowData(
-            'segm', segm.astype('uint32', copy=False), table=table
+            'segm', segm.astype('uint32', copy=False), table=table,
+            **_held(region, full_tz)
         )}

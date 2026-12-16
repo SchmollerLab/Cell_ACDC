@@ -73,10 +73,16 @@ class Meta:
     """What is known of a card's output without computing it (the input
     cards read only file headers): `kind` ('img', 'segm', 'metrics') and
     the whole output's `SizeT` and `SizeZ` (None when only running the card
-    tells, e.g. the 2D or 3D labels of a model)."""
+    tells, e.g. the 2D or 3D labels of a model). `table`: a segmentation
+    that may come with annotations (`WorkflowData.table` or
+    `tracked_lost_centroids`), `cell_cycle`: whose table may have cell cycle
+    annotations (`cell_cycle_stage`); cards passing on their input's meta
+    keep them (True is always safe: regions are then asked whole)."""
     kind: str
     SizeT: int
     SizeZ: int
+    table: bool = False
+    cell_cycle: bool = False
 
 
 def _positions(held, wanted):
