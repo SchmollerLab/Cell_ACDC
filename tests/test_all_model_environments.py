@@ -125,6 +125,9 @@ def test_model_segments_sample_tiff(model_spec, sample_image):
     if name == "BABY":
         # The default 5z model cannot run on a single 2D frame.
         init_kwargs["model_name"] = "yeast-alcatras-brightfield-sCMOS-60x-1z"
+        # The model's pixel size: the default 1.0 um upscales the image 5.5x
+        # (a 1024x1024 frame ran for over 15 min with 23 GB on the CPU)
+        segment_kwargs["PhysicalSizeX"] = 0.182
     for params in (init_kwargs, segment_kwargs):
         if "device_type" in params:
             params["device_type"] = "cpu"
