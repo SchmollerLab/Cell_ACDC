@@ -2834,14 +2834,22 @@ def get_regionprops_columns(existing_colnames, selected_props_names):
                 selected_rp_cols.append(col)
     return selected_rp_cols
 
+def _shape_ratio(numerator, denominator):
+    """`numerator / denominator`, NaN when the denominator is 0: the shape
+    metric is undefined for objects one pixel wide (no perimeter, major or
+    minor axis), which raised ZeroDivisionError and failed every region
+    property of the object, its `label` too."""
+    if denominator == 0:
+        return np.nan
+    return numerator / denominator
+
 def calc_circularity(obj):
     if obj.image.ndim == 3:
         raise TypeError(
             'Circularity can only be calculated for 2D objects.'
         )
     
-    circularity = 4 * np.pi * obj.area / pow(obj.perimeter, 2)
-    return circularity
+    return _shape_ratio(4 * np.pi * obj.area, pow(obj.perimeter, 2))
 
 def calc_roundness(obj):
     if obj.image.ndim == 3:
@@ -2849,17 +2857,15 @@ def calc_roundness(obj):
             'Roundness can only be calculated for 2D objects.'
         )
     
-    roundness = 4 * obj.area / np.pi / pow(obj.major_axis_length, 2)
-    return roundness
+    return _shape_ratio(4 * obj.area / np.pi, pow(obj.major_axis_length, 2))
 
 def calc_aspect_ratio(obj):
     if obj.image.ndim == 3:
         raise TypeError(
-            'Roundness can only be calculated for 2D objects.'
+            'Aspect ratio can only be calculated for 2D objects.'
         )
     
-    roundness = obj.major_axis_length / obj.minor_axis_length
-    return roundness
+    return _shape_ratio(obj.major_axis_length, obj.minor_axis_length)
 
 def calc_additional_regionprops(obj):
     if obj.image.ndim == 3:
