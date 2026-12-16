@@ -285,17 +285,29 @@ class Whitelist:
 
         return True
 
-    def untracked_centroids(self, frame_i: int):
-        """Centroids of the objects of the original labels of `frame_i`
-        that the Cell-ACDC tracker does not match with any object of the
-        original labels of `frame_i-1` (all objects, also those not
-        whitelisted): new for the tracker, e.g. a cell that moved too much,
-        although its ID in the segmentation file is not new. Tracking gives
-        them a new ID, so "Add new IDs" adds them (else the cell
-        disappeared).
+    def lost_whitelisted_IDs(self, frame_i: int, curr_lab: np.ndarray):
+        """IDs in `curr_lab` of the whitelisted cells that the tracker lost
+        on `frame_i`: objects of the original labels of `frame_i` that the
+        Cell-ACDC tracker does not match with any object of the original
+        labels of `frame_i-1` (e.g. a cell that moved too much), and whose
+        largest overlap there is with a whitelisted object. Tracking gave
+        them a new ID, so "Add new IDs" adds it (else the cell
+        disappeared); the cells that are new in the segmentation file are
+        found by `create_new_centroids`.
+
+        Cells not whitelisted are never added, also those lost by the
+        tracker or missing from the original labels of `frame_i-1` (they
+        come from the whitelisted segmentation file after a reload). The
+        IDs are those under the objects' masks in `curr_lab` (also the
+        parts of objects split by the tracking).
         """
         from .trackers.CellACDC import CellACDC_tracker
 
+        if frame_i == 0:
+            return set()
+        prev_whitelist = (self.whitelistIDs or {}).get(frame_i-1)
+        if not prev_whitelist:
+            return set()
         prev_lab = self.originalLabs[frame_i-1]
         lab = self.originalLabs[frame_i]
         prev_rp = skimage.measure.regionprops(prev_lab)
@@ -308,10 +320,18 @@ class Whitelist:
             IoA_matrix, IDs_curr, IDs_prev
         )
         matched_IDs = set(matched_IDs)
-        return {
-            tuple(map(int, obj.centroid)) for obj in rp
-            if obj.label not in matched_IDs
-        }
+        lost_IDs = set()
+        for row, obj in enumerate(rp):
+            if obj.label in matched_IDs or not IDs_prev:
+                continue
+            col = IoA_matrix[row].argmax()
+            if IoA_matrix[row, col] == 0:
+                continue
+            if IDs_prev[col] not in prev_whitelist:
+                continue
+            IDs = np.unique(curr_lab[obj.slice][obj.image])
+            lost_IDs.update(int(ID) for ID in IDs if ID != 0)
+        return lost_IDs
 
     def addNewIDs(self, frame_i:int,
                   allData_li: list,
@@ -355,19 +375,20 @@ class Whitelist:
         if curr_lab is None:
             curr_lab = allData_li[frame_i]['labels']
         
-        new_centroids = set(self.new_centroids[frame_i])
-        new_centroids.update(self.untracked_centroids(frame_i))
-        if not new_centroids:
+        new_centroids = self.new_centroids[frame_i]
+        new_IDs = set()
+        if new_centroids:
+            rp = curr_rp
+            if rp is None:
+                rp = skimage.measure.regionprops(curr_lab)
+            new_IDs = {
+                nearest_ID_to_centroid(rp, *new_centroid)
+                for new_centroid in new_centroids
+            }
+            new_IDs.discard(None)
+        new_IDs.update(self.lost_whitelisted_IDs(frame_i, curr_lab))
+        if not new_IDs:
             return
-        
-        rp = curr_rp
-        if rp is None:
-            rp = skimage.measure.regionprops(curr_lab)
-        new_IDs = {
-            nearest_ID_to_centroid(rp, *new_centroid)
-            for new_centroid in new_centroids
-        }
-        new_IDs.discard(None)
 
         self.propagateIDs(IDs_to_add=new_IDs, 
                           curr_frame_only=False,
@@ -624,8 +645,16 @@ class Whitelist:
                 prev_wl = set()
                 
             # Also the IDs the frame does not have (e.g. a cell the tracker
-            # gave a new ID): it shows again if its ID is edited back
-            self.whitelistIDs[i] = set(prev_wl)
+            # gave a new ID, `lost_whitelisted_IDs`), but only for one frame:
+            # dropped when missing also from the previous one (else every
+            # ID the tracker lost stayed in the whitelist)
+            new_wl = set(prev_wl)
+            if self.checkOriginalLabels(i) and i > 0:
+                frameIDs = set(self.originalLabsIDs[i])
+                if self.checkOriginalLabels(i-1):
+                    frameIDs.update(self.originalLabsIDs[i-1])
+                new_wl = new_wl.intersection(frameIDs)
+            self.whitelistIDs[i] = new_wl
                         
             self.initialized_i.add(i)
             update_frames.append((i, None, None, True))
@@ -870,7 +899,12 @@ class Whitelist:
         if allow_only_current_IDs:
             if self.checkOriginalLabels(frame_i):
                 IDs_curr.update(self.originalLabsIDs[frame_i])
-            new_whitelist = new_whitelist.intersection(IDs_curr)
+            # Already whitelisted IDs the frame does not have stay
+            # (`initNewFrames`)
+            new_whitelist = (
+                new_whitelist.intersection(IDs_curr)
+                | new_whitelist.intersection(old_whitelist)
+            )
             if self._debug:
                 printl(IDs_curr)
                 printl(new_whitelist, old_whitelist)
