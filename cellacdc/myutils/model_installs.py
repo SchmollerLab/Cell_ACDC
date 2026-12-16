@@ -477,7 +477,7 @@ def _warn_install_gpu(model_name, ask_installs, qparent=None, python_exec=None):
                 pypi_name = 'torch-directml',
                 return_outcome=True,
                 python_exec=python_exec,
-                qparent=qparent,
+                parent=qparent,
             )
             if python_exec in (None, sys.executable):
                 installs.purge_module('torch')
