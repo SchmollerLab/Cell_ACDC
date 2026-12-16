@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from cellacdc.gui.main_window import window as gui_window
+from cellacdc import whitelist
 from cellacdc.gui.main_window import whitelist_ids  # noqa: F401 (related tests)
 
 pytestmark = pytest.mark.gui
@@ -202,3 +203,40 @@ def test_single_frame_update_still_restores_and_redraws_by_default():
     assert posData.frame_i == 1
     assert host.loaded_frames == [4, 1]
     assert host.updateAllImages.call_count == 1
+
+
+def _box_host(whitelistIDs):
+    """Frame 1 shown, with objects 3 and 4."""
+    wl = whitelist.Whitelist(total_frames=2)
+    wl.whitelistIDs = {0: {2}, 1: set(whitelistIDs)}
+    host = SimpleNamespace(
+        whitelistIDsButton=SimpleNamespace(isChecked=lambda: True),
+        data=[SimpleNamespace(whitelist=wl, frame_i=1, IDs=[3, 4])],
+        pos_i=0, highlightLabelID=Mock(), removeHighlightLabelID=Mock(),
+        whitelistUpdateTempLayer=Mock(), whitelistIDsToolbar=Mock(),
+    )
+    _bind(host, 'whitelistIDsChanged')
+    return host, wl
+
+
+def test_box_keeps_whitelisted_IDs_the_frame_does_not_have():
+    """ID 2 is whitelisted but the frame has no object 2 (the tracker gave
+    the cell a new ID): no "not existing" warning, and deleting it from
+    the box removes it."""
+    host, wl = _box_host({2})
+    lineEdit = host.whitelistIDsToolbar.whitelistLineEdit
+
+    host.whitelistIDsChanged({2, 3})
+
+    assert wl.whitelistIDs[1] == {2, 3}
+    lineEdit.warnNotExistingID.assert_not_called()
+    host.highlightLabelID.assert_called_once_with(3)
+
+    host.whitelistIDsChanged({3})
+
+    assert wl.whitelistIDs[1] == {3}
+
+    host.whitelistIDsChanged({3, 9})  # 9 exists nowhere: refused
+
+    assert wl.whitelistIDs[1] == {3}
+    lineEdit.warnNotExistingID.assert_called_once_with()

@@ -1115,19 +1115,22 @@ class WhitelistGUIElements:
 
         isAnyIDnotExisting = False
         for ID in whitelistIDs:
+            if ID in current_whitelist_copy:
+                # Whitelisted IDs the frame does not have are kept
+                # (`Whitelist.initNewFrames`): no warning
+                continue
             if ID not in possible_IDs:
                 isAnyIDnotExisting = True
                 continue
-            if ID not in current_whitelist_copy:
-                current_whitelist.add(ID)
-                self.highlightLabelID(ID)
+            current_whitelist.add(ID)
+            self.highlightLabelID(ID)
 
         for ID in current_whitelist_copy:
-            if ID not in possible_IDs:
-                isAnyIDnotExisting = True
+            if ID in whitelistIDs:
                 continue
-            if ID not in whitelistIDs:
-                current_whitelist.remove(ID)
+            # Removed from the text, also if the frame does not have it
+            current_whitelist.remove(ID)
+            if ID in possible_IDs:
                 self.removeHighlightLabelID(IDs=[ID])
 
         if wl_init:
