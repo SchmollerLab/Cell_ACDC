@@ -72,7 +72,7 @@ class tracker:
         if signals is not None:
             signals.progress.emit('Resizing objects...')
         for img, lab in zip(image, segm_video):
-            img = (255 * ((img - img.min()) / img.ptp())).astype(np.uint8)
+            img = (255 * ((img - img.min()) / np.ptp(img))).astype(np.uint8)
             rp = regionprops(lab)
             resized_img = _resize_img(
                 img, self.torch_device, self._segm_transforms

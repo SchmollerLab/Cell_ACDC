@@ -3062,8 +3062,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         # Yes/no columns as bool, as in the dialog's test (`~` = logical not)
         evalDf = load.bool_cols_as_plain_bool(df)
         try:
-            _equations.check_equation(expr)
-            df[newColName] = evalDf.eval(expr)
+            df[newColName] = _equations.eval_equation(evalDf, expr)
             return
         except Exception as error:
             if raise_errors:

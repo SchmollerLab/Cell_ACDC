@@ -611,8 +611,7 @@ class _CombineMetricsDialog(dialogs_base.QBaseDialog):
                     'any(...) and all(...) are available only in the '
                     'Measurements viewer.'
                 )
-            _equations.check_equation(formula)
-            result = df.eval(formula)
+            result = _equations.eval_equation(df, formula)
             if enforce_dtype_output is not None:
                 result = timepoint_predictors.CellEquation.enforce_dtype(
                     result, enforce_dtype_output, len(df)
