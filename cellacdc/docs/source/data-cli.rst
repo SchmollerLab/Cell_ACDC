@@ -725,7 +725,9 @@ The dimension options set the three dimensions of the GUI dialog:
 
 Axis numbers are zero-based, as in the dialog. Files that only differ by
 the channel identifiers and the time or z markers belong to the same
-position.
+position. A channel identifier may be part of another one: with
+``--channel GFP=GFP --channel GFP2=GFP2``, ``exp_1_GFP2.tif`` is channel
+``GFP2``.
 
 Recipes
 ~~~~~~~

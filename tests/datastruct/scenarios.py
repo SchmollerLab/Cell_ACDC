@@ -586,7 +586,7 @@ _LETTER_CASES = (
          'z_slices': _NP},
     ),
     RestructureCase(
-        'RI', 'channel identifiers GFP and GFP2 clash in p1_GFP2.tif',
+        'RI', 'channel identifiers GFP and GFP2 (GFP inside p1_GFP2.tif)',
         _loose('p1_{ch}.tif', channels=('GFP', 'GFP2')),
         {'channels': _per_file_channels('GFP', 'GFP2'),
          'timepoints': _NP, 'z_slices': _NP},

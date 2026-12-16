@@ -1209,27 +1209,24 @@ class ReStructTiffDataStructureSetupDialogue(dialogs_base.QBaseDialog):
 
         # For per-file channels, remove the matching channel filename identifier.
         if self._get_dimension_mode('channels') == 'per_file':
-            matches = []
-            for _, tokenLE in self.channelEntries:
-                token = tokenLE.text().strip()
-                if not token:
-                    continue
-                found = list(re.finditer(
-                    re.escape(token), stem, flags=re.IGNORECASE
-                ))
-                if len(found) == 1:
-                    matches.append(found[0])
-
-            if len(matches) != 1:
+            from pathlib import Path
+            from cellacdc.acdc_datastruct import errors, restructure
+            channelSpecs = [
+                {'name': token, 'filename_identifier': token}
+                for _, tokenLE in self.channelEntries
+                if (token := tokenLE.text().strip())
+            ]
+            try:
+                _, stem = restructure.parse_channel(
+                    stem, channelSpecs, Path(filename)
+                )
+            except errors.RestructureOptionsError:
                 self.positionNameLE.clear()
                 self.positionNameLE.setToolTip(
                     f'Could not identify exactly one channel token in '
                     f'{filename!r}.'
                 )
                 return
-
-            match = matches[0]
-            stem = stem[:match.start()] + stem[match.end():]
 
         positionName = re.sub(r'[_\-. ]{2,}', '_', stem).strip('_-. ')
         self.positionNameLE.setText(positionName or 'Position')

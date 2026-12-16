@@ -109,17 +109,40 @@ def parse_index(stem, marker, path, dimension_name):
     return index, cleaned
 
 def parse_channel(stem, channelSpecs, path):
-    matches = []
-    for channelIndex, channel in enumerate(channelSpecs):
+    """``(channel index, stem without its identifier)`` of the one channel
+    whose ``filename_identifier`` is in ``stem`` (ignoring case).
+
+    An occurrence inside the match of a longer identifier does not count,
+    so with the identifiers ``GFP`` and ``GFP2`` the file ``exp_1_GFP2``
+    is channel ``GFP2``. Raises ``RestructureOptionsError`` when an
+    identifier is missing or found more than once, or when not exactly one
+    channel is found."""
+    found_by_channel = []
+    for channel in channelSpecs:
         identifier = channel.get('filename_identifier')
         if not identifier:
             fail(
                 f'No filename identifier was provided for channel '
                 f'{channel["name"]!r}.'
             )
-        found = list(
+        found_by_channel.append(list(
             re.finditer(re.escape(identifier), stem, flags=re.IGNORECASE)
+        ))
+
+    def inside_longer_match(match):
+        return any(
+            other.start() <= match.start() and match.end() <= other.end()
+            and other.end() - other.start() > match.end() - match.start()
+            for found in found_by_channel for other in found
         )
+
+    matches = []
+    for channelIndex, channel in enumerate(channelSpecs):
+        identifier = channel['filename_identifier']
+        found = [
+            match for match in found_by_channel[channelIndex]
+            if not inside_longer_match(match)
+        ]
         if len(found) > 1:
             fail(
                 f'Channel identifier {identifier!r} appears more than '

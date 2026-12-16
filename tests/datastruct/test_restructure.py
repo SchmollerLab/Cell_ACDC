@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -306,7 +307,6 @@ def _add_existing(dst, relpath, text='old\n'):
 @pytest.mark.parametrize('case_id, error', [
     ('RE', errors.ExistingPositionsError),
     ('RH', errors.RestructureOptionsError),
-    ('RI', errors.RestructureOptionsError),
     ('RN', errors.SourceError),
     ('extra_yx_mismatch', errors.SourceError),
     ('extra_overlap', errors.SourceError),
@@ -608,6 +608,22 @@ def test_registry_claims_only_the_kept_size1_axis(case_id, mutation,
         _check_golden(case_id, tmp_path / 'mutated')
 
 
+def test_registry_claims_each_channel_from_its_own_file(tmp_path,
+                                                       monkeypatch):
+    """GV-R7: RI converts with GFP.tif from p1_GFP.tif and GFP2.tif from
+    p1_GFP2.tif; swapped channels stay unclaimed."""
+    assert _check_golden('RI', tmp_path / 'ok')
+    parse_channel = restructure.parse_channel
+    monkeypatch.setattr(
+        restructure, 'parse_channel', lambda *args: (
+            lambda index, stem: (1 - index, stem)
+        )(*parse_channel(*args))
+    )
+    with pytest.raises(AssertionError, match=re.escape(
+            'UNCLAIMED dst/Position_1/Images/GFP.tif')):
+        _check_golden('RI', tmp_path / 'swapped')
+
+
 # -------------------------------------------------------- GUI (Qt, GV-R5)
 @conditions.requires_qt
 def test_worker_thread_quits_after_an_error(tmp_path, monkeypatch):
@@ -708,6 +724,77 @@ def test_dialog_ok_rejects_invalid_options(tmp_path, monkeypatch):
         dlg.ok_cb()
         assert warnings == [] and dlg.cancel is False
         assert dlg.selectedOptions['overwrite_destination'] is True
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+_GFP_GFP2 = [{'name': name, 'filename_identifier': name}
+             for name in ('GFP', 'GFP2')]
+
+
+@pytest.mark.parametrize('stem, specs, expected', [
+    # An identifier inside a longer one's match does not count
+    ('exp_1_GFP2', _GFP_GFP2, (1, 'exp_1_')),
+    ('exp_1_gfp', _GFP_GFP2, (0, 'exp_1_')),
+    ('exp_1_GFP2', _GFP_GFP2[::-1], (0, 'exp_1_')),
+    # Still ambiguous: two channels, equal or partly overlapping identifiers
+    ('exp_GFP_1_GFP2', _GFP_GFP2, 'found 2'),
+    ('exp_1_GFP', [{'name': 'a', 'filename_identifier': 'GFP'},
+                   {'name': 'b', 'filename_identifier': 'gfp'}], 'found 2'),
+    ('x_ABC', [{'name': 'a', 'filename_identifier': 'AB'},
+               {'name': 'b', 'filename_identifier': 'BC'}], 'found 2'),
+    ('GFP2_GFP2', _GFP_GFP2, "'GFP2' appears more than once"),
+])
+def test_parse_channel_with_nested_identifiers(stem, specs, expected):
+    path = Path(f'{stem}.tif')
+    if isinstance(expected, tuple):
+        assert restructure.parse_channel(stem, specs, path) == expected
+        return
+    with pytest.raises(errors.RestructureOptionsError, match=expected):
+        restructure.parse_channel(stem, specs, path)
+
+
+def test_restructure_with_nested_channel_identifiers(tmp_path):
+    """Identifiers GFP and GFP2 (manual testing: "Expected exactly one
+    channel identifier in exp_1_GFP2.tif; found 2")."""
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    src.mkdir()
+    for position in (1, 2):
+        for value, channel in enumerate(('GFP', 'GFP2'), start=1):
+            tifffile.imwrite(src / f'exp_{position}_{channel}.tif',
+                             np.full((4, 5), value, dtype='uint16'))
+    channels = {'mode': 'per_file', 'count': 2, 'names': _GFP_GFP2}
+    run_core(_options(source_folder=str(src), destination_folder=str(dst),
+                      dimensions=_dims(channels=channels)))
+    for position in (1, 2):
+        images = dst / f'Position_{position}' / 'Images'
+        for value, channel in enumerate(('GFP', 'GFP2'), start=1):
+            assert tifffile.imread(images / f'{channel}.tif').max() == value
+
+
+@conditions.requires_qt
+def test_dialog_preview_with_nested_channel_identifiers(tmp_path,
+                                                        monkeypatch):
+    global _APP
+    _APP = conditions.qapp()
+    from cellacdc.data_structure.dialogs import (
+        setup as data_structure_dialogs_setup
+    )
+
+    monkeypatch.setattr(data_structure_dialogs_setup,
+                        'restruct_files_recipes_path',
+                        str(tmp_path / 'recipes'))
+    src = tmp_path / 'src'
+    src.mkdir()
+    tifffile.imwrite(src / 'exp_1_GFP2.tif', np.zeros((4, 5), 'uint16'))
+    dlg = data_structure_dialogs_setup.ReStructTiffDataStructureSetupDialogue()
+    try:
+        dlg.sourceFolderPathControl.le.setText(str(src))
+        dlg.setDimensionOptions({
+            'channels': {'mode': 'per_file', 'count': 2, 'names': _GFP_GFP2}
+        })
+        assert dlg.positionNameLE.text() == 'exp_1'
     finally:
         dlg.close()
         dlg.deleteLater()
