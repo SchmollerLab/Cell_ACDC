@@ -62,7 +62,7 @@ A workflow is saved to a folder: `main.json` lists the cards (`kind` = card
 title, `card_key`, position, `save_path` of the card's settings file) and
 the connections (`from`/`to` card id and port), plus the selected experiment
 folders; each card writes its dialog content next to it, and `workflow.ini`
-(`[workflow] type` and the path of main.json) lets `acdc -p` run it. Saving
+(`[workflow] type`, next to main.json) lets `acdc -p` run it. Saving
 copies the previous workflow's files (its `main.json`, `workflow.ini` and the
 card files it lists) to `backups/workflow_<timestamp>` (the last 5 are kept)
 and replaces them; other files and folders of the save folder are never

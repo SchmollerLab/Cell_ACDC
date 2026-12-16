@@ -147,30 +147,9 @@ class SaveSegmentationRunner(engine.CardRunner):
         crop = segm.crop
 
         posData.setFilePaths(end_name)
-        context.logger_func(f'    Saving "{posData.segm_npz_path}"...')
-        io.savez_compressed(
-            posData.segm_npz_path,
-            execution_data.squeeze_tzyx(arr).astype(np.uint32)
-        )
-        posData.isSegm3D = segm.SizeZ > 1
-        posData.saveMetadata()
-
-        posData.trackedLostCentroidsPath()
+        # The table first: one open in another program (PermissionError)
+        # stops the run before the labels it describes are replaced
         kept = []
-        centroids = segm.tracked_lost_centroids
-        if not centroids:
-            # `saveTrackedLostCentroids` writes no file for {} either
-            kept.append(posData.tracked_lost_centroids_json_path)
-        else:
-            dy, dx = (0, 0) if crop is None else (crop['y_top'], crop['x_left'])
-            posData.saveTrackedLostCentroids({
-                frame_i: [
-                    [*centroid[:-2], centroid[-2] + dy, centroid[-1] + dx]
-                    for centroid in frame_centroids
-                ]
-                for frame_i, frame_centroids in centroids.items()
-            })
-
         csv_path = posData.acdc_output_csv_path
         if table is None:
             kept.append(csv_path)
@@ -184,6 +163,29 @@ class SaveSegmentationRunner(engine.CardRunner):
                 posData, csv_path, log_func=context.logger_func
             )
             load.save_acdc_df_file(table, csv_path)
+
+        context.logger_func(f'    Saving "{posData.segm_npz_path}"...')
+        io.savez_compressed(
+            posData.segm_npz_path,
+            execution_data.squeeze_tzyx(arr).astype(np.uint32, copy=False)
+        )
+        posData.isSegm3D = segm.SizeZ > 1
+        posData.saveMetadata()
+
+        posData.trackedLostCentroidsPath()
+        centroids = segm.tracked_lost_centroids
+        if not centroids:
+            # `saveTrackedLostCentroids` writes no file for {} either
+            kept.append(posData.tracked_lost_centroids_json_path)
+        else:
+            dy, dx = (0, 0) if crop is None else (crop['y_top'], crop['x_left'])
+            posData.saveTrackedLostCentroids({
+                frame_i: [
+                    [*centroid[:-2], centroid[-2] + dy, centroid[-1] + dx]
+                    for centroid in frame_centroids
+                ]
+                for frame_i, frame_centroids in centroids.items()
+            })
 
         for path in kept:
             if os.path.isfile(path):

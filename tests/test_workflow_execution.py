@@ -7,6 +7,7 @@ import logging
 import os
 import types
 import threading
+import weakref
 from unittest import mock
 
 import numpy as np
@@ -405,6 +406,102 @@ def test_input_cards_read_with_the_edited_sizes(tmp_path):
     )
     with pytest.raises(execution_data.WorkflowError, match='metadata.csv of'):
         run_workflow(save_dir, capture=_CaptureRunner())
+
+
+def test_2d_segmentation_card_with_edited_sizes_on_zstacks(tmp_path):
+    """A 2D segmentation card stores SizeZ 1 also for z-stack images: its
+    edited sizes give only SizeT, with and without metadata.csv."""
+    for metadata in (True, False):
+        exp_path = str(tmp_path / f'exp{metadata}')
+        write_position(exp_path, SizeT=1, SizeZ=5, metadata=metadata)
+        save_dir = write_workflow(
+            str(tmp_path / f'workflow{metadata}'),
+            {
+                0: ('input_segmentation', {
+                    'selected_value': 'segm', 'metadata_state': {},
+                    'edited_sizes': {'SizeT': 1, 'SizeZ': 1},
+                }),
+                1: ('capture', {}),
+                2: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+                3: ('capture', {}),
+            },
+            [((0, 0), (1, 0)), ((2, 0), (3, 0))],
+            {exp_path: ['Position_1']},
+        )
+        capture = _CaptureRunner()
+        run_workflow(save_dir, capture=capture)
+        assert [data.data.shape for data in capture.captured] == [
+            (1, 1, 12, 14), (1, 5, 12, 14)
+        ]
+
+
+class _StepRunner(execution_engine.CardRunner):
+    """Test-only card 'step': copies input 0 and records, when it runs,
+    which inputs of the earlier steps are still alive."""
+    card_key = 'step'
+
+    def __init__(self):
+        self.refs = []
+        self.alive = []
+
+    def run(self, card, inputs, position, context):
+        self.refs.append(weakref.ref(inputs[0]))
+        self.alive.append([ref() is not None for ref in self.refs])
+        return {0: dataclasses.replace(inputs[0], data=inputs[0].data.copy())}
+
+
+def test_outputs_are_released_after_their_last_reader(tmp_path):
+    """An output is dropped once the last card that reads it ran (peak
+    memory of a long chain of steps)."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path)
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('step', {}), 2: ('step', {}), 3: ('step', {}),
+        },
+        [((0, 0), (1, 0)), ((1, 0), (2, 0)), ((2, 0), (3, 0))],
+        {exp_path: ['Position_1']},
+    )
+    step = _StepRunner()
+    runners = execution_engine.card_runners()
+    runners['step'] = step
+    execution_engine.WorkflowExecution(
+        execution_engine.Workflow(save_dir, runners=runners),
+        context=execution_engine.RunContext(logger_func=lambda line: None),
+    ).run()
+    assert step.alive == [[True], [False, True], [False, False, True]]
+
+
+def test_save_segmentation_writes_the_table_before_the_labels(
+        tmp_path, monkeypatch
+    ):
+    """A table that cannot be written (open in another program) stops the
+    run before the segmentation it describes is replaced."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path)
+    cca_df = table_utils.getBaseCca_df([1, 2])
+    pd.concat([cca_df, cca_df], keys=[0, 1], names=['frame_i']).to_csv(
+        os.path.join(images_path, f'{BASENAME}acdc_output.csv')
+    )
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_segmentation', {'selected_value': 'segm', 'metadata_state': {}}),
+            1: ('save_segmentation', {'end_name': 'out'}),
+        },
+        [((0, 0), (1, 0))],
+        {exp_path: ['Position_1']},
+    )
+    monkeypatch.setattr(
+        load, 'save_acdc_df_file', mock.Mock(side_effect=PermissionError)
+    )
+    with pytest.raises(PermissionError):
+        run_workflow(save_dir)
+    assert not os.path.exists(
+        os.path.join(images_path, f'{BASENAME}segm_out.npz')
+    )
 
 
 def test_save_card_names(tmp_path):

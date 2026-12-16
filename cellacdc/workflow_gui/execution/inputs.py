@@ -28,6 +28,13 @@ class _InputRunner(engine.CardRunner):
         sizes = (int(edited['SizeT']), int(edited['SizeZ']))
         posData = position.posData
         current = (posData.SizeT, posData.SizeZ)
+        # A 2D segmentation (SizeZ 1 also for z-stack images) gives only
+        # the SizeT of the Position
+        is2Dsegm = (
+            self.card_key == InputSegmRunner.card_key and sizes[1] == 1
+        )
+        if is2Dsegm:
+            sizes = (sizes[0], current[1])
         if posData.metadataFound:
             if sizes != current:
                 raise WorkflowError(
@@ -47,7 +54,8 @@ class _InputRunner(engine.CardRunner):
                 'in both cards (Metadata...).'
             )
         posData.SizeT, posData.SizeZ = sizes
-        position.sizesSetBy = card.label
+        if not is2Dsegm:
+            position.sizesSetBy = card.label
 
 
 class InputImageRunner(_InputRunner):
@@ -133,5 +141,5 @@ class InputSegmRunner(_InputRunner):
             name=f'"{os.path.basename(filepath)}"'
         )
         return {0: execution_data.WorkflowData(
-            'segm', segm.astype('uint32'), table=table
+            'segm', segm.astype('uint32', copy=False), table=table
         )}

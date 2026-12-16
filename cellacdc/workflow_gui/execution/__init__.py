@@ -8,7 +8,8 @@ Qt at module level (`acdc -p` runs without a GUI):
 - `engine.py`: `Workflow` (the saved folder: cards, their content and
   connections, experiment folders), `CardRunner` (base of the card types'
   execution) and `WorkflowExecution` (prepare models once, then run every
-  card on every Position, upstream cards first), and the files of the Save
+  card on every Position, upstream cards first, keeping each output only
+  until the last card that reads it ran), and the files of the Save
   cards (`SAVE_CARD_FILENAMES`): `Workflow.existingSaveFiles` (the GUI asks
   before overwriting them, `acdc -p` logs them) and `duplicateSaveNames`
   (Save cards that would write the same files).
@@ -28,7 +29,8 @@ Conventions of the runners:
 - The Position's SizeT and SizeZ are those of its metadata.csv. Sizes edited
   in an input card (`edited_sizes`, set with Metadata... in its dialog)
   replace the guesses of a Position without metadata.csv (every input card
-  must give the same) and must agree with an existing metadata.csv.
+  must give the same) and must agree with an existing metadata.csv; a 2D
+  segmentation card (SizeZ 1, also for z-stack images) gives only SizeT.
 - An input segmentation of the Position (`segm_<name>`) comes with its
   existing table (`acdc_output_<name>.csv`, read raw), so measuring and
   saving it keeps its annotations; a browsed file has none.
@@ -37,6 +39,8 @@ Conventions of the runners:
   centroids of the table and the tracked lost centroids moved by the crop
   offset), and data whose frames, z-slices (images: SizeZ, segmentations:
   1 or SizeZ) or Y, X size differ from the Position's is refused. Save
+  segmentation writes the table before the labels (a table open in another
+  program stops the run before the segmentation is replaced). Save
   segmentation refuses Positions without metadata.csv (it would save
   guessed sizes) and end names with "segm"; both save cards refuse end
   names with other characters than the dialog allows, and two save cards

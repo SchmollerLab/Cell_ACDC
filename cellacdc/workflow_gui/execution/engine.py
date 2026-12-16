@@ -69,7 +69,7 @@ def write_ini(save_dir):
     """Write `INI_FILENAME` into the workflow folder `save_dir` (with
     main.json) and return its path."""
     cp = config.ConfigParser()
-    cp['workflow'] = {'type': INI_TYPE, 'main_json': 'main.json'}
+    cp['workflow'] = {'type': INI_TYPE}
     ini_path = os.path.join(save_dir, INI_FILENAME)
     with open(ini_path, 'w') as file:
         cp.write(file)
@@ -85,10 +85,7 @@ def read_ini(ini_path):
     cp.read(ini_path)
     if cp.get('workflow', 'type', fallback=None) != INI_TYPE:
         return None
-    main_json_path = os.path.join(
-        os.path.dirname(os.path.abspath(ini_path)), cp['workflow']['main_json']
-    )
-    return os.path.dirname(main_json_path)
+    return os.path.dirname(os.path.abspath(ini_path))
 
 
 class CardSpec:
@@ -423,9 +420,14 @@ class WorkflowExecution:
     def runPosition(self, position):
         """Run the cards on `position`, upstream cards first; yield after
         each card."""
+        lastReader = {}
         for card_id in self.workflow.order:
             card = self.workflow.cards[card_id]
             self._runner(card).preparePosition(card, position)
+            for source in card.inputs.values():
+                lastReader[source] = card_id
+        # Only outputs that a later card reads, until its last reader ran
+        # (peak memory: a few arrays of the Position, not every step's)
         outputs = {}
         for card_id in self.workflow.order:
             if self.context.is_aborted():
@@ -449,6 +451,12 @@ class WorkflowExecution:
             card_outputs = self._runner(card).run(
                 card, inputs, position, self.context
             )
-            for port, data in card_outputs.items():
-                outputs[(card_id, port)] = data
+            outputs.update({
+                (card_id, port): data for port, data in card_outputs.items()
+                if (card_id, port) in lastReader
+            })
+            del inputs, card_outputs
+            for source in card.inputs.values():
+                if lastReader[source] == card_id:
+                    outputs.pop(source, None)
             yield card

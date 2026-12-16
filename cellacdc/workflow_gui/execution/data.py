@@ -1,6 +1,9 @@
 """Data of a workflow run: what flows between cards (`WorkflowData`) and the
 Positions they run on (`Position`)."""
 import dataclasses
+import os
+
+import tifffile
 
 from cellacdc import load
 from cellacdc.myutils import filesystem
@@ -120,10 +123,11 @@ class Position:
     """A Position of the workflow's experiment folders, loaded as the
     segmentation module and the workflow window load a Position: its first
     channel file (`first_channel_file`; the image gives SizeY/SizeX and,
-    without metadata.csv, SizeT/SizeZ), basename, file paths
-    (`buildPaths`), metadata (SizeT, SizeZ, physical sizes), segmInfo.csv
-    and the data prep ROIs. The input cards read its images (the pixels of
-    the first channel are not kept: `posData.img_data_shape` stays).
+    without metadata.csv, SizeT/SizeZ; a .tif with metadata.csv is read
+    only for its header), basename, file paths (`buildPaths`), metadata
+    (SizeT, SizeZ, physical sizes), segmInfo.csv and the data prep ROIs.
+    The input cards read its images (the pixels of the first channel are
+    not kept: `posData.img_data_shape` stays).
 
     Args:
         images_path (str): The Position's Images folder.
@@ -140,7 +144,13 @@ class Position:
         posData = load.loadData(filePath, chName)
         posData.getBasenameAndChNames()
         posData.buildPaths()
-        posData.loadImgData()
+        hasMetadata = os.path.exists(posData.metadata_csv_path)
+        if hasMetadata and posData.ext in ('.tif', '.tiff'):
+            # Only Y, X are needed: the header, not the whole stack
+            with tifffile.TiffFile(filePath) as tif:
+                posData.img_data_shape = tif.series[0].shape[-2:]
+        else:
+            posData.loadImgData()
         posData.loadOtherFiles(
             load_segm_data=False,
             load_metadata=True,
