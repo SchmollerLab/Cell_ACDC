@@ -33,6 +33,12 @@ class MagicPromptsGuiElements:
 
     def magicPrompts_cb(self, checked):
         if checked:
+            # Checked again when the points layer is turned on
+            self.pointsLayerButtonsToRecheck = [
+                action.button for action in self.pointsLayersToolbar.actions()
+                if getattr(action, 'layerTypeIdx', None) == 4
+                and action.button.isChecked()
+            ]
             self.disconnectLeftClickButtons()
             self.uncheckLeftClickButtons(self.magicPromptsToolButton)
             self.connectLeftClickButtons()

@@ -376,6 +376,15 @@ class _PromptsHost:
         self.togglePointsLayerAction.setCheckable(True)
         self.togglePointsLayerAction.toggled.connect(self.pointsLayerToggled)
         self.pointsLayersNeverToggled = False
+        # Points layers toolbar with a click-to-add layer
+        self.pointsLayersToolbar = Mock()
+        layerAction = QAction(self.promptSegmentPointsLayerToolbar)
+        layerAction.layerTypeIdx = 4
+        layerAction.button = QToolButton()
+        layerAction.button.setCheckable(True)
+        self.pointsLayersToolbar.actions.return_value = [layerAction]
+        self.layerClickButton = layerAction.button
+        self.leftClickButtons.append(self.layerClickButton)
 
     def __getattr__(self, name):
         if name.startswith('__'):
@@ -507,7 +516,6 @@ def test_magic_prompts_and_the_points_layer_turn_each_other_off(
     layer, and nothing showed which one (found in manual testing)."""
     monkeypatch.setattr(gui_main_points_layers, 'QTimer', Mock())
     host = _PromptsHost()
-    host.pointsLayersToolbar = Mock(**{'actions.return_value': []})
     if activated == 'points layer':
         host.magicPromptsToolButton.setChecked(True)
         host.togglePointsLayerAction.setChecked(True)
@@ -517,3 +525,22 @@ def test_magic_prompts_and_the_points_layer_turn_each_other_off(
         host.magicPromptsToolButton.setChecked(True)
         assert not host.togglePointsLayerAction.isChecked()
         host.pointsLayersToolbar.setVisible.assert_called_with(False)
+
+
+def test_points_layer_click_button_is_checked_again_after_magic_prompts(
+        app, monkeypatch
+    ):
+    """Turning Magic prompts on unchecks the click-to-add button of the
+    points layers: turning the points layer on again checks it again, as
+    Magic prompts does with its own."""
+    monkeypatch.setattr(gui_main_points_layers, 'QTimer', Mock())
+    host = _PromptsHost()
+    host.togglePointsLayerAction.setChecked(True)
+    host.layerClickButton.setChecked(True)
+
+    host.magicPromptsToolButton.setChecked(True)
+    assert not host.layerClickButton.isChecked()
+    host.togglePointsLayerAction.setChecked(True)
+
+    assert host.layerClickButton.isChecked()
+    assert not host.magicPromptsToolButton.isChecked()
