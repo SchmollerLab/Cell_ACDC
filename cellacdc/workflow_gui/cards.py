@@ -634,6 +634,12 @@ class PreviewFunctions(WorkflowBaseFunctions):
         ]})
         self.setOutputs()
 
+    def initializeDialog_cb(self, dialog):
+        # Without the thumbnail update on OK: the dialog changes nothing,
+        # the thumbnail keeps the image shown (the first OK sets it,
+        # `WorkflowCardZoneWidget._onDialogAccepted`)
+        self.initializeDialog(dialog)
+
     def updateInputTypes(self, dialog, input_types):
         super().updateInputTypes(dialog, input_types)
         # Another output connected (or its type changed): the image shown

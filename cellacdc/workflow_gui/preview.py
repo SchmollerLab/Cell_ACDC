@@ -157,12 +157,11 @@ class WorkflowPreview(QObject):
         self.nodeInfo = {}
         self._updateCardMarks()
 
-    def showCard(self, card_id, port=0):
-        """Open the preview window on output `port` of the card
-        `card_id`."""
+    def showCard(self, card_id):
+        """Open the preview window on the output of the card `card_id`."""
         if self.window is None:
             self.window = WorkflowPreviewWindow(self, self.gui)
-        self.window.showCard(card_id, port)
+        self.window.showCard(card_id)
 
     def workflowChanged(self):
         """A change of the window's workflow: rebuild the snapshot when
@@ -398,6 +397,12 @@ class WorkflowPreview(QObject):
         mark ('done', 'error', 'stale') and the tool tip."""
         for card_id, proxy in self.gui.dropZone.cards.items():
             card = proxy.widget()
+            if card.thumbnailSource is not None:
+                source_id, signature = card.thumbnailSource
+                if self.signatures.get(source_id) != signature:
+                    # Preview card: its image is not the source's output
+                    # anymore
+                    card.updatePreview()
             entry = self.nodeInfo.get(str(card_id))
             if entry is None:
                 card.setNodeInfo(None, '')
@@ -483,9 +488,17 @@ class WorkflowPreviewWindow(QDialog):
         for slider in (self.frameSlider, self.zSlider):
             slider.setRange(1, 1, including_spinbox=True)
 
-    def showCard(self, card_id, port=0):
-        """Show output `port` of the card `card_id` (canvas ID; a card
-        without outputs, a Preview card not connected, gets a message)."""
+    def showCard(self, card_id):
+        """Show the output of the card `card_id` (canvas ID; of a Preview
+        card, the output connected to its input, `requestCurrent`)."""
+        self._setCard(card_id)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.requestCurrent()
+
+    def _setCard(self, card_id, port=0):
+        """Show output `port` of the card `card_id` from now on."""
         self.card_id = card_id
         card = self.preview.gui.dropZone.cards[card_id].widget()
         self.setWindowTitle(f'Preview output of card {card_id} ({card.title})')
@@ -503,29 +516,34 @@ class WorkflowPreviewWindow(QDialog):
         self.portCombo.setCurrentIndex(port)
         self.portCombo.blockSignals(False)
         self._setRowVisible(self.portCombo, len(card.output_types) > 1)
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self.requestCurrent()
 
     def _positionChanged(self, index):
         self.preview.setImagesPath(self.positionCombo.itemData(index))
         self.requestCurrent()
 
     def requestCurrent(self, *args):
-        """Ask the preview of the card, output, frame and z-slice shown."""
-        cards = self.preview.gui.dropZone.cards
-        if self.card_id not in cards:
+        """Ask the preview of the card, output, frame and z-slice shown (a
+        Preview card: of the output connected to its input, once there
+        is one)."""
+        zone = self.preview.gui.dropZone
+        if self.card_id not in zone.cards:
             self.showError('The card was removed from the workflow.')
             return
-        if not cards[self.card_id].widget().output_types:
-            self.viewer.setVisible(False)
-            self.table.hide()
-            self.statusLabel.setText(
-                f'Connect an output to the input of card {self.card_id} '
-                'to preview it.'
+        if zone.cards[self.card_id].widget().functions.previews_input:
+            source = next(
+                (start for start, end in zone.lines
+                 if end == (self.card_id, 0)), None
             )
-            return
+            if source is None:
+                self.viewer.setVisible(False)
+                self.table.hide()
+                self.statusLabel.setText(
+                    f'Connect an output to the input of card {self.card_id} '
+                    'to preview it.'
+                )
+                return
+            # Never a Preview card (no outputs)
+            self._setCard(*source)
         self.statusLabel.setText('Computing...')
         self.preview.request(
             str(self.card_id), self.portCombo.currentIndex(),
@@ -582,10 +600,12 @@ class WorkflowPreviewWindow(QDialog):
         zone = self.preview.gui.dropZone
         shown = (self.card_id, self.portCombo.currentIndex())
         pixmap = workflow_cards.thumbnail(self.imageItem.getPixmap())
+        source = (str(self.card_id), self.preview.signatures[str(self.card_id)])
         for start, (card_id, _) in zone.lines:
             card = zone.cardById(card_id)
             if start == shown and card.functions.previews_input:
                 card.thumbnail.setPixmap(pixmap)
+                card.thumbnailSource = source
 
     def _showTable(self, table):
         self.table.clear()

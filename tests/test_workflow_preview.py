@@ -539,3 +539,52 @@ def test_preview_card_previews_the_output_connected_to_its_input(
     workflow = execution_engine.Workflow(save_dir)
     assert workflow.cards[str(previewCard.card_id)].card_key == 'preview'
     assert workflow.runOrder == [str(imgCard.card_id)]
+
+
+@pytest.mark.slow
+def test_preview_card_follows_its_source(zstackWin):
+    """The window opened on an unconnected Preview card shows the output
+    connected meanwhile; the Preview card's own dialog keeps its
+    thumbnail, a changed source puts the dialog back."""
+    win = zstackWin
+    previewCard = _addCard(win, 'preview', x=500)
+    dialogThumbnail = previewCard.thumbnail.pixmap().toImage()
+    previewCard.previewButton.click()
+    _waitForPreview(win)
+    window = win.preview.window
+    assert not window.viewer.isVisible()
+
+    imgCard = _addCard(win, 'input_image')
+    preprocessCard = _addCard(win, 'preprocess_image', x=250)
+    _connect(win, imgCard, 0, preprocessCard, 0)
+    _connect(win, preprocessCard, 0, previewCard, 0)
+    _waitForPreview(win)
+    assert window.card_id == preprocessCard.card_id
+    assert window.viewer.isVisible()
+    shown = previewCard.thumbnail.pixmap().toImage()
+    assert shown != dialogThumbnail
+
+    # Cancel and OK of its dialog (content {}) keep the image
+    previewCard._openDialog()
+    previewCard.dialog.close()
+    assert previewCard.thumbnail.pixmap().toImage() == shown
+    previewCard._openDialog()
+    _clickOk(previewCard.dialog)
+    assert previewCard.thumbnail.pixmap().toImage() == shown
+
+    # The source changed (window closed: not previewed again)
+    window.close()
+    preprocessCard._openDialog()
+    content = CARD_CONTENTS['preprocess_image']
+    preprocessCard.dialog.setContent({
+        **content, 'recipe': [{
+            **content['recipe'][0],
+            'kwargs': {**content['recipe'][0]['kwargs'], 'sigma': 1.0},
+        }],
+    })
+    _clickOk(preprocessCard.dialog)
+    assert _marks(win)[preprocessCard.card_id] == 'stale'
+    # (Its look changed since it was first shown)
+    assert previewCard.thumbnail.pixmap().toImage() == (
+        previewCard.functions.getDialogPreview(previewCard.dialog).toImage()
+    )

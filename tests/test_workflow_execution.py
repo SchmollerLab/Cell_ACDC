@@ -2150,6 +2150,27 @@ def test_runs_skip_the_preview_cards(tmp_path, cliRecords):
     assert 'Workflow run completed.' in cliRecords.messages
 
 
+def test_a_workflow_with_nothing_to_run_is_refused(tmp_path):
+    """Input image -> Preview: runs skip both cards, so the run is refused
+    instead of reporting a completed run."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path)
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('preview', {}),
+        },
+        [((0, 0), (1, 0))],
+        {exp_path: ['Position_1']},
+    )
+    execution = execution_engine.WorkflowExecution(
+        execution_engine.Workflow(save_dir)
+    )
+    with pytest.raises(execution_engine.WorkflowError, match='nothing to run'):
+        execution.run()
+
+
 def test_workflow_ini_is_told_from_the_other_modules_files(tmp_path):
     """The workflow files of the segmentation and measurements modules are
     not workflow GUI files (`run_cli` parses them as before)."""

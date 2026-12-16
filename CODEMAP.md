@@ -411,10 +411,10 @@ cellacdc/                                    the package root; library modules (
     _demos/                                  demo scripts, not imported
   workflow_gui/                              PART workflow GUI (WorkflowGui): workflows built from cards on a canvas; SPEC: package docstring
     __init__.py                        140   SPEC (docstring): cards, connections, saving, undo, previews
-    cards.py                           640   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
+    cards.py                           650   card types: one WorkflowBaseFunctions subclass per card (dialog, preview, input types)
     data_types.py                       62   data types passed between cards (WfImageDC, WfSegmDC, WfMetricsDC)
     main_window.py                    2.1k   WorkflowGui: toolbar, menus, undo/redo, saving, loading and validating workflows
-    preview.py                         600   WorkflowPreview (snapshot, PreviewSession, result cache, preview worker, card node info marks), WorkflowPreviewWindow
+    preview.py                         620   WorkflowPreview (snapshot, PreviewSession, result cache, preview worker, card node info marks), WorkflowPreviewWindow
     widgets.py                        1.4k   canvas (WorkflowZone), sidebar, cards on the canvas, ports, connection lines
     workers.py                          75   WorkflowRunWorker (Run workflow), WorkflowPreviewWorker (previews): QThread workers
     dialogs/                                 dialogs of the workflow GUI cards, by theme
@@ -426,7 +426,7 @@ cellacdc/                                    the package root; library modules (
       saving.py                        140   save image / save segmentation card dialogs (end name, filenameDialog)
       segmentation.py                  410   segmentation, tracking and post-processing card dialogs
     execution/                               SPEC (docstring): running saved workflows, GUI (Run workflow) and headless (acdc -p workflow.ini)
-      __init__.py                      120   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
+      __init__.py                      130   Execution of the workflows of the workflow GUI, from the GUI (Run workflow) and headless (`acdc -p <workflow...
       cache.py                          96   Cache of the card outputs of workflow evaluations (`ResultCache`), shared by the previews and the runs of the...
       data.py                          400   Data of a workflow run: what flows between cards (`WorkflowData`), the part of it a card computes (`Region`)...
       engine.py                       1.0k   Engine of the workflow execution: read a saved workflow (`Workflow`), evaluate its cards on the Positions...

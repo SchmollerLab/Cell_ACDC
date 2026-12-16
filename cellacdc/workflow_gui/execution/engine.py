@@ -179,7 +179,8 @@ class CardRunner:
     Attributes:
         runs (bool): False for the cards that whole runs skip (the Preview
             card), with the cards that only they read
-            (`Workflow.runOrder`).
+            (`Workflow.runOrder`); the `preparePosition` of the input cards
+            among them still checks and sets the sizes of each Position.
     """
     card_key = None
     runs = True
@@ -319,7 +320,9 @@ class Workflow:
             its inputs.
         runOrder (list): `order` without the cards that whole runs skip:
             those whose runner does not run (`CardRunner.runs`) and those
-            whose outputs only skipped cards read.
+            whose outputs only skipped cards read (not prepared, asked or
+            computed; `WorkflowExecution.preparePosition` still runs for
+            every card of `order`).
     """
     def __init__(self, save_dir, runners=None):
         self.save_dir = save_dir
@@ -648,9 +651,15 @@ class WorkflowExecution:
                 outputs are cached do not run again).
 
         Raises:
-            WorkflowError: The first problem met (the run stops there).
+            WorkflowError: The first problem met (the run stops there),
+                also a workflow without cards to run.
             WorkflowAborted: If the user stopped the run.
         """
+        if not self.workflow.runOrder:
+            raise WorkflowError(
+                'The workflow has nothing to run: connect a Save card (runs '
+                'skip the Preview cards and the cards that only they read).'
+            )
         if images_paths is None:
             images_paths = self.workflow.imagesPaths()
         if not images_paths:

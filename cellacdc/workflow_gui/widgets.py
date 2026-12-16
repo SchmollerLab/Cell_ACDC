@@ -528,6 +528,10 @@ class WorkflowCardZoneWidget(QWidget):
         self._creation_aborted = False
         # Node info mark ('done', 'error', 'stale', None: none)
         self._node_mark = None
+        # Preview card: (card ID (str), signature) of the output whose image
+        # the thumbnail shows (`preview.WorkflowPreviewWindow`), None: the
+        # dialog
+        self.thumbnailSource = None
         # When restoring state the card is already configured — no initial dialog.
         self._is_first_dialog_interaction_pending = show_initial_dialog
         # (workflow state, undo steps registered) when the dialog opened,
@@ -657,7 +661,9 @@ class WorkflowCardZoneWidget(QWidget):
             return
 
         self.dialog.setContent(copy.deepcopy(self._confirmed_content))
-        self.updatePreview()
+        # The Preview card keeps the image it shows (content: {})
+        if not self.functions.previews_input:
+            self.updatePreview()
 
     def _onDialogAccepted(self):
         """Confirm the dialog content. The undo step reverts the workflow
@@ -671,6 +677,13 @@ class WorkflowCardZoneWidget(QWidget):
             state_at_open, steps_at_open = self._workflow_at_open
             if steps_at_open == self.workflowGui._undo_steps_registered:
                 previous_state = state_at_open
+        # Only the first OK: the Preview card keeps the image it shows
+        # (`PreviewFunctions.initializeDialog_cb`)
+        if (
+                self.functions.previews_input
+                and self._is_first_dialog_interaction_pending
+            ):
+            self.updatePreview()
         self._is_first_dialog_interaction_pending = False
         self._confirmContent()
         self.workflowGui._registerWorkflowChange(previous_state)
@@ -962,16 +975,9 @@ class WorkflowCardZoneWidget(QWidget):
         )
 
     def _previewOutput(self):
-        """Open the preview of this card's output (`WorkflowPreview`); of a
-        Preview card, the output connected to its input (unconnected: the
-        preview window says so)."""
-        card_id, port = self.card_id, 0
-        if self.functions.previews_input:
-            card_id, port = next((
-                start for start, end in self.workflowZone.lines
-                if end == (self.card_id, 0)
-            ), (card_id, port))
-        self.workflowGui.preview.showCard(card_id, port)
+        """Open the preview of this card's output (`WorkflowPreview`; of a
+        Preview card, the output connected to its input)."""
+        self.workflowGui.preview.showCard(self.card_id)
 
     def _deleteCard(self):
         """Delete this card and its dialog from the workflow zone."""
@@ -980,6 +986,7 @@ class WorkflowCardZoneWidget(QWidget):
     def updatePreview(self):
         """Update the preview image by capturing the current dialog state."""
         self.thumbnail.setPixmap(self.functions.getDialogPreview(self.dialog))
+        self.thumbnailSource = None
 
 
 class WorkflowSidebar(QListWidget):

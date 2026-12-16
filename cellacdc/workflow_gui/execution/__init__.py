@@ -91,8 +91,12 @@ previews):
   from the cache: the outputs they read are then looked up whole); Save
   cards always run. Runs leave out the cards whose runner does not run
   (`CardRunner.runs`: the Preview card) and the cards that only they read
-  (`Workflow.runOrder`): they are not prepared, asked or computed, and
-  the progress counts only the others.
+  (`Workflow.runOrder`): they are not prepared (models), asked or
+  computed, and the progress counts only the others, but their input
+  cards still check and set the sizes of each Position
+  (`WorkflowExecution.preparePosition`), as in previews. A workflow
+  without other cards (e.g. Input image -> Preview) has nothing to run:
+  `WorkflowExecution.run` raises `WorkflowError`.
 - Execute: upstream first, only the computed cards, each once, with their
   inputs cut to what they asked; each output is stored in the cache (if
   given) and kept only until its last reader ran, except the requested

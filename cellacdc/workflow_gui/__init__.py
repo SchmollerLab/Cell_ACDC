@@ -83,7 +83,8 @@ previous save as it is (the user is warned).
 
 Previews (the eye button of a card with outputs or "Preview output..."
 in its menu, once data is loaded; on the Preview card they open the
-output connected to its input, or say that none is) show a frame and
+output connected to its input, or say that none is until one is
+connected) show a frame and
 z-slice of a card's output on a loaded Position (default: the first
 one): the image (gray, automatic levels) or the labels (colored by ID)
 in the image viewer of `plot.imshow` (`ImShow`, embedded), or the rows of
@@ -112,10 +113,12 @@ cached, red: error, gray: outdated, the card or a card upstream changed
 since) and a tool tip (status, frames and z-slices asked, outputs,
 time, error). The thumbnail of a Preview card shows the image (or labels)
 that the preview window last showed of the output connected to its input
-(the dialog again after a new connection, new data or its OK; not for
-measurements). Whole runs (Run workflow, `acdc -p`) skip the Preview cards
-and the cards that only they read (`execution.engine.Workflow.runOrder`):
-they are not computed.
+(the dialog again after a new connection, new data or a change of the
+output's card or of a card upstream, seen by the snapshot; not for
+measurements; its own dialog changes nothing). Whole runs (Run workflow,
+`acdc -p`) skip the Preview cards and the cards that only they read
+(`execution.engine.Workflow.runOrder`): they are not computed, and a
+workflow with nothing else to run is refused.
 
 Loading a workflow reports in a prompt the cards it cannot restore (unknown
 type, unreadable settings file), and a folder that is not a saved workflow
