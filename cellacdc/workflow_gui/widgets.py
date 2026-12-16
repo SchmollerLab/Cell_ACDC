@@ -1049,7 +1049,7 @@ class WorkflowZone(QGraphicsView):
                 'To create a new workflow, click '
                 '<img src=":file-new.svg" width="16" height="16"> '
                 '("New workflow file...") in the top-left toolbar, or click '
-                '<img src=":folder-open.svg" width="16" height="16"> to load '
+                '<img src=":file-open.svg" width="16" height="16"> to load '
                 'one. Click <img src=":info.svg" width="16" height="16"> for '
                 'help.'
             )
