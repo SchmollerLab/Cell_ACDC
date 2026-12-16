@@ -347,7 +347,9 @@ class TrackRunner(engine.CardRunner):
     (lineage, cell cycle) and tracked lost centroids (normal division
     tracker) to the output, in place of those of the input (a log line
     tells when the input had a table). The output keeps the input's
-    `crop`."""
+    `crop`. The delta tracker gets input 1 (required, 2D) in memory as its
+    original images and saves none of its files (legacy .mat, pickle,
+    movie: its workflow window has no such options)."""
     card_key = 'track'
 
     def read_content(self, path):
@@ -371,11 +373,6 @@ class TrackRunner(engine.CardRunner):
 
     def prepare(self, card, context):
         name = self._trackerName(card)
-        if name == 'delta':
-            raise WorkflowError(
-                f'{card.label}: the delta tracker cannot run in workflows '
-                'yet (it reads its images from the files).'
-            )
         if not downloads.download_model(name):
             raise WorkflowError(
                 f'{card.label}: downloading the files of the {name} tracker '
@@ -398,6 +395,18 @@ class TrackRunner(engine.CardRunner):
                     f'not exist: "{card.content["model_path"]}".'
                 )
             init_kwargs = {**card.content, 'volume': volume}
+            track_kwargs = {}
+        elif name == 'delta':
+            # No path: `run` passes the images, nothing is saved next to it
+            init_kwargs = {
+                'model_type': card.content['model_type'],
+                'single mothermachine chamber': (
+                    card.content['single_mothermachine_chamber']
+                ),
+                'verbose': card.content['verbose'],
+                'original_images_path': None,
+                'legacy': False, 'pickle': False, 'movie': False,
+            }
             track_kwargs = {}
         else:
             init_argspecs, track_argspecs = segm_models.getTrackerArgSpec(
@@ -436,6 +445,15 @@ class TrackRunner(engine.CardRunner):
 
         # A copy: trackers may edit it
         video = _squeezeZ(segm.data).copy()
+        if self._trackerName(card) == 'delta':
+            if image is None or image.ndim != 3 or video.ndim != 3:
+                raise WorkflowError(
+                    f'{card.label}: the delta tracker needs a 2D time-lapse '
+                    'segmentation (input 1) and its 2D intensity image '
+                    '(input 2).'
+                )
+            # Its original images, else read from a file
+            track_kwargs['original_video'] = image
         # A new tracker per Position: trackers keep tables of their run
         tracker = resource.module.tracker(**resource.init_kwargs)
         if hasattr(tracker, 'validate_input'):

@@ -1060,14 +1060,10 @@ def test_normal_division_tracker_passes_its_lost_centroids_and_the_crop():
     runner.release(card, context)
 
 
-def test_track_errors_and_single_frames(tmp_path):
-    """delta cannot run in workflows; a single frame passes through."""
+def test_track_passes_a_single_frame_through():
+    """A single frame has nothing to track: it passes through."""
     context = execution_engine.RunContext()
     runner = segmentation_runners.TrackRunner()
-    card = execution_engine.CardSpec('1', 'track', 'Track', {}, 'delta', {0: ('0', 0)})
-    with pytest.raises(execution_data.WorkflowError, match='delta'):
-        runner.prepare(card, context)
-
     segm = execution_data.WorkflowData('segm', np.ones((1, 1, 4, 4), np.uint32))
     card = execution_engine.CardSpec('2', 'track', 'Track', {}, 'CellACDC', {0: ('0', 0)})
     assert runner.run(card, {0: segm}, None, context)[0] is segm
