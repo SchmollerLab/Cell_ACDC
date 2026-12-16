@@ -39,6 +39,9 @@ class MagicPromptsGuiElements:
             # Also the tools that are not left-click buttons (fill holes,
             # Edit ID, annotate as dead, ...)
             self.uncheckQButton(self.magicPromptsToolButton)
+            # One tool adds points by clicking (else unclear if a click adds
+            # a prompt or a point of a points layer)
+            self.togglePointsLayerAction.setChecked(False)
             self.magicPromptsToolbar.setVisible(True)
             isModelInit = (
                 self.magicPromptsToolbar.viewModelParamsAction.isEnabled()

@@ -334,7 +334,7 @@ class _PromptsHost:
         'uncheckLeftClickButtons', 'promptPointsLayerClickButtons',
         'uncheckMagicPromptsForOtherTool', 'uncheckQButton',
         'deactivatePromptPointsLayerClickButtons',
-        'reactivatePromptPointsLayerClickButtons',
+        'reactivatePromptPointsLayerClickButtons', 'pointsLayerToggled',
     )
 
     def __init__(self):
@@ -371,6 +371,11 @@ class _PromptsHost:
             func = getattr(func, '__wrapped__', func)
             setattr(self, name, MethodType(func, self))
         self.magicPromptsToolButton.toggled.connect(self.magicPrompts_cb)
+        # "Activate points layer" (shows the points layers toolbar)
+        self.togglePointsLayerAction = QAction()
+        self.togglePointsLayerAction.setCheckable(True)
+        self.togglePointsLayerAction.toggled.connect(self.pointsLayerToggled)
+        self.pointsLayersNeverToggled = False
 
     def __getattr__(self, name):
         if name.startswith('__'):
@@ -492,3 +497,23 @@ def test_magic_prompts_unchecks_the_other_tools(app):
 
     assert not host.editIDButton.isChecked()
     assert host.pointsButton.isChecked()
+
+
+@pytest.mark.parametrize('activated', ['points layer', 'magic prompts'])
+def test_magic_prompts_and_the_points_layer_turn_each_other_off(
+        app, monkeypatch, activated
+    ):
+    """With both on, a click added either a prompt or a point of a points
+    layer, and nothing showed which one (found in manual testing)."""
+    monkeypatch.setattr(gui_main_points_layers, 'QTimer', Mock())
+    host = _PromptsHost()
+    host.pointsLayersToolbar = Mock(**{'actions.return_value': []})
+    if activated == 'points layer':
+        host.magicPromptsToolButton.setChecked(True)
+        host.togglePointsLayerAction.setChecked(True)
+        assert not host.magicPromptsToolButton.isChecked()
+    else:
+        host.togglePointsLayerAction.setChecked(True)
+        host.magicPromptsToolButton.setChecked(True)
+        assert not host.togglePointsLayerAction.isChecked()
+        host.pointsLayersToolbar.setVisible.assert_called_with(False)

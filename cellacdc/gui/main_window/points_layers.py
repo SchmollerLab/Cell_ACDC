@@ -104,6 +104,9 @@ class PointsLayersGuiElements:
                     pass
 
     def pointsLayerToggled(self, checked):
+        if checked:
+            # One tool adds points by clicking (`magicPrompts_cb`)
+            self.magicPromptsToolButton.setChecked(False)
         if not checked:
             for action in self.pointsLayersToolbar.actions():
                 try:
