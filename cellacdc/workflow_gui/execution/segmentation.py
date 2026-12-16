@@ -58,7 +58,11 @@ def frames_tzyx(frames, image, card, position):
             f'{len(frames)} frames on {position.relPath}, expected {T} '
             f'frames of shape {(Y, X)} or {(Z, Y, X)}.'
         )
-    return np.stack(frames).reshape((T, -1, Y, X)).astype(np.uint32)
+    # Filled frame by frame: no stacked copy next to the list (GB videos)
+    out = np.empty((T, Z if shapes == [(Z, Y, X)] else 1, Y, X), np.uint32)
+    for frame_i, lab in enumerate(frames):
+        out[frame_i] = lab
+    return out
 
 
 def _squeezeZ(arr):
@@ -158,16 +162,16 @@ class SegmentRunner(engine.CardRunner):
         # Frames (Y, X) or (Z, Y, X): models read 3D frames as z-stacks
         video = _squeezeZ(image.data)
         second_video = None if second is None else _squeezeZ(second.data)
-        if resource.execution.backend_type == 'in_process':
-            # Views of the input's array: models may write into their image
-            video = video.copy()
-            if second_video is not None:
-                second_video = second_video.copy()
+        # Views of the input's array: models in this process may write into
+        # their image (`second_ch_img_to_stack` makes a new array)
+        in_process = resource.execution.backend_type == 'in_process'
         # posData=None: SAM embeddings belong to the channel files, while
         # the workflow image may be processed
         if image.SizeT > 1 and image.SizeZ == 1 and resource.segment3DT:
             if second_video is not None:
                 video = model.second_ch_img_to_stack(video, second_video)
+            elif in_process:
+                video = video.copy()
             segment_kwargs['signals'] = (
                 cli.KernelCliSignals(context.logger_func), False
             )
@@ -181,6 +185,8 @@ class SegmentRunner(engine.CardRunner):
                     raise engine.WorkflowAborted('The workflow run was stopped.')
                 if second_video is not None:
                     img = model.second_ch_img_to_stack(img, second_video[frame_i])
+                elif in_process:
+                    img = img.copy()
                 frames.append(core_segmentation.segm_model_segment(
                     model, img, dict(segment_kwargs), frame_i=frame_i
                 ))

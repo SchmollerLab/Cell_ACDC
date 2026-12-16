@@ -3,9 +3,12 @@ measurements utility (`cli.ComputeMeasurementsKernel`), computed in memory."""
 import copy
 import re
 
-from cellacdc import cli, config
+import pandas as pd
+
+from cellacdc import cli
 from . import data as execution_data
 from . import engine
+from . import segmentation as segmentation_runners
 
 WorkflowError = execution_data.WorkflowError
 
@@ -42,22 +45,24 @@ class SetMeasurementsRunner(engine.CardRunner):
     the measurements), which the Save segmentation card writes. The
     segmentation and the images must have the same `crop` (kept in the
     output); selected measurements that cannot be computed (e.g. a combined
-    measurement missing on this computer) and failing combined measurement
-    equations stop the run."""
+    measurement missing on this computer), failing combined measurement
+    equations and errors of custom measurements stop the run. A
+    segmentation without objects gives a table without rows."""
     card_key = 'set_measurements'
 
     def read_content(self, path):
         """The selection mapper of the .ini file (dialog's `getContent()`)."""
-        cp = config.ConfigParser()
-        cp.read(path, encoding='utf-8')
-        return {'selection_mapper': {
-            section: dict(cp[section]) for section in cp.sections()
-        }}
+        return {'selection_mapper': segmentation_runners.read_ini(path)}
 
     def run(self, card, inputs, position, context):
         segm = self.input(card, inputs, 0, 'segm')
         # A copy: the kernel works on the data set here
         posData = copy.copy(position.posData)
+        if segm.crop is not None:
+            # shortcut: no alignment padding is masked out of the auto
+            # background of crops; shift the masked rows by the crop offset
+            # when crops touching the frame edge need it
+            posData.loaded_shifts = None
         kernel = cli.ComputeMeasurementsKernel(
             _KernelLogger(context.logger_func), '', False
         )
@@ -105,7 +110,8 @@ class SetMeasurementsRunner(engine.CardRunner):
                 f'{card.label} cannot compute these selected measurements '
                 f'in {position.relPath}: {", ".join(uncomputable)}. Their '
                 'custom measurement or combined measurement equation might '
-                'be missing on this computer, or they need z-stacks. Select '
+                'be missing on this computer, they need z-stacks, or the '
+                'data prep background (workflows do not read it). Select '
                 'the measurements again in the card.'
             )
 
@@ -113,9 +119,14 @@ class SetMeasurementsRunner(engine.CardRunner):
             posData=posData, stop_frame_n=segm.SizeT, return_table=True
         )
         if table is None:
-            raise WorkflowError(
-                f'The segmentation connected to input 1 of {card.label} has '
-                f'no objects in {position.relPath}: nothing to measure.'
+            # Every frame is empty: the kernel returns no table
+            context.logger_func(
+                f'    {card.label}: the segmentation has no objects in '
+                f'{position.relPath}, the measurements table has no rows.'
+            )
+            table = pd.DataFrame(
+                columns=['x_centroid', 'y_centroid'],
+                index=pd.MultiIndex.from_tuples([], names=['frame_i', 'Cell_ID'])
             )
         # In the coordinates of the (cropped) data: the Save card shifts it
         return {0: execution_data.WorkflowData(

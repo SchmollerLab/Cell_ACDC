@@ -40,6 +40,12 @@ class HeadlessSignal:
     def emit(self, *args, **kwargs):
         pass
 
+class RaisingSignal:
+    """Error signal whose `emit(text, name)` raises: errors that
+    `ComputeMeasurementsKernel.run(return_table=True)` must not drop."""
+    def emit(self, text, name):
+        raise ValueError(f'{name}: {text}')
+
 class ProgressCliSignal:
     def __init__(self, logger_func):
         self.logger_func = logger_func
@@ -1347,7 +1353,8 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         kernel cannot compute for `posData` (its `chNames`, `SizeT`,
         `SizeZ`, segmentation and combined measurements already set), e.g.
         a custom measurement or a combined measurement equation that is
-        missing on this computer, or a z-stack measurement of 2D data.
+        missing on this computer, a z-stack measurement of 2D data, or a
+        data prep background measurement without background data.
         `run` would save them as columns of zeros (`_init_calc_metrics`).
 
         Returns
@@ -1357,6 +1364,10 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         """
         isZstack = posData.SizeZ > 1
         isSegm3D = bool(posData.getIsSegm3D())
+        hasDataPrepBkgr = posData.bkgrROIs or any(
+            archive is not None
+            for archive in posData.fluo_bkgrData_dict.values()
+        )
         plan = self._combined_plan(posData)
         uncomputable = []
         for channel, colnames in self.metricsToSave.items():
@@ -1374,6 +1385,11 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 *(name for name in custom_desc if name not in combine_desc),
                 *(name for name, _, is_mixed in plan.order if not is_mixed),
             }
+            if not hasDataPrepBkgr:
+                # Without background ROIs they would be NaN
+                computable = {
+                    name for name in computable if 'dataPrepBkgr' not in name
+                }
             uncomputable.extend(
                 name for name in colnames if name not in computable
             )
@@ -2036,6 +2052,9 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             return
         
         self.init_signals(computeMetricsWorker, saveDataWorker)
+        if return_table:
+            self.customMetricsCritical = RaisingSignal()
+            self.regionPropsCritical = RaisingSignal()
         
         if not return_table:
             self.log(
