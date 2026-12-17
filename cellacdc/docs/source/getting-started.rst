@@ -40,8 +40,12 @@ the order of a typical analysis:
 * Automatic workflow: launch workflow module...
     With this module you **build an analysis workflow** by dragging its
     steps (input data, pre-processing, segmentation, tracking,
-    measurements) as cards onto a canvas and connecting them. Workflows
-    can be saved and loaded again.
+    measurements) as cards onto a canvas and connecting them; the "Save
+    image" and "Save segmentation" cards save the results into each
+    Position. Workflows can be saved, loaded again and run on their
+    Positions with "Run workflow...". A saved workflow can also be run
+    without the GUI, e.g. on a cluster, with the command
+    ``acdc -p <workflow folder>/workflow.ini``.
 * Correct segmentation/tracking and annotate: launch GUI...
     Using the GUI the resulting data can be **inspected** and **corrected** for mistakes. Also, **cell cycle annotation** can be carried out.
 

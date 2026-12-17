@@ -1,5 +1,7 @@
 """Combining channels: weighted sums and sympy equations of the channel
-images of Positions, per frame and in threads.
+images of Positions, per frame and in threads. `combine_arrays` combines
+arrays already loaded (used by the loaders here and by the workflow GUI),
+`parse_formula` checks and parses the formulas.
 """
 from typing import List, Dict, Any, Tuple, Callable, Union
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +15,7 @@ import skimage.registration
 import skimage.color
 import skimage.filters
 import skimage.segmentation
+import ast
 import pathlib
 import sympy as sp
 from copy import deepcopy
@@ -20,7 +23,7 @@ from tqdm import tqdm
 from cellacdc import load
 from cellacdc.myutils import filesystem, image_utils
 from cellacdc import printl
-from cellacdc import io
+from cellacdc import io, _equations
 
 
 def combine_channels_multithread(
@@ -287,6 +290,168 @@ def _update_target_shape_target_dims(target_dims, target_shape, img_data):
     return target_dims, target_shape
 
 
+# Functions of the formulas: sympy functions and numpy functions (undefined
+# for sympy, evaluated by numpy through `sympy.lambdify`); every one must
+# run (test_every_formula_function_runs)
+FORMULA_FUNCTIONS = frozenset({
+    'sqrt', 'cbrt', 'root', 'exp', 'expm1', 'log', 'ln', 'log10', 'log1p',
+    'abs', 'Abs', 'sign', 'Heaviside', 'Mod', 'floor', 'ceil', 'ceiling',
+    'Min', 'Max', 'min', 'max',
+    'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
+    'arcsin', 'arccos', 'arctan', 'arctan2',
+    'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+    'arcsinh', 'arccosh', 'arctanh',
+    'log2', 'exp2', 'square', 'hypot', 'clip',
+})
+FORMULA_CONSTANTS = frozenset({'pi', 'E'})
+
+
+def parse_formula(formula, names):
+    """The sympy expression of the combine channels `formula` over the step
+    variable `names`.
+
+    `sympy.sympify` evaluates the text with Python's `eval`, so formulas
+    read from files (recipes, workflows) could run programs: the formula
+    may use only operators, numbers (no text: sympy functions sympify text
+    arguments, e.g. `exp('...')`), the step names, the constants
+    `FORMULA_CONSTANTS` and calls of `FORMULA_FUNCTIONS` (no attributes,
+    indexing, names starting with "__").
+
+    Raises:
+        ValueError: If the formula is not allowed (`UnsafeEquationError`),
+            invalid, or uses names other than `names`.
+    """
+    try:
+        tree = ast.parse(formula.strip(), mode='eval')
+    except SyntaxError as err:
+        raise ValueError(f'The formula "{formula}" is invalid: {err.msg}.')
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Attribute, ast.Subscript)):
+            reason = 'attribute access and indexing are not allowed'
+        elif isinstance(node, ast.Name) and node.id.startswith('__'):
+            reason = f'"{node.id}" starts with "__"'
+        elif isinstance(node, ast.Call) and not (
+                isinstance(node.func, ast.Name)
+                and node.func.id in FORMULA_FUNCTIONS):
+            reason = f'"{ast.unparse(node.func)}" is not a supported function'
+        elif (isinstance(node, ast.Constant)
+                and not isinstance(node.value, (int, float, complex))):
+            reason = 'only numbers are allowed as constants'
+        elif not isinstance(node, _equations._SAFE_NODES):
+            reason = f'{type(node).__name__} expressions are not allowed'
+        else:
+            continue
+        raise _equations.UnsafeEquationError(
+            f'The formula "{formula}" is not allowed: {reason}.'
+        )
+    nodes = list(ast.walk(tree))
+    called = {node.func.id for node in nodes if isinstance(node, ast.Call)}
+    missing = {
+        node.id for node in nodes if isinstance(node, ast.Name)
+    } - set(names) - called - FORMULA_CONSTANTS
+    if missing:
+        raise ValueError(f'Missing variables: {missing}')
+    symbols = {name: sp.Symbol(name) for name in names}
+    return sp.sympify(formula, locals=symbols)
+
+
+def combine_arrays(
+        steps: Dict[Any, Dict[str, Any]],
+        arrays: Dict[Any, np.ndarray],
+        is_segm: Dict[Any, bool],
+        formula: str,
+        keep_input_data_type: bool,
+        output_as_segm: bool = False,
+    ):
+    """Combine the arrays of the steps of a combine channels recipe.
+
+    Images are converted to floats (`image_utils.img_to_float`),
+    segmentations to int64; then each step is binarized (`binarize`:
+    'No', 'binarize' or 'inverse binarize') and rescaled to its
+    (`min_val`, `max_val`) over the whole array passed, unless that is
+    (0, 1). The formula (`parse_formula`; empty: the first step) is
+    evaluated on them; an image result is rescaled to (0, 1) and, if
+    `keep_input_data_type`, converted to the dtype of the first image (else
+    of the first segmentation); a segmentation result is cast to uint32
+    (negatives set to 0).
+
+    Args:
+        steps (dict): {step key: {'name', 'binarize', 'min_val',
+            'max_val'}} in step order (other keys are ignored).
+        arrays (dict): {step key: array} (same shapes, or broadcastable);
+            emptied (each array is dropped once converted).
+        is_segm (dict): {step key: True for a segmentation}.
+        formula (str): Formula over the steps' `name`s ('' for the first
+            step).
+        keep_input_data_type (bool): See above.
+        output_as_segm (bool): Return a segmentation.
+
+    Returns:
+        tuple: (output array, text describing the dtype conversion, '' if
+        none).
+    """
+    image_keys = [key for key in steps if not is_segm[key]]
+    original_dtype = arrays[(image_keys or list(steps))[0]].dtype
+    data = {}
+    for key, step_info in steps.items():
+        # Popped: the raw array is freed once converted
+        if is_segm[key]:
+            # Signed: a subtraction below 0 is set to 0, not wrapped
+            channel_data = arrays.pop(key).astype(np.int64)
+        else:
+            channel_data = image_utils.img_to_float(arrays.pop(key))
+        channel_data = _combine_channels_multiplier_apply(
+            step_info['binarize'], channel_data
+        )
+        norm_min, norm_max = step_info['min_val'], step_info['max_val']
+        # use rescale_intensity to normalize
+        if not (norm_min == 0 and norm_max == 1):
+            # Not the defaults (or fields disabled/reset), where the data
+            # is already normalized
+            channel_data = skimage.exposure.rescale_intensity(
+                channel_data, out_range=(norm_min, norm_max)
+            )
+        data[key] = channel_data
+
+    if formula != '':
+        input_img_data = {
+            step['name']: data[key] for key, step in steps.items()
+        }
+        expr = parse_formula(formula, list(input_img_data))
+
+        used_vars = sorted(str(s) for s in expr.free_symbols)
+        func = sp.lambdify(
+            [sp.Symbol(v) for v in used_vars],  # fixed order!
+            expr,
+            modules="numpy"
+        )
+
+        args = [input_img_data[v] for v in used_vars]
+        output_img = func(*args)
+    else:
+        output_img = data[list(steps)[0]]
+
+    if not output_as_segm:
+        output_img = skimage.exposure.rescale_intensity(
+            output_img, out_range=(0, 1)
+        )
+
+    txt = ''
+    if keep_input_data_type and not output_as_segm:
+        # The output is in [0, 1]: scaled to the range of integer types
+        output_img = image_utils.convert_to_dtype_or_cast(
+            output_img, original_dtype
+        )
+        txt = (
+            f'Converted output image to {original_dtype} '
+            'using cellacdc.myutils.image_utils.convert_to_dtype_or_cast'
+        )
+    elif output_as_segm:
+        output_img[output_img<0] = 0
+        output_img = output_img.astype(np.uint32)
+    return output_img, txt
+
+
 def combine_channels_func(
         inputs_info: Dict[str, Dict[str, Any]],
         keep_input_data_type: bool,
@@ -315,7 +480,6 @@ def combine_channels_func(
     segm_channels, fluo_channel_names, current_segm = (
         filesystem.separate_fluo_segment_channels(channel_names)
     )
-    original_dtype = None
     
     target_dims = 0
     target_shape = [0, 0, 0, 0]
@@ -326,10 +490,6 @@ def combine_channels_func(
                 images_path, channel
             )
             ch_image_data = load.load_image_file(ch_filepath)
-            if original_dtype is None:
-                original_dtype = ch_image_data.dtype
-            
-            ch_image_data = image_utils.img_to_float(ch_image_data)
             target_dims, target_shape = _update_target_shape_target_dims(
                  target_dims, target_shape, ch_image_data
             )
@@ -340,10 +500,6 @@ def combine_channels_func(
                 images_path, segm_channel
             )
             ch_image_data = load.load_image_file(ch_filepath)
-            if original_dtype is None:
-                original_dtype = ch_image_data.dtype
-
-            ch_image_data = ch_image_data.astype(np.uint32)
             target_dims, target_shape = _update_target_shape_target_dims(
                  target_dims, target_shape, ch_image_data
             )
@@ -369,22 +525,16 @@ def combine_channels_func(
             
             channel_img_data = _get_img_from_data_key(
                 fluo_data_dict[channel_full_name], key, n_dim)
-            if original_dtype is None:
-                original_dtype = channel_img_data.dtype
-            channel_img_data_float = image_utils.img_to_float(channel_img_data)
             target_dims, target_shape = _update_target_shape_target_dims(
-                target_dims, target_shape, channel_img_data_float
+                target_dims, target_shape, channel_img_data
             )
-            fluo_ch_data_list[channel] = channel_img_data_float
+            fluo_ch_data_list[channel] = channel_img_data
         for channel in segm_channels:
             channel_img_data = _get_img_from_data_key(segm_data_dict[channel], key, n_dim, seg=True)
-            if original_dtype is None:
-                original_dtype = channel_img_data.dtype
-            channel_img_data_int = channel_img_data.astype(np.uint32)
             target_dims, target_shape = _update_target_shape_target_dims(
-                target_dims, target_shape, channel_img_data_int
+                target_dims, target_shape, channel_img_data
             )
-            segm_ch_data_list[channel] = channel_img_data_int
+            segm_ch_data_list[channel] = channel_img_data
         if current_segm: # here we dont need to get/appply target dim, as we already ignore z slice key if segm is 2D and image 3D (time is always treated differently!)
             if posData.SizeT == 1: # actually t is always there, we only need to subtract for curr. segm
                 n_dim -= 1
@@ -410,13 +560,10 @@ def combine_channels_func(
                     channel_img_data = posData.lab[key[2]]
                 else:
                     channel_img_data = posData.lab
-            if original_dtype is None:
-                original_dtype = channel_img_data.dtype
-            channel_img_data_int = channel_img_data.astype(np.uint32)
             target_dims, target_shape = _update_target_shape_target_dims(
-                target_dims, target_shape, channel_img_data_int
+                target_dims, target_shape, channel_img_data
             )
-            segm_ch_data_list['current segm.'] = channel_img_data_int
+            segm_ch_data_list['current segm.'] = channel_img_data
     
     target_shape_new = []
     for dim in target_shape:
@@ -426,6 +573,7 @@ def combine_channels_func(
         
     target_shape = tuple(target_shape_new)
     # _log_printl_fallback(f'target shape: {target_shape}', logger_func)
+    arrays, is_segm = {}, {}
     for i, ch in zip(channel_keys, channel_names):
         if ch in fluo_ch_data_list:
             ch_image_data = fluo_ch_data_list[ch]
@@ -444,90 +592,17 @@ def combine_channels_func(
             raise ValueError(f'Channel "{ch}" not found.')
         if inputs_info[i]['channel'] != ch:
             raise ValueError(f'Channel "{ch}" not found.')        
-        inputs_info[i]['channel_data'] = ch_image_data
-    
-    for i, step_info in inputs_info.items():
-        binarize = step_info['binarize']
-        inputs_info[i]['channel_data'] = _combine_channels_multiplier_apply(
-            binarize, step_info['channel_data']
-        )
-        norm_min, norm_max = step_info['min_val'], step_info['max_val']
-        # use rescale_intensity to normalize
-        if norm_min == 0 and norm_max == 1:
-            continue # cases where either the fields where disabled/reset or default, where we already normalized
-        inputs_info[i]['channel_data'] = skimage.exposure.rescale_intensity(
-            inputs_info[i]['channel_data'], 
-            out_range=(norm_min, norm_max)
-        )
-    
-    if formula != '':
-        input_img_data = {step['name']: step['channel_data'] for step in inputs_info.values()}
-        
-        symbols = {name: sp.Symbol(name) for name in input_img_data}
-        expr = sp.sympify(formula, locals=symbols)
+        arrays[i] = ch_image_data
+        is_segm[i] = ch not in fluo_ch_data_list
+    # Only `arrays` keeps the raw data: combine_arrays frees each array
+    del fluo_ch_data_list, segm_ch_data_list, ch_image_data
 
-        used_vars = sorted(str(s) for s in expr.free_symbols)
-        func = sp.lambdify(
-            [symbols[v] for v in used_vars],  # fixed order!
-            expr,
-            modules="numpy"
-        )
-
-        args = [input_img_data[v] for v in used_vars]
-        output_img = func(*args)
-    else:
-        key0 = list(inputs_info.keys())[0]
-        output_img = inputs_info[key0]['channel_data']
-
-    if not output_as_segm:
-        output_img = skimage.exposure.rescale_intensity(
-            output_img, out_range=(0, 1)
-        )
-    
-    txt = ''
-    if keep_input_data_type and not output_as_segm:
-        try:
-            output_img = image_utils.convert_to_dtype(
-                output_img, original_dtype
-            )
-            method = 'cellacdc.myutils.image_utils.convert_to_dtype'
-            warning = 'safe'
-            prefix = ''
-        except Exception as err:
-            dtype_info = np.iinfo(original_dtype)
-            dtype_max = dtype_info.max
-            dtype_min = dtype_info.min
-            is_in_bounds = (
-                output_img.max() <= dtype_max
-                and output_img.min() >= dtype_min
-            )
-            if is_in_bounds:
-                output_img = output_img.astype(original_dtype)
-                method = 'output_img.astype(original_dtype)'
-                warning = 'safe' # if weights were set correctly'
-                prefix = '[WARNING]: '
-            else:
-                output_img = skimage.exposure.rescale_intensity(
-                    output_img, out_range=(dtype_min, dtype_max)
-                )
-                output_img = output_img.astype(original_dtype)
-                method = (
-                    'skimage.exposure.rescale_intensity '
-                    '-> output_img.astype (original_dtype)'
-                )
-                warning = '!RESCALING! the image data'
-                prefix = '[WARNING]: '
-
-        txt = (
-            f'{prefix}Converted output image to {original_dtype} '
-            f'using {method}, which is {warning}'
-        )
-
-        if not return_img:
-            _log_printl_fallback(txt, logger_func)
-    elif output_as_segm:
-        output_img[output_img<0] = 0
-        output_img = output_img.astype(np.uint32)
+    output_img, txt = combine_arrays(
+        inputs_info, arrays, is_segm, formula, keep_input_data_type,
+        output_as_segm
+    )
+    if txt and not return_img:
+        _log_printl_fallback(txt, logger_func)
     
     if return_img:
         return output_img, key, txt

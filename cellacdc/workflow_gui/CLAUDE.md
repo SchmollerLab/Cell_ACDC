@@ -17,3 +17,8 @@ Rules and pitfalls for `cellacdc/workflow_gui/` (`WorkflowGui`, `workflow_gui/ma
 
 - Saved workflows (`main.json`) store card titles and `card_key`, never class names; saving replaces only the files of the previous save.
 - Undo states hold each card's confirmed content (`WorkflowCardZoneWidget._confirmed_content`: set at creation, load and OK), never a dialog's live content, and leave out cards whose first dialog is pending; a confirmed card choice that new data lacks is kept and reported invalid (red card), never replaced silently.
+
+## Runs
+
+- Runs (Run workflow, `acdc -p <folder>/workflow.ini` via `_run.run_cli`) execute the saved folder with the Qt-free `workflow_gui/execution/` (spec: its docstring; one `CardRunner` per `card_key`), in the GUI through `workers.WorkflowRunWorker`. Runners pass `WorkflowData` ((T, Z, Y, X) arrays; build outputs with `dataclasses.replace(input, ...)` so that `crop`, `table` and `tracked_lost_centroids` follow): cards that change the objects drop the table (logged), cards with several inputs check `data.same_crop`, and the Save cards write only files that fit the Position (crops padded back), never outside its Images folder.
+- The validation reports unconnected outputs (only the Save cards write files): tests expecting a valid workflow connect a Save card, and tests globbing a saved workflow's `*.ini` card files must skip `workflow.ini`.

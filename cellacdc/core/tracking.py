@@ -304,6 +304,43 @@ def track_sub_cell_objects(
     )
 
 
+def tracker_acdc_df(tracker, tracked_video, start_frame_i=0):
+    """acdc_output rows of the annotation tables a tracker made while
+    tracking `tracked_video` (its frames start at `start_frame_i`): its
+    `cca_dfs` (lineage or cell cycle), else its `cca_dfs_auto`, with the
+    centroids of the tracked objects. None if the tracker made none.
+    Writes no file (`loadData.fromTrackerToAcdcDf` saves them)."""
+    if hasattr(tracker, 'cca_dfs'):
+        cca_dfs = tracker.cca_dfs
+    elif hasattr(tracker, 'cca_dfs_auto'):
+        cca_dfs = tracker.cca_dfs_auto
+    else:
+        return None
+
+    keys = list(range(start_frame_i, start_frame_i + len(cca_dfs)))
+    acdc_df = pd.concat(cca_dfs, keys=keys, names=['frame_i'])
+    acdc_df['is_cell_dead'] = 0
+    acdc_df['is_cell_excluded'] = 0
+    acdc_df['was_manually_edited'] = 0
+    acdc_df['x_centroid'] = 0
+    acdc_df['y_centroid'] = 0
+    for i, lab in enumerate(tracked_video):
+        frame_i = start_frame_i + i
+        rp = skimage.measure.regionprops(lab)
+        for obj in rp:
+            centroid = obj.centroid
+            yc, xc = centroid[-2:]
+            acdc_df.at[(frame_i, obj.label), 'x_centroid'] = int(xc)
+            acdc_df.at[(frame_i, obj.label), 'y_centroid'] = int(yc)
+
+            if len(centroid) == 3:
+                if 'z_centroid' not in acdc_df.columns:
+                    acdc_df['z_centroid'] = 0
+                zc = centroid[0]
+                acdc_df.at[(frame_i, obj.label), 'z_centroid'] = int(zc)
+    return acdc_df
+
+
 def get_labels_to_IDs_mapper(tracked_labels):
     labels_to_IDs_mapper = {}
     uniqueID = 1

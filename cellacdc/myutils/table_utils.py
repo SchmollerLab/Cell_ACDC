@@ -11,7 +11,8 @@ verify_add_data_segm_proximity), and the column families of the data
 that segmentation edits make wrong (acdc_df_column_families,
 acdc_df_data_families, value_has_data, clean_loaded_frame_acdc_df,
 blank_data_families_from_frames, acdc_df_family_kwargs; used by the main
-GUI's guiWin.warnEditingWithCca_df and its autosave). Plugin API:
+GUI's guiWin.warnEditingWithCca_df and its autosave), moving the centroids
+of a cropped table (shift_xy_centroids). Plugin API:
 df_ctc_to_acdc_df, checked_reset_index, checked_reset_index_Cell_ID.
 """
 from typing import TYPE_CHECKING, Iterable
@@ -894,7 +895,7 @@ def getBaseAcdcDf(rp):
     
     for i, obj in enumerate(rp):
         centroid = obj.centroid
-        xc, yc = centroid[-2:]
+        yc, xc = centroid[-2:]
         IDs[i] = obj.label
         xx_centroid[i] = xc
         yy_centroid[i] = yc
@@ -916,6 +917,19 @@ def getBaseAcdcDf(rp):
         df['z_centroid'] = zz_centroid
         
     return df
+
+
+def shift_xy_centroids(acdc_df, dy, dx):
+    """Copy of `acdc_df` with `y_centroid` and `x_centroid` moved by `dy`
+    and `dx` pixels: the table of a crop of the images (negative offsets,
+    data prep crop) or of the crop put back into the whole image (positive
+    offsets, workflow GUI save cards)."""
+    # shortcut: region property columns (e.g. 'centroid-1', 'bbox-0') are
+    # not moved; move them too when crops keep such measurements
+    acdc_df = acdc_df.copy()
+    acdc_df['y_centroid'] += dy
+    acdc_df['x_centroid'] += dx
+    return acdc_df
 
 
 def getDefault_SegmInfo_df(posData, filename):

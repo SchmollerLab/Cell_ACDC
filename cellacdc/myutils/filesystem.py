@@ -146,22 +146,47 @@ def get_images_folderpath(folderpath):
     
     return ''
 
+def _can_prompt():
+    """True on the GUI thread of a running application: worker threads and
+    headless runs (`acdc -p`) must not create widgets."""
+    if not GUI_INSTALLED:
+        return False
+    from qtpy.QtCore import QCoreApplication, QThread
+    app = QCoreApplication.instance()
+    return app is not None and QThread.currentThread() == app.thread()
+
+
 def checkDataIntegrity(filenames, parent_path, parentQWidget=None):
+    """Warn if the files of `parent_path` do not share a basename (False),
+    with a prompt (Cancel raises) on the GUI thread, else in the terminal.
+
+    Raises:
+        FileNotFoundError: The folder has no files.
+    """
+    canPrompt = _can_prompt()
     if not filenames:
-        msg = widgets_message_box.myMessageBox(wrapText=False)
-        txt = html_utils.paragraph(
-            'Cell-ACDC could not find any files in the folder '
-            f'<b>{parent_path}</b>.<br><br>'
-            'Please make sure that the folder contains at least one image file.<br><br>'
-            'Thank you for your patience!'
-        )
-        msg.warning(parentQWidget, 'Selected folder is emppty', txt)
+        if canPrompt:
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            txt = html_utils.paragraph(
+                'Cell-ACDC could not find any files in the folder '
+                f'<b>{parent_path}</b>.<br><br>'
+                'Please make sure that the folder contains at least one image file.<br><br>'
+                'Thank you for your patience!'
+            )
+            msg.warning(parentQWidget, 'Selected folder is emppty', txt)
         raise FileNotFoundError(
             f'No files found in the folder {parent_path}. '
         )
             
     char = filenames[0][:2]
     startWithSameChar = all([f.startswith(char) for f in filenames])
+    if not startWithSameChar and not canPrompt:
+        print(
+            f'[WARNING]: The files in the folder "{parent_path}" do not '
+            'start with the same, common basename. Data loading may still '
+            f'be successful. Files: {filenames}'
+        )
+        return False
     if not startWithSameChar:
         msg = widgets_message_box.myMessageBox()
         txt = html_utils.paragraph(

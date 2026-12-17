@@ -99,6 +99,8 @@ LIBRARY_LAZY_IMPORTS_OF_PARTS = {
         'the welcome guide opens the main GUI',
     ('cellacdc.debugutils', 'cellacdc.gui.main_window.window'):
         'check_unused_methods (development helper) inspects guiWin',
+    ('cellacdc._run', 'cellacdc.workflow_gui.execution'):
+        'acdc -p runs the saved workflows of the workflow GUI (Qt-free)',
 }
 GUI_ONLY = tuple(
     f'cellacdc.gui.{name}' for name in (

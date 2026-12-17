@@ -704,6 +704,37 @@ def run_measurements_workflow(workflow_params, logger, log_path):
         pbar.update()
     pbar.close()
 
+def run_workflow_gui_workflow(workflow_dir, logger):
+    """Run the workflow saved by the workflow GUI in `workflow_dir` with
+    the code of its Run workflow action, without prompts. Errors are logged
+    and exit the process with code 1."""
+    from cellacdc.workflow_gui.execution import (
+        engine as workflow_execution_engine
+    )
+    logger.info(f'Running the workflow saved in "{workflow_dir}"...')
+    try:
+        workflow = workflow_execution_engine.Workflow(workflow_dir)
+        # The GUI asks before overwriting them
+        for path in workflow.existingSaveFiles():
+            logger.info(f'[WARNING]: The Save cards overwrite "{path}".')
+        execution = workflow_execution_engine.WorkflowExecution(
+            workflow, context=workflow_execution_engine.RunContext(
+                logger_func=logger.info
+            ),
+        )
+        try:
+            if not execution.prepare():
+                raise workflow_execution_engine.WorkflowAborted(
+                    'Preparing the workflow cards was cancelled.'
+                )
+            execution.run()
+        finally:
+            execution.release()
+    except Exception as err:
+        # Also logs the traceback
+        logger.error(f'The workflow run failed: {err}')
+        sys.exit(1)
+
 def run_data_structure_workflow(ini_filepath):
     """Run a data structure workflow file (saved by the module "Create data
     structure from microscopy/image file(s)", see
@@ -747,18 +778,26 @@ def run_cli(ini_filepath):
         return
     
     from cellacdc import load
-    workflow_params = load.read_segm_workflow_from_config(ini_filepath)
-    workflow_type = workflow_params['workflow']['type']
-    
-    if workflow_type == 'segmentation and/or tracking':
-        run_segm_workflow(workflow_params, logger, log_path)
-    
-    if 'measurements' in workflow_params.keys():
-        logger.info('Loading measurements workflow...')
-        meas_workflow_params = load.read_measurements_workflow_from_config(
-            ini_filepath
-        )
-        run_measurements_workflow(meas_workflow_params, logger, log_path)
+    from cellacdc.workflow_gui.execution import (
+        engine as workflow_execution_engine
+    )
+    # Before the segmentation parser, which raises on other files
+    workflow_gui_dir = workflow_execution_engine.read_ini(ini_filepath)
+    if workflow_gui_dir is not None:
+        run_workflow_gui_workflow(workflow_gui_dir, logger)
+    else:
+        workflow_params = load.read_segm_workflow_from_config(ini_filepath)
+        workflow_type = workflow_params['workflow']['type']
+        
+        if workflow_type == 'segmentation and/or tracking':
+            run_segm_workflow(workflow_params, logger, log_path)
+        
+        if 'measurements' in workflow_params.keys():
+            logger.info('Loading measurements workflow...')
+            meas_workflow_params = load.read_measurements_workflow_from_config(
+                ini_filepath
+            )
+            run_measurements_workflow(meas_workflow_params, logger, log_path)
     
     logger.info('**********************************************')
     logger.info(f'Cell-ACDC command-line closed. {misc.get_salute_string()}')

@@ -23,6 +23,14 @@ class ConfigParser(configparser.ConfigParser):
         )
         return string
 
+# `str(value)` of the parameter dialogs for these objects
+_TEXT_VALUES = {'True': True, 'False': False, 'None': None}
+
+def text_to_value(text):
+    """`text` of an INI file of Cell-ACDC (workflow and card files) with
+    'True', 'False' and 'None' as the objects, any other text as is."""
+    return _TEXT_VALUES.get(text, text)
+
 from . import GUI_INSTALLED
 
 if GUI_INSTALLED:

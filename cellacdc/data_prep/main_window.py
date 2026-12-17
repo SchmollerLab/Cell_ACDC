@@ -1337,9 +1337,8 @@ class dataPrepWin(QMainWindow):
             if posData.acdc_df is not None:
                 x0, y0 = [int(round(c)) for c in cropROI.pos()]
                 self.logger.info(f'Saving: {acdc_output_csv_path}')
-                df = posData.acdc_df
-                df['x_centroid'] -= x0
-                df['y_centroid'] -= y0
+                # posData.acdc_df stays uncropped: saveMultiCrops crops it per ROI
+                df = table_utils.shift_xy_centroids(posData.acdc_df, -y0, -x0)
                 try:
                     df.to_csv(acdc_output_csv_path)
                 except PermissionError:

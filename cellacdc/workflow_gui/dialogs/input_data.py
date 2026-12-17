@@ -58,7 +58,10 @@ class WorkflowInputDataDialog(
     (`QDialogMetadata`, which disables this dialog while it is open; SizeY
     and SizeX always come from the image) are a choice of the user: they
     replace the cached sizes, are never read again (`'edited'`) and are
-    given to the run (`getContent()['edited_sizes']`).
+    given to the run (`getContent()['edited_sizes']`). An Ok without
+    changes edits nothing, and an option of data with a metadata.csv is
+    not edited (the run reads each Position's metadata.csv and refuses
+    other sizes).
 
     Args:
         selection_options (list): Available options.
@@ -308,7 +311,8 @@ class WorkflowInputDataDialog(
     def editSelectionMetadata(self):
         """Edit SizeT and SizeZ of the current selection in the metadata
         editor of Cell-ACDC (`QDialogMetadata`, checked against the image
-        shape): they replace the cached sizes for good."""
+        shape): they replace the cached sizes for good (see the class
+        docstring for what is not edited)."""
         selection = (
             self.selection_widget.currentText().strip() or self.selected_value
         )
@@ -324,6 +328,21 @@ class WorkflowInputDataDialog(
                     'the loaded data.<br><br>'
                     'Please, select an available channel or browse a file '
                     'first.<br><br>Thank you for your patience!'
+                )
+            )
+            return
+
+        if (
+            self.posData is not None and selection in self.selection_options
+            and self.posData.metadataFound
+        ):
+            msg = widgets_message_box.myMessageBox(wrapText=False)
+            msg.warning(
+                self, 'Sizes from metadata.csv', html_utils.paragraph(
+                    f'The sizes of <b>{html.escape(selection)}</b> come '
+                    'from the metadata.csv file of each Position.<br><br>'
+                    'To change them, correct that file and load the data '
+                    'again.<br><br>Thank you for your patience!'
                 )
             )
             return
@@ -353,12 +372,19 @@ class WorkflowInputDataDialog(
         )
         if metadataWin.cancel or not self.isVisible() or not isSameSelection:
             return
+        sizes = (metadataWin.SizeT, metadataWin.SizeZ)
+        if (
+            not metadata_state['edited']
+            and sizes == (metadata_state['SizeT'], metadata_state['SizeZ'])
+        ):
+            # Only looked: keep reading each Position's own sizes
+            return
 
         key = self._selectionMetadataKey(selection)
         self.selection_metadata_state[key] = {
             **metadata_state,
-            'SizeT': metadataWin.SizeT,
-            'SizeZ': metadataWin.SizeZ,
+            'SizeT': sizes[0],
+            'SizeZ': sizes[1],
             'edited': True,
         }
         self.selectionChanged(selection)

@@ -303,13 +303,9 @@ class CustomPreprocessWorkerGUI(QObject):
         if not keep_input_data_type:
             return preprocessed_data
 
-        try:
-            preprocessed_data = image_utils.convert_to_dtype(
-                preprocessed_data, image.dtype
-            )
-        except Exception as err:
-            preprocessed_data = preprocessed_data.astype(image.dtype)
-        return preprocessed_data
+        return image_utils.convert_to_dtype_or_cast(
+            preprocessed_data, image.dtype
+        )
         
     @worker_exception_handler
     def run(self):

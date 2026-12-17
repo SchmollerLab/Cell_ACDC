@@ -2,7 +2,7 @@
 applying a function to every image of a stack in threads or processes,
 normalizing model input images (_initialize_single_image, from _core.py:
 keep this module free of torch, process pools pickle it by its qualified
-name) and optics helpers (Airy radius, resolution-limited volume,
+name), z-projections (`z_project`) and optics helpers (Airy radius, resolution-limited volume,
 Brownian motion).
 """
 import numpy as np
@@ -85,6 +85,28 @@ def _initialize_single_image(image, is_rgb=False, isZstack=False, img_shape=None
         # W x H x c -> c x W x H
     image = image.astype(np.float32)
     return frame_index_out, image
+
+
+Z_PROJECTIONS = (
+    'single z-slice', 'max z-projection', 'mean z-projection', 'median z-proj.'
+)
+
+
+def z_project(zstack, how, z=None):
+    """The 2D image of the z-stack `zstack` (z on axis 0): the z-slice `z`
+    (0-based) if `how` is 'single z-slice', else its 'max z-projection',
+    'mean z-projection' or 'median z-proj.' (`Z_PROJECTIONS`, the
+    `which_z_proj` values of segmInfo.csv and the GUI's z-projection
+    names). Mean and median give floats."""
+    if how == 'single z-slice':
+        return zstack[z]
+    if how == 'max z-projection':
+        return zstack.max(axis=0)
+    if how == 'mean z-projection':
+        return zstack.mean(axis=0)
+    if how == 'median z-proj.':
+        return np.median(zstack, axis=0)
+    raise ValueError(f'Unknown z-projection "{how}" (one of {Z_PROJECTIONS}).')
 
 
 def _calc_airy_radius(wavelen, NA):

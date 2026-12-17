@@ -8,6 +8,7 @@ service/worker.py and the model environments is model_modules.py, whose
 ArgSpec is a different namedtuple.
 """
 import os
+import re
 import typing
 from typing import List, Dict
 import subprocess
@@ -339,7 +340,28 @@ def isIntensityImgRequiredForTracker(trackerModule):
     num_args = len(track_ArgSpec.args) - len(track_ArgSpec.defaults)
     # If the number of args is 3 then we have `self, labels, image` as args 
     # which means the tracker requires the image 
-    return num_args == 3                          
+    return num_args == 3
+
+
+def btrack_volume(text):
+    """The `volume` parameter of BayesianTracker from the text of its
+    parameters window, e.g. '(0, 512), (0, 512)': one `(start, end)` pair
+    of non-negative integers per axis (x, y, optional z). Without z the
+    pair (-1e5, 1e5) is added.
+
+    Raises:
+        ValueError: If the text has fewer than two pairs.
+    """
+    pairs = re.findall(r'\((\d+), *(\d+)\)', text)
+    if len(pairs) < 2:
+        raise ValueError(
+            f'The BayesianTracker volume "{text}" does not have a '
+            '"(start, end)" pair of non-negative integers for x and y.'
+        )
+    volume = tuple((int(start), int(end)) for start, end in pairs)
+    if len(volume) == 2:
+        volume = (*volume, (-1e5, 1e5))
+    return volume
 
 
 def aliases_real_time_trackers(reverse=False):

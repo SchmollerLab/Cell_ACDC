@@ -21,6 +21,7 @@ from qtpy.QtGui import QCursor
 from cellacdc import exception_handler, disableWindow
 from cellacdc.myutils import image_utils, misc
 from cellacdc import preprocess
+from cellacdc.core import images as core_images
 
 
 class ImageDisplayGuiElements:
@@ -441,7 +442,7 @@ class ImageDisplayGuiElements:
             # Only the z-column at (y, x)
             imgData = imgData[:, yx[0], yx[1]]
         
-        return self.zProjectImage(imgData, zProjHow, z)
+        return core_images.z_project(imgData, zProjHow, z)
 
     def getRawImageLayer0(self, frame_i):
         posData = self.data[self.pos_i]

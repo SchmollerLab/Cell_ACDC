@@ -26,6 +26,7 @@ from qtpy.QtGui import QFont
 from qtpy.QtWidgets import QLabel, QCheckBox, QHBoxLayout, QAction
 
 from cellacdc import colors
+from cellacdc.core import images as core_images
 from cellacdc.myutils import filesystem
 from cellacdc.shared.dialogs import generic as dialogs_generic
 from cellacdc.shared.widgets import (
@@ -213,13 +214,6 @@ def drop_channel_lut_settings(df_settings):
     ]
     return df_settings[keep].copy()
 
-Z_PROJECTION_METHODS = (
-    'single z-slice',
-    'max z-projection',
-    'mean z-projection',
-    'median z-proj.'
-)
-
 class FramesNavigationGuiElements:
     def gui_createFramesNavigationWidgets(self):
         self.navigateScrollBar = gui_mixin_widgets.navigateQScrollBar(Qt.Horizontal)
@@ -258,7 +252,7 @@ class ZsliceNavigationGuiElements:
 
         self.zProjComboBox = widgets_combo_boxes.ComboBox()
         self.zProjComboBox.setFont(_font)
-        self.zProjComboBox.addItems(Z_PROJECTION_METHODS)
+        self.zProjComboBox.addItems(core_images.Z_PROJECTIONS)
         
         self.zProjLockViewButton = widgets_push_buttons.LockPushButton()
         self.zProjLockViewButton.setCheckable(True)
@@ -371,18 +365,7 @@ class ZsliceNavigationGuiElements:
             if yx is not None:
                 return imgData[yx[0], axis_slice, yx[1]]
             return imgData[:, axis_slice].copy()
-    
-    @staticmethod
-    def zProjectImage(imgData, zProjHow, z):
-        if zProjHow == 'single z-slice':
-            img = imgData[z]
-        elif zProjHow == 'max z-projection':
-            img = imgData.max(axis=0)
-        elif zProjHow == 'mean z-projection':
-            img = imgData.mean(axis=0)
-        elif zProjHow == 'median z-proj.':
-            img = np.median(imgData, axis=0)
-        return img
+
 
 class ZoomToObjGuiElements:
     def getObjBbox(self, obj_bbox):

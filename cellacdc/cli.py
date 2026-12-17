@@ -40,6 +40,12 @@ class HeadlessSignal:
     def emit(self, *args, **kwargs):
         pass
 
+class RaisingSignal:
+    """Error signal whose `emit(text, name)` raises: errors that
+    `ComputeMeasurementsKernel.run(return_table=True)` must not drop."""
+    def emit(self, text, name):
+        raise ValueError(f'{name}: {text}')
+
 class ProgressCliSignal:
     def __init__(self, logger_func):
         self.logger_func = logger_func
@@ -100,6 +106,11 @@ class KernelCliSignals:
         self.progressBar = HeadlessSignal(int)
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
+        # Called by trackers (trackpy)
+        self.initProgressBar = HeadlessSignal(int)
+        self.sigInitInnerPbar = HeadlessSignal(int)
+        # Set by `SegmKernel.run` (the GUI's inner bar counts the frames)
+        self.innerPbar_available = False
         self.sigStep = HeadlessSignal(str)
         self.modelBar = TerminalProgressBar()
         self.progress_tqdm = CallbackCliSignal(self.modelBar.update)
@@ -1302,6 +1313,134 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                 win.existingUncheckedColnames, bool(win.delExistingCols)
             )
 
+    def set_metrics_from_selection_mapper(self, selection_mapper, posData):
+        """Set the measurements to compute from a selection saved by
+        `dialogs_set_measurements.SetMeasurementsDialog.currentSelectionMapper`
+        (`{section: {colname: 'Yes'}}`, e.g. the .ini file of the workflow
+        GUI's Set measurements card), without the dialog.
+
+        The sections are the dialog's groups (`measurements.SIZE_METRICS_GROUP`,
+        ...) and one per channel (channels without selected measurements are
+        skipped). Only the listed measurements are computed (channel
+        combined measurements too: the offered ones that are not listed go
+        to `metricsToSkip`) and existing columns are kept.
+
+        Parameters
+        ----------
+        selection_mapper : dict
+            `{section: {colname: value}}`.
+        posData : load.loadData
+            The Position, for its channel combined measurements.
+        """
+        groups = (
+            measurements.SIZE_METRICS_GROUP, measurements.REGIONPROPS_GROUP,
+            measurements.CH_INDIPEND_CUSTOM_METRICS_GROUP,
+            measurements.MIXED_CHANNELS_COMBINE_METRICS_GROUP,
+        )
+        selected = {
+            section: list(colnames)
+            for section, colnames in selection_mapper.items()
+        }
+        channels = [section for section in selected if section not in groups]
+        self.init_args(channels, '')
+        self.metricsToSave = {channel: selected[channel] for channel in channels}
+        self.chNamesToProcess = [ch for ch in channels if selected[ch]]
+        self.chNamesToSkip = [ch for ch in channels if not selected[ch]]
+        self.metricsToSkip = {}
+        for channel in channels:
+            offered, _ = measurements.channel_combine_metrics_desc(
+                channel, posData=posData
+            )
+            self.metricsToSkip[channel] = [
+                name for name in offered if name not in selected[channel]
+            ]
+        self.calc_for_each_zslice_mapper = {}
+        self.calc_size_for_each_zslice = False
+        self.sizeMetricsToSave = selected.get(measurements.SIZE_METRICS_GROUP, [])
+        self.regionPropsToSave = tuple(
+            selected.get(measurements.REGIONPROPS_GROUP, ())
+        )
+        # Always set: missing means every one (`_init_metrics_to_save`)
+        self.chIndipendCustomMetricsToSave = tuple(
+            selected.get(measurements.CH_INDIPEND_CUSTOM_METRICS_GROUP, ())
+        )
+        self.mixedChCombineMetricsToSkip = []
+        self.mixedChCombineMetricsToSave = tuple(
+            selected.get(measurements.MIXED_CHANNELS_COMBINE_METRICS_GROUP, ())
+        )
+        self._unselected_existing_cache = None
+        self.delete_unselected_existing_measurements = None
+        self.existing_measurements_to_delete = set()
+        self.existing_measurements_answered = set()
+
+    def uncomputable_selected_measurements(self, posData):
+        """Names selected with `set_metrics_from_selection_mapper` that the
+        kernel cannot compute for `posData` (its `chNames`, `SizeT`,
+        `SizeZ`, segmentation and combined measurements already set), e.g.
+        a custom measurement or a combined measurement equation that is
+        missing on this computer, a z-stack measurement of 2D data, or a
+        data prep background measurement without background data.
+        `run` would save them as columns of zeros (`_init_calc_metrics`).
+
+        Returns
+        -------
+        list
+            The names, in the order of the selection.
+        """
+        isZstack = posData.SizeZ > 1
+        isSegm3D = bool(posData.getIsSegm3D())
+        hasDataPrepBkgr = posData.bkgrROIs or any(
+            archive is not None
+            for archive in posData.fluo_bkgrData_dict.values()
+        )
+        plan = self._combined_plan(posData)
+        uncomputable = []
+        for channel, colnames in self.metricsToSave.items():
+            metrics_desc, bkgr_val_desc = measurements.standard_metrics_desc(
+                isZstack, channel, isSegm3D=isSegm3D,
+                isManualBackgrPresent=posData.manualBackgroundLab is not None
+            )
+            custom_desc, combine_desc = measurements.custom_metrics_desc(
+                isZstack, channel, posData=posData, isSegm3D=isSegm3D,
+                return_combine=True
+            )
+            computable = {
+                *metrics_desc, *bkgr_val_desc,
+                # Combined ones only if the kernel evaluates them
+                *(name for name in custom_desc if name not in combine_desc),
+                *(name for name, _, is_mixed in plan.order if not is_mixed),
+            }
+            if not hasDataPrepBkgr:
+                # Without background ROIs they would be NaN
+                computable = {
+                    name for name in computable if 'dataPrepBkgr' not in name
+                }
+            uncomputable.extend(
+                name for name in colnames if name not in computable
+            )
+        group_names = (
+            (self.sizeMetricsToSave, measurements.get_size_metrics_desc(
+                isSegm3D, posData.SizeT > 1
+            )),
+            (self.regionPropsToSave, (
+                measurements.get_props_names_3D() if isSegm3D
+                else measurements.get_props_names()
+            )),
+            (self.chIndipendCustomMetricsToSave, (
+                measurements.ch_indipend_custom_metrics_desc(
+                    isZstack, isSegm3D=isSegm3D
+                )
+            )),
+            (self.mixedChCombineMetricsToSave, [
+                name for name, _, is_mixed in plan.order if is_mixed
+            ]),
+        )
+        for selected, computable in group_names:
+            uncomputable.extend(
+                name for name in selected if name not in computable
+            )
+        return uncomputable
+
     def _combined_equations(self, posData):
         """Equations of the combined measurements that the kernel evaluates.
 
@@ -1895,8 +2034,13 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             posData=None,
             save_metrics=True,
             do_init_metrics=True,
-            last_cca_frame_i=None
-        ):      
+            last_cca_frame_i=None,
+            return_table=False
+        ):
+        # `return_table`: return the acdc_output table instead of saving it
+        # and raise the errors of the frames and of the combined
+        # measurements instead of logging them (workflow GUI: the Save
+        # segmentation card saves it)
         if posData is None:
             posData = self._load_posData(img_path, end_filename_segm)
         
@@ -1933,12 +2077,16 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             return
         
         self.init_signals(computeMetricsWorker, saveDataWorker)
+        if return_table:
+            self.customMetricsCritical = RaisingSignal()
+            self.regionPropsCritical = RaisingSignal()
         
-        self.log(
-            'Loading the following files:\n'
-            f'Segmentation file name: {os.path.basename(posData.segm_npz_path)}\n'
-            f'ACDC output file name: {os.path.basename(posData.acdc_output_csv_path)}'
-        )
+        if not return_table:
+            self.log(
+                'Loading the following files:\n'
+                f'Segmentation file name: {os.path.basename(posData.segm_npz_path)}\n'
+                f'ACDC output file name: {os.path.basename(posData.acdc_output_csv_path)}'
+            )
         
         posData.init_segmInfo_df()
 
@@ -2040,6 +2188,8 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                     *calc_metrics_addtional_args
                 )
             except Exception as error:
+                if return_table:
+                    raise
                 traceback_format = traceback.format_exc()    
                 self.log(f'\n{traceback_format}')
                 if computeMetricsWorker is not None:
@@ -2064,6 +2214,8 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
                     acdc_df, prev_lab, lab, posData
                 )
             except Exception as error:
+                if return_table:
+                    raise
                 traceback_format = traceback.format_exc()
                 self.log(f'\n{traceback_format}')
                 if computeMetricsWorker is not None:
@@ -2094,19 +2246,21 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             print('-'*30)
             return
         
-        self._concat_and_save_acdc_df(
+        return self._concat_and_save_acdc_df(
             acdc_df_li, keys, posData, save_metrics,
             computeMetricsWorker=computeMetricsWorker,
             saveDataWorker=saveDataWorker,
             last_cca_frame_i=last_cca_frame_i,
             stop_frame_n=stop_frame_n,
-            existing_cols=existing_cols
+            existing_cols=existing_cols,
+            return_table=return_table
         )
     
     def _concat_and_save_acdc_df(
             self, acdc_df_li, keys, posData, save_metrics,
             computeMetricsWorker=None, saveDataWorker=None,
-            last_cca_frame_i=None, stop_frame_n=None, existing_cols=None
+            last_cca_frame_i=None, stop_frame_n=None, existing_cols=None,
+            return_table=False
         ):
         
         all_frames_acdc_df = pd.concat(
@@ -2124,7 +2278,8 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
 
         if save_metrics:
             self._add_combined_metrics(
-                posData, all_frames_acdc_df, saveDataWorker=saveDataWorker
+                posData, all_frames_acdc_df, saveDataWorker=saveDataWorker,
+                raise_errors=return_table
             )
             all_frames_acdc_df = self._drop_helper_columns(
                 all_frames_acdc_df, existing_cols
@@ -2144,6 +2299,9 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             all_frames_acdc_df = self._add_rows_after_stop_frame(
                 all_frames_acdc_df, posData, stop_frame_n, save_metrics
             )
+        if return_table:
+            return all_frames_acdc_df
+        
         custom_annot_columns = posData.getCustomAnnotColumnNames()
         self.log(
             f'Saving acdc_output to: "{posData.acdc_output_csv_path}"'
@@ -2884,28 +3042,43 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         acdc_df['velocity_um'] = pd.Series(velocities_um, index=IDs)
         return acdc_df
     
-    def _add_combined_metrics(self, posData, df, saveDataWorker=None):
+    def _add_combined_metrics(
+            self, posData, df, saveDataWorker=None, raise_errors=False
+        ):
         """Evaluate the selected combined measurements and the combined
         measurements they read, each one after its inputs (see
         `_combined_plan`). Mixed channels combined measurements with missing
         inputs are skipped (e.g. user profile equations of other channels).
+
+        With `raise_errors` (`run(return_table=True)`), a failing equation
+        or a mixed channels combined measurement with missing inputs raises
+        `ValueError` instead.
         """
         plan = self._combined_plan(posData)
         for newColName, equation, is_mixed in plan.order:
             if is_mixed:
-                cols = [
+                missing = [
                     name for name, _, _
                     in measurements.equation_variable_spans(equation)
+                    if name not in df.columns
                 ]
-                if not all([col in df.columns for col in cols]):
+                if missing and raise_errors:
+                    raise ValueError(
+                        'The mixed channels combined measurement '
+                        f'"{newColName}" reads measurements that are not '
+                        f'computed: {", ".join(missing)}.'
+                    )
+                if missing:
                     continue
             self._df_eval_equation(
                 df, newColName, equation, saveDataWorker=saveDataWorker,
-                source=getattr(posData, 'custom_combine_metrics_path', '')
+                source=getattr(posData, 'custom_combine_metrics_path', ''),
+                raise_errors=raise_errors
             )
 
     def _df_eval_equation(
-            self, df, newColName, expr, saveDataWorker=None, source=''
+            self, df, newColName, expr, saveDataWorker=None, source='',
+            raise_errors=False
         ):
         # Yes/no columns as bool, as in the dialog's test (`~` = logical not)
         evalDf = load.bool_cols_as_plain_bool(df)
@@ -2913,25 +3086,30 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             _equations.check_equation(expr)
             df[newColName] = evalDf.eval(expr)
             return
-        except _equations.UnsafeEquationError as error:
-            # Equations come from files (e.g. a shared experiment folder)
-            warning = f'{error} File: "{source}"'
-            if saveDataWorker is not None:
-                saveDataWorker.sigCombinedMetricsMissingColumn.emit(
-                    warning, newColName
-                )
-            else:
-                self.log(
-                    f'[WARNING]: {warning}. Combined measurement '
-                    f'"{newColName}" was skipped.'
-                )
-        except pd.errors.UndefinedVariableError as error:
-            if saveDataWorker is not None:
-                saveDataWorker.sigCombinedMetricsMissingColumn.emit(
-                    str(error), newColName
-                )
         except Exception as error:
-            if saveDataWorker is not None:
+            if raise_errors:
+                raise ValueError(
+                    f'The combined measurement "{newColName} = {expr}" '
+                    f'cannot be evaluated: {error}'
+                ) from error
+            if isinstance(error, _equations.UnsafeEquationError):
+                # Equations come from files (e.g. a shared experiment folder)
+                warning = f'{error} File: "{source}"'
+                if saveDataWorker is not None:
+                    saveDataWorker.sigCombinedMetricsMissingColumn.emit(
+                        warning, newColName
+                    )
+                else:
+                    self.log(
+                        f'[WARNING]: {warning}. Combined measurement '
+                        f'"{newColName}" was skipped.'
+                    )
+            elif isinstance(error, pd.errors.UndefinedVariableError):
+                if saveDataWorker is not None:
+                    saveDataWorker.sigCombinedMetricsMissingColumn.emit(
+                        str(error), newColName
+                    )
+            elif saveDataWorker is not None:
                 saveDataWorker.customMetricsCritical.emit(
                     traceback.format_exc(), newColName
                 )

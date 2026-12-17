@@ -59,6 +59,29 @@ def test_show_in_explorer_does_not_run_the_folder_name(monkeypatch):
     ran.assert_not_called()
 
 
+def test_crop_moves_the_centroids_of_the_table(tmp_path):
+    """The table saved with cropped images has its centroids in the crop
+    (`table_utils.shift_xy_centroids`)."""
+    df = pd.DataFrame(
+        {'x_centroid': [5.0], 'y_centroid': [7.0]},
+        index=pd.MultiIndex.from_tuples([(0, 1)], names=['frame_i', 'Cell_ID'])
+    )
+    posData = SimpleNamespace(acdc_df=df)
+    cropROI = Mock()
+    cropROI.pos.return_value = (2, 3)
+    csv_path = tmp_path / 'acdc_output.csv'
+    win = SimpleNamespace(logger=Mock())
+
+    data_prep_window.dataPrepWin.correctAcdcDfCrop(
+        win, posData, str(csv_path), cropROI
+    )
+
+    saved = pd.read_csv(csv_path)
+    assert (saved.at[0, 'x_centroid'], saved.at[0, 'y_centroid']) == (3, 4)
+    # Each ROI of a multi-crop save is cropped from the uncropped table
+    assert posData.acdc_df.at[(0, 1), 'x_centroid'] == 5
+
+
 def test_free_roi_without_a_region_is_removed_not_saved():
     # A straight drag encloses no pixel: an empty saved mask made loading the
     # free ROI fail (`regionprops(mask)[0]`)

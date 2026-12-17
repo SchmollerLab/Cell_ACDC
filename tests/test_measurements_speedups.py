@@ -468,8 +468,8 @@ def test_regionprops_table_keeps_props_of_flat_objects():
     assert rp_table['area'][1] == 6
     assert np.isfinite(rp_table['solidity'][1])
     assert np.isnan(rp_table['aspect_ratio'][1])
-    assert set(rp_errors) <= {'circularity', 'roundness', 'aspect_ratio'}
-    assert rp_errors['aspect_ratio']['ids'] == [2]
+    # Undefined shape ratios are NaN, not errors (`measurements._shape_ratio`)
+    assert rp_errors == {}
 
 
 def test_regionprops_table_keeps_columns_when_every_object_is_flat():
@@ -491,10 +491,10 @@ def test_regionprops_table_keeps_columns_when_every_object_is_flat():
         )
 
     assert rp_table['area'] == [6]
+    assert rp_errors == {}
+    assert np.isnan(rp_table['aspect_ratio'][0])
     for prop in ('circularity', 'roundness', 'aspect_ratio'):
-        assert np.isnan(rp_table[prop][0])
-        assert rp_errors[prop]['ids'] == [2]
-        assert np.isnan(df.at[2, prop])
+        np.testing.assert_equal(df.at[2, prop], rp_table[prop][0])
 
 
 def _reference_twoframes_velocity(prev_lab, lab, spacing=None):
@@ -526,6 +526,27 @@ def test_compute_twoframes_velocity_matches_reference():
             assert len(res_list) == len(exp_list)
             for a, b in zip(res_list, exp_list):
                 _assert_same_value(a, b)
+
+
+def test_shape_metrics_of_objects_one_pixel_wide_are_nan():
+    # Perimeter, major or minor axis 0: undefined, not an error that drops
+    # every region property of the object
+    lab = np.zeros((10, 10), np.uint32)
+    lab[1, 1] = 1
+    lab[4, 2:7] = 2
+    lab[6:9, 6:9] = 3
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        rp_table, errors = measurements.regionprops_table(
+            lab, ('area', 'circularity', 'roundness', 'aspect_ratio')
+        )
+    assert errors == {}
+    assert rp_table['label'] == [1, 2, 3]
+    assert rp_table['area'] == [1, 5, 9]
+    assert np.isnan(rp_table['circularity'][0])
+    assert np.isnan(rp_table['roundness'][0])
+    assert np.isnan(rp_table['aspect_ratio'][1])
+    assert np.isfinite(rp_table['circularity'][2])
 
 
 def test_saved_velocities_go_to_their_cells():

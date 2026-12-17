@@ -48,6 +48,7 @@ from . import io
 from cellacdc.core import (
     labels as core_labels,
     lineage as core_lineage,
+    tracking as core_tracking,
 )
 from . import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, ACDC_IMAGE_EXTENSIONS
 from . import fonts
@@ -282,13 +283,8 @@ def read_segm_workflow_from_config(filepath) -> dict:
                 else:
                     ini_items[section][option] = value_list
                 continue
-            if value == 'False':
-                value = False
-            elif value == 'True':
-                value = True
-            elif value == 'None':
-                value = None
-            elif option == 'SizeT' or option == 'SizeZ':
+            value = config.text_to_value(value)
+            if option in ('SizeT', 'SizeZ') and isinstance(value, str):
                 value = int(value)
                 
             if section == 'standard_postprocess_features' and value is not None:
@@ -473,9 +469,11 @@ def read_segm_info_csv(csv_path, default_filename=None):
     return df[~df.index.duplicated()]
 
 def read_dataprep_roi_coords_csv(csv_path):
-    """Read a dataPrepROIs_coords.csv table indexed by (roi_id,
-    description) (tables without 'roi_id' have ROI 0), None if it has no
-    'description' and 'value' columns."""
+    """Read a dataPrepROIs_coords.csv table (or a copy) indexed by (roi_id,
+    description) (tables without 'roi_id' have ROI 0), with 'value' the
+    x_left, x_right, y_top, y_bottom (right and bottom exclusive) and
+    cropped (1 if the data prep cropped the images to it) of each ROI; None
+    if it has no 'description' and 'value' columns."""
     df = pd.read_csv(csv_path)
     if 'roi_id' not in df.columns:
         df['roi_id'] = 0
@@ -1022,6 +1020,21 @@ def get_files_with(
             continue
 
     return found_files
+
+def dataprep_roi_coords(roi_df, roi_id):
+    """Bounds (right and bottom exclusive) and size of the ROI `roi_id` of
+    the data prep ROI table `roi_df` (`read_dataprep_roi_coords_csv`)."""
+    df_roi = roi_df.xs(roi_id, level=0)
+    x_left, x_right, y_top, y_bottom = (
+        int(float(df_roi.at[description, 'value']))
+        for description in ('x_left', 'x_right', 'y_top', 'y_bottom')
+    )
+    return {
+        'x_left': x_left, 'x_right': x_right,
+        'y_top': y_top, 'y_bottom': y_bottom,
+        'size_x': max(1, x_right - x_left),
+        'size_y': max(1, y_bottom - y_top),
+    }
 
 # Unused (#1350 item 25): commented out, delete later
 # def load_segmInfo_df(pos_path):
@@ -2606,53 +2619,24 @@ class loadData:
     def fromTrackerToAcdcDf(
             self, tracker, tracked_video, save=False, start_frame_i=0
         ):
-        cca_dfs_attr = hasattr(tracker, 'cca_dfs')
-        cca_dfs_auto_attr = hasattr(tracker, 'cca_dfs_auto')
-
         if hasattr(tracker, 'tracked_lost_centroids'):
             self.trackedLostCentroidsPath()
             self.saveTrackedLostCentroids(tracker.tracked_lost_centroids)
 
-        if not cca_dfs_attr and not cca_dfs_auto_attr:
+        acdc_df = core_tracking.tracker_acdc_df(
+            tracker, tracked_video, start_frame_i=start_frame_i
+        )
+        if acdc_df is None:
             return
-        
-        if cca_dfs_attr:
-            end_frame_i = start_frame_i+len(tracker.cca_dfs)
-            keys = list(range(start_frame_i, end_frame_i))
-            acdc_df = pd.concat(tracker.cca_dfs, keys=keys, names=['frame_i'])
-        else:
-            end_frame_i = start_frame_i+len(tracker.cca_dfs_auto)
-            keys = list(range(start_frame_i, end_frame_i))
-            acdc_df = pd.concat(tracker.cca_dfs_auto, keys=keys, names=['frame_i'])
-
-        acdc_df['is_cell_dead'] = 0
-        acdc_df['is_cell_excluded'] = 0
-        acdc_df['was_manually_edited'] = 0
-        acdc_df['x_centroid'] = 0
-        acdc_df['y_centroid'] = 0
-        for i, lab in enumerate(tracked_video):
-            frame_i = start_frame_i + i
-            rp = skimage.measure.regionprops(lab)
-            for obj in rp:
-                centroid = obj.centroid
-                yc, xc = centroid[-2:]
-                acdc_df.at[(frame_i, obj.label), 'x_centroid'] = int(xc)
-                acdc_df.at[(frame_i, obj.label), 'y_centroid'] = int(yc)
-
-                if len(centroid) == 3:
-                    if 'z_centroid' not in acdc_df.columns:
-                        acdc_df['z_centroid'] = 0
-                    zc = centroid[0]
-                    acdc_df.at[(frame_i, obj.label), 'z_centroid'] = int(zc)                
 
         if not save:
             return acdc_df
 
         acdc_df = pd_bool_and_float_to_int_to_str(acdc_df, inplace=False)
-        if cca_dfs_attr:
+        if hasattr(tracker, 'cca_dfs'):
             acdc_df.to_csv(self.acdc_output_csv_path)
             self.loadAcdcDf(self.acdc_output_csv_path)
-        elif cca_dfs_auto_attr:
+        else:
             acdc_df.to_csv(self.acdc_output_auto_csv_path)
 
     def getAcdcDfEndname(self):
@@ -3591,10 +3575,13 @@ class loadData:
                 f'{self.metadata_csv_path}<br><br>'
                 'Close file and then press "Ok".'
             )
+            if signals is None and self.parent is None:
+                # No window to ask from (worker thread or headless run)
+                raise
             if signals is None:
                 msg = widgets_message_box.myMessageBox(self.parent)
                 msg.warning(
-                    self, 'Permission denied', permissionErrorTxt
+                    self.parent, 'Permission denied', permissionErrorTxt
                 )
                 self.metadata_df.to_csv(self.metadata_csv_path)
             else:
@@ -3840,7 +3827,12 @@ class loadData:
         return ROI_key_frame_lookup
 
     def trackedLostCentroidsPath(self):
-        self.tracked_lost_centroids_json_path = self.segm_npz_path.replace('segm', 'tracked_lost_centroids').replace('.npz', '.json')
+        # Only the file name: folders may contain "segm"
+        folder, filename = os.path.split(self.segm_npz_path)
+        filename = filename.replace('segm', 'tracked_lost_centroids')
+        self.tracked_lost_centroids_json_path = os.path.join(
+            folder, filename.replace('.npz', '.json')
+        )
         
     def saveTrackedLostCentroids(self, tracked_lost_centroids_list=None, _tracked_lost_centroids_list=None):
 
@@ -3864,6 +3856,9 @@ class loadData:
             print('='*20)
             traceback.print_exc()
             print('='*20)
+            if self.parent is None:
+                # No window to ask from (worker thread or headless run)
+                raise
             permissionErrorTxt = html_utils.paragraph(
                 f'The below file is open in another app (Excel maybe?).<br><br>'
                 f'{self.tracked_lost_centroids_json_path}<br><br>'
@@ -3871,7 +3866,8 @@ class loadData:
             )
             msg = widgets_message_box.myMessageBox(self.parent)
             msg.warning(
-                self, 'Permission denied', permissionErrorTxt, buttonsTexts=('Cancel', 'Ok')
+                self.parent, 'Permission denied', permissionErrorTxt,
+                buttonsTexts=('Cancel', 'Ok')
             )
             if msg.cancel:
                 return

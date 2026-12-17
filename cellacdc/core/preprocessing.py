@@ -1,8 +1,9 @@
 """Runs preprocessing recipes (lists of the steps defined in the top-level
 preprocess.py, looked up in config.PREPROCESS_MAPPER) on images,
 z-stacks, videos and Positions, also in threads and process pools, and
-validates multidimensional recipes. The steps themselves live in
-preprocess.py.
+validates multidimensional recipes, and reads the recipes of the workflow
+GUI's pre-processing cards (`read_recipe_ini`). The steps themselves live
+in preprocess.py.
 """
 import inspect
 from typing import List, Dict, Any, Iterable, Tuple
@@ -19,8 +20,36 @@ import skimage.filters
 import skimage.segmentation
 from tqdm import tqdm
 from cellacdc import printl
-from cellacdc import preprocess
+from cellacdc import preprocess, config
 from cellacdc.config import PREPROCESS_MAPPER
+
+
+def read_recipe_ini(ini_path):
+    """Read the INI recipe of a pre-processing card of the workflow GUI
+    (sections `acdc.preprocess.step<n>` with the step's `method` and
+    parameters, and `acdc.preprocess.metadata`).
+
+    Returns:
+        dict: {'recipe': [{'method': str, 'kwargs': dict}, ...] (in step
+        order, parameters cast with `config.cast_preprocess_kwargs`),
+        'keep_input_data_type': bool}.
+
+    Raises:
+        KeyError: For a step that this version does not have.
+    """
+    cp = config.ConfigParser()
+    with open(ini_path, encoding='utf-8') as file:
+        cp.read_file(file)
+    recipe = config.preprocess_ini_items_to_recipe({
+        section.removeprefix('acdc.'): cp[section]
+        for section in cp.sections()
+    }) or []
+    return {
+        'recipe': recipe,
+        'keep_input_data_type': cp.getboolean(
+            'acdc.preprocess.metadata', 'keep_input_data_type', fallback=True,
+        ),
+    }
 
 
 def preprocess_multi_pos_from_recipe(

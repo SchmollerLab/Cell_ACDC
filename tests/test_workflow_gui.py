@@ -1,13 +1,15 @@
 """Workflow GUI (`cellacdc.workflow_gui`, spec: package docstring): the
 window builds, the sidebar renders the preview of every card, every card
 type can be added to the canvas, connections and their validation, the
-save/load round trip, saving never touches other files of the folder, and
-"proceed without images" when selecting the experiment folders."""
+save/load round trip, saving never touches other files of the folder,
+"proceed without images" when selecting the experiment folders, the save
+cards, the open ends of the validation and running workflows."""
 import copy
 import json
 import logging
 import os
 import sys
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -35,6 +37,8 @@ from cellacdc.workflow_gui import main_window as workflow_main_window
 from cellacdc.workflow_gui import widgets as workflow_widgets
 from cellacdc.workflow_gui.dialogs import input_data as workflow_dialogs_input_data
 from cellacdc.workflow_gui.dialogs import preprocessing as workflow_dialogs_preprocessing
+from cellacdc.workflow_gui.dialogs import saving as workflow_dialogs_saving
+from cellacdc.workflow_gui.execution import engine as workflow_execution_engine
 from tests.conftest import flushDeferredDeletes
 
 pytestmark = pytest.mark.gui
@@ -276,7 +280,9 @@ def test_connections_and_validation(loadedWin):
     imgLine = _connect(win, imgCard, 0, segmentCard, 0)
     assert win.dropZone.lines == [imgLine]
     assert win.dropZone.line_to_visual_line_mapping.keys() == {imgLine}
-    assert win.validateWorkflowGraph(log_errors=False) == (True, [])
+    # Only the open ends are left (`test_open_ends_are_issues`)
+    _is_valid, errors = win.validateWorkflowGraph(log_errors=False)
+    assert [e for e in errors if 'unconnected output' not in e] == []
     # The segmentation card gets the type of its input
     assert segmentCard.dialog.curr_input_types[0] == imgCard.output_types[0]
 
@@ -298,7 +304,10 @@ def test_connections_and_validation(loadedWin):
     assert any(e.startswith('Type mismatch') for e in errors)
     _errors, issueCards, issueLines = win._analyzeWorkflowGraphIssues()
     assert issueLines == [segmLine]
-    assert issueCards == {segmCard.card_id, segmentCard.card_id}
+    # The image card for its open end
+    assert issueCards == {
+        imgCard.card_id, segmCard.card_id, segmentCard.card_id
+    }
 
     # Undo takes back the last connection
     win._onUndoTriggered()
@@ -422,7 +431,9 @@ def test_saving_keeps_other_files_of_the_folder(loadedWin, tmp_path):
     workflowBackups = [name for name in backups if name != 'my_backup']
     assert len(workflowBackups) == 5
     for name in workflowBackups:
-        for filename in os.listdir(save_dir / 'backups' / name):
+        backupFiles = os.listdir(save_dir / 'backups' / name)
+        assert 'workflow.ini' in backupFiles
+        for filename in backupFiles:
             assert filename not in ('notes.txt', 'settings.json')
 
 
@@ -477,6 +488,8 @@ def test_deleting_blinking_cards_stops_their_timers(loadedWin):
     aborts the app, e.g. deleting the card or Undo within 2 s)."""
     win = loadedWin
     imgCard = _addCard(win, 'input_image')
+    # Its output is no open end: not blinked by the validation
+    _connect(win, imgCard, 0, _addCard(win, 'save_image', x=500), 0)
     segmentCard = _addCard(win, 'segment', x=250)
     imgCard.dialog.sigSelectionInvalid.emit('missing_channel')
     assert imgCard._has_invalid_selection
@@ -974,7 +987,9 @@ def test_channels_keep_the_order_of_the_first_position(buildWin, tmp_path):
     """The options are the channels of the first Position in the order
     Cell-ACDC lists them (`getBasenameAndChNames`), without those another
     Position lacks (they were sets: their order changed from session to
-    session)."""
+    session). The Save image card warns about the channels of any Position
+    (it warned only about those of every Position: "GFP" overwrote the raw
+    images of Position_1 without a word)."""
     exp_path = tmp_path / 'exp'
     positions = {
         'Position_1': ('phase', 'GFP', 'mCherry'),
@@ -1000,6 +1015,9 @@ def test_channels_keep_the_order_of_the_first_position(buildWin, tmp_path):
     win.initData()
     assert win.img_channels == ['mCherry', 'phase']
     assert win.segm_channels == []
+    assert workflow_dialogs_saving.SaveImageDialogWorkflow.namesInData(
+        win, BASENAME
+    ) == ['GFP', 'mCherry', 'phase']
 
 
 @pytest.mark.slow
@@ -1227,7 +1245,7 @@ def test_preprocess_card_file_with_an_unknown_step_is_reported(
     _addCard(win, 'preprocess_image')
     save_dir = tmp_path / 'workflow'
     win.saveWorkflow(str(save_dir))
-    (ini_path,) = save_dir.glob('*.ini')
+    (ini_path,) = save_dir.glob('0_*.ini')
     ini_path.write_text(
         ini_path.read_text().replace('Gaussian Filter', 'Removed filter')
     )
@@ -1910,7 +1928,10 @@ def test_unreadable_input_and_preprocess_card_files_are_reported(
     _addCard(win, 'preprocess_image', x=250)
     save_dir = tmp_path / 'workflow'
     win.saveWorkflow(str(save_dir))
-    card_files = [path for path in save_dir.iterdir() if path.name != 'main.json']
+    card_files = [
+        path for path in save_dir.iterdir()
+        if path.name not in ('main.json', 'workflow.ini')
+    ]
     assert len(card_files) == 2
     for path in card_files:
         path.write_text('{{{ not valid [[[')
@@ -1953,7 +1974,7 @@ def test_preprocess_card_without_steps_loads_without_prompts(
     _addCard(win, 'preprocess_image')
     save_dir = tmp_path / 'workflow'
     win.saveWorkflow(str(save_dir))
-    (ini_path,) = save_dir.glob('*.ini')
+    (ini_path,) = save_dir.glob('0_*.ini')
     ini_path.write_text(
         '[acdc.preprocess.metadata]\nkeep_input_data_type = True\n'
     )
@@ -2753,10 +2774,12 @@ def test_input_card_reads_its_sizes_again_unless_edited(
         loadedWin, expPath, monkeypatch
     ):
     """Metadata... opens the metadata editor of Cell-ACDC (SizeT and SizeZ;
-    SizeY and SizeX come from the image): the edited sizes are kept when
-    the folder is loaded again, while an option not edited reads its
-    changed metadata.csv (the first sizes were kept for good)."""
+    SizeY and SizeX come from the image): the sizes edited for data
+    without metadata.csv are kept when the folder is loaded again, while
+    an option not edited reads its changed metadata.csv (the first sizes
+    were kept for good)."""
     win = loadedWin
+    win.posData.metadataFound = False
     imgCard = _addCard(win, 'input_image')
     segmCard = _addCard(win, 'input_segmentation', x=250)
     editors = []
@@ -2882,7 +2905,11 @@ def test_saved_workflow_on_other_experiment_data(
     win = loadedWin
     imgCard = _addCard(win, 'input_image')
     segmentCard = _addCard(win, 'segment', x=250)
-    line_key = _connect(win, imgCard, 0, segmentCard, 0)
+    saveCard = _addCard(win, 'save_segmentation', x=500)
+    lines = [
+        _connect(win, imgCard, 0, segmentCard, 0),
+        _connect(win, segmentCard, 0, saveCard, 0),
+    ]
     save_dir = tmp_path / 'workflow'
     win.saveWorkflow(str(save_dir))
 
@@ -2895,7 +2922,7 @@ def test_saved_workflow_on_other_experiment_data(
     exp_path = _writeExperiment(str(tmp_path / 'exp2'), 5, shape=(20, 30))
     _selectExperimentFolders(monkeypatch, {exp_path: ['Position_1']})
     other._onLoadImagesTriggered()
-    assert other.dropZone.lines == [line_key]
+    assert other.dropZone.lines == lines
     assert cards['input_image'].output_types[0].SizeT == 5
     assert cards['segment'].dialog.curr_input_types[0].SizeT == 5
     assert not cards['input_image']._has_invalid_selection
@@ -2905,13 +2932,263 @@ def test_saved_workflow_on_other_experiment_data(
     _selectExperimentFolders(monkeypatch, {gfp_exp: ['Position_1']})
     other._onLoadImagesTriggered()
     assert cards['input_image']._has_invalid_selection
-    assert other.dropZone.lines == [line_key]
+    assert other.dropZone.lines == lines
     assert (
         cards['input_image'].dialog.getContent()['selected_value']
         == imgCard.dialog.getContent()['selected_value'] == 'phase'
     )
     # The windows are raised after 50 ms
     QTest.qWait(100)
+
+
+# --- save cards and running workflows (`execution`, `workers.py`) ---
+
+
+def _record(monkeypatch, answers=()):
+    """Record the (title, text) of the message boxes shown and click the
+    first of their buttons whose text is in `answers` (else none)."""
+    shown = []
+
+    def exec_(self):
+        shown.append((
+            self.windowTitle(), ' '.join(label.text() for label in self.labels)
+        ))
+        for button in self.buttons:
+            if button.text().strip() in answers:
+                button.click()
+                return
+
+    monkeypatch.setattr(widgets_message_box.myMessageBox, 'exec_', exec_)
+    return shown
+
+
+@pytest.mark.slow
+def test_save_cards_name_their_files(loadedWin, buildWin, tmp_path, monkeypatch):
+    """The save cards take an image / a segmentation and measurements and
+    have no outputs; their dialog previews the file name of the loaded data,
+    asks before overwriting its files, Escape cancels, and the end name is
+    saved and loaded with the workflow."""
+    win = loadedWin
+    imgSave = _addCard(win, 'save_image')
+    segmSave = _addCard(win, 'save_segmentation', x=250)
+    accepted = {
+        card.functions.card_key: [
+            str(type_value)
+            for type_value in card.dialog.curr_input_types_accepted.values()
+        ]
+        for card in (imgSave, segmSave)
+    }
+    assert accepted == {
+        'save_image': ['img'], 'save_segmentation': ['segm', 'metrics']
+    }
+    assert imgSave.output_types == {} and segmSave.output_types == {}
+    assert imgSave.dialog.filenameLabel.text() == f'{BASENAME}workflow.tif'
+    assert (
+        segmSave.dialog.filenameLabel.text() == f'{BASENAME}segm_workflow.npz'
+    )
+
+    # The loaded data has the channel "phase"
+    shown = _record(monkeypatch, answers=('No',))
+    entries = ((imgSave, ''), (imgSave, 'phase'), (segmSave, 'my_segm'))
+    for card, end_name in entries:
+        card._openDialog()
+        card.dialog.setContent({'end_name': end_name})
+        _clickOk(card.dialog)
+        assert card.dialog.isVisible()
+    assert [title for title, _ in shown] == [
+        'Empty text', 'File name existing', 'Cannot use "segm" in filename'
+    ]
+
+    shown = _record(monkeypatch, answers=('Yes',))
+    _clickOk(imgSave.dialog)
+    assert not imgSave.dialog.isVisible()
+    assert imgSave._confirmed_content == {'end_name': 'phase'}
+    segmSave.dialog.setContent({'end_name': 'other'})
+    QTest.keyClick(segmSave.dialog, Qt.Key_Escape)
+    assert not segmSave.dialog.isVisible()
+    assert segmSave.dialog.getContent() == {'end_name': 'workflow'}
+
+    save_dir = tmp_path / 'workflow'
+    win.saveWorkflow(str(save_dir))
+    other = buildWin()
+    # Loading asks nothing (the image's name exists in the data)
+    assert other._loadWorkflowFromPath(str(save_dir))
+    contents = {
+        proxy.widget().functions.card_key: proxy.widget().dialog.getContent()
+        for proxy in other.dropZone.cards.values()
+    }
+    assert contents == {
+        'save_image': {'end_name': 'phase'},
+        'save_segmentation': {'end_name': 'workflow'},
+    }
+    assert [title for title, _ in shown] == ['File name existing']
+
+
+def test_open_ends_are_issues(loadedWin, monkeypatch):
+    """Outputs connected to nothing are issues (only the save cards save
+    results), and a workflow with issues does not run."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    saveCard = _addCard(win, 'save_image', x=250)
+    _is_valid, errors = win.validateWorkflowGraph(log_errors=False)
+    assert sorted(errors) == [
+        f"Card ID={imgCard.card_id} ('image: phase') has unconnected output "
+        "port(s): 1. Connect them to a Save card (only the Save cards save "
+        "results) or to another card.",
+        f"Card ID={saveCard.card_id} ('Save image') has missing required "
+        "input port(s): 1.",
+    ]
+
+    shown = _record(monkeypatch)
+    win._onRunWorkflowTriggered()
+    assert shown == []
+    assert win._validationErrorsMsgBox.isVisible()
+    assert win._runExecution is None and win.isEnabled()
+    win._validationErrorsMsgBox.close()
+
+    _connect(win, imgCard, 0, saveCard, 0)
+    assert win.validateWorkflowGraph(log_errors=False) == (True, [])
+    win._refreshWorkflowValidationLabel()
+    assert win.validationStatusLabel.text() == 'Looking good!'
+
+
+def test_save_cards_with_the_same_name_are_issues(loadedWin):
+    """Save cards of the same type with the same confirmed end name
+    (ignoring the case) are issues: the last one would overwrite the files
+    of the others (they passed the validation, every Save dialog proposes
+    "workflow"). The text of an open dialog is no issue: the run saves the
+    confirmed name."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    first = _addCard(win, 'save_image', x=250)
+    second = _addCard(win, 'save_image', x=250, y=100)
+    # Writes other files
+    segmSave = _addCard(win, 'save_segmentation', x=250, y=200)
+    _connect(win, imgCard, 0, first, 0)
+    _connect(win, imgCard, 0, second, 0)
+    second.dialog.setContent({'end_name': 'Workflow'})
+    _clickOk(second.dialog)
+    errors, issueCards, _lines = win._analyzeWorkflowGraphIssues()
+    assert [error for error in errors if 'same name' in error] == [
+        f"Cards ID={first.card_id} ('Save image'), ID={second.card_id} "
+        "('Save image') save files with the same name \"workflow\": each "
+        "one would overwrite the files of the others. Give each card its "
+        "own name."
+    ]
+    assert {first.card_id, second.card_id} <= issueCards
+    assert workflow_execution_engine.duplicateSaveNames(
+        [(1, 'save_image', 'a'), (2, 'save_segmentation', 'a'),
+         (3, 'save_image', 'A'), (4, 'input_image', 'a')]
+    ) == [[1, 3]]
+
+    second.dialog.setContent({'end_name': 'other'})
+    _clickOk(second.dialog)
+    second._openDialog()
+    second.dialog.setContent({'end_name': 'workflow'})
+    assert win.validateWorkflowGraph(log_errors=False)[1] == [
+        f"Card ID={segmSave.card_id} ('Save segmentation') has missing "
+        "required input port(s): 1."
+    ]
+    second.dialog.close()
+
+
+def test_measurements_of_another_segmentation_are_issues(loadedWin):
+    """Measurements connected to input 2 of a Save segmentation card are
+    an issue when they were computed on another segmentation than its
+    input 1 (the run refused them only after the cards upstream ran)."""
+    win = loadedWin
+    measured = _addCard(win, 'input_segmentation')
+    other = _addCard(win, 'input_segmentation', y=100)
+    measCard = _addCard(win, 'set_measurements', x=250)
+    saveCard = _addCard(win, 'save_segmentation', x=500)
+    _connect(win, measured, 0, measCard, 0)
+    _connect(win, other, 0, saveCard, 0)
+    _connect(win, measCard, 0, saveCard, 1)
+    errors, issueCards, _lines = win._analyzeWorkflowGraphIssues()
+    assert [error for error in errors if 'another segmentation' in error] == [
+        f"The measurements connected to input 2 of card "
+        f"ID={saveCard.card_id} ('Save segmentation') are computed by card "
+        f"ID={measCard.card_id} ('Set measurements') on another "
+        "segmentation than the one connected to input 1: connect input 1 "
+        "of both cards to the same output."
+    ]
+    assert {saveCard.card_id, measCard.card_id} <= issueCards
+
+
+def _waitForRun(win, timeout_s=30):
+    deadline = time.monotonic() + timeout_s
+    while win._runExecution is not None:
+        assert time.monotonic() < deadline, 'The workflow run did not end'
+        QTest.qWait(10)
+
+
+@pytest.mark.slow
+def test_run_workflow_saves_the_image(loadedWin, expPath, tmp_path, monkeypatch):
+    """Run workflow saves the workflow first (it runs the saved folder,
+    as `acdc -p`), runs it in a worker thread with the window disabled and
+    reports the end; a problem of the data is reported with the card."""
+    win = loadedWin
+    imgCard = _addCard(win, 'input_image')
+    saveCard = _addCard(win, 'save_image', x=250)
+    _connect(win, imgCard, 0, saveCard, 0)
+    save_dir = str(tmp_path / 'workflow')
+    monkeypatch.setattr(win, 'selectSaveFolder', lambda save=True: save_dir)
+    images_path = os.path.join(expPath, 'Position_1', 'Images')
+    saved_path = os.path.join(images_path, f'{BASENAME}workflow.tif')
+
+    shown = _record(monkeypatch, answers=('Cancel',))
+    win._onRunWorkflowTriggered()
+    assert [title for title, _ in shown] == ['Save the workflow first']
+    assert win.loadedWorkflowPath is None and win._runExecution is None
+
+    shown = _record(monkeypatch, answers=('Save and run',))
+    win._onRunWorkflowTriggered()
+    assert win.loadedWorkflowPath == save_dir and not win.unsaved_work
+    assert os.path.isfile(os.path.join(save_dir, 'workflow.ini'))
+    assert not win.isEnabled() and win.progressWin.isVisible()
+    _waitForRun(win)
+    assert win.isEnabled() and not win.progressWin.isVisible()
+    assert [title for title, _ in shown] == [
+        'Save the workflow first', 'Workflow run completed'
+    ]
+    phase = skimage.io.imread(os.path.join(images_path, f'{BASENAME}phase.tif'))
+    assert np.array_equal(skimage.io.imread(saved_path), phase)
+
+    # Saved and unchanged: runs without asking to save, but asks before
+    # overwriting the saved image
+    with open(saved_path, 'rb') as file:
+        saved = file.read()
+    shown = _record(monkeypatch, answers=('Cancel',))
+    win._onRunWorkflowTriggered()
+    ((title, text),) = shown
+    assert title == 'Overwrite existing files?' and saved_path in text
+    assert win._runExecution is None and win.isEnabled()
+    with open(saved_path, 'rb') as file:
+        assert file.read() == saved
+
+    # Closing the window while a prompt of the run is open (not modal) is
+    # refused: the run would start on a closed window
+    closed = []
+
+    def closeAndCancel(paths):
+        closed.append(win.close())
+        return False
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(win, '_askOverwriteExistingFiles', closeAndCancel)
+        win._onRunWorkflowTriggered()
+    assert closed == [False] and not win.closeGUI
+
+    os.remove(os.path.join(images_path, f'{BASENAME}phase.tif'))
+    shown = _record(monkeypatch, answers=('Overwrite',))
+    win._onRunWorkflowTriggered()
+    _waitForRun(win)
+    assert win.isEnabled()
+    assert [title for title, _ in shown] == [
+        'Overwrite existing files?', 'Workflow run failed'
+    ]
+    text = shown[-1][1]
+    assert '"phase"' in text and f'card {imgCard.card_id}' in text
 
 
 # --- segmentation card dialogs ---
@@ -3094,6 +3371,7 @@ def test_closing_the_metadata_editor_after_a_refused_ok_is_a_cancel(
     """Sizes that do not fit the image shape ("Let me correct") and then
     closing the editor (X) keep the card's sizes (the refused ones were
     stored as edited: `QDialogMetadata.cancel` was already False)."""
+    loadedWin.posData.metadataFound = False
     card = _addCard(loadedWin, 'input_image')
 
     def closeAfterOk(editor):
@@ -3117,6 +3395,7 @@ def test_metadata_editor_disables_the_input_dialog(loadedWin, monkeypatch):
     is open, and an editor still open when the dialog was closed (X: a
     Cancel) changes nothing (its sizes went to the selection seen when it
     opened, also downstream)."""
+    loadedWin.posData.metadataFound = False
     card = _addCard(loadedWin, 'input_image')
     dialog = card.dialog
     enabled = []
@@ -3141,7 +3420,9 @@ def test_input_options_have_the_sizes_of_their_own_file(
     """The sizes edited for `mGFP` are not those of `GFP`: an option's file
     is matched exactly (`GFP` found `mGFP.tif`, both shared one cached
     entry). `getContent()['edited_sizes']` gives the run the edited sizes
-    of the current selection; contents without it (older files) load."""
+    of the current selection; contents without it (older files) load. An
+    Ok without changes edits nothing (the sizes of the first Position were
+    kept for good, and the run refused Positions with other sizes)."""
     images_path = tmp_path / 'Images'
     os.makedirs(images_path)
     for channel in ('GFP', 'mGFP'):
@@ -3152,16 +3433,21 @@ def test_input_options_have_the_sizes_of_their_own_file(
     posData = SimpleNamespace(
         images_path=str(images_path), basename=BASENAME, SizeT=2, SizeZ=1,
         SizeY=10, SizeX=10, img_data_shape=(2, 10, 10), metadata_df=None,
+        metadataFound=False,
     )
     dialog = workflow_dialogs_input_data.WorkflowInputDataDialog(
         ['GFP', 'mGFP'], 'image', posData=posData
     )
     outputs = []
     dialog.sigSetOutputs.connect(outputs.append)
-    _clickEditorOk(monkeypatch, SizeT=1, SizeZ=2)
+    _clickEditorOk(monkeypatch)
     try:
         dialog.show()
         dialog.selection_widget.setCurrentText('mGFP')
+        dialog.editSelectionMetadata()
+        assert dialog.getContent()['edited_sizes'] is None
+
+        _clickEditorOk(monkeypatch, SizeT=1, SizeZ=2)
         dialog.editSelectionMetadata()
         assert dialog.getContent()['edited_sizes'] == {'SizeT': 1, 'SizeZ': 2}
 
@@ -3180,12 +3466,13 @@ def test_input_options_have_the_sizes_of_their_own_file(
         dialog.deleteLater()
 
 
-def test_segmentation_option_saved_as_2d_is_checked_without_z(
+def test_options_of_data_with_metadata_csv_are_not_edited(
         loadedWin, expPath, monkeypatch
     ):
-    """The metadata editor of a segmentation of z-stack data saved as 2D
-    checks its sizes against the image shape without the z axis (the 4D
-    image shape refused every Ok: "the number of z-slices MUST be 3")."""
+    """Metadata... does not edit an option of data with a metadata.csv:
+    the run reads each Position's metadata.csv and refused the edited
+    sizes (e.g. an unchanged Ok on a segmentation of z-stack data saved as
+    2D sent SizeZ 1)."""
     skimage.io.imsave(
         os.path.join(expPath, 'Position_1', 'Images', f'{BASENAME}phase.tif'),
         np.zeros((2, 3, 10, 10), dtype=np.uint16), check_contrast=False
@@ -3201,9 +3488,9 @@ def test_segmentation_option_saved_as_2d_is_checked_without_z(
     shown = _answerPrompts(monkeypatch)
     card._openDialog()
     card.dialog.editSelectionMetadata()
-    assert shown == []
-    assert shapes == [(2, 10, 10)]
-    assert card.dialog.getContent()['edited_sizes'] == {'SizeT': 2, 'SizeZ': 1}
+    assert [title for title, _ in shown] == ['Sizes from metadata.csv']
+    assert shapes == []
+    assert card.dialog.getContent()['edited_sizes'] is None
     _clickOk(card.dialog)
 
 
