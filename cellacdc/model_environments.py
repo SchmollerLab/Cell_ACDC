@@ -335,7 +335,9 @@ MODEL_ENVS = {
     'BABY': {
         'python': '3.10',
         'packages': [
-            # TF 2.13 pins typing-extensions<4.6, incompatible with the HTTP runtime.
+            # TF 2.12.1 and 2.13 pin typing-extensions<4.6, which breaks the
+            # pydantic of the HTTP runtime: the typing-extensions pin below
+            # makes pip pick TF 2.12.0 (BABY runs with typing-extensions 4.16).
             {'pkg_name': 'tensorflow', 'min_version': '2.12',
              'include_lower_version': True, 'max_version': '2.13'},
             {'pkg_name': 'numpy', 'max_version': '1.24'},

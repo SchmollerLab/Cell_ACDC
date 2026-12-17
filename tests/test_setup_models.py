@@ -24,7 +24,10 @@ def test_acdc_model_flags_set_up_the_environments(monkeypatch):
     monkeypatch.setattr(environment, 'get_or_create_model_env', setup)
     monkeypatch.setattr(_run, '_download_model_weights', weights)
     _parse_acdc_args(
-        monkeypatch, ['-y', '--cellpose_v3', '--StarDist', '--cpModelsDownload']
+        monkeypatch, [
+            '-y', '--cellpose_v3', '--StarDist', '--cpModelsDownload',
+            '--cpv4ModelsDownload',
+        ]
     )
     _run.download_model_params()
     assert [call.args[0] for call in setup.call_args_list] == [
@@ -119,15 +122,27 @@ def test_acdc_flags_set_up_promptable_models_and_trackers(monkeypatch, capsys):
         ],
     ),
     (
-        # cellpose 4.2
+        # cellpose >= 4.2 without dinov3: the cpdino models are skipped
         'cellpose_v4',
         {'cellpose.models': {
-            'MODEL_NAMES': ['cpsam', 'cpdino'], 'cache_model_path': None,
+            'MODEL_NAMES': ['cpsam_v2', 'cpdino', 'cpdino-vitb', 'cpsam'],
+            'cache_model_path': None, 'model_path': None,
         }},
-        [('cache_model_path', 'cpsam'), ('cache_model_path', 'cpdino')],
+        [('cache_model_path', 'cpsam_v2'), ('cache_model_path', 'cpsam')],
     ),
     (
-        # cellpose 4.0
+        'cellpose_v4',
+        {'cellpose.models': {
+            'MODEL_NAMES': ['cpsam_v2', 'cpdino', 'cpsam'],
+            'cache_model_path': None, 'CPDINO': object,
+        }},
+        [
+            ('cache_model_path', 'cpsam_v2'), ('cache_model_path', 'cpdino'),
+            ('cache_model_path', 'cpsam'),
+        ],
+    ),
+    (
+        # cellpose 4.0-4.1
         'cellpose_v4',
         {'cellpose.models': {'MODEL_NAMES': ['cpsam'], 'model_path': None}},
         [('model_path', 'cpsam')],

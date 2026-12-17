@@ -18,7 +18,9 @@ from . import printl
 from . import load
 from . import error_up_str
 from . import issues_url
-from cellacdc.myutils import filesystem, misc, segm_models, table_utils
+from cellacdc.myutils import (
+    filesystem, misc, segm_models, table_utils, terminal_line
+)
 from . import config
 from cellacdc.core import (
     segmentation as core_segmentation,
@@ -53,24 +55,43 @@ class CallbackCliSignal:
         self.func(*args)
 
 class TerminalProgressBar:
-    """Draws the frames that a model's `segment3DT` reports with the
-    `create_tqdm`, `progress_tqdm` and `signal_close_tqdm` signals."""
+    """The bar that a model's `segment3DT` opens with the `create_tqdm`,
+    `progress_tqdm` and `signal_close_tqdm` signals, for its frames or for
+    its own work before or after them (preprocessing, labelling). It is
+    drawn in the terminal unless the step clock's line is on
+    (`terminal_line`), which shows its `count`."""
     def __init__(self):
         self.pbar = None
+        self.n = 0
+        # 0 while no bar is open
+        self.total = 0
 
     def create(self, total):
         self.close()
+        self.n = 0
+        self.total = total
+        if terminal_line.is_on():
+            return
         # No fixed width: a line wider than the terminal wraps, and every
         # redraw then leaves a line behind
         self.pbar = tqdm(total=total, unit='frame')
 
     def update(self, step):
-        self.pbar.update(step)
+        self.n += step
+        if self.pbar is not None:
+            self.pbar.update(step)
 
     def close(self):
         if self.pbar is not None:
             self.pbar.close()
         self.pbar = None
+        self.total = 0
+
+    def count(self):
+        """`(done, total)` of the open bar, or None."""
+        if not self.total:
+            return None
+        return self.n, self.total
 
 class KernelCliSignals:
     def __init__(self, logger_func):
@@ -80,10 +101,10 @@ class KernelCliSignals:
         self.innerProgressBar = HeadlessSignal(int)
         self.resetInnerPbar = HeadlessSignal(int)
         self.sigStep = HeadlessSignal(str)
-        pbar = TerminalProgressBar()
-        self.progress_tqdm = CallbackCliSignal(pbar.update)
-        self.signal_close_tqdm = CallbackCliSignal(pbar.close)
-        self.create_tqdm = CallbackCliSignal(pbar.create)
+        self.modelBar = TerminalProgressBar()
+        self.progress_tqdm = CallbackCliSignal(self.modelBar.update)
+        self.signal_close_tqdm = CallbackCliSignal(self.modelBar.close)
+        self.create_tqdm = CallbackCliSignal(self.modelBar.create)
         self.debug = HeadlessSignal(object)
         self.critical = HeadlessSignal(object)
 
@@ -370,7 +391,10 @@ class _WorkflowKernel:
             raise error
         
         self.logger.info('='*50)
-        if error is not None:
+        if isinstance(error, MasksNot2DError):
+            # A settings choice, not a bug: no traceback or issue link
+            self.logger.warning(f'[WARNING]: {error}')
+        elif error is not None:
             self.logger.exception(traceback.format_exc())
             print('-'*60)
             self.logger.info(f'[ERROR]: {error}{error_up_str}')
@@ -392,6 +416,24 @@ class _WorkflowKernel:
             )
         self.logger.info('='*50)
         exit()
+
+class MasksNot2DError(ValueError):
+    """The model returned masks that are not 2D while 2D masks were
+    selected: a user choice to change, shown as a warning (not as a bug)
+    by `segmWin.workerCritical`."""
+
+def check_2D_masks_from_zstack(lab, model_name):
+    """With 2D masks the model given all the z-slices ("Pass all z-slices
+    to the model", e.g. BABY) must return 2D masks (#1361)."""
+    if np.ndim(lab) == 2:
+        return
+    raise MasksNot2DError(
+        f'{model_name} returned segmentation masks with shape '
+        f'{np.shape(lab)} from all the z-slices, but 2D masks were '
+        'selected. Please, activate "Work with 3D segmentation masks '
+        '(z-stack)" to segment the entire z-stack, or use z-slices or a '
+        'projection from Data prep. Thank you for your patience!'
+    )
 
 class SegmKernel(_WorkflowKernel):
     def __init__(self, logger, log_path, is_cli):
@@ -645,6 +687,17 @@ class SegmKernel(_WorkflowKernel):
             and not getattr(self, 'reduce_memory_usage', False)
         )
     
+    @exception_handler_cli
+    def start_model(self, img_path):
+        """Start the model before the first Position (`img_path`), as
+        `segmWin` does. Started in `run`, it counts as the first
+        Position's loading, and the time left in all charges it again to
+        every Position after it."""
+        posData = load.loadData(img_path, self.user_ch_name)
+        posData.getBasenameAndChNames()
+        posData.buildPaths()
+        self.init_segm_model(posData)
+
     @exception_handler_cli
     def init_tracker(
             self, do_tracking, track_params, tracker_name='', tracker=None
@@ -934,7 +987,11 @@ class SegmKernel(_WorkflowKernel):
                     self.signals.progressBar.emit(1)
             else:
                 lab_stack = []
-                pbar = tqdm(total=len(img_data), ncols=100)
+                # The step clock's line shows the frames when it is on
+                pbar = tqdm(
+                    total=len(img_data), ncols=100,
+                    disable=terminal_line.is_on()
+                )
                 for t, img in enumerate(img_data):
                     if self.second_channel_name is not None:
                         img = self.model.second_ch_img_to_stack(
@@ -946,6 +1003,8 @@ class SegmKernel(_WorkflowKernel):
                         preproc_recipe=self.preproc_recipe, 
                         posData=posData
                     )
+                    if self.use3DdataFor2Dsegm and not self.isSegm3D:
+                        check_2D_masks_from_zstack(lab, self.model_name)
                     lab_stack.append(lab)
                     if self.innerPbar_available:
                         self.signals.innerProgressBar.emit(1)
@@ -968,6 +1027,8 @@ class SegmKernel(_WorkflowKernel):
                 preproc_recipe=self.preproc_recipe, 
                 posData=posData
             )
+            if self.use3DdataFor2Dsegm and not self.isSegm3D:
+                check_2D_masks_from_zstack(lab_stack, self.model_name)
             self.signals.progressBar.emit(1)
             # lab_stack = smooth_contours(lab_stack, radius=2)
 
@@ -984,7 +1045,10 @@ class SegmKernel(_WorkflowKernel):
         if self.do_postprocess:
             self.signals.sigStep.emit('postprocess')
             if posData.SizeT > 1:
-                pbar = tqdm(total=len(lab_stack), ncols=100)
+                pbar = tqdm(
+                    total=len(lab_stack), ncols=100,
+                    disable=terminal_line.is_on()
+                )
                 for t, lab in enumerate(lab_stack):
                     lab_cleaned = core_segmentation.post_process_segm(
                         lab, **self.standard_postrocess_kwargs
@@ -2881,8 +2945,11 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         velocities_pxl, velocities_um = core_tracking.compute_twoframes_velocity(
             prev_lab, lab, spacing=spacing
         )
-        acdc_df['velocity_pixel'] = velocities_pxl
-        acdc_df['velocity_um'] = velocities_um
+        # In label order, assigned by ID: the rows of the GUI tables follow
+        # the objects, not sorted after ID edits or local updates
+        IDs = np.unique(lab[lab > 0])
+        acdc_df['velocity_pixel'] = pd.Series(velocities_pxl, index=IDs)
+        acdc_df['velocity_um'] = pd.Series(velocities_um, index=IDs)
         return acdc_df
     
     def _add_combined_metrics(self, posData, df, saveDataWorker=None):

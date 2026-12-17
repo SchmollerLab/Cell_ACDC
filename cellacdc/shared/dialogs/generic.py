@@ -314,6 +314,7 @@ class QDialogCombobox(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         QDialog.show(self)
         if block:
             self.loop = QEventLoop()
@@ -382,6 +383,7 @@ class QDialogEntriesWidget(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -866,6 +868,7 @@ class QLineEditDialog(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         QTimer.singleShot(10, self.entryWidget.selectAll)
         if block:
@@ -1379,6 +1382,7 @@ class SearchableListboxDialog(dialogs_base.QBaseDialog):
         self.sigOk.emit(result)
     
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show(block=False)
         desiredWidthFractionOfScreen = 1/2
         screenGeometry = self.screen().geometry()

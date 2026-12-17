@@ -1038,6 +1038,10 @@ def regionprops_table(labels, props, logger_func=None):
     pbar = tqdm(total=len(props), ncols=100, leave=False)
     for prop in props:
         pbar.set_description(f'Computing "{prop}"')
+        if PROPS_DTYPES.get(prop) in (int, float):
+            # NaN column also when every object fails (None would give an
+            # object column), else the callers' zero pre-fill is saved
+            rp_table[prop] = [np.nan]*len(rp)
         for o, obj in enumerate(rp):
             try:
                 additional_rp_error = additional_rp_errors[o]
@@ -1050,8 +1054,6 @@ def regionprops_table(labels, props, logger_func=None):
                 metric = getattr(obj, prop)
                 _type = PROPS_DTYPES[prop]
                 if _type == int or _type == float:
-                    if prop not in rp_table:
-                        rp_table[prop] = empty_metric.copy()
                     rp_table[prop][o] = metric
                 elif _type == tuple:
                     for m, val in enumerate(metric):

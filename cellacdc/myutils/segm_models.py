@@ -399,18 +399,17 @@ def get_list_of_models():
         if not os.path.exists(os.path.join(_path, 'acdcSegment.py')):
             continue
         
-        if name == 'thresholding':
-            name = 'Automatic thresholding'
-        
         models.add(name)
-    
-    if not os.path.exists(models_list_file_path):
-        return natsorted(list(models), key=str.casefold)
-    
-    cp = config.ConfigParser()
-    cp.read(models_list_file_path)
-    models.update(cp.sections())
-    return natsorted(list(models), key=str.casefold)
+
+    if os.path.exists(models_list_file_path):
+        cp = config.ConfigParser()
+        cp.read(models_list_file_path)
+        models.update(cp.sections())
+    # Folder names, in the order of the names shown
+    return natsorted(
+        models,
+        key=lambda name: myutils_models.model_display_name(name).casefold()
+    )
 
 def get_list_of_promptable_models():
     models = set()

@@ -166,7 +166,7 @@ class LoadDataGuiElements:
             win = dialogs_file_selection.filenameDialog(
                 basename=basename,
                 hintText='Insert a <b>filename</b> for the segmentation file:',
-                existingNames=existingEndNames
+                existingNames=existingEndNames, parent=self
             )
             win.exec_()
             if win.cancel:
@@ -230,8 +230,9 @@ class LoadDataGuiElements:
             ask_TimeIncrement=True,
             ask_PhysicalSizes=True,
             singlePos=False,
-            save=True, 
-            warnMultiPos=True
+            save=True,
+            warnMultiPos=True,
+            askSegm3DIfNotClicked=self.isNewFile
         )
         if not proceed:
             self.loadingDataAborted()

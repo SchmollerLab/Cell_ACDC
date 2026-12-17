@@ -73,8 +73,8 @@ name = "Francesco Padovani and Benedikt Mairhoermann"
 email = "francesco.padovani@helmholtz-muenchen.de"
 
 [project.readme]
-file = "README.rst"
-content-type = "text/x-rst"
+file = "README.md"
+content-type = "text/markdown"
 
 [project.urls]
 "GitHub page" = "https://github.com/SchmollerLab/Cell_ACDC"
@@ -110,14 +110,17 @@ cellacdc = "cellacdc.__main__:run"
 acdc = "cellacdc.__main__:run"
 Cell-ACDC = "cellacdc.__main__:run"
 acdc-setup-models = "cellacdc.service.setup_models:main"
+acdc-data = "cellacdc.data_cli:main"
 
 [tool.setuptools]
 include-package-data = true
 
 [tool.setuptools.packages.find]
 include = ["cellacdc*"]
-exclude = ["cellacdc.docs*"]
-namespaces = false
+# Folders without __init__.py (resources, premade_configurations, ...) are
+# packages too, else setuptools warns that it may stop shipping their files
+exclude = ["cellacdc.docs.source.*"]
+namespaces = true
 
 [tool.setuptools.package-data]
 # Read at runtime by html_utils.get_tooltips_from_docs (GUI tooltips)

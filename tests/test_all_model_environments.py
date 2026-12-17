@@ -1,7 +1,11 @@
 r"""Opt-in integration tests that install and run every public segmentation model.
 
 PowerShell:
+    $env:ACDC_TEST_IMAGE_PATH = "C:\path\to\single_2D_frame.tif"
     python -X faulthandler -m pytest .\tests\test_all_model_environments.py -v -s --tb=short
+
+The sample image is `IMAGE_PATH` below or, if that is not set, the environment
+variable ACDC_TEST_IMAGE_PATH. Without either the tests are skipped.
 
 These tests can download large dependencies and model weights. They use isolated
 model environments only, never fall back to the main interpreter, and default to
@@ -33,14 +37,18 @@ MODEL_NAMES = sorted(
     if not path.parent.name.startswith("_")
     and model_env_name(path.parent.name) is not None
 )
+# A path set here wins over the environment variable
 IMAGE_PATH = (
-    # r'/home/stegosaurus/Downloads/JA E#15.10 B7_001_001_s01_DAPI.tif'
-)
+    # r"C:\path\to\single_2D_frame.tif"
+) or os.environ.get("ACDC_TEST_IMAGE_PATH", "")
 pytestmark = [
     pytest.mark.models,
     pytest.mark.skipif(
         not IMAGE_PATH,
-        reason="Set IMAGE_PATH to enable dependency/weight downloads and inference.",
+        reason=(
+            "Set IMAGE_PATH or the environment variable ACDC_TEST_IMAGE_PATH "
+            "to enable dependency/weight downloads and inference."
+        ),
     ),
 ]
 
@@ -56,7 +64,7 @@ def sample_image():
 
 
 @pytest.fixture(scope="module", params=MODEL_NAMES)
-def model_spec(request):
+def model_spec(request, allow_package_installs):
     name = request.param
     print(f"\n[{name}] Preparing isolated environment", flush=True)
     try:
@@ -123,6 +131,9 @@ def test_model_segments_sample_tiff(model_spec, sample_image):
     if name == "BABY":
         # The default 5z model cannot run on a single 2D frame.
         init_kwargs["model_name"] = "yeast-alcatras-brightfield-sCMOS-60x-1z"
+        # The model's pixel size: the default 1.0 um upscales the image 5.5x
+        # (a 1024x1024 frame ran for over 15 min with 23 GB on the CPU)
+        segment_kwargs["PhysicalSizeX"] = 0.182
     for params in (init_kwargs, segment_kwargs):
         if "device_type" in params:
             params["device_type"] = "cpu"

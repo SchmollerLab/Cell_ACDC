@@ -198,7 +198,8 @@ def check_install_baby():
         include_lower_version=True,
         max_version='2.13'
     )
-    # TF 2.13 pins typing-extensions<4.6, incompatible with pydantic/fastapi
+    # TF 2.12.1 and 2.13 pin typing-extensions<4.6, incompatible with
+    # pydantic/fastapi (see the BABY entry of model_environments.py)
     installs.check_install_package(
         'typing-extensions', 
         import_pkg_name='typing_extensions', 
@@ -477,7 +478,7 @@ def _warn_install_gpu(model_name, ask_installs, qparent=None, python_exec=None):
                 pypi_name = 'torch-directml',
                 return_outcome=True,
                 python_exec=python_exec,
-                qparent=qparent,
+                parent=qparent,
             )
             if python_exec in (None, sys.executable):
                 installs.purge_module('torch')

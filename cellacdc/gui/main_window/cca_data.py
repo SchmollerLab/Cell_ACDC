@@ -18,6 +18,7 @@ from cellacdc import exception_handler, disableWindow
 from cellacdc import base_cca_dict
 from cellacdc import cca_df_colnames
 from cellacdc import load, html_utils
+from cellacdc.core import labels as core_labels
 from ..dialogs import editing as gui_dialogs_editing
 from ..workers import annotation_checks as gui_workers_annotation_checks
 from cellacdc.myutils import table_utils
@@ -722,42 +723,12 @@ class CcaDataGuiElements:
         posData.frame_i = current_frame_i
         self.get_data()
 
-    def _getCcaCostMatrix(
-            self, numCellsG1, numNewCells, IDsCellsG1, newIDs_contours
-        ):
-        posData = self.data[self.pos_i]
-        dataDict = posData.allData_li[posData.frame_i]
-        dist_matrix_df = dataDict.get('obj_to_obj_dist_cost_matrix_df')
-        if dist_matrix_df is None:
-            cost = np.full((numCellsG1, numNewCells), np.inf)
-            for obj in posData.rp:
-                ID = obj.label
-                try:
-                    i = IDsCellsG1.index(ID)
-                except ValueError:
-                    continue
-
-                cont = self.getObjContours(obj) # here 3D always is correct!
-                i = IDsCellsG1.index(ID)
-                
-                # Get distance from cell in G1 and all other new cells
-                for j, newID_cont in enumerate(newIDs_contours):
-                    min_dist, nearest_xy = self.nearest_point_2Dyx(
-                        cont, newID_cont
-                    )
-                    cost[i, j] = min_dist
-            
-            return cost
-
-        cost = dist_matrix_df.loc[IDsCellsG1, posData.new_IDs].values
-        
-        return cost
-
     def autoCca_df(self, enforceAll=False):
         """
         Assign each bud to a mother with scipy linear sum assignment
         (Hungarian or Munkres algorithm). First we build a cost matrix where
-        each (i, j) element is the minimum distance between bud i and mother j.
+        each (i, j) element is the minimum distance between the cell in G1 i
+        (`IDsCellsG1`) and the new cell j (`posData.new_IDs`).
         Then we minimize the cost of assigning each bud to a mother, and finally
         we write the assignment info into cca_df
         """
@@ -790,6 +761,8 @@ class CcaDataGuiElements:
         # by going previous and we want to check if this cell could be a
         # "better" mother for those non manually corrected buds
         curr_df = posData.allData_li[posData.frame_i]['acdc_df']
+        # Before `isLastVisitedAgainCca` keeps only the buds to assign again
+        self.updateLostNewCurrentIDs()
         isLastVisitedAgain = self.isLastVisitedAgainCca(
             curr_df, enforceAll=enforceAll
         )
@@ -818,9 +791,7 @@ class CcaDataGuiElements:
         # Use stored cca_df and do not modify it with automatic stuff
         if frameAlreadyFullyAnnotated:
             return notEnoughG1Cells, proceed
-        
-        self.updateLostNewCurrentIDs()
-        
+
         # Keep only correctedAssignIDs if requested
         # For the last visited frame we perform assignment again only on
         # IDs where we didn't manually correct assignment
@@ -846,7 +817,14 @@ class CcaDataGuiElements:
             notEnoughG1Cells = False
             proceed = False
             return notEnoughG1Cells, proceed
-        
+
+        if automaticallyDividedIDs:
+            # `checkScellsGone` stored the division in the previous frame's
+            # table: read it again, else the cell whose relative is gone
+            # stays in S in this frame
+            acdc_df = posData.allData_li[posData.frame_i-1]['acdc_df']
+            prev_cca_df = acdc_df[self.cca_df_colnames].copy()
+
         if posData.cca_df is None:
             posData.cca_df = prev_cca_df[self.cca_df_colnames]
         else:
@@ -865,7 +843,22 @@ class CcaDataGuiElements:
             cca_df = pd.concat([posData.cca_df, *found_cca_df_IDs])
             unique_idx = ~cca_df.index.duplicated(keep='first')
             posData.cca_df = cca_df[unique_idx]
-        
+
+        # Assign a mother only to new cells not annotated yet or annotated as
+        # buds (S, known history), as `isLastVisitedAgainCca` does on the
+        # current table: again here for the rows it did not see (e.g., pasted
+        # by `addCcaInfoFromSingleMotherBudPairs` into a frame without cell
+        # cycle columns), else a cell with unknown history (e.g., entered the
+        # field of view) would be made a bud
+        posData.new_IDs = [
+            ID for ID in posData.new_IDs
+            if ID not in posData.cca_df.index
+            or (
+                posData.cca_df.at[ID, 'cell_cycle_stage'] == 'S'
+                and posData.cca_df.at[ID, 'is_history_known']
+            )
+        ]
+
         # If there are no new IDs we are done
         if not posData.new_IDs:
             proceed = True
@@ -902,8 +895,12 @@ class CcaDataGuiElements:
             ].index
             IDsCellsG1 = IDsCellsG1 - set(cells_S_current)
 
-        # Remove cells that disappeared
-        IDsCellsG1 = [ID for ID in IDsCellsG1 if ID in posData.IDs]
+        # Remove cells that disappeared, and the new cells to assign (a cell
+        # is not its own mother)
+        IDsCellsG1 = [
+            ID for ID in IDsCellsG1
+            if ID in posData.IDs and ID not in posData.new_IDs
+        ]
         
         numCellsG1 = len(IDsCellsG1)
         numNewCells = len(posData.new_IDs)
@@ -913,30 +910,26 @@ class CcaDataGuiElements:
             )
             return notEnoughG1Cells, proceed
 
-        # Compute new IDs contours
-        newIDs_contours = []
-        for obj in posData.rp:
-            ID = obj.label
-            if ID in posData.new_IDs:
-                cont = self.getObjContours(obj) # here 3D always is correct!
-                newIDs_contours.append(cont)
-
-        # Compute cost matrix
-        cost = self._getCcaCostMatrix(
-            numCellsG1, numNewCells, IDsCellsG1, newIDs_contours
+        # Minimum distances between the contours of the cells in G1 (rows)
+        # and of the new cells (columns), labelled by their IDs
+        dist = core_labels.object_distances(
+            [posData.rp.get_obj_from_ID(ID) for ID in IDsCellsG1],
+            [posData.rp.get_obj_from_ID(ID) for ID in posData.new_IDs],
+            metric='contour'
         )
 
         # Run hungarian (munkres) assignment algorithm
-        row_idx, col_idx = scipy.optimize.linear_sum_assignment(cost)
+        row_idx, col_idx = scipy.optimize.linear_sum_assignment(
+            dist.to_numpy()
+        )
+        mothIDs = dist.index[row_idx].tolist()
+        budIDs = dist.columns[col_idx].tolist()
         
         # New mother cells
-        newMothIDs = {IDsCellsG1[i] for i in row_idx}
+        newMothIDs = set(mothIDs)
         
         # Assign buds to mothers
-        for i, j in zip(row_idx, col_idx):
-            mothID = IDsCellsG1[i]
-            budID = posData.new_IDs[j]
-            
+        for mothID, budID in zip(mothIDs, budIDs):
             relID = None
             # If we are repeating assignment for the bud then we also have to
             # correct the possibily wrong mother --> it goes back to 
@@ -1410,7 +1403,9 @@ class CcaDataGuiElements:
             posData.allData_li[i]['cca_df'] = cca_df.copy()
         
         if self.annotateSingleMotherBudPairButton.isChecked():
-            self.storeSingleMotherBudPairData(cca_df)
+            # The rows of the stored frame, not of the current one (e.g.,
+            # the frames corrected after annotating a division)
+            self.storeSingleMotherBudPairData(cca_df, frame_i=i)
 
         if autosave:
             self.enqAutosave()
@@ -1449,25 +1444,24 @@ class CcaDataGuiElements:
         
         if 'cell_cycle_stage' not in curr_df.columns:
             return False
-        
+
+        # Assigned again: the buds (S, known history) and the new cells not
+        # annotated yet (no row, or a row without values, e.g. left by the
+        # single mother-bud pair tool). Not the new cells with unknown
+        # history, in G1 (also with "ALL the new cells"): they were made
+        # buds of themselves
+        annotated = curr_df.dropna(subset=['cell_cycle_stage'])
+        posData.new_IDs = [
+            ID for ID in posData.new_IDs
+            if ID not in annotated.index or (
+                annotated.at[ID, 'is_history_known']
+                and annotated.at[ID, 'cell_cycle_stage'] == 'S'
+            )
+        ]
         if enforceAll:
             return False
 
-        try:
-            posData.new_IDs = [
-                ID for ID in posData.new_IDs
-                if curr_df.at[ID, 'is_history_known']
-                and curr_df.at[ID, 'cell_cycle_stage'] == 'S'
-            ]
-        except Exception as err:
-            printl(curr_df)
-
         lastVisited = False
-        posData.new_IDs = [
-            ID for ID in posData.new_IDs
-            if curr_df.at[ID, 'is_history_known']
-            and curr_df.at[ID, 'cell_cycle_stage'] == 'S'
-        ]
         if posData.frame_i+1 < posData.SizeT:
             next_df = posData.allData_li[posData.frame_i+1]['acdc_df']
             if next_df is None:

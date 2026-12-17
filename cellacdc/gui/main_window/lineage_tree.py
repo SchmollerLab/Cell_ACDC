@@ -473,7 +473,6 @@ class LineageTreeGuiElements:
                 txt
                 )
 
-    @disableWindow
     def askLineageTreeChanges(self, isLeavingMode=False):
         """
         Asks the user for changes in the lineage tree.
@@ -504,10 +503,16 @@ class LineageTreeGuiElements:
         if mode != 'Normal division: Lineage tree' and not isLeavingMode:
             return
         
-        if not self.lineage_tree:
+        if not self.lineage_tree or self.original_df_lin_tree is None:
+            # Nothing to check. Return before disabling the window: this
+            # runs on every frame change
             self.clearLineageTreeBackup()
             return
-        
+
+        self._askLineageTreeChanges(isLeavingMode=isLeavingMode)
+
+    @disableWindow
+    def _askLineageTreeChanges(self, isLeavingMode=False):
         posData = self.data[self.pos_i]
         if self.clearStaleLineageTreeBackup(posData):
             return

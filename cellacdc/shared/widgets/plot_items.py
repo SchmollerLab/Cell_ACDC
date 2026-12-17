@@ -14,7 +14,6 @@ from typing import List, Union
 import os
 import numpy as np
 from math import ceil
-import skimage.draw
 import skimage.morphology
 import skimage.segmentation
 import matplotlib
@@ -27,6 +26,7 @@ import pyqtgraph as pg
 pg.setConfigOption('imageAxisOrder', 'row-major')
 from cellacdc import html_path
 from cellacdc import load
+from cellacdc.promptable_models import utils as prompt_utils
 from typing import Literal
 from tqdm import tqdm
 from cellacdc import GUI_INSTALLED
@@ -175,11 +175,12 @@ class PlotCurveItem(pg.PlotCurveItem):
     
     def mask(self):
         ymin, xmin, ymax, xmax = self.bbox()
-        _mask = np.zeros((ymax-ymin+1, xmax-xmin+1), dtype=bool)
         local_xx, local_yy = self.getLocalData()
-        rr, cc = skimage.draw.polygon(local_yy, local_xx)
-        _mask[rr, cc] = True
-        return _mask
+        # The points are the pixels under the cursor (`int` of the mouse
+        # position): pass their centers
+        return prompt_utils.lasso_mask(
+            local_yy + 0.5, local_xx + 0.5, (ymax-ymin+1, xmax-xmin+1)
+        )
     
     def getLocalData(self):
         _xx, _yy = self.getData()

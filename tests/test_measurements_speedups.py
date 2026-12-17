@@ -7,13 +7,14 @@ etc.), hence every test compares a helper with the reference operation on
 randomized inputs.
 """
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 import skimage.measure
 
-from cellacdc import measurements
+from cellacdc import cli, measurements
 from cellacdc.core import tracking as core_tracking
 
 pytestmark = pytest.mark.core
@@ -389,7 +390,7 @@ def _reference_regionprops_table(labels, props):
                 _type = measurements.PROPS_DTYPES[prop]
                 if _type == int or _type == float:
                     if prop not in rp_table:
-                        rp_table[prop] = empty_metric.copy()
+                        rp_table[prop] = [np.nan]*len(rp)
                     rp_table[prop][o] = metric
                 elif _type == tuple:
                     for m, val in enumerate(metric):
@@ -466,9 +467,34 @@ def test_regionprops_table_keeps_props_of_flat_objects():
     assert rp_table['label'] == [1, 2]
     assert rp_table['area'][1] == 6
     assert np.isfinite(rp_table['solidity'][1])
-    assert rp_table['aspect_ratio'][1] is None
+    assert np.isnan(rp_table['aspect_ratio'][1])
     assert set(rp_errors) <= {'circularity', 'roundness', 'aspect_ratio'}
     assert rp_errors['aspect_ratio']['ids'] == [2]
+
+
+def test_regionprops_table_keeps_columns_when_every_object_is_flat():
+    # A missing column left the callers' zero pre-fill in the saved table
+    lab = np.zeros((10, 10), np.uint16)
+    lab[8, 2:8] = 2  # only a line
+    props = ('area', 'circularity', 'roundness', 'aspect_ratio')
+
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        rp_table, rp_errors = measurements.regionprops_table(
+            lab, props, logger_func=lambda *args: None
+        )
+        zeros = pd.DataFrame(
+            {'circularity': [0.0]}, index=pd.Index([2], name='Cell_ID')
+        )
+        df, _ = measurements.add_regionprops_metrics(
+            zeros, lab, props, logger_func=lambda *args: None
+        )
+
+    assert rp_table['area'] == [6]
+    for prop in ('circularity', 'roundness', 'aspect_ratio'):
+        assert np.isnan(rp_table[prop][0])
+        assert rp_errors[prop]['ids'] == [2]
+        assert np.isnan(df.at[2, prop])
 
 
 def _reference_twoframes_velocity(prev_lab, lab, spacing=None):
@@ -500,3 +526,29 @@ def test_compute_twoframes_velocity_matches_reference():
             assert len(res_list) == len(exp_list)
             for a, b in zip(res_list, exp_list):
                 _assert_same_value(a, b)
+
+
+def test_saved_velocities_go_to_their_cells():
+    """The velocities (in label order) were assigned to the rows by
+    position: the GUI tables follow the objects, whose order is not sorted
+    after an ID edit or a local update (rows 2, 3, 1 here)."""
+    prev_lab = np.zeros((20, 20), dtype=np.uint16)
+    prev_lab[1:4, 1:4] = 1
+    prev_lab[10:13, 1:4] = 2
+    prev_lab[1:4, 10:13] = 3
+    lab = prev_lab.copy()
+    lab[lab == 1] = 0
+    lab[11:14, 11:14] = 1  # only cell 1 moves
+    acdc_df = pd.DataFrame(index=pd.Index([2, 3, 1], name='Cell_ID'))
+    kernel = SimpleNamespace(
+        sizeMetricsToSave=['velocity_pixel', 'velocity_um'], isSegm3D=False
+    )
+    posData = SimpleNamespace(PhysicalSizeY=0.5, PhysicalSizeX=0.5)
+
+    acdc_df = cli.ComputeMeasurementsKernel._add_velocity_measurement(
+        kernel, acdc_df, prev_lab, lab, posData
+    )
+
+    assert acdc_df.loc[[2, 3], 'velocity_pixel'].tolist() == [0, 0]
+    assert acdc_df.at[1, 'velocity_pixel'] == pytest.approx(np.hypot(10, 10))
+    assert acdc_df.at[1, 'velocity_um'] == pytest.approx(np.hypot(5, 5))

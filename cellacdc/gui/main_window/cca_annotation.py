@@ -6,6 +6,7 @@ import re
 import traceback
 import uuid
 from typing import Literal
+import numpy as np
 import pandas as pd
 from qtpy.QtCore import QTimer
 from qtpy.QtWidgets import QMessageBox
@@ -98,6 +99,9 @@ class CcaManualAnnotationGuiElements:
         posData = self.data[self.pos_i]
         is_history_known = posData.cca_df.at[ID, 'is_history_known']
         relID = posData.cca_df.at[ID, 'relative_ID']
+        if relID == ID:
+            # Assigned to itself (old `autoCca_df` bug): no relative to restore
+            relID = -1
         if relID in posData.cca_df.index:
             relID_cca = self.getStatus_RelID_BeforeEmergence(ID, relID)
 
@@ -241,30 +245,35 @@ class CcaManualAnnotationGuiElements:
         cca_df = self.get_cca_df(
             frame_i=frame_i-1, return_df=True
         )
-        if moth_bud_pairs_cca is None:
-            ref_cca_df = cca_df
-        elif ID in moth_bud_pairs_cca.index:
+        ref_cca_df = cca_df
+        if moth_bud_pairs_cca is not None and ID in moth_bud_pairs_cca.index:
             ref_cca_df = moth_bud_pairs_cca
-        elif cca_df is not None:
-            ref_cca_df = cca_df
+
+        if ref_cca_df is None or ID not in ref_cca_df.index:
+            return
 
         gen_num = ref_cca_df.at[ID, 'generation_num']
 
-        # Store in the past frames that division has been annotated
+        # Store in the past frames that division has been annotated.
+        # NOTE: when `ID` is the mother, the first frames of the cycle are
+        # before the bud emerged: setting a value for `relID` there would
+        # add a row (all NaN) for a cell that does not exist
         for past_frame_i in range(frame_i-1, -1, -1):
             prev_moth_bud_pairs_cca = self._getSMBPCcaDfWillDivide(
                 past_frame_i, frame_i, ID, gen_num
             )
             if prev_moth_bud_pairs_cca is not None:
                 prev_moth_bud_pairs_cca.at[ID, 'will_divide'] = 1
-                prev_moth_bud_pairs_cca.at[relID, 'will_divide'] = 1
+                if relID in prev_moth_bud_pairs_cca.index:
+                    prev_moth_bud_pairs_cca.at[relID, 'will_divide'] = 1
 
             past_cca_df = self._getCcaDfWillDivide(
                 past_frame_i, frame_i, ID, prev_moth_bud_pairs_cca, gen_num
             )
             if past_cca_df is not None:
                 past_cca_df.at[ID, 'will_divide'] = 1
-                past_cca_df.at[relID, 'will_divide'] = 1
+                if relID in past_cca_df.index:
+                    past_cca_df.at[relID, 'will_divide'] = 1
 
                 self.store_cca_df(
                     cca_df=past_cca_df, frame_i=past_frame_i, autosave=False
@@ -593,10 +602,6 @@ class CcaManualAnnotationGuiElements:
             self.store_cca_df()
 
         # Update cell cycle info LabelItems
-        self.ax1_newMothBudLinesItem.setData([], [])
-        self.ax1_oldMothBudLinesItem.setData([], [])
-        self.ax2_newMothBudLinesItem.setData([], [])
-        self.ax2_oldMothBudLinesItem.setData([], [])
         self.drawAllMothBudLines()
         self.setAllTextAnnotations()
 
@@ -1675,8 +1680,12 @@ class CcaManualAnnotationGuiElements:
             self.annotateSingleMothBudPairState['frame_i_to_restore'] = (
                 posData.frame_i
             )
-            self.annotateSingleMothBudPairState['last_cca_frame_i'] = (
-                self.navigateScrollBar.maximum()-1
+            # Also from the data: after Left, Left, Right the scroll bar
+            # maximum leaves out the last annotated frame (the tool would
+            # replace its table with the pair's rows)
+            self.annotateSingleMothBudPairState['last_cca_frame_i'] = max(
+                self.navigateScrollBar.maximum()-1,
+                self.get_last_cca_frame_i()
             )
             self.updateSingleMotherBudPairLastAnnotatedFrame()
             
@@ -1742,6 +1751,16 @@ class CcaManualAnnotationGuiElements:
     def manualAnnotPast_cb(self, checked):
         posData = self.data[self.pos_i]
         if checked:
+            # Set before anything redraws: the title, frame navigation and
+            # the axis highlight read it while the button is checked
+            last_tracked_i = self.navigateScrollBar.maximum()-1
+            self.manualAnnotState = {
+                'frame_i_to_restore': posData.frame_i,
+                'last_tracked_i': last_tracked_i,
+                # Last frame visited with the tool, moved on by `next_frame`
+                'last_tool_i': last_tracked_i,
+            }
+            state = self.manualAnnotState
             for _ in range(3):
                 self.onEscape(
                     buttonsToNotUncheck=[self.manualAnnotPastButton],
@@ -1750,11 +1769,11 @@ class CcaManualAnnotationGuiElements:
 
             self.brushButton.setChecked(True)
             self.store_data()
-            self.manualAnnotState = {
+            self.manualAnnotState.update({
                 'editID': self.editIDspinbox.value(),
                 'isAutoID': self.autoIDcheckbox.isChecked(),
                 'doWarnLostObj': self.warnLostCellsAction.isChecked(),
-            }
+            })
             self.autoIDcheckbox.setChecked(False)
             self.warnLostCellsAction.setChecked(False)
             hoverID = self.getLastHoveredID()
@@ -1768,7 +1787,13 @@ class CcaManualAnnotationGuiElements:
                     defaultTxt=self.setBrushID(return_val=True)
                 )
                 win.exec_()
-                if win.cancel:
+                # The prompt is non-modal: the mode may be off already, or
+                # turned off and on again (that activation owns the mode)
+                if self.manualAnnotState is not state:
+                    return
+                if win.cancel or not self.manualAnnotPastButton.isChecked():
+                    # Nothing (left) to restore: unchecking returns early
+                    self.manualAnnotState.pop('frame_i_to_restore', None)
                     self.manualAnnotPastButton.setChecked(False)
                     return
                 hoverID = win.EntryID
@@ -1784,14 +1809,11 @@ class CcaManualAnnotationGuiElements:
             except Exception as err:
                 pass
             
-            self.manualAnnotState['frame_i_to_restore'] = posData.frame_i
-            self.manualAnnotState['last_tracked_i'] = (
-                self.navigateScrollBar.maximum()-1
-            )
             self.ax1.sigRangeChanged.connect(self.highlightManualAnnotMode)
             self.ax1.setHighlighted(True, color='green')
         else:
-            self.setStatusBarLabel()  
+            lockedID = self.editIDspinbox.value()
+            self.setStatusBarLabel()
             self.autoIDcheckbox.setChecked(self.manualAnnotState['isAutoID'])
             self.editIDspinbox.setValue(self.manualAnnotState['editID'])
             self.warnLostCellsAction.setChecked(
@@ -1799,19 +1821,24 @@ class CcaManualAnnotationGuiElements:
             )
             frame_to_restore = self.manualAnnotState.get('frame_i_to_restore')
             if frame_to_restore is None:
-                return            
-            
+                return
+
             self.store_data()
-            self.store_manual_annot_data()
-            
-            last_tracked_i_to_restore = self.manualAnnotState['last_tracked_i']
-            self.manualAnnotRestoreLastTrackedFrame(last_tracked_i_to_restore)
-            
+            self.removeAlldelROIsCurrentFrame()
+
+            self.manualAnnotRestoreLastTrackedFrame(
+                self.manualAnnotState['last_tracked_i'],
+                self.manualAnnotState['last_tool_i'], lockedID
+            )
+
             self.logger.info(
-                f'Restoring view to frame n. {posData.frame_i+1}...'
+                f'Restoring view to frame n. {frame_to_restore+1}...'
             )
             posData.frame_i = frame_to_restore
-            self.get_data()
+            # A mode change turns the tool off when the combo box already
+            # shows the new mode: its init starts the lineage tree
+            self.get_data(lin_tree_init=False)
+            self.addExistingDelROIs()
             self.updateAllImages()
             self.updateScrollbars()
             # Disconnect only this slot, a bare `disconnect()` would also
@@ -1945,22 +1972,92 @@ class CcaManualAnnotationGuiElements:
 
         self.titleLabel.setText('Budding event prediction done.', color='g')
 
-    def manualAnnotRestoreLastTrackedFrame(self, last_tracked_i_to_restore):
-        if self.navigateScrollBar.maximum()-1 <= last_tracked_i_to_restore:
+    def manualAnnotRestoreLastTrackedFrame(
+            self, last_tracked_i_to_restore, last_tool_i, lockedID
+        ):
+        """Turning "Lock ID and annotate single object" off: the frames after
+        the last visited one (`last_tracked_i_to_restore`) are not visited
+        anymore. The frames visited with the tool (up to `last_tool_i`) keep
+        their masks as segmentation data (as `reInitLastSegmFrame`), and
+        their objects with the locked IDs (`lockedID` and those of earlier
+        uses) keep them when the frames are visited and tracked
+        (`trackingKeepLockedIDs`). Frames stored past it ("save up to frame
+        n" before using the tool) are reset without locks. Every frame keeps
+        its deletion ROIs. The locks last until the position is closed (they
+        are not saved)."""
+        if last_tool_i <= last_tracked_i_to_restore:
             return
-        
+
         posData = self.data[self.pos_i]
         for frame_i in range(last_tracked_i_to_restore+1, posData.SizeT):
+            stored = posData.allData_li[frame_i]
             data_frame_i = table_utils.get_empty_stored_data_dict()
-            
-            data_frame_i['manually_edited_lab'] = (
-                posData.allData_li[frame_i]['manually_edited_lab']
-            )
-            
+            for key in ('regionprops', 'delROIs_info', 'lockedIDs'):
+                data_frame_i[key] = stored[key]
+
+            if stored['labels'] is not None:
+                missing_frames = frame_i + 1 - len(posData.segm_data)
+                if missing_frames > 0:
+                    # Visited past the segmented frames (empty masks)
+                    posData.segm_data = np.concatenate((
+                        posData.segm_data,
+                        np.zeros(
+                            (missing_frames, *posData.segm_data.shape[1:]),
+                            dtype=posData.segm_data.dtype
+                        )
+                    ))
+                posData.segm_data[frame_i] = stored['labels']
+                if frame_i <= last_tool_i:
+                    data_frame_i['lockedIDs'].add(lockedID)
+                posData.tracked_lost_centroids[frame_i] = set()
+                posData.acdcTracker2stepsAnnotInfo.pop(frame_i, None)
+
             posData.allData_li[frame_i] = data_frame_i
-        
+
         posData.last_tracked_i = last_tracked_i_to_restore
-        self.setNavigateScrollBarMaximum()
+        # Not `setNavigateScrollBarMaximum`: the shown frame is still one of
+        # the frames visited with the tool, it would count as visited
+        # (`isFirstTimeOnNextFrame` reads the maximum)
+        self.updateLastCheckedFrameWidgets(last_tracked_i_to_restore)
+        # The tools applied on new frames run again on their first visit
+        self.lastFrameRanOnFirstVisitTools = last_tracked_i_to_restore
+
+    def trackingKeepLockedIDs(self):
+        """Real-time tracking of the frame `next_frame` moved to, except the
+        objects with an ID locked with "Lock ID and annotate single object"
+        before the frame was visited (`lockedIDs`,
+        `manualAnnotRestoreLastTrackedFrame`): they keep their ID, and an
+        object that the tracker gave one of these IDs gets the ID that the
+        locked object got instead. The tools applied on new frames do not
+        delete them as new objects (`delNewObj`)."""
+        posData = self.data[self.pos_i]
+        lockedIDs = posData.allData_li[posData.frame_i]['lockedIDs']
+        masks = {
+            ID: posData.lab == ID for ID in lockedIDs
+            if ID in posData.rp.IDs_set
+        }
+        self.tracking(storeUndo=True, wl_update=False)
+        if masks:
+            self.protected_new_IDs.setdefault(
+                posData.frame_i, set()
+            ).update(masks)
+        lab = posData.lab
+        changed = False
+        for ID, mask in masks.items():
+            if (lab[mask] == ID).all():
+                continue
+            changed = True
+            other = (lab == ID) & ~mask
+            if other.any():
+                trackedIDs = np.setdiff1d(lab[mask], (0, ID))
+                lab[other] = (
+                    trackedIDs[0] if trackedIDs.size
+                    else self.setBrushID(return_val=True)
+                )
+            lab[mask] = ID
+
+        if changed:
+            self.update_rp(wl_update=False)
 
     def annotateSingleMotherBudPairRestoreLastCcaFrame(
             self, cca_frame_i_to_restore
@@ -1979,37 +2076,51 @@ class CcaManualAnnotationGuiElements:
             toolButton.setDisabled(enabled)  
             action.setDisabled(enabled) 
 
-    def store_manual_annot_data(
-            self, posData=None, data_frame_i=None    
-        ):
-        if posData is None:
-            posData = self.data[self.pos_i]
-        
-        if data_frame_i is None:
-            data_frame_i = posData.allData_li[posData.frame_i]
-        
-        if not self.isSegm3D:
-            lab = [posData.lab]
-        else:
-            lab = posData.lab
-            
-        for z, lab_2D in enumerate(lab):
-            data_frame_i['manually_edited_lab']['lab'][z] = lab_2D
-            
-        # data_frame_i['manually_edited_lab']['zoom_slice'] = zoom_slice
+    def isSingleMotherBudPairFrame(self, frame_i):
+        """Whether `frame_i` is annotated only for the selected mother-bud
+        pair by the active "Annotate one mother-bud pair at the time" tool:
+        the frames after the last frame annotated when the tool was
+        activated. The frames up to that one keep their full tables, also
+        when the tool was activated on an earlier frame.
+        """
+        if not self.annotateSingleMotherBudPairButton.isChecked():
+            return False
 
-    def storeSingleMotherBudPairData(self, cca_df):
+        last_cca_frame_i = self.annotateSingleMothBudPairState.get(
+            'last_cca_frame_i'
+        )
+        if last_cca_frame_i is None:
+            return False
+
+        return frame_i > last_cca_frame_i
+
+    def storeSingleMotherBudPairData(self, cca_df, frame_i=None):
+        """Record the rows of the selected mother-bud pair of `frame_i`
+        (default the current frame) in its `moth_bud_pairs_cca`, if the
+        tool annotates only the pair there (`isSingleMotherBudPairFrame`).
+        """
         if cca_df is None:
             return
-        
+
         posData = self.data[self.pos_i]
-        data_frame_i = posData.allData_li[posData.frame_i]        
+        if frame_i is None:
+            frame_i = posData.frame_i
+
+        if not self.isSingleMotherBudPairFrame(frame_i):
+            return
+
+        data_frame_i = posData.allData_li[frame_i]
         mothID = self.annotateSingleMothBudPairState.get('mother_ID')
         if mothID is None:
             return
-        
+
         budID = self.annotateSingleMothBudPairState['bud_ID']
-        current_moth_bud_pair_cca = cca_df.loc[[mothID, budID]].copy()
+        # Without the IDs that are not in the frame (e.g., lost bud)
+        pairIDs = [ID for ID in (mothID, budID) if ID in cca_df.index]
+        if not pairIDs:
+            return
+
+        current_moth_bud_pair_cca = cca_df.loc[pairIDs].copy()
         stored_moth_bud_pairs_cca = data_frame_i.get('moth_bud_pairs_cca')
         if stored_moth_bud_pairs_cca is None:
             data_frame_i['moth_bud_pairs_cca'] = current_moth_bud_pair_cca
@@ -2031,8 +2142,8 @@ class CcaManualAnnotationGuiElements:
         last_annot_frame_i = (
             self.annotateSingleMothBudPairState.get('last_annot_frame_i', -1)
         )
-        if posData.frame_i > last_annot_frame_i:
-            self.updateSingleMotherBudPairLastAnnotatedFrame(posData.frame_i)
+        if frame_i > last_annot_frame_i:
+            self.updateSingleMotherBudPairLastAnnotatedFrame(frame_i)
 
     def updateSingleMotherBudPairLastAnnotatedFrame(self, frame_i=None):
         if not hasattr(self, 'annotateSingleMothBudPairState'):
@@ -2074,39 +2185,72 @@ class CcaManualAnnotationGuiElements:
         self.annotateSingleMotherBudPairButton.setToolTip(toolTip)
 
     def getSingleMotherBudPairCca_df(self):
-        if not self.annotateSingleMotherBudPairButton.isChecked():
-            return
-        
+        """Cell cycle table of the current frame while the "Annotate one
+        mother-bud pair at the time" tool is active: only the rows of the
+        selected pair, on the frames that the tool annotates
+        (`isSingleMotherBudPairFrame`), else None (normal annotation).
+
+        A frame already visited with the tool keeps its rows (e.g. a
+        division annotated there, changes propagated from other frames, an
+        undo); on the first visit the rows are copied from the previous
+        frame.
+        """
         posData = self.data[self.pos_i]
-        start_frame_i = (
-            self.annotateSingleMothBudPairState['frame_i_to_restore']
-        )
-        
-        if posData.frame_i <= start_frame_i:
-            # Past frame --> no need to get cca_df
+        if not self.isSingleMotherBudPairFrame(posData.frame_i):
+            # Frames annotated before the tool was activated keep their
+            # full tables: replacing them with the pair's rows would remove
+            # the annotations of every other cell when the frame is stored
             return
-        
+
         mothID = self.annotateSingleMothBudPairState['mother_ID']
         budID = self.annotateSingleMothBudPairState['bud_ID']
-        
-        # Get previous dataframe
+        pairIDs = [ID for ID in (mothID, budID) if ID in posData.IDs]
+
+        cca_df = posData.cca_df
+        isVisited = (
+            cca_df is not None
+            and len(pairIDs) > 0
+            and all(ID in cca_df.index for ID in pairIDs)
+        )
+        if isVisited:
+            return cca_df.loc[pairIDs, self.cca_df_colnames].copy()
+
+        # Get previous dataframe (without the IDs that are not there, e.g.
+        # a bud that disappeared)
         acdc_df = posData.allData_li[posData.frame_i-1]['acdc_df']
-        prev_cca_df = acdc_df[self.cca_df_colnames].loc[[mothID, budID]].copy()
-        
-        return prev_cca_df
+        prev_cca_df = acdc_df[self.cca_df_colnames]
+        pairIDs = [ID for ID in pairIDs if ID in prev_cca_df.index]
+
+        return prev_cca_df.loc[pairIDs].copy()
 
     def addCcaInfoFromSingleMotherBudPairs(
-            self, 
-            cca_df: pd.DataFrame, 
+            self,
+            cca_df: pd.DataFrame,
             dict_getter: Literal['pop', 'get'] ='pop'
         ):
+        """Add the rows that the "Annotate one mother-bud pair at the time"
+        tool recorded for the current frame (`moth_bud_pairs_cca`) to
+        `cca_df`, the table of the frame built from the previous frame
+        (normal annotation of a frame not annotated yet).
+
+        The recorded rows of a cell are used only while they still
+        describe it: the tool ignores the other cells, so a cell that
+        changed relative in the normal annotation since (e.g. a mother
+        that buds again after the division annotated with the tool, a bud
+        assigned to another mother) or that is a generation ahead of its
+        recorded rows would be set back to the pair's state, leaving buds
+        without a mother in S (or two mothers for one bud). Their rows are
+        removed from this frame to the end (`dropSingleMotherBudPairIDs`).
+        """
         posData = self.data[self.pos_i]
         frame_i = posData.frame_i
         data_dict = posData.allData_li[frame_i]
         getter = getattr(data_dict, dict_getter)
         moth_bud_pairs_cca = getter('moth_bud_pairs_cca', None)
         if moth_bud_pairs_cca is None:
-            self.updateSingleMotherBudPairLastAnnotatedFrame(-1)
+            self.updateSingleMotherBudPairLastAnnotatedFrame(
+                self.getLastSingleMotherBudPairFrame()
+            )
             return cca_df
 
         if cca_df is None:
@@ -2115,12 +2259,63 @@ class CcaManualAnnotationGuiElements:
         if 'cell_cycle_stage' not in cca_df.columns:
             return moth_bud_pairs_cca
 
-        # Get the other cells that have not been annotated in the future 
+        outdatedIDs = table_utils.outdated_moth_bud_pairs_IDs(
+            moth_bud_pairs_cca, cca_df
+        )
+        if outdatedIDs:
+            self.logger.info(
+                '[WARNING]: The annotations of the "Annotate one mother-bud '
+                f'pair at the time" tool for the cell IDs {outdatedIDs} '
+                f'are outdated from frame n. {frame_i+1} (the cells have a '
+                'different relative or generation number now). They were '
+                'removed from this frame to the end.'
+            )
+            moth_bud_pairs_cca = moth_bud_pairs_cca.drop(index=outdatedIDs)
+            self.dropSingleMotherBudPairIDs(outdatedIDs, frame_i)
+        elif dict_getter == 'pop':
+            self.updateSingleMotherBudPairLastAnnotatedFrame(
+                self.getLastSingleMotherBudPairFrame()
+            )
+
+        # Get the other cells that have not been annotated in the future
         # with the annotate single mother-bud pair tool from previous frame
         cca_df = pd.concat([cca_df, moth_bud_pairs_cca])
         cca_df = cca_df[~cca_df.index.duplicated(keep="last")]
 
         return cca_df
+
+    def getLastSingleMotherBudPairFrame(self):
+        """Last frame with rows recorded by the "Annotate one mother-bud
+        pair at the time" tool (`moth_bud_pairs_cca`), -1 if none."""
+        posData = self.data[self.pos_i]
+        last_frame_i = -1
+        for frame_i, data_dict in enumerate(posData.allData_li):
+            moth_bud_pairs_cca = data_dict.get('moth_bud_pairs_cca')
+            if moth_bud_pairs_cca is None or moth_bud_pairs_cca.empty:
+                continue
+            last_frame_i = frame_i
+        return last_frame_i
+
+    def dropSingleMotherBudPairIDs(self, IDs, from_frame_i):
+        """Remove the rows of `IDs` recorded by the "Annotate one mother-bud
+        pair at the time" tool from `from_frame_i` to the end."""
+        posData = self.data[self.pos_i]
+        for data_dict in posData.allData_li[from_frame_i:]:
+            moth_bud_pairs_cca = data_dict.get('moth_bud_pairs_cca')
+            if moth_bud_pairs_cca is None:
+                continue
+
+            moth_bud_pairs_cca = moth_bud_pairs_cca.drop(
+                index=IDs, errors='ignore'
+            )
+            if moth_bud_pairs_cca.empty:
+                data_dict.pop('moth_bud_pairs_cca')
+            else:
+                data_dict['moth_bud_pairs_cca'] = moth_bud_pairs_cca
+
+        self.updateSingleMotherBudPairLastAnnotatedFrame(
+            self.getLastSingleMotherBudPairFrame()
+        )
 
     def resetSingleMotherBudPairsCcaInfo(self, from_frame_i):
         posData = self.data[self.pos_i]
@@ -2196,7 +2391,11 @@ class CcaManualAnnotationGuiElements:
         last_annot_frame_i = (
             self.annotateSingleMothBudPairState.get('last_annot_frame_i', -1)
         )
-        if posData.frame_i >= last_annot_frame_i:
+        isToolActive = self.annotateSingleMotherBudPairButton.isChecked()
+        if posData.frame_i >= last_annot_frame_i and not isToolActive:
+            # All the frames annotated with the tool were annotated again
+            # in normal mode. While the tool is active, the shown frame
+            # itself is annotated only for the pair
             self.updateSingleMotherBudPairLastAnnotatedFrame(-1)
             return True, False
 

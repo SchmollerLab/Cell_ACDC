@@ -12,6 +12,7 @@ from skimage.segmentation import relabel_sequential
 from math import sqrt
 
 from ..CellACDC import CellACDC_tracker
+from cellacdc.myutils import terminal_line
 
 try:
     from munkres import Munkres
@@ -92,7 +93,9 @@ def correspondence_stack(stack, signals=None):
     """
     tracked_stack = np.empty(stack.shape, dtype=np.uint32)
     tracked_stack[0] = stack[0]
-    for idx in tqdm(range(len(stack)), ncols=100):
+    # The step clock's line shows the frames reported on `signals`
+    pbar = tqdm(range(len(stack)), ncols=100, disable=terminal_line.is_on())
+    for idx in pbar:
         try:
             curr = stack[idx+1]
             prev = tracked_stack[idx]

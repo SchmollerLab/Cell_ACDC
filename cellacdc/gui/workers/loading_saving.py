@@ -248,6 +248,15 @@ class AutoSaveWorker(QObject):
                 continue
             
             if isAutoSaveAnnotON:
+                # Rows of the "Annotate one mother-bud pair at the time"
+                # tool in the frames annotated only by the tool: flagged,
+                # so that recovering restores them as the tool's rows
+                # instead of fully annotated frames
+                moth_bud_pairs_cca = data_dict.get('moth_bud_pairs_cca')
+                if moth_bud_pairs_cca is not None:
+                    acdc_df = table_utils.add_moth_bud_pairs_cca(
+                        acdc_df, moth_bud_pairs_cca
+                    )
                 acdc_df = load.pd_bool_and_float_to_int_to_str(
                     acdc_df, inplace=False, colsToCastInt=[]
                 )
@@ -278,15 +287,13 @@ class AutoSaveWorker(QObject):
         self.stopSaving = False
     
     def _saveSegm(self, recovery_path, data):
-        try:
-            equalToSavedSegm = np.all(self.savedSegmData == data)
-        except Exception as err:
+        data = np.squeeze(data)
+        # Not equal if frames were added (e.g., past the segmented ones),
+        # snapshots are saved as (1, Y, X)
+        if np.array_equal(np.squeeze(self.savedSegmData), data):
             return
-        
-        if equalToSavedSegm:
-            return
-        else:
-            io.savez_compressed(recovery_path, np.squeeze(data))
+
+        io.savez_compressed(recovery_path, data)
     
     def _save_acdc_df(self, recovery_acdc_df: pd.DataFrame, posData):
         recovery_folderpath = posData.recoveryFolderpath()

@@ -55,7 +55,7 @@ def test_worker_signals_print_markers_the_relay_emits_again(capsys):
     fake = _FakeSignals()
     relay = worker_output.SignalRelay()
     with relay.relaying(fake):
-        assert all(relay.handle(line) for line in lines)
+        assert all(relay.handle(line) is None for line in lines)
 
     assert fake.calls == [
         ('create_tqdm', (3,)), ('progress_tqdm', (1,)),
@@ -67,7 +67,8 @@ def test_relay_leaves_other_lines_to_the_caller():
     marker = worker_output.SIGNAL_MARKER
     relay = worker_output.SignalRelay()
     # No call running: a marker is not relayed
-    assert not relay.handle(f'{marker}["progress_tqdm", [1]]')
+    line = f'{marker}["progress_tqdm", [1]]'
+    assert relay.handle(line) == line
 
     fake = _FakeSignals()
     relay._signals = fake
@@ -77,8 +78,21 @@ def test_relay_leaves_other_lines_to_the_caller():
             f'{marker}not json',
             f'{marker}["progress_tqdm"]',
         ):
-        assert not relay.handle(line)
+        assert relay.handle(line) == line
     assert fake.calls == []
+
+
+def test_relay_finds_a_marker_after_output_without_a_newline():
+    """A progress bar that ends without a newline puts the next marker on
+    its line."""
+    marker = worker_output.SIGNAL_MARKER
+    bar = '1/3 ━━━━━━━ 2s 300ms/step'
+    fake = _FakeSignals()
+    relay = worker_output.SignalRelay()
+    with relay.relaying(fake):
+        assert relay.handle(f'{bar}{marker}["innerProgressBar", [1]]') == bar
+        assert relay.handle(f'{bar}{worker_output.END_MARKER}') == bar
+    assert fake.calls == [('innerProgressBar', (1,))]
 
 
 def _backend_reading(lines, output_func):

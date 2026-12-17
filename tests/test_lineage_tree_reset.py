@@ -82,7 +82,7 @@ REAL_METHODS = (
     'resetSingleMotherBudPairsCcaInfo',
     'updateSingleMotherBudPairLastAnnotatedFrame',
     '_get_data_unvisited', 'get_labels_array',
-    'apply_manual_edits_to_lab_if_needed', '_get_editID_info',
+    '_get_editID_info',
     'warnEditingWithAnnotActionTriggered',
     'resetLin_tree_future', '_blankLinTreeLoadedAcdcDf',
     '_removeLinTreeFrames', 'clearLineageTreeBackup',

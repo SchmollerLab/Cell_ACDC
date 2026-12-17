@@ -20,8 +20,6 @@ from functools import partial
 import skimage.exposure
 import skimage.morphology
 
-from tqdm import tqdm
-
 from qtpy.QtWidgets import (
     QApplication, QMainWindow, QFileDialog,
     QVBoxLayout, QPushButton, QLabel, QProgressBar, QHBoxLayout,
@@ -80,34 +78,59 @@ if os.name == 'nt':
 SEGM_ORPHAN_THREADS = []
 
 class QTerminal(QTextEdit):
-    """The log window. As the file of a tqdm bar, it redraws only the bar's
-    own line."""
+    """The log window. Its last line can be a live line (the run's step
+    clock), redrawn in place in a fixed-width font (its frame bar keeps its
+    width), with the lines appended above it. While the view is at the
+    bottom, it stays there when the text grows or the window shrinks."""
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.barCursor = None
+        # Read-only keeps undo on, and each redraw of the live line would
+        # add two steps, every second of the run
+        self.setUndoRedoEnabled(False)
+        self.liveCursor = None
+        self.atBottom = True
+        scrollBar = self.verticalScrollBar()
+        scrollBar.valueChanged.connect(self.rememberBottom)
+        scrollBar.rangeChanged.connect(self.followBottom)
 
-    def write(self, message):
-        # tqdm writes '\r<bar>' to draw the bar and '\n' to close it
-        text = message.replace('\r', '').rstrip()
-        if text and self.barCursor is None:
-            self.append(text)
-            self.barCursor = QtGui.QTextCursor(self.document().lastBlock())
-        elif text:
-            self.barCursor.movePosition(QtGui.QTextCursor.StartOfBlock)
-            self.barCursor.movePosition(
-                QtGui.QTextCursor.EndOfBlock, QtGui.QTextCursor.KeepAnchor
-            )
-            self.barCursor.insertText(text)
-        if '\n' in message:
-            self.barCursor = None
+    def rememberBottom(self, value):
+        self.atBottom = value >= self.verticalScrollBar().maximum()
+
+    def followBottom(self, minimum, maximum):
+        if self.atBottom:
+            self.verticalScrollBar().setValue(maximum)
+
+    def setLiveLine(self, text):
+        if self.liveCursor is None:
+            self.append('')
+            self.liveCursor = QtGui.QTextCursor(self.document().lastBlock())
+        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont)
+        font.setPointSize(self.font().pointSize())
+        liveFormat = QtGui.QTextCharFormat()
+        liveFormat.setFont(font)
+        self.liveCursor.movePosition(QtGui.QTextCursor.StartOfBlock)
+        self.liveCursor.movePosition(
+            QtGui.QTextCursor.EndOfBlock, QtGui.QTextCursor.KeepAnchor
+        )
+        self.liveCursor.insertText(text, liveFormat)
+
+    def clearLiveLine(self):
+        if self.liveCursor is None:
+            return
+        cursor = QtGui.QTextCursor(self.liveCursor.block())
+        # With the line break before it
+        cursor.select(QtGui.QTextCursor.BlockUnderCursor)
+        cursor.removeSelectedText()
+        self.liveCursor = None
 
     def appendLine(self, text):
-        """Append `text`, above the bar while a bar is drawn."""
-        if self.barCursor is None:
+        """Append `text`, above the live line while there is one."""
+        if self.liveCursor is None:
             self.append(text)
             return
-        cursor = QtGui.QTextCursor(self.barCursor.block())
-        cursor.insertText(text)
+        cursor = QtGui.QTextCursor(self.liveCursor.block())
+        # Not in the live line's font
+        cursor.insertText(text, QtGui.QTextCharFormat())
         cursor.insertBlock()
 
 class SegmWorkerSignals(QObject):
@@ -284,6 +307,8 @@ class segmWin(QMainWindow):
         self.mainLayout.addWidget(self.progressLabel)
         # Inserted under the bars in `main`
         self.stepsWidget = segm_widgets.SegmStepsWidget()
+        # The model's own bar: in the terminal or in the clock line
+        self.modelBar = cli.TerminalProgressBar()
         # Set by `main`, which adds the inner bar for several Positions
         self.innerPbar_available = False
 
@@ -361,7 +386,7 @@ class segmWin(QMainWindow):
             x1 = int(df_ROI.loc[xr_slice, 'value'].iloc[0])
             y0 = int(df_ROI.loc[yt_slice, 'value'].iloc[0])
             y1 = int(df_ROI.loc[yb_slice, 'value'].iloc[0])
-            if x0 == 0 and y0 == 0 and y1==SizeY and y1 == SizeX:
+            if x0 == 0 and y0 == 0 and x1 == SizeX and y1 == SizeY:
                 # ROI is present but with same shape as image --> ignore
                 return False, False, False
             
@@ -535,7 +560,7 @@ class segmWin(QMainWindow):
         
         model_name = win.selectedModel
 
-        if model_name in ('thresholding', 'Automatic thresholding'):
+        if model_name == 'thresholding':
             win = dialogs_model_params.QDialogAutomaticThresholding(
                 parent=self, isSegm3D=self.isSegm3D
             )
@@ -544,9 +569,6 @@ class segmWin(QMainWindow):
                 self.processStopped()
                 return
             self.model_kwargs = win.segment_kwargs
-
-        if model_name == 'Automatic thresholding':
-            model_name = 'thresholding'
 
         self.log(f'Downloading {model_name} (if needed)...')
         self.downloadWin = dialogs_model_selection.downloadModel(model_name, parent=self)
@@ -657,7 +679,7 @@ class segmWin(QMainWindow):
             win = dialogs_file_selection.filenameDialog(
                 basename=f'{self.posData.basename}segm',
                 hintText='Insert a <b>filename</b> for the segmentation file:<br>',
-                existingNames=segm_files
+                existingNames=segm_files, parent=self
             )
             win.exec_()
             if win.cancel:
@@ -936,6 +958,8 @@ class segmWin(QMainWindow):
             return
 
         if status == 'thread_timeout':
+            # Not behind the warning
+            self.stepsWidget.endRun()
             self.warnSegmWorkerThreadTimeout()
             self.close()
             return
@@ -964,7 +988,8 @@ class segmWin(QMainWindow):
         self.stepsWidget.startRun(
             segm_progress.SegmRunClock(keys, self.stopFrames),
             self.user_ch_file_paths, self.trackerName,
-            self.progressLabel, self.ETA_label, innerEtaLabel
+            self.progressLabel, self.ETA_label, self.logTerminal,
+            self.modelBar, innerEtaLabel
         )
 
     def runSegmWorkers(self):
@@ -1016,6 +1041,9 @@ class segmWin(QMainWindow):
             if is_error:
                 return 'error'
 
+            record = self.stepsWidget.positionLine(pos_idx)
+            if record is not None:
+                self.log(record)
             skipped_paths = self.user_ch_file_paths[pos_idx+1:]
             if not stopped and skipped_paths:
                 # If this was the last position, all positions were
@@ -1405,21 +1433,34 @@ class segmWin(QMainWindow):
             return askNewName
 
     def askHowToHandle2DsegmOn3Ddata(self):
-        txt = html_utils.paragraph(
-            'How do you want to handle 3D data?'
-        )
+        # "All z-slices" works only for models that return 2D masks from a
+        # z-stack (BABY); the kernel refuses 3D masks (#1361).
+        txt = html_utils.paragraph(f"""
+            The data has <b>{self.posData.SizeZ} z-slices</b>, but you
+            selected <b>2D segmentation masks</b>.<br><br>
+            Which images should the model get?<br><br>
+            <b>One z-slice or a projection</b> (selected in the Data prep
+            module): works with every model.<br><br>
+            <b>All z-slices</b>: only for models that make 2D masks from
+            a whole z-stack, e.g., BABY. Other models return 3D masks, and
+            the run stops with an error after segmenting.<br><br>
+            To segment the whole z-stack with 3D masks, cancel and
+            activate "Work with 3D segmentation masks (z-stack)".
+        """)
         use3DButton = widgets_push_buttons.threeDPushButton(
-            'Pass all z-slices to the model'
+            'Pass all z-slices to the model (e.g., BABY)'
         )
         convertTo2DButton = widgets_push_buttons.twoDPushButton(
-            'Use or select z-slices or projection from Data prep'
+            'Use a z-slice or projection from Data prep'
         )
         buttons = (
             'Cancel', use3DButton, convertTo2DButton
         )
-        msg = widgets_message_box.myMessageBox(wrapText=False)
-        msg.question(self, 'How to handle 3D data', txt, buttonsTexts=buttons)
-        
+        msg = widgets_message_box.myMessageBox()
+        msg.question(
+            self, '2D masks of z-stack data', txt, buttonsTexts=buttons
+        )
+
         return msg.cancel, msg.clickedButton == use3DButton
     
     def selectSegmFile(self, segm_files, isOverwrite, msg, button):
@@ -1530,18 +1571,14 @@ class segmWin(QMainWindow):
     def log(self, text):
         self.logger.info(text)
         try:
-            self.logTerminal.append(text)
-            self.logTerminal.append('-'*30)
-            maxScrollbar = self.logTerminal.verticalScrollBar().maximum()
-            self.logTerminal.verticalScrollBar().setValue(maxScrollbar)
+            self.logTerminal.appendLine(text)
+            self.logTerminal.appendLine('-'*30)
         except AttributeError:
             pass
 
     def appendWorkerOutput(self, text):
         # Not `self.log`: the worker's lines are already in the terminal
         self.logTerminal.appendLine(text)
-        maxScrollbar = self.logTerminal.verticalScrollBar().maximum()
-        self.logTerminal.verticalScrollBar().setValue(maxScrollbar)
 
     def addlogTerminal(self):
         self.logTerminal = QTerminal()
@@ -1554,27 +1591,6 @@ class segmWin(QMainWindow):
     def reset_innerQPbar(self, num_frames):
         self.innerQPbar.setValue(0)
         self.innerQPbar.setMaximum(num_frames)
-
-    def create_tqdm_pbar(self, num_frames):
-        # One bar in the log window, one in the terminal. `position=0`:
-        # tqdm would draw the second open bar one line lower in the
-        # terminal, but the first one is not in the terminal. No fixed
-        # width in the terminal: a wrapped line leaves a copy per redraw
-        self.tqdm_pbars = [
-            tqdm(
-                total=num_frames, unit=' frames', ncols=75,
-                file=self.logTerminal
-            ),
-            tqdm(total=num_frames, unit='frame', position=0),
-        ]
-
-    def update_tqdm_pbar(self, step):
-        for pbar in self.tqdm_pbars:
-            pbar.update(step)
-
-    def close_tqdm(self):
-        for pbar in self.tqdm_pbars:
-            pbar.close()
 
     def setPredictBuddingModel(self):
         self.downloadYeastMate = dialogs_model_selection.downloadModel('YeastMate', parent=self)
@@ -1616,9 +1632,9 @@ class segmWin(QMainWindow):
         worker.signals.innerProgressBar.connect(self.segmWorkerInnerProgressBar)
         worker.signals.resetInnerPbar.connect(self.reset_innerQPbar)
         worker.signals.sigStep.connect(self.stepsWidget.setStep)
-        worker.signals.create_tqdm.connect(self.create_tqdm_pbar)
-        worker.signals.progress_tqdm.connect(self.update_tqdm_pbar)
-        worker.signals.signal_close_tqdm.connect(self.close_tqdm)
+        worker.signals.create_tqdm.connect(self.modelBar.create)
+        worker.signals.progress_tqdm.connect(self.modelBar.update)
+        worker.signals.signal_close_tqdm.connect(self.modelBar.close)
         worker.signals.critical.connect(self.workerCritical)
         
         thread.started.connect(worker.run)
@@ -1633,7 +1649,15 @@ class segmWin(QMainWindow):
         worker.is_done = True
         worker.loop.exit()
         # Not behind the error dialog
-        self.stepsWidget.endRun()
+        self.stepsWidget.endRun(failed=True)
+        if isinstance(error, cli.MasksNot2DError):
+            # A choice of the user, not a bug: no error dialog
+            self.logger.warning(str(error))
+            msg = widgets_message_box.myMessageBox()
+            msg.warning(
+                self, 'Segmentation stopped', html_utils.paragraph(str(error))
+            )
+            return
         raise error
 
     def segmWorkerProgress(self, text):
@@ -1650,7 +1674,8 @@ class segmWin(QMainWindow):
     def segmWorkerInnerProgressBar(self, step):
         self.stepsWidget.addFrames(step)
         # Segmentation's frames, then tracking's from the first one on
-        self.innerQPbar.setValue(self.stepsWidget.clock.running.frames_done)
+        clock = self.stepsWidget.clock
+        self.innerQPbar.setValue(clock.bar_frames(clock.running))
 
     def segmWorkerFinished(self, worker):
         if self.innerPbar_available:
@@ -1771,6 +1796,7 @@ class segmWin(QMainWindow):
         
         self.stopModelExecution()
         self.stepsWidget.timer.stop()
+        self.stepsWidget.clearClockLine()
         
         self.log('Segmentation module closed.')
         self.sigClosed.emit()

@@ -585,6 +585,18 @@ def _describe_spec(spec: dict) -> str:
     return f"{name} ({', '.join(constraints)})" if constraints else name
 
 
+def _pip_requirement(spec: dict) -> str:
+    """Quoted pip requirement of a package spec, e.g. '"numpy<1.24"'."""
+    return _get_pkg_command_pip_install(
+        spec['pypi_name'] or spec['pkg_name'],
+        exact_version=spec['exact_version'],
+        max_version=spec['max_version'],
+        min_version=spec['min_version'],
+        including_higher_version=spec['include_higher_version'],
+        including_lower_version=spec['include_lower_version'],
+    )
+
+
 def check_install_package(
         pkg_name: Union[str, dict, list],
         import_pkg_name: Union[str, List[str]]='',
@@ -733,17 +745,7 @@ def check_install_package(
 
     # 2) Ask once for everything that is missing
     display_name = ', '.join(_describe_spec(s) for s in missing_specs)
-    pkg_commands = [
-        _get_pkg_command_pip_install(
-            spec['pypi_name'] or spec['pkg_name'],
-            exact_version=spec['exact_version'],
-            max_version=spec['max_version'],
-            min_version=spec['min_version'],
-            including_higher_version=spec['include_higher_version'],
-            including_lower_version=spec['include_lower_version'],
-        )
-        for spec in missing_specs
-    ]
+    pkg_commands = [_pip_requirement(spec) for spec in missing_specs]
     if auto_install:
         proceed = True
     else:
@@ -788,6 +790,18 @@ def check_install_package(
             else:
                 special_installer(python_exec=python_exec)
 
+        if batch_commands and python_exec not in (None, sys.executable):
+            # Also pass the pins of the packages already satisfied, else pip
+            # breaks them for the others (TF 2.12.1 downgraded
+            # typing-extensions below the 4.16 of BABY, breaking pydantic)
+            batch_commands += [
+                _pip_requirement(spec) for spec in specs
+                if spec not in missing_specs and (
+                    spec['exact_version'] or spec['min_version']
+                    or spec['max_version']
+                )
+            ]
+
         if batch_commands:
             # `batch_commands` is a list of requirement strings. The helpers
             # must append them as separate arguments (one per requirement).
@@ -816,16 +830,8 @@ def check_install_package(
                 if satisfied:
                     continue
                 printl(spec)
-                command = _get_pkg_command_pip_install(
-                    spec['pypi_name'] or spec['pkg_name'],
-                    exact_version=spec['exact_version'],
-                    max_version=spec['max_version'],
-                    min_version=spec['min_version'],
-                    including_higher_version=spec['include_higher_version'],
-                    including_lower_version=spec['include_lower_version'],
-                )
                 _install_pip_package(
-                    command,
+                    _pip_requirement(spec),
                     install_dependencies=False,
                     logger=logger_func,
                     python_exec=python_exec

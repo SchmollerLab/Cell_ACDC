@@ -32,7 +32,7 @@ def _frame_df(parents):
 
 # Real guiWin methods of the backup check, bound to the stub host
 REAL_METHODS = (
-    'get_difference_table', 'clearLineageTreeBackup',
+    '_askLineageTreeChanges', 'get_difference_table', 'clearLineageTreeBackup',
     'lineageTreeBackupMismatch', 'clearStaleLineageTreeBackup',
 )
 

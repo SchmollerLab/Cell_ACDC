@@ -24,7 +24,7 @@ data helpers are Mocks, unknown attributes are unchecked widgets (`_Off`).
 """
 import inspect
 from types import MethodType, SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -48,6 +48,7 @@ from cellacdc.gui.main_window import (
     window as gui_window,
 )
 from cellacdc.myutils import model_installs, segm_models
+from cellacdc.promptable_models import utils as prompt_utils
 from cellacdc.regionprops import acdcRegionprops
 from cellacdc.shared.dialogs import generic as dialogs_generic
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
@@ -614,10 +615,16 @@ def _deletion_roi_host(monkeypatch, *real):
 
 
 def _apply_deletion_roi(host, delIDs):
-    """`applyDelROI` stub deleting the objects `delIDs` with the ROI"""
+    """`applyDelROI` stub deleting the objects `delIDs` with the ROI (the
+    others come back): only the shown IDs, `posData.IDs`, change"""
     def applyDelROI(roi, update_img=True):
-        info = host.posData.allData_li[host.posData.frame_i]['delROIs_info']
-        info['delIDsROI'][info['rois'].index(roi)] = list(delIDs)
+        posData = host.posData
+        info = posData.allData_li[posData.frame_i]['delROIs_info']
+        idx = info['rois'].index(roi)
+        restored = set(info['delIDsROI'][idx]) - set(delIDs)
+        info['delIDsROI'][idx] = list(delIDs)
+        shownIDs = set(getattr(posData, 'IDs', ())).union(restored)
+        posData.IDs = sorted(shownIDs - set(delIDs))
         return list(delIDs)
 
     return Mock(side_effect=applyDelROI)
@@ -649,6 +656,7 @@ def test_moved_deletion_roi_asks_if_it_deletes_other_objects(
     host.addRoiToDelRoiInfo(roi)
     info = host.posData.allData_li[0]['delROIs_info']
     info['delIDsROI'][0] = [1]
+    host.posData.IDs = [2]  # 1 hidden by the ROI
     host.draggingDelROI = True
     host.currentLab2D = host.posData.lab.copy()
     host.delROIoriginalLab = host.posData.lab.copy()
@@ -1046,8 +1054,8 @@ def _navigation_host(*real, answer=True):
     host.editCcaWidget = None
     host.num_pos = 1
     for name in (
-            'checkIfFutureFrameManualAnnotPastFrames', 'askInitCcaFirstFrame',
-            'askInitLinTreeFirstFrame', 'warnLostObjects'
+            'askInitCcaFirstFrame', 'askInitLinTreeFirstFrame',
+            'warnLostObjects'
         ):
         setattr(host, name, Mock(name=name, return_value=True))
     host.get_data = Mock(return_value=(True, False))
@@ -1077,6 +1085,48 @@ def test_navigating_asks_about_unapplied_preview_before_storing(
     if navigation != 'next_pos':
         expected_frame_i = 2 if navigation == 'next_frame' else 0
         assert host.posData.frame_i == expected_frame_i
+
+
+@pytest.mark.parametrize('lock_tool_on', [False, True])
+def test_next_frame_tracking_keeps_the_locked_ids(app, lock_tool_on):
+    """The objects drawn with "Lock ID and annotate single object" in the
+    frame keep their ID (`trackingKeepLockedIDs`). With the tool on, the
+    frame counts as visited with it (reset when it is turned off)."""
+    host, calls = _navigation_host('next_frame')
+    host.trackingKeepLockedIDs = Mock()
+    host.tracking = Mock()
+    host.manualAnnotPastButton = SimpleNamespace(isChecked=lambda: lock_tool_on)
+    host.manualAnnotState = {'last_tool_i': 1}
+
+    host.next_frame()
+
+    host.trackingKeepLockedIDs.assert_called_once_with()
+    host.tracking.assert_not_called()
+    assert host.manualAnnotState['last_tool_i'] == (2 if lock_tool_on else 1)
+
+
+@pytest.mark.parametrize('mode, never_visited, renamed', [
+    (SEGM, True, True), (SEGM, False, False),
+    ('Cell cycle analysis', True, False),
+])
+def test_next_frame_renames_hidden_ids_after_tracking_a_new_frame(
+        app, mode, never_visited, renamed
+    ):
+    """The deletion ROIs hide the objects of a frame visited the first
+    time with their segmentation IDs, before tracking: tracking can give
+    one of them to a shown object (merged when the ROI moves away)."""
+    host, calls = _navigation_host('next_frame')
+    host.modeComboBox = _Mode(mode)
+    host.get_data = Mock(return_value=(True, never_visited))
+    steps = Mock()
+    host.trackingKeepLockedIDs = steps.track
+    host.renameHiddenIDsTakenByTracking = steps.rename
+    host.manualAnnotPastButton = SimpleNamespace(isChecked=lambda: False)
+
+    host.next_frame()
+
+    expected = [call.track(), call.rename()] if renamed else [call.track()]
+    assert steps.mock_calls == expected
 
 
 def test_saving_asks_about_unapplied_preview_before_storing(app):
@@ -1318,6 +1368,95 @@ def test_magic_prompts_on_the_current_frame(app, monkeypatch, result):
     else:
         assert host.prompts() == []
         host.updateAllImages.assert_called_once()
+
+
+@pytest.mark.parametrize('selected', ['new', 'union', 'intersection'])
+def test_magic_prompts_on_zoom_apply_the_whole_result(
+        app, monkeypatch, selected
+    ):
+    """"Compute on zoom" (PR #1387 manual test): object 1 is segmented
+    again in a zoom with a mask that differs from the old one. "New masks"
+    replace object 1 entirely (its old pixels go, also outside of the
+    zoom), "Intersection" removes the pixels outside of the overlaps. The
+    other objects stay where the new masks do not cover them, and keep
+    all their pixels with "Union" (the new pixels outside of the old
+    objects go to object 1, which the new mask overlaps most)."""
+    # Object 1 extends beyond the zoom (columns 2-8 are outside of it),
+    # object 2 is outside of it and object 3 is partly covered by the new
+    # mask of object 1
+    lab = _lab({1: (2, 10, 2, 12), 2: (2, 8, 30, 36), 3: (14, 20, 14, 20)})
+    zoom_slice = (slice(0, 24), slice(8, 24))
+    model_out = np.zeros(SHAPE, np.uint32)
+    model_out[6:15, 10:18] = 1
+    results = prompt_utils.insert_model_output_into_labels(lab, model_out)
+
+    host = _Host(lab.copy(), 'magicPromptsWorkerFinished')
+    host.magicPromptsWorkerLoop = Mock()
+    host.posData.img_data = [np.zeros(SHAPE)]
+    selected_idx = ('new', 'union', 'intersection').index(selected) + 1
+    overlays = []
+
+    def imshow(*images, labels_overlays, **kwargs):
+        # Copies: the original masks are a view of the edited labels
+        overlays.extend(overlay.copy() for overlay in labels_overlays)
+        return SimpleNamespace(selected_idx=selected_idx)
+
+    monkeypatch.setattr(cellacdc.plot, 'imshow', imshow)
+
+    host.magicPromptsWorkerFinished(results, zoom_slice=zoom_slice)
+
+    # The preview also shows the part of object 1 outside of the zoom,
+    # which "New masks" remove
+    assert np.array_equal(overlays[0], lab[:, 2:24])
+    out = host.posData.lab
+    old_1, new_1 = lab == 1, model_out == 1
+    if selected == 'new':
+        assert np.array_equal(out == 1, new_1)
+        assert np.array_equal(out == 3, (lab == 3) & ~new_1)
+    elif selected == 'union':
+        assert np.array_equal(out == 1, old_1 | (new_1 & (lab == 0)))
+        assert np.array_equal(out == 3, lab == 3)
+    else:
+        assert np.array_equal(out == 1, old_1 & new_1)
+        # Every old object overlapped by the new mask keeps only the overlap
+        assert np.array_equal(out == 3, (lab == 3) & new_1)
+    assert np.array_equal(out == 2, lab == 2)
+    assert set(np.unique(out)) <= {0, 1, 2, 3}
+    assert host.prompts() == [('Segment with magic prompts', {})]
+
+
+@pytest.mark.parametrize('selected', ['new', 'intersection'])
+def test_magic_prompts_keep_3D_objects_on_the_z_slices_not_segmented(
+        app, monkeypatch, selected
+    ):
+    """With 3D masks the promptable models segment only the z-slices with
+    prompts: "New masks" and "Intersection" change object 1 only on the
+    z-slice segmented again (review of the fix for the PR #1387 manual
+    test)."""
+    lab = np.zeros((3, *SHAPE), np.uint32)
+    lab[:, 2:10, 2:12] = 1
+    model_out = np.zeros_like(lab)
+    model_out[1, 6:16, 8:18] = 1
+    results = prompt_utils.insert_model_output_into_labels(lab, model_out)
+
+    host = _Host(lab.copy(), 'magicPromptsWorkerFinished')
+    host.isSegm3D = True
+    host.magicPromptsWorkerLoop = Mock()
+    host.posData.img_data = [np.zeros(lab.shape)]
+    selected_idx = 1 if selected == 'new' else 3
+    monkeypatch.setattr(
+        cellacdc.plot, 'imshow',
+        Mock(return_value=SimpleNamespace(selected_idx=selected_idx))
+    )
+
+    host.magicPromptsWorkerFinished(results)
+
+    out = host.posData.lab
+    assert np.array_equal(out[[0, 2]], lab[[0, 2]])
+    if selected == 'new':
+        assert np.array_equal(out[1] == 1, model_out[1] == 1)
+    else:
+        assert np.array_equal(out[1] == 1, (lab[1] == 1) & (model_out[1] == 1))
 
 
 @pytest.mark.parametrize('gap', [True, False])

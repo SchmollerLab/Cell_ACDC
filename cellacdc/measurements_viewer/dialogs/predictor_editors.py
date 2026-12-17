@@ -1441,6 +1441,10 @@ class TimepointIdentifierDialog(QBaseDialog):
     dialogs open at the same time (the dialog is not modal) cannot both
     add the same name or shortcut.
     """
+    # Not window-modal (`window_stacking.block_parent`).
+    # Users check predictors against the plotted data while it is open
+    blocksParent = False
+
     def __init__(
             self, name, color, shortcut, predictor=None,
             existingNames=(), reservedShortcuts=None, acdc_df=None,

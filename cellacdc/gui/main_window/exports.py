@@ -46,12 +46,16 @@ class ExportsGuiElements:
             partial(self.exportCurrentViewToolbar.setInfoText, '')
         )
 
-    @disableWindow
     def exportCurrentView(self, isOnNext=False):
         if isOnNext and not self.exportCurrentViewToolbar.isAutoExportOnNext():
-            # Automatic export on next disabled --> do not export
+            # Automatic export on next disabled --> do not export. Checked
+            # before disabling the window: this runs on every frame change
             return
 
+        self._exportCurrentView()
+
+    @disableWindow
+    def _exportCurrentView(self):
         dstFolderPath = self.exportCurrentViewToolbar.dstFolderPath()
         if not dstFolderPath or not os.path.exists(dstFolderPath):
             self.setDisabled(False)
@@ -270,8 +274,10 @@ class ExportsGuiElements:
         # Back to current frame
         if self.exportToVideoPreferences['is_timelapse']:
             posData = self.data[self.pos_i]
-            posData.frame_i = self.exportToVideoNavVarIdxToRestore                 
+            posData.frame_i = self.exportToVideoNavVarIdxToRestore
             self.get_data()
+            # Those of the last exported frame (`goToFrameNumber`) are shown
+            self.showDelROIsOfFrame()
             self.store_data()
             self.updateAllImages()
             self.navigateScrollBar.setSliderPosition(posData.frame_i+1)

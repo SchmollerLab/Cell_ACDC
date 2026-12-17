@@ -269,7 +269,7 @@ class ToolbarsGuiElements:
         self.wandToolButton.setShortcut('Ctrl+D')
         self.wandToolButton.action = editToolBar.addWidget(self.wandToolButton)
         self.leftClickButtons.append(self.wandToolButton)
-        self.checkableButtons.append(self.eraserButton)
+        self.checkableButtons.append(self.wandToolButton)
         self.widgetsWithShortcut['Magic wand'] = self.wandToolButton
         
         self.magicPromptsToolButton = QToolButton(self)
@@ -280,6 +280,9 @@ class ToolbarsGuiElements:
             self.magicPromptsToolButton
         )
         self.widgetsWithShortcut['Magic prompts'] = self.magicPromptsToolButton
+        # Prompts that projections with 3D masks cannot take are refused
+        # with a warning by their own handlers
+        self.toolsActiveInProj3Dsegm.add(self.magicPromptsToolButton)
         
         self.clearFreehandRoiButton = QToolButton(self)
         self.clearFreehandRoiButton.setCheckable(True)
@@ -1254,6 +1257,12 @@ class ToolbarsGuiElements:
         )
         self.magicPromptsToolbar.sigClearBoxesOnZoom.connect(
             partial(self.magicPromptsClearBoxes, only_zoom=True)
+        )
+        self.magicPromptsToolbar.sigClearMaskPrompts.connect(
+            partial(self.magicPromptsClearMaskPrompts, only_zoom=False)
+        )
+        self.magicPromptsToolbar.sigClearMaskPromptsOnZoom.connect(
+            partial(self.magicPromptsClearMaskPrompts, only_zoom=True)
         )
         self.magicPromptsToolbar.sigSelectCellsToggled.connect(
             self.brushStrokesSelectCellsToggled

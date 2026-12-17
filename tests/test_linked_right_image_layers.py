@@ -406,3 +406,19 @@ def test_right_brush_cleared_after_switching_right_image(app):
     right = fake.tempLayerRightImage
     assert right.image.shape == (2, 2)
     assert _rgba(right, 0, 0) == TRANSPARENT
+
+
+def test_free_hand_region_is_drawn_on_the_right_image(app):
+    # The free-hand region (e.g., of the merge tool) was drawn only on the
+    # left image
+    fake = _guiWithPlotItems()
+    assert fake.freeRoiItemRight in fake.topLayerItemsRight
+    for x, y in [(1, 1), (5, 1), (5, 4)]:
+        fake.freeRoiItem.addPoint(x, y)
+    fake.freeRoiItem.closeCurve()
+
+    xx, yy = fake.freeRoiItemRight.getData()
+    assert list(xx) == [1, 5, 5, 1] and list(yy) == [1, 1, 4, 1]
+
+    fake.freeRoiItem.clear()
+    assert len(fake.freeRoiItemRight.getData()[0]) == 0

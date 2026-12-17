@@ -12,6 +12,8 @@ import scipy.optimize
 from cellacdc._types import NotGUIParam
 from cellacdc import printl, lineage_tree_cols, base_cca_dict
 from cellacdc.core.labels import lab_replace_values
+from cellacdc.core import labels as core_labels
+from cellacdc.myutils import terminal_line
 from cellacdc.myutils.table_utils import (
     LINEAGE_TREE_SHARED_CCA_COLS,
     checked_reset_index,
@@ -471,10 +473,10 @@ class normal_division_tracker:
     cells.
     - segm_video (ndarray): The segmented video sequence.
     - tracked_video (ndarray): The tracked video sequence.
-    - assignments (dict): A dictionary mapping untracked cell IDs to tracked 
-    cell IDs. (Only NEW cells are in this dictionary, so things the tracker 
-    could not assign to a cell in the previous frame and was given a new unique 
-    ID.)
+    - assignments (dict): A dictionary mapping untracked cell IDs to tracked
+    cell IDs, for every cell whose ID changed: new cells and daughters (new
+    unique IDs) and cells tracked to another ID by overlap or by the 2nd
+    step. Always a dict after `track_frame`.
     - IDs_prev (list): A list mapping index from IoA matrix to IDs. (Index in 
     list = Index in IoA matrix)
     - rp (list): The region properties of the current frame.
@@ -537,8 +539,7 @@ class normal_division_tracker:
         self.tracked_video[0] = segm_video[0]
 
     def track_frame(self, frame_i, lab=None, prev_lab=None, rp=None, prev_rp=None,
-                    IDs=None, unique_ID=None, 
-                    return_assignments=False, specific_IDs=None, 
+                    IDs=None, unique_ID=None, specific_IDs=None,
                     dont_return_tracked_lab=False, lost_IDs_search_range=None,
                     ):
         """
@@ -640,7 +641,9 @@ class normal_division_tracker:
             mother_daughters=self.mother_daughters,
             unique_ID=unique_ID,
             specific_IDs=specific_IDs,
-            return_assignments=return_assignments,
+            # The 2nd step and the lineage tree (`self.assignments`) map the
+            # untracked IDs, e.g. of daughters, to the tracked ones
+            return_assignments=True,
             dont_return_tracked_lab=_dont_return_tracked_lab,
         )
         if _dont_return_tracked_lab:
@@ -714,28 +717,18 @@ class normal_division_tracker:
         if not new_rp_mapper:
             return
 
-        ndim = lab.ndim
-        lost_IDs_coords = np.zeros((len(lost_rp_mapper), ndim))
-        lost_IDs_idx_to_obj_mapper = {}
-        for lost_idx, lost_obj in enumerate(lost_rp_mapper.values()):
-            lost_IDs_coords[lost_idx] = lost_obj.centroid
-            lost_IDs_idx_to_obj_mapper[lost_idx] = lost_obj
-
-        new_IDs_coords = np.zeros((len(new_rp_mapper), ndim))
-        new_IDs_idx_to_obj_mapper = {}
-        for new_idx, new_obj in enumerate(new_rp_mapper.values()):
-            new_IDs_coords[new_idx] = new_obj.centroid
-            new_IDs_idx_to_obj_mapper[new_idx] = new_obj
-            
-        if ndim == 3:
+        if lab.ndim == 3:
             voxel_size = self._voxel_zyx_size
         else:
             voxel_size = self._pixel_yx_size
 
-        diff = lost_IDs_coords[:, np.newaxis] - new_IDs_coords
-        diff_weighted = diff * voxel_size  # broadcasts over last axis
-
-        dist_matrix = np.linalg.norm(diff_weighted, axis=2)
+        # Rows = lost objects, columns = new objects, labelled by their IDs.
+        # The lost objects exclude `current_tracked_IDs`
+        dist = core_labels.object_distances(
+            lost_rp_mapper.values(), new_rp_mapper.values(),
+            spacing=voxel_size
+        )
+        dist_matrix = dist.to_numpy()
 
         row_ind, col_ind = scipy.optimize.linear_sum_assignment(dist_matrix)
         IDs_to_track = []
@@ -744,20 +737,16 @@ class normal_division_tracker:
             objs_to_track = []
             tracked_objs_2nd_step = []
         for i, j in zip(row_ind, col_ind):
-            dist = dist_matrix[i, j]
-            if dist > lost_IDs_search_range:
+            if dist_matrix[i, j] > lost_IDs_search_range:
                 continue
 
-            ID_to_track = new_IDs_idx_to_obj_mapper[j].label
-            tracked_ID = lost_IDs_idx_to_obj_mapper[i].label
-            if tracked_ID in current_tracked_IDs:
-                continue
-
-            IDs_to_track.append(ID_to_track)
-            tracked_IDs_2nd_step.append(tracked_ID)
+            lost_obj = lost_rp_mapper[dist.index[i]]
+            new_obj = new_rp_mapper[dist.columns[j]]
+            IDs_to_track.append(new_obj.label)
+            tracked_IDs_2nd_step.append(lost_obj.label)
             if self._annot_obj_2nd_step:
-                objs_to_track.append(new_IDs_idx_to_obj_mapper[j])
-                tracked_objs_2nd_step.append(lost_IDs_idx_to_obj_mapper[i])
+                objs_to_track.append(new_obj)
+                tracked_objs_2nd_step.append(lost_obj)
 
         if not IDs_to_track:
             return
@@ -1228,9 +1217,14 @@ class normal_division_lineage_tree:
             for daughter_ID in daughter_IDs:
                 daughter_IDs_copy = daughter_IDs.copy()
                 daughter_IDs_copy.remove(daughter_ID)
+                # Outside the GUI, as many sisters as the unknown cells get
+                # above (one daughter would have none)
+                num_sisters = (
+                    self.max_daughters_added if self.gui_mode
+                    else self.max_daughter - 1
+                )
                 daughter_IDs_copy = (daughter_IDs_copy + [-1] *
-                                     (self.max_daughters_added - 
-                                      len(daughter_IDs_copy)))
+                                     (num_sisters - len(daughter_IDs_copy)))
                 if not self.gui_mode:
                     added_lineage_tree.append((frame_i, daughter_ID, mother_ID, 
                                         mother_row['generation_num_tree'] + 1, 
@@ -1802,7 +1796,11 @@ class tracker:
         if lost_IDs_search_range == 0:
             lost_IDs_search_range = None  # 2nd step is skipped entirely
         
-        pbar = tqdm(total=len(segm_video), desc='Tracking', ncols=100)
+        # The step clock's line shows the frames reported on `signals`
+        pbar = tqdm(
+            total=len(segm_video), desc='Tracking', ncols=100,
+            disable=terminal_line.is_on()
+        )
 
         if return_tracked_lost_centroids:
             self.tracked_lost_centroids = {
@@ -1952,7 +1950,6 @@ class tracker:
             1,
             IDs=IDs,
             unique_ID=unique_ID,
-            return_assignments=return_assignments,
             specific_IDs=specific_IDs,
             dont_return_tracked_lab=dont_return_tracked_lab,
             lost_IDs_search_range=lost_IDs_search_range,

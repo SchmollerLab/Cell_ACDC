@@ -148,7 +148,9 @@ class KeyboardGuiElements:
         `eventFilter` still treats their key presses as the GUI's own (e.g.,
         Left/Right stepping the frames). The 3D viewer is a child of the
         launcher (`mainWin`, for its lifetime), but its frames follow the
-        GUI ("Sync frames with parent GUI"). None items are ignored.
+        GUI ("Sync frames with parent GUI"). None items are ignored. Not
+        while a prompt blocks the GUI (`qutils.has_open_modal_window`): Qt
+        does not block these windows.
 
         Progress windows parented to the launcher are not included: the GUI
         is disabled while they run.
@@ -220,6 +222,25 @@ class KeyboardGuiElements:
                 action.trigger()
             return True
         return False
+
+    def isMouseBindingUsable(self, widget):
+        """Whether a mouse button bound to `widget` (an action or a button
+        with a shortcut, `mouseBindings`; the button of a toolbar action,
+        `widgetsForActions`) may trigger it in `guiWin.mousePressEvent`:
+        only where its key shortcut would, i.e. not while it is disabled
+        or hidden (e.g. the segmentation tools in the cell cycle and
+        lineage tree modes). Qt5 triggers disabled actions, and hidden
+        QActions are disabled."""
+        if not widget.isEnabled():
+            return False
+        if not hasattr(widget, 'click'):
+            return True
+        toolbar = widget.parentWidget()
+        isHiddenByOverflow = (
+            hasattr(toolbar, 'isWidgetHiddenByOverflow')
+            and toolbar.isWidgetHiddenByOverflow(widget)
+        )
+        return widget.isVisible() or isHiddenByOverflow
 
     def get3DActionKeyboardModifier(self, modifiers):
         if not self.isSegm3D:

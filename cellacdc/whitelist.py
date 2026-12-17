@@ -230,8 +230,11 @@ class Whitelist:
                     self.originalLabs[i], precache_centroids=False
                 )
 
+            # Exact centroids: `nearest_ID_to_centroid` compares them with
+            # `obj.centroid` (the default is the bbox center)
             self.new_centroids.append({
-                tuple(map(int, rp.get_centroid(label))) for label in new_IDs
+                tuple(map(int, rp.get_centroid(label, exact=True)))
+                for label in new_IDs
             })
                 
 
@@ -282,6 +285,54 @@ class Whitelist:
 
         return True
 
+    def lost_whitelisted_IDs(self, frame_i: int, curr_lab: np.ndarray):
+        """IDs in `curr_lab` of the whitelisted cells that the tracker lost
+        on `frame_i`: objects of the original labels of `frame_i` that the
+        Cell-ACDC tracker does not match with any object of the original
+        labels of `frame_i-1` (e.g. a cell that moved too much), and whose
+        largest overlap there is with a whitelisted object. Tracking gave
+        them a new ID, so "Add new IDs" adds it (else the cell
+        disappeared); the cells that are new in the segmentation file are
+        found by `create_new_centroids`.
+
+        Cells not whitelisted are never added, also those lost by the
+        tracker or missing from the original labels of `frame_i-1` (they
+        come from the whitelisted segmentation file after a reload). The
+        IDs are those under the objects' masks in `curr_lab` (also the
+        parts of objects split by the tracking).
+        """
+        from .trackers.CellACDC import CellACDC_tracker
+
+        if frame_i == 0:
+            return set()
+        prev_whitelist = (self.whitelistIDs or {}).get(frame_i-1)
+        if not prev_whitelist:
+            return set()
+        prev_lab = self.originalLabs[frame_i-1]
+        lab = self.originalLabs[frame_i]
+        prev_rp = skimage.measure.regionprops(prev_lab)
+        rp = skimage.measure.regionprops(lab)
+        # As `whitelistTrackOGCurr` (`track_frame` defaults)
+        IoA_matrix, IDs_curr, IDs_prev = CellACDC_tracker.calc_Io_matrix(
+            lab, prev_lab, rp, prev_rp, denom='area_prev'
+        )
+        matched_IDs, _ = CellACDC_tracker.assign(
+            IoA_matrix, IDs_curr, IDs_prev
+        )
+        matched_IDs = set(matched_IDs)
+        lost_IDs = set()
+        for row, obj in enumerate(rp):
+            if obj.label in matched_IDs or not IDs_prev:
+                continue
+            col = IoA_matrix[row].argmax()
+            if IoA_matrix[row, col] == 0:
+                continue
+            if IDs_prev[col] not in prev_whitelist:
+                continue
+            IDs = np.unique(curr_lab[obj.slice][obj.image])
+            lost_IDs.update(int(ID) for ID in IDs if ID != 0)
+        return lost_IDs
+
     def addNewIDs(self, frame_i:int,
                   allData_li: list,
                   IDs_curr: List[int] | Set[int]=None,
@@ -310,8 +361,8 @@ class Whitelist:
             Combination of frame_i and current frame, 
             passed to self.propagateIDs(), by default None
         curr_rp : list, optional
-            Region properties for the current frame, passed to 
-            self.propagateIDs(). by default None
+            Region properties for the current frame, used to find the new IDs
+            and passed to self.propagateIDs(). by default None
         curr_lab : np.ndarray, optional
             Labels for the current frame, passed to self.propagateIDs(). 
             by default None
@@ -325,10 +376,19 @@ class Whitelist:
             curr_lab = allData_li[frame_i]['labels']
         
         new_centroids = self.new_centroids[frame_i]
-        if not new_centroids:
+        new_IDs = set()
+        if new_centroids:
+            rp = curr_rp
+            if rp is None:
+                rp = skimage.measure.regionprops(curr_lab)
+            new_IDs = {
+                nearest_ID_to_centroid(rp, *new_centroid)
+                for new_centroid in new_centroids
+            }
+            new_IDs.discard(None)
+        new_IDs.update(self.lost_whitelisted_IDs(frame_i, curr_lab))
+        if not new_IDs:
             return
-        
-        new_IDs = {nearest_ID_to_centroid(curr_lab, *new_centroid) for new_centroid in new_centroids}
 
         self.propagateIDs(IDs_to_add=new_IDs, 
                           curr_frame_only=False,
@@ -584,18 +644,17 @@ class Whitelist:
             if prev_wl is None:
                 prev_wl = set()
                 
-            if not self.checkOriginalLabels(i):
-                available_IDs = set()
-            else:
-                available_IDs = self.originalLabsIDs[i]
-            if available_IDs is None:
-                new_wl = set()
-            else:
-                new_wl = prev_wl.intersection(available_IDs)
-            if new_wl:
-                self.whitelistIDs[i] = new_wl
-            else:
-                self.whitelistIDs[i] = set()
+            # Also the IDs the frame does not have (e.g. a cell the tracker
+            # gave a new ID, `lost_whitelisted_IDs`), but only for one frame:
+            # dropped when missing also from the previous one (else every
+            # ID the tracker lost stayed in the whitelist)
+            new_wl = set(prev_wl)
+            if self.checkOriginalLabels(i) and i > 0:
+                frameIDs = set(self.originalLabsIDs[i])
+                if self.checkOriginalLabels(i-1):
+                    frameIDs.update(self.originalLabsIDs[i-1])
+                new_wl = new_wl.intersection(frameIDs)
+            self.whitelistIDs[i] = new_wl
                         
             self.initialized_i.add(i)
             update_frames.append((i, None, None, True))
@@ -840,7 +899,12 @@ class Whitelist:
         if allow_only_current_IDs:
             if self.checkOriginalLabels(frame_i):
                 IDs_curr.update(self.originalLabsIDs[frame_i])
-            new_whitelist = new_whitelist.intersection(IDs_curr)
+            # Already whitelisted IDs the frame does not have stay
+            # (`initNewFrames`)
+            new_whitelist = (
+                new_whitelist.intersection(IDs_curr)
+                | new_whitelist.intersection(old_whitelist)
+            )
             if self._debug:
                 printl(IDs_curr)
                 printl(new_whitelist, old_whitelist)
@@ -868,26 +932,13 @@ class Whitelist:
             printl(IDs_to_add, IDs_to_remove, frames_range)
 
         for i in frames_range:
-            if IDs_to_add:
-                if self.checkOriginalLabels(i):
-                    IDs_og = self.originalLabsIDs[i]
-                    if IDs_og is None:
-                        IDs_og = set()
-                else:
-                    IDs_og = set()
-                if frame_i == i:
-                    IDs_curr_loc = IDs_curr
-                else:
-                    IDs_curr_loc =allData_li[i]['regionprops'].IDs_set
-
             new_whitelist = self.get(i, try_create_new_whitelists).copy()
             old_whitelist = new_whitelist.copy()
             added_IDs = []
             removed_IDs = []
             if IDs_to_add:
-                #                         intersection with...   all possible IDs           ...plus all old_whitelistIDs
-                new_whitelist = IDs_to_add.intersection(IDs_curr_loc.union(IDs_og)) | old_whitelist
-                # IDs_curr.union(IDs_og) are all possible IDs, IDs_to_add.intersection(IDs_curr.union(IDs_og)) is for finding all possible IDs which want ot be propagated
+                # Also to the frames without these IDs (as `initNewFrames`)
+                new_whitelist = IDs_to_add | old_whitelist
                 added_IDs = new_whitelist - old_whitelist
             if IDs_to_remove:
                 new_whitelist = new_whitelist - IDs_to_remove
@@ -903,34 +954,18 @@ class Whitelist:
         return update_frames
 
 
-def nearest_ID_to_centroid(a, y, x, max_iterations=10, distance_threshold=5):
-    """
-    Return cell ID by checking `max_iterations` nearest non-zero pixels
-    and seeing if their object centroid is within a certain distance
-    from the given coordinates (y, x).
-    """
-    if not isinstance(a, np.ndarray):
-        a = np.array(a)  # Ensure a is a numpy array
-        
-    r, c = np.nonzero(a)
-    if r.size == 0:
+def nearest_ID_to_centroid(rp, *point, distance_threshold=5):
+    """Return the ID of the object of `rp` (regionprops of the labels) whose
+    centroid is the nearest to `point`, (y, x) or (z, y, x), if it is within
+    `distance_threshold` pixels, else None."""
+    if not rp:
         return None
-    
-    distances = np.linalg.norm(np.array([r, c]).T - np.array([y, x]), axis=1)
-    sorted_indices = np.argsort(distances)
-    sorted_IDs = a[r, c][sorted_indices]
-    # Remove duplicates, preserving order
-    _, unique_indices = np.unique(sorted_IDs, return_index=True)
-    sorted_unique_IDs = sorted_IDs[np.sort(unique_indices)]
-
-    for target_ID in sorted_unique_IDs[:max_iterations]:
-        coords = np.where(a == target_ID)
-        centroid = np.mean(coords, axis=1)
-        centroid_dist = np.linalg.norm(centroid - np.array([y, x]))
-        if centroid_dist <= distance_threshold:
-            return target_ID
-
-    return None  # If no ID found within the distance threshold after max_iterations
+    centroids = np.array([obj.centroid for obj in rp])
+    distances = np.linalg.norm(centroids - np.array(point), axis=1)
+    nearest_idx = distances.argmin()
+    if distances[nearest_idx] > distance_threshold:
+        return None
+    return rp[nearest_idx].label
 
 
 # Names that moved out of this module stay reachable here with a

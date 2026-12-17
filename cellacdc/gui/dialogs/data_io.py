@@ -178,6 +178,7 @@ class QDialogZsliceAbsent(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -379,6 +380,10 @@ class SelectAcdcDfVersionToRestore(dialogs_base.QBaseDialog):
 
 
 class ExportToVideoParametersDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Preview on the image, whose LUT dialogs (children of it) it opens
+    blocksParent = False
+
     sigOk = Signal(dict)
     sigAddScaleBar = Signal(bool)
     sigAddTimestamp = Signal(bool)
@@ -659,6 +664,10 @@ class ExportToVideoParametersDialog(dialogs_base.QBaseDialog):
 
 
 class ExportToImageParametersDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Pan/zoom the image to choose the exported region while it is open
+    blocksParent = False
+
     sigOk = Signal(dict)
     sigAddScaleBar = Signal(bool)
     sigRangeChanged = Signal(object)

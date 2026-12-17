@@ -1,0 +1,136 @@
+# <img src="https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/refs/heads/main/cellacdc/resources/logo_v2.svg" alt="acdclogo" width="80"> Welcome to Cell-ACDC!
+
+## A GUI-based Python framework for **segmentation**, **tracking**, **cell cycle annotations** and **quantification** of microscopy data
+
+*Written in Python 3 by* [Francesco Padovani](https://github.com/ElpadoCan) *and* [Benedikt Mairhoermann](https://github.com/Beno71)*.*<br>
+*Core developers:* [Francesco Padovani](https://github.com/ElpadoCan), [Timon Stegmaier](https://github.com/Teranis) *and* [Benedikt Mairhoermann](https://github.com/Beno71)*.*
+
+[![Build Status (Windows PyQt5)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-windows_pyqt5.yml/badge.svg)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-windows_pyqt5.yml)
+[![Build Status (Ubuntu PyQt5)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-ubuntu_pyqt5.yml/badge.svg)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-ubuntu_pyqt5.yml)
+[![Build Status (macOS PyQt5)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-macos_pyqt5.yml/badge.svg)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-macos_pyqt5.yml)
+[![Build Status (Windows PyQt6)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-windows_pyqt6.yml/badge.svg)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-windows_pyqt6.yml)
+[![Build Status (macOS PyQt6)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-macos_pyqt6.yml/badge.svg)](https://github.com/SchmollerLab/Cell_ACDC/actions/workflows/build-macos_pyqt6.yml)
+[![Python Version](https://img.shields.io/pypi/pyversions/cellacdc)](https://www.python.org/downloads/)
+[![PyPi Version](https://img.shields.io/pypi/v/cellacdc?color=red)](https://pypi.org/project/cellacdc/)
+[![Downloads per month](https://static.pepy.tech/badge/cellacdc/month)](https://pepy.tech/project/cellacdc)
+[![License](https://img.shields.io/badge/license-BSD%203--Clause-brightgreen)](https://github.com/SchmollerLab/Cell_ACDC/blob/main/LICENSE)
+[![Repository Size](https://img.shields.io/github/repo-size/SchmollerLab/Cell_ACDC)](https://github.com/SchmollerLab/Cell_ACDC)
+[![DOI](https://img.shields.io/badge/DOI-10.1101%2F2021.09.28.462199-informational)](https://bmcbiol.biomedcentral.com/articles/10.1186/s12915-022-01372-6)
+[![Documentation Status](https://app.readthedocs.org/projects/cell-acdc/badge/?version=latest)](https://cell-acdc.readthedocs.io/en/latest/?badge=latest)
+
+<img src="https://raw.githubusercontent.com/SchmollerLab/Cell_ACDC/main/cellacdc/resources/figures/Fig1.jpg" alt="Overview of pipeline and GUI" width="600">
+
+Overview of pipeline and GUI
+
+# Overview
+
+Let's face it, when dealing with segmentation of microscopy data we
+often do not have time to check that **everything is correct**, because
+it is a **tedious** and **very time consuming process**. Cell-ACDC comes
+to the rescue! We combined the currently **best available neural network
+models** (such as [Segment Anything Model
+(SAM)](https://github.com/facebookresearch/segment-anything),
+[YeaZ](https://www.nature.com/articles/s41467-020-19557-4),
+[cellpose](https://www.nature.com/articles/s41592-020-01018-x),
+[StarDist](https://github.com/stardist/stardist),
+[YeastMate](https://github.com/hoerlteam/YeastMate),
+[omnipose](https://omnipose.readthedocs.io/),
+[delta](https://gitlab.com/dunloplab/delta),
+[DeepSea](https://doi.org/10.1016/j.crmeth.2023.100500), etc.) and we
+complemented them with a **fast and intuitive GUI**.
+
+We developed and implemented several smart functionalities such as
+**real-time continuous tracking**, **automatic propagation** of error
+correction, and several tools to facilitate manual correction, from
+simple yet useful **brush** and **eraser** to more complex flood fill
+(magic wand) and Random Walker segmentation routines.
+
+See the table below for **how it compares** to other popular tools available (*Table 1 of
+our* [publication](https://bmcbiol.biomedcentral.com/articles/10.1186/s12915-022-01372-6)).
+
+**Comparison of Cell-ACDC with other tools**
+
+| Feature | Cell-ACDC | YeaZ | Cell-pose | Yeast-Mate | Deep-Cell | Phylo-Cell | Cell-Profiler | ImageJ Fiji | Yeast-Spotter | Yeast-Net | Morpho-LibJ |
+|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| Deep-learning segmentation | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| Traditional segmentation | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Tracking | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
+| Manual corrections | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Automatic real-time tracking | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Automatic propagation of corrections | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Automatic mother-bud pairing | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Pedigree annotations | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
+| Cell division annotations | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
+| Downstream analysis | ✅ | ❌ | ❌ | ❌ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
+| 3D z-stacks | ✅ | ❌ | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Multiple model organisms | ✅ | ❌ | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Bio-formats | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ |
+| User manual | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Open source | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Does not require a licence | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+## Is it only about segmentation?
+
+Of course not! Cell-ACDC automatically computes **several single-cell
+numerical features** such as cell area and cell volume, plus the mean,
+max, median, sum and quantiles of any additional fluorescent channel's
+signal. It even performs background correction, to compute the **protein
+amount and concentration**.
+
+You can load and analyse single **2D images**, **3D data** (3D z-stacks
+or 2D images over time) and even **4D data** (3D z-stacks over time).
+
+Finally, we provide Jupyter notebooks to **visualize** and interactively
+**explore** the data produced.
+
+<!-- Too specific for the README
+## Bidirectional microscopy shift error correction
+Is every second line in your files from your bidirectional microscopy
+shifted? Look
+[here](https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/scripts/README.md)
+for further information on how to correct your data.
+-->
+
+# Scientific publications where Cell-ACDC was used
+
+Check [here](https://cell-acdc.readthedocs.io/en/latest/publications.html) for a list of the **scientific publications** where Cell-ACDC was used.
+
+# Resources
+
+- [Complete user guide](https://cell-acdc.readthedocs.io/en/latest/)
+- [Installation guide](https://cell-acdc.readthedocs.io/en/latest/installation.html#installation-using-anaconda-recommended)
+- [User manual](https://github.com/SchmollerLab/Cell_ACDC/blob/main/UserManual/Cell-ACDC_User_Manual.pdf)
+- [Publication](https://bmcbiol.biomedcentral.com/articles/10.1186/s12915-022-01372-6) of Cell-ACDC
+- [Image.sc Forum](https://forum.image.sc/tag/cell-acdc) to ask **any question**. Make sure to tag the Topic with the tag `cell-acdc`
+- [GitHub issues](https://github.com/SchmollerLab/Cell_ACDC/issues) for **reporting issues, request a feature or ask questions**
+- [X thread](https://twitter.com/frank_pado/status/1443957038841794561?s=20)
+- [Scientific publications](https://cell-acdc.readthedocs.io/en/latest/publications.html) where Cell-ACDC was used
+
+# Citing Cell-ACDC and the available models
+
+If you find Cell-ACDC useful, please cite it as follows:
+
+> Padovani, F., Mairhörmann, B., Falter-Braun, P., Lengefeld, J. &
+> Schmoller, K. M. Segmentation, tracking and cell cycle analysis of live-cell
+> imaging data with Cell-ACDC. *BMC Biology* 20, 174 (2022).
+> DOI: [10.1186/s12915-022-01372-6](https://doi.org/10.1186/s12915-022-01372-6)
+
+Alternatively, you can also use **Cite this repository** button on the right
+ribbon of the GitHub page.
+
+**IMPORTANT**: when citing Cell-ACDC make sure to also cite the paper of the
+segmentation models and trackers you used!
+See [here](https://cell-acdc.readthedocs.io/en/latest/citation.html)
+for a list of models currently available in Cell-ACDC.
+
+# Contact
+
+**Do not hesitate to contact us** here on GitHub (by opening an issue)
+or directly at the email padovaf@tcd.ie for any problem and/or feedback
+on how to improve the user experience!
+
+# Contributing
+
+At Cell-ACDC we encourage contributions to the code! Please read our
+[contributing guide](https://github.com/SchmollerLab/Cell_ACDC/blob/main/cellacdc/docs/source/contributing.rst)
+to get started.

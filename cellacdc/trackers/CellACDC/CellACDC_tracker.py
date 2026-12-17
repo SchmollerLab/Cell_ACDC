@@ -11,6 +11,7 @@ from skimage.segmentation import relabel_sequential
 
 from cellacdc import printl, debugutils, GUI_INSTALLED
 from cellacdc.core import labels as core_labels
+from cellacdc.myutils import terminal_line
 
 try:
     from cellacdc.precompiled.precompiled_functions import (
@@ -506,7 +507,11 @@ class tracker:
 
     def track(self, segm_video, signals=None, export_to: os.PathLike=None):
         tracked_video = np.zeros_like(segm_video)
-        pbar = tqdm(total=len(segm_video), desc='Tracking', ncols=100)
+        # The step clock's line shows the frames reported on `signals`
+        pbar = tqdm(
+            total=len(segm_video), desc='Tracking', ncols=100,
+            disable=terminal_line.is_on()
+        )
         for frame_i, lab in enumerate(segm_video):
             if frame_i == 0:
                 tracked_video[frame_i] = lab

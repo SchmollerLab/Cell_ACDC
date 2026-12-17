@@ -49,10 +49,25 @@ def import_promptable_segment_module(model_name):
         spec.loader.exec_module(acdcPromptSegment)
     return acdcPromptSegment
 
+# Names shown in the model lists and menus. The folder name stays the model's
+# ID everywhere else (environments, saved parameters, workflow files, CLI)
+MODEL_DISPLAY_NAMES = {
+    'thresholding': 'Automatic thresholding',
+    'cellpose_v4': 'Cellpose-SAM (v4)',
+}
+
+def model_display_name(model_name):
+    return MODEL_DISPLAY_NAMES.get(model_name, model_name)
+
+def model_folder_name(display_name):
+    for folder_name, name in MODEL_DISPLAY_NAMES.items():
+        if name == display_name:
+            return folder_name
+    return display_name
+
 def import_segment_module(model_name, parent=None):
     original_model_name = model_name
-    if model_name == 'Automatic thresholding':
-        model_name = 'thresholding'
+    model_name = model_folder_name(model_name)
 
     try:
         acdcSegment = import_module(f'cellacdc.models.{model_name}.acdcSegment')

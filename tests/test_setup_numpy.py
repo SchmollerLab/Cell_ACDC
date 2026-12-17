@@ -19,3 +19,21 @@ def test_no_warning_without_numba(monkeypatch, capsys):
     _run._setup_numpy()
 
     assert '[WARNING]' not in capsys.readouterr().out
+
+
+def _unreadable_requirements(name):
+    raise OSError(f'cannot read the metadata of {name}')
+
+
+@pytest.mark.parametrize('requires', [
+    lambda name: ['llvmlite>=0.44'], _unreadable_requirements
+], ids=['no numpy requirement', 'unreadable'])
+def test_warning_when_numba_numpy_requirement_is_unknown(
+        monkeypatch, capsys, requires
+    ):
+    # An installed Numba whose NumPy requirement can't be read still warns
+    monkeypatch.setattr(importlib.metadata, 'requires', requires)
+
+    _run._setup_numpy()
+
+    assert '[WARNING]' in capsys.readouterr().out
