@@ -94,6 +94,9 @@ class customAnnotationDialog(QDialog):
         self.existingNames = set(existingNames)
         self.columnConflict = columnConflict
         self.hasPredictor = predictorOptions is not None
+        # Viewer: users read the plots while writing the predictor (names
+        # and shortcuts are re-checked on OK), `window_stacking.block_parent`
+        self.blocksParent = not self.hasPredictor
 
         self.internalNames = measurements.get_all_acdc_df_colnames(
             include_custom=False
@@ -634,6 +637,7 @@ class customAnnotationDialog(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -1256,6 +1260,10 @@ class ShortcutEditorDialog(dialogs_base.QBaseDialog):
 
 
 class ScaleBarPropertiesDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Live preview: zoom/pan the image to place the bar while it is open
+    blocksParent = False
+
     sigValueChanged = Signal(object)
     
     def __init__(
@@ -1496,6 +1504,10 @@ class ScaleBarPropertiesDialog(dialogs_base.QBaseDialog):
 
 
 class TimestampPropertiesDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Live preview: navigate/zoom the image to place it while it is open
+    blocksParent = False
+
     sigValueChanged = Signal(object)
     
     def __init__(self, parent=None, **properties):
@@ -1635,6 +1647,10 @@ class TimestampPropertiesDialog(dialogs_base.QBaseDialog):
 
 
 class SetCustomLevelsLut(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Live preview: check the levels on other frames/z-slices meanwhile
+    blocksParent = False
+
     sigLevelsChanged = Signal(object)
     
     def __init__(
@@ -1899,6 +1915,10 @@ class ObjectCountDialog(dialogs_base.QBaseDialog):
 
 
 class AnnotateObjTrackSettingsDialog(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Live preview: zoom and change frames to check the tracks meanwhile
+    blocksParent = False
+
     sigValuesChanged = Signal(dict)
     
     def __init__(self, settings: dict, parent=None):

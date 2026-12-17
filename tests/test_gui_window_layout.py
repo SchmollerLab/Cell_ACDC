@@ -11,7 +11,8 @@ cellacdc classes resolve as pinned in ``OVERRIDES``.
 
 ``OVERRIDES``: guiWin's overrides of the shared mixins (``FrameData``
 counts the objects of all frames, ``Keyboard`` passes the reserved
-shortcuts to the custom annotation dialog). Regenerate it after an
+shortcuts to the custom annotation dialog, ``DeleteRois`` shows the
+deletion ROIs of the frame found by the ID search). Regenerate it after an
 intended change with ``python -m tests.test_gui_window_layout`` (prints
 the dictionary).
 """
@@ -29,6 +30,7 @@ OVERRIDES = {
     'countObjectsTimelapse': 'FrameDataGuiElements',
     'customAnnotationDialogKwargs': 'KeyboardGuiElements',
     'setAllIDs': 'FrameDataGuiElements',
+    'showDelROIsOfFrame': 'DeleteRoisGuiElements',
     'updateObjectCounts': 'FrameDataGuiElements',
 }
 

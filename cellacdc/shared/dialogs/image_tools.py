@@ -254,6 +254,10 @@ class PointsLayerShortcutCheck:
 class EditPointsLayerAppearanceDialog(
         PointsLayerShortcutCheck, dialogs_base.QBaseDialog
     ):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Live preview: rotate/zoom the canvas to judge it while it is open
+    blocksParent = False
+
     sigClosed = Signal()
     sigValueChanged = Signal(object)
 

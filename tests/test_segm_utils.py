@@ -16,7 +16,7 @@ from cellacdc.gui.main_window.tracking import TrackingGuiElements
 from cellacdc.shared.dialogs import generic as dialogs_generic
 
 from cellacdc.models.thresholding.acdcSegment import Model as ThresholdingModel
-from cellacdc.core.segmentation import get_best_overlapping_label
+from cellacdc.core.segmentation import get_best_overlapping_label, single_cell_seg
 
 pytestmark = pytest.mark.models
 
@@ -501,3 +501,33 @@ def test_new_ID_is_not_tracked_to_an_ID_pending_for_another_added_object():
     assert trackedID is None
     assert assignments == {11: 3}
     assert sorted(o.label for o in posData.rp) == [10, 11]
+
+
+class _NoSizeModel:
+    # Like Cellpose 4 in-process: no size model, so diameter 0 is refused
+    def __init__(self):
+        self.diameters = []
+
+    def segment(self, image, diameter=0.0, **kwargs):
+        if diameter == 0.0:
+            raise TypeError('Diameter is 0.0 but this model has no size model')
+        self.diameters.append(diameter)
+        return np.zeros(image.shape, np.uint16)
+
+
+def test_single_cell_seg_does_not_pass_diameter_0_of_one_pixel_objects():
+    # A one-pixel previous object has axis_major_length 0: passing its
+    # "diameter" made models without a size model fail. None = no rescaling
+    prev_lab = np.zeros((12, 12), np.uint16)
+    prev_lab[5, 5] = 3
+    curr_lab = np.zeros_like(prev_lab)
+    curr_img = np.random.default_rng(0).random(prev_lab.shape)
+    posData = SimpleNamespace(allData_li=[], frame_i=1)
+    model = _NoSizeModel()
+
+    single_cell_seg(
+        model, prev_lab, curr_lab, curr_img, [3], 10, posData,
+        model_kwargs={'diameter': 20.0},
+    )
+
+    assert model.diameters == [None]

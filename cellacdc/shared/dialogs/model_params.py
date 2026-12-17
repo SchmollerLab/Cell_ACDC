@@ -223,6 +223,10 @@ class CheckableSpinBoxWidgets:
 
 
 class QDialogAutomaticThresholding(dialogs_base.QBaseDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Users measure on the image (e.g., with the ruler) to set parameters
+    blocksParent = False
+
     def __init__(self, parent=None, isSegm3D=True, hide_on_close=False):
         super().__init__(parent)
 
@@ -548,10 +552,10 @@ class PostProcessSegmParams(QGroupBox):
         self.selectedFeaturesDialog.updateExternalMetrics(external_metrics)
     
     def restoreDefault(self):
-        self.minSolidity_DSB.setValue(0.5)
-        self.minSize_SB.setValue(10)
-        self.maxElongation_DSB.setValue(3)
-        self.minObjSizeZ_SB.setValue(3)
+        self.restoreFromKwargs({
+            'min_solidity': 0.5, 'min_area': 10, 'max_elongation': 3,
+            'min_obj_no_zslices': 3
+        })
         self.selectedFeaturesDialog.groupbox.resetFields()
     
     def restoreFromKwargs(self, kwargs):
@@ -610,6 +614,10 @@ class PostProcessSegmParams(QGroupBox):
 
 
 class QDialogModelParams(QDialog):
+    # Not window-modal (`window_stacking.block_parent`).
+    # Users measure on the image (e.g., diameter with the ruler) meanwhile
+    blocksParent = False
+
     def __init__(
             self, 
             init_params, 
@@ -918,6 +926,10 @@ class QDialogModelParams(QDialog):
         mainLayout.addLayout(gridLayout)
         mainLayout.addSpacing(20)
         mainLayout.addLayout(buttonsLayout)
+
+        self.isSegment3DVolumeForcedOff = self.tieSegment3DVolumeToMasks(
+            posData
+        )
 
         self.configPars = self.readLastSelection()
         if self.configPars is None:
@@ -1642,6 +1654,40 @@ class QDialogModelParams(QDialog):
                 widget, valueSetter, defaultVal
             )
 
+    def tieSegment3DVolumeToMasks(self, posData):
+        """Tie the `segment_3D_volume` parameter of the models (e.g.,
+        cellpose) to the segmentation masks (#1361): off and disabled with
+        2D masks. With 3D masks it keeps the model's default (StarDist's
+        default model is 2D). The model may still get all the z-slices
+        ("Pass all z-slices to the model" of the segmentation module, asked
+        after this dialog), but must return 2D masks.
+        Returns True if it is forced off."""
+        isSegm3D = getattr(posData, 'isSegm3D', None)
+        if isSegm3D is None or isSegm3D or self.skipSegmentation:
+            return False
+
+        for argWidget in self.argsWidgets:
+            if argWidget.name == 'segment_3D_volume' and argWidget.type == bool:
+                break
+        else:
+            return False
+
+        setter = argWidget.valueSetter
+        setter(argWidget.widget, False)
+        # Last parameters, recipes and "Restore default" cannot turn it on
+        argWidget.valueSetter = lambda widget, value: setter(widget, False)
+        argWidget.widget.setDisabled(True)
+        if posData.SizeZ > 1:
+            tooltip = (
+                'Not available with 2D segmentation masks.\n'
+                'Please, load the data with "Work with 3D segmentation\n'
+                'masks (z-stack)" activated to segment the entire z-stack.'
+            )
+        else:
+            tooltip = 'The data is not a z-stack.'
+        argWidget.widget.setToolTip(tooltip)
+        return True
+
     def restoreDefaultExtra(self):
         for argWidget in self.extraArgsWidgets:
             defaultVal = argWidget.defaultVal
@@ -1743,36 +1789,31 @@ class QDialogModelParams(QDialog):
         if isinstance(configPars, bool):
             configPars = None
 
-        # Every 2D run saved a 'None' z-slices filter to the last selection
-        # (until `getConfigPars` left it out): restored as on, as before
-        keepZslicesFilterOn = configPars is None
         if configPars is None:
             configPars = self.configPars
 
         if postProcessSection in configPars.sections():
-            kwargs = {}
-            for name, option, getter, default in (
-                    ('min_area', 'minSize', configPars.getint, 10),
-                    ('min_solidity', 'minSolidity', configPars.getfloat, 0.5),
-                    ('max_elongation', 'maxElongation', configPars.getfloat, 3),
-                    (
-                        'min_obj_no_zslices', 'min_obj_no_zslices',
-                        configPars.getint, 3
-                    ),
-                ):
-                # 'None': saved with the filter disabled
-                value = configPars.get(postProcessSection, option, fallback='')
-                if value == 'None' and not (
-                        keepZslicesFilterOn and name == 'min_obj_no_zslices'
-                    ):
-                    kwargs[name] = None
-                    continue
+            def read(key, getter, default, disabled='None'):
+                # A disabled filter is saved as 'None' (`kwargs()` value)
+                if configPars.get(postProcessSection, key, fallback='') == disabled:
+                    return None
                 try:
-                    kwargs[name] = getter(
-                        postProcessSection, option, fallback=default
-                    )
+                    return getter(postProcessSection, key, fallback=default)
                 except ValueError:
-                    kwargs[name] = default
+                    return default
+
+            kwargs = {
+                'min_solidity': read('minSolidity', configPars.getfloat, 0.5),
+                'min_area': read('minSize', configPars.getint, 10),
+                'max_elongation': read(
+                    'maxElongation', configPars.getfloat, 3
+                ),
+                # 'None' was saved from 2D data by older versions
+                'min_obj_no_zslices': read(
+                    'min_obj_no_zslices', configPars.getint, 3,
+                    disabled='Disabled'
+                )
+            }
             self.postProcessGroupbox.restoreFromKwargs(kwargs)
 
             applyPostProcessing = configPars.getboolean(
@@ -1845,7 +1886,43 @@ class QDialogModelParams(QDialog):
         
         return self.argsWidgets_to_kwargs(self.extraArgsWidgets)
     
+    def warnDiameterNotSet(self):
+        """Return True (after asking to set it) when Cellpose 4 gets a
+        diameter of 0: it cannot estimate it, and it is the most important
+        parameter (#1144)."""
+        if self.model_name != 'cellpose_v4':
+            return False
+
+        if self.getModelKwargs().get('diameter') != 0:
+            return False
+
+        txt = html_utils.paragraph("""
+            <b>Please, set the diameter of the objects.</b><br><br>
+
+            The diameter is the most important parameter of Cellpose,<br>
+            because the
+            image is rescaled so that the objects are about 30 pixels
+            wide.<br><br>
+
+            Cellpose 4 cannot estimate it automatically, so set it to the typical
+            diameter of your objects in pixels.<br><br>
+            
+            To estimate this parameter, you can measure a few
+            objects with the ruler of the GUI.<br><br>
+
+            Thank you for your patience!
+        """)
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        msg.warning(self, 'Diameter not set', txt)
+        for argWidget in self.argsWidgets:
+            if argWidget.name == 'diameter':
+                argWidget.widget.setFocus()
+        return True
+
     def ok_cb(self, checked):
+        if self.warnDiameterNotSet():
+            return
+
         self.cancel = False
         self.preproc_recipe = None
         if self.preProcessParamsWidget is not None:
@@ -1923,15 +2000,23 @@ class QDialogModelParams(QDialog):
             for section in preprocCp.sections():
                 configPars[section] = preprocCp[section]
         
+        savedSegment3DVolume = configPars.get(
+            f'{self.model_name}.segment', 'segment_3D_volume', fallback=None
+        )
         configPars[f'{self.model_name}.init'] = {}
         configPars[f'{self.model_name}.segment'] = {}
         configPars[f'{self.model_name}.extra'] = {}
 
         init_kwargs = self.getInitKwargs()
         model_kwargs = self.getModelKwargs()
-        
+
         for key, val in init_kwargs.items():
             configPars[f'{self.model_name}.init'][key] = str(val)
+        if self.isSegment3DVolumeForcedOff:
+            # Not chosen by the user: keep the choice made with 3D masks
+            model_kwargs.pop('segment_3D_volume')
+            if savedSegment3DVolume is not None:
+                model_kwargs['segment_3D_volume'] = savedSegment3DVolume
         for key, val in model_kwargs.items():
             configPars[f'{self.model_name}.segment'][key] = str(val)
         if self.extraArgsWidgets:
@@ -1948,11 +2033,14 @@ class QDialogModelParams(QDialog):
             postProcessConfig['maxElongation'] = str(
                 postProcKwargs['max_elongation']
             )
-            # 2D data has no z-slices filter: its None is no user choice
-            minObjSizeZ_SB = self.postProcessGroupbox.minObjSizeZ_SB
-            if not isinstance(minObjSizeZ_SB, NoneWidget):
-                postProcessConfig['min_obj_no_zslices'] = str(
-                    postProcKwargs['min_obj_no_zslices']
+            # 2D data has no z-slice filter: its 'None' would disable the
+            # filter when these parameters are loaded for 3D data. Not
+            # 'None' when disabled: older versions saved it from 2D data
+            if self.postProcessGroupbox.isSegm3D:
+                min_obj_no_zslices = postProcKwargs['min_obj_no_zslices']
+                postProcessConfig['min_obj_no_zslices'] = (
+                    'Disabled' if min_obj_no_zslices is None
+                    else str(min_obj_no_zslices)
                 )
             postProcessConfig['applyPostProcessing'] = str(
                 self.postProcessGroupbox.isChecked()
@@ -1996,6 +2084,7 @@ class QDialogModelParams(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         if self.model_name == 'thresholding':
             self.segmentGroupBox.setDisabled(True)

@@ -21,7 +21,9 @@ from cellacdc.shared.dialogs import (
 )
 from ..dialogs import segmentation as gui_dialogs_segmentation
 from ..workers import segmentation_tracking as gui_workers_segmentation_tracking
-from cellacdc.myutils import model_installs, segm_models, table_utils
+from cellacdc.myutils import (
+    model_installs, model_modules, segm_models, table_utils
+)
 from cellacdc.shared.widgets import (
     item_views as widgets_item_views,
     message_box as widgets_message_box,
@@ -147,14 +149,8 @@ class SegForLostIDsGuiElements:
                 self.SegForLostIDsSettings = {'models_settings': model_settings}
                 self.releaseSegForLostIDsModels()
                 # Restore model names in settings
-                restored_models = [
-                    'Automatic thresholding'
-                    if m['base_model_name'] == 'thresholding'
-                    else m['base_model_name']
-                    for m in model_settings
-                ]
                 self.df_settings.at['SegForLostIDsModel', 'value'] = (
-                    ', '.join(restored_models)
+                    ', '.join(m['base_model_name'] for m in model_settings)
                 )
                 self.df_settings.to_csv(self.settings_csv_path)
                 self.logger.info('Segmentation recipe loaded successfully.')
@@ -241,10 +237,7 @@ class SegForLostIDsGuiElements:
 
         model_settings = []
         remembered_extra_args = {}
-        for model_idx, selected_model_name in enumerate(selected_models):
-            model_name = selected_model_name
-            if model_name == 'Automatic thresholding':
-                model_name = 'thresholding'
+        for model_idx, model_name in enumerate(selected_models):
             # Read the parameters (from the model's isolated env if used)
             model_spec = self.prepareModelExecution(model_name)
             if model_spec is None:
@@ -287,8 +280,7 @@ class SegForLostIDsGuiElements:
                 win_thresh.exec_()
                 if win_thresh.cancel:
                     for selected in selected_models:
-                        name = 'thresholding' if selected == 'Automatic thresholding' else selected
-                        self.getModelExecution(name).cancel_preparation()
+                        self.getModelExecution(selected).cancel_preparation()
                     self.logger.info('Segmentation for lost IDs cancelled.')
                     return
                 self.model_kwargs = win_thresh.segment_kwargs
@@ -316,8 +308,7 @@ class SegForLostIDsGuiElements:
 
             if win is None:
                 for selected in selected_models:
-                    name = 'thresholding' if selected == 'Automatic thresholding' else selected
-                    self.getModelExecution(name).cancel_preparation()
+                    self.getModelExecution(selected).cancel_preparation()
                 self.logger.info('Segmentation for lost IDs cancelled.')
                 return
 
@@ -734,7 +725,10 @@ class SegmentationGuiElements:
         if checked:
             self.askSegmParam = True
             # Ask which model
-            models = segm_models.get_list_of_models()
+            models = [
+                model_modules.model_display_name(model_name)
+                for model_name in segm_models.get_list_of_models()
+            ]
             win = widgets_item_views.QDialogListbox(
                 'Select model',
                 'Select model to use for segmentation: ',
@@ -746,7 +740,9 @@ class SegmentationGuiElements:
             win.exec_()
             if win.cancel:
                 return
-            model_name = win.selectedItemsText[0]
+            model_name = model_modules.model_folder_name(
+                win.selectedItemsText[0]
+            )
             self.segmModelName = model_name
             # Store undo state before modifying stuff
             self.storeUndoRedoStates(False)
@@ -932,7 +928,7 @@ class SegmentationGuiElements:
 
         posData = self.data[self.pos_i]
         win = gui_dialogs_segmentation.startStopFramesDialog(
-            posData.SizeT, currentFrameNum=posData.frame_i+1
+            posData.SizeT, currentFrameNum=posData.frame_i+1, parent=self
         )
         win.exec_()
         if win.cancel:
@@ -1131,6 +1127,27 @@ class SegmentationGuiElements:
         
         return win
 
+    def cancelSegmIfModeLeft(self, model_name):
+        """Cancel the segmentation if the mode was switched to one without
+        segmentation edits (e.g. cell cycle analysis) while the
+        non-blocking model parameter window was open.
+
+        Returns
+        -------
+        bool
+            Whether the segmentation was cancelled.
+        """
+        mode = self.modeComboBox.currentText()
+        if mode == 'Segmentation and Tracking' or self.isSnapshot:
+            return False
+        self.getModelExecution(model_name).cancel_preparation()
+        text = (
+            f'Segmentation process cancelled (the mode is now "{mode}").'
+        )
+        self.logger.info(text)
+        self.titleLabel.setText(text)
+        return True
+
     @exception_handler
     def repeatSegm(
             self, model_name='', askSegmParams=False, is_label_roi=False,
@@ -1142,28 +1159,21 @@ class SegmentationGuiElements:
         frame visited for the first time, whose new objects do not ask
         about the annotations (`segmWorkerFinished`).
         """
-        if model_name == 'thresholding':
-            # thresholding model is stored as 'Automatic thresholding'
-            # at line of code `models.append('Automatic thresholding')`
-            model_name = 'Automatic thresholding'
-        
         idx = self.modelNames.index(model_name)
         # Ask segm parameters if not already set
         # and not called by segmSingleFrameMenu (askSegmParams=False)
         if not askSegmParams:
-            askSegmParams = self.model_kwargs is None
+            # Also when a cancelled run (e.g. `cancelSegmIfModeLeft`) set
+            # the parameters but never initialised the model
+            askSegmParams = (
+                self.model_kwargs is None or self.models[idx] is None
+            )
 
         self.downloadWin = dialogs_model_selection.downloadModel(model_name, parent=self)
         self.downloadWin.download()
 
         # Store undo state before modifying stuff
         self.storeUndoRedoStates(False)
-
-        if model_name == 'Automatic thresholding':
-            # Automatic thresholding is the name of the models as stored 
-            # in self.modelNames, but the actual model is called thresholding
-            # (see cellacdc/models/thresholding)
-            model_name = 'thresholding'
 
         posData = self.data[self.pos_i]
 
@@ -1204,7 +1214,7 @@ class SegmentationGuiElements:
                 is_label_roi=is_label_roi, 
                 initLastParams=initLastParams
             )
-            if win is None:
+            if win is None or self.cancelSegmIfModeLeft(model_name):
                 return
             
             self.standardPostProcessKwargs = win.standardPostProcessKwargs
@@ -1376,21 +1386,10 @@ class SegmentationGuiElements:
 
     @exception_handler
     def repeatSegmVideo(self, model_name, startFrameNum, stopFrameNum):
-        if model_name == 'thresholding':
-            # thresholding model is stored as 'Automatic thresholding'
-            # at line of code `models.append('Automatic thresholding')`
-            model_name = 'Automatic thresholding'
-
         idx = self.modelNames.index(model_name)
 
         self.downloadWin = dialogs_model_selection.downloadModel(model_name, parent=self)
         self.downloadWin.download()
-
-        if model_name == 'Automatic thresholding':
-            # Automatic thresholding is the name of the models as stored 
-            # in self.modelNames, but the actual model is called thresholding
-            # (see cellacdc/models/thresholding)
-            model_name = 'thresholding'
 
         posData = self.data[self.pos_i]
         # Read all models parameters (from its isolated env if used)
@@ -1411,7 +1410,7 @@ class SegmentationGuiElements:
         win = self.initSegmModelParams(
             model_name, url, init_params, segment_params
         )
-        if win is None:
+        if win is None or self.cancelSegmIfModeLeft(model_name):
             return
 
         self.standardPostProcessKwargs = win.standardPostProcessKwargs
@@ -1657,7 +1656,7 @@ class SegmentationGuiElements:
     def computeSegm(self, force=False):
         posData = self.data[self.pos_i]
         mode = str(self.modeComboBox.currentText())
-        if mode == 'Viewer' or mode == 'Cell cycle analysis':
+        if mode != 'Segmentation and Tracking' and not self.isSnapshot:
             return
 
         if np.any(posData.lab) and not force:
@@ -1680,7 +1679,7 @@ class SegmentationGuiElements:
         
         segm_models.store_custom_model_path(modelFilePath)
         modelName = os.path.basename(os.path.dirname(modelFilePath))
-        customModelAction = QAction(modelName)
+        customModelAction = QAction(model_modules.model_display_name(modelName))
         self.segmSingleFrameMenu.addAction(customModelAction)
         self.segmActions.append(customModelAction)
         self.segmActionsVideo.append(customModelAction)
@@ -1732,14 +1731,30 @@ class SegmentationGuiElements:
             return None
         return hasData
 
-    def prepareResegmentingFrames(self, from_frame_i, stopFrameNum, removeData):
-        """Before segmenting the frames from index `from_frame_i` to n.
-        `stopFrameNum` again: extend the segmentation data, remove the data
-        if `removeData` (answer of `askReinitLastSegmFrameRemoveData`) and
-        re-initialize the last validated frame without asking again."""
+    def prepareResegmentingFrames(
+            self, from_frame_i, stopFrameNum, removeData, startFrame_i=None
+        ):
+        """Before segmenting the frames from index `startFrame_i` (default
+        `from_frame_i`) to n. `stopFrameNum` again: extend the segmentation
+        data, remove the data from `from_frame_i` if `removeData` (answer of
+        `askReinitLastSegmFrameRemoveData`) and re-initialize the last
+        validated frame to `from_frame_i` without asking again."""
+        if startFrame_i is None:
+            startFrame_i = from_frame_i
         self.extendSegmDataIfNeeded(stopFrameNum)
         if removeData:
             self.removeDataFromFrame(from_frame_i, scope='ids')
+        posData = self.data[self.pos_i]
+        if startFrame_i <= posData.frame_i < stopFrameNum:
+            self.removeAlldelROIsCurrentFrame()
+        # New masks: the deletion ROIs' backups of the objects they deleted
+        # would be wrong, and nothing is left to lock ("Lock ID and annotate
+        # single object"). Also the frames not visited (after a reset)
+        for data_frame_i in posData.allData_li[startFrame_i:stopFrameNum]:
+            data_frame_i['lockedIDs'] = set()
+            data_frame_i['delROIs_info'] = (
+                table_utils.get_empty_stored_data_dict()['delROIs_info']
+            )
         self.reInitLastSegmFrame(
             from_frame_i=from_frame_i, updateImages=False, force=True
         )
@@ -1763,6 +1778,11 @@ class SegmentationGuiElements:
             self, checked=True, from_frame_i=None, updateImages=True,
             force=False
         ):
+        """Set the last visited frame to `from_frame_i` (default: the shown
+        frame): the frames visited from it on become not visited, with their
+        masks as segmentation data. They keep their deletion ROIs: the masks
+        keep the objects that a ROI deleted out, the ROI restores them when
+        moved away (`prepareResegmentingFrames` drops them first)."""
         if not force:
             cancel = self.warnReinitLastSegmFrame()
             if cancel:
@@ -1788,11 +1808,15 @@ class SegmentationGuiElements:
             if posData.allData_li[i]['labels'] is None:
                 break
             
+            if i >= len(posData.segm_data[i]):
+                break
+
             posData.segm_data[i] = posData.allData_li[i]['labels']
-            rp_old = posData.allData_li[i]['regionprops']
+            stored = posData.allData_li[i]
             posData.allData_li[i] = table_utils.get_empty_stored_data_dict()
-            posData.allData_li[i]['regionprops'] = rp_old
-            
+            posData.allData_li[i]['regionprops'] = stored['regionprops']
+            posData.allData_li[i]['delROIs_info'] = stored['delROIs_info']
+
             posData.tracked_lost_centroids[i] = set()
             posData.acdcTracker2stepsAnnotInfo.pop(i, None)            
         
@@ -1800,9 +1824,7 @@ class SegmentationGuiElements:
             frames = posData.acdc_df.index.get_level_values(0)
             if from_frame_i in frames:
                 posData.acdc_df = posData.acdc_df.loc[:from_frame_i]
-        
-        self.removeAlldelROIsCurrentFrame()
-        
+
         if not updateImages:
             return
         

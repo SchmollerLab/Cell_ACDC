@@ -34,9 +34,11 @@ Use ``--yes`` to accept detected defaults. Model folder names (for example,
 ``cellpose_v3`` or ``StarDist``) are also accepted. From a source checkout,
 run ``python -m cellacdc.service.setup_models`` with the same arguments.
 
-The existing model pip extras still install packages into the main environment.
-To keep model dependencies isolated, omit those extras and use the setup command
-above instead. Pip cannot execute environment creation. Alternatively, the GUI
+You can also prepare models when starting Cell-ACDC by passing their folder
+names as flags, for example ``acdc -y --cellpose_v3 --StarDist`` (``-y``
+accepts the detected defaults; ``acdc --help`` lists the models).
+
+Pip cannot create these environments. Alternatively, the GUI
 prepares each environment when the model is first selected. Existing
 main-environment installations are not automatically removed. For details on
 how model environments work, see :ref:`model-environments`.

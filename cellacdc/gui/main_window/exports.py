@@ -274,8 +274,10 @@ class ExportsGuiElements:
         # Back to current frame
         if self.exportToVideoPreferences['is_timelapse']:
             posData = self.data[self.pos_i]
-            posData.frame_i = self.exportToVideoNavVarIdxToRestore                 
+            posData.frame_i = self.exportToVideoNavVarIdxToRestore
             self.get_data()
+            # Those of the last exported frame (`goToFrameNumber`) are shown
+            self.showDelROIsOfFrame()
             self.store_data()
             self.updateAllImages()
             self.navigateScrollBar.setSliderPosition(posData.frame_i+1)

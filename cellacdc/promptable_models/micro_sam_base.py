@@ -1,6 +1,7 @@
 """Prompts of the micro-sam promptable models: `micro-sam_v1` (original
 Segment Anything models, SAM1, `micro_sam.v1`) and `micro-sam_v2` (SAM2
-models, `micro_sam.v2`).
+models, `micro_sam.v2`), also used by `nnInteractive` (which adds scribble
+and lasso prompts through `_add_other_prompt`).
 
 Prompts are added with `add_prompt` and grouped by object (`prompt_id`):
 
@@ -179,6 +180,18 @@ class MicroSamPromptsModel:
             )
         return normalize_z(z), y0, x0, y1, x1
 
+    def _add_other_prompt(
+            self, prompt, prompt_id, parent_obj_id, prompt_type, image
+        ):
+        """Add a prompt of a type of `prompt_types` other than 'point' and
+        'box' (subclasses, e.g., nnInteractive). Returns True if it belongs to
+        object `prompt_id`, False if it is a negative prompt."""
+        raise ValueError(
+            f'Prompt type "{prompt_type}" is not supported by '
+            f'{self.display_name} (supported types: '
+            f'{self.prompt_types}).'
+        )
+
     def add_prompt(
             self,
             prompt,
@@ -229,12 +242,9 @@ class MicroSamPromptsModel:
                         'Box prompts must belong to an object (prompt_id > 0)'
                     )
                 self.boxes[prompt_id].append(self._validate_box(prompt))
-            else:
-                raise ValueError(
-                    f'Prompt type "{prompt_type}" is not supported by '
-                    f'{self.display_name} (supported types: '
-                    f'{self.prompt_types}).'
-                )
+            elif not self._add_other_prompt(
+                    prompt, prompt_id, parent_obj_id, prompt_type, image):
+                return
 
             if prompt_id not in self.prompt_ids_image_mapper:
                 self.prompt_ids_image_mapper[prompt_id] = (

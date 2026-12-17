@@ -329,3 +329,22 @@ def test_projection_lab_sorted_draws_large_first_small_on_top():
     assert proj[2, 2] == 1
 
 
+def test_ids_are_in_the_order_of_the_objects():
+    """`rp.IDs[i]` is `rp[i].label`: the IDs were in set order (e.g.
+    [17, 2, 4, 13]), and code pairing them with the objects swapped the buds
+    assigned to cells in G1 (`autoCca_df`)."""
+    lab = np.zeros((30, 30), dtype=np.uint16)
+    for ID, (y, x) in {2: (1, 1), 4: (1, 10), 13: (10, 1), 17: (10, 10)}.items():
+        lab[y:y+3, x:x+3] = ID
+    rp = acdcRegionprops(lab)
+    assert rp.IDs == [obj.label for obj in rp] == [2, 4, 13, 17]
+
+    # A local update appends the new object
+    new_lab = lab.copy()
+    new_lab[20:23, 20:23] = 3
+    rp.update_regionprops_via_cutout(new_lab, cutout_bbox=(18, 18, 25, 25))
+    assert rp.IDs == [obj.label for obj in rp]
+    assert set(rp.IDs) == rp.IDs_set == {2, 3, 4, 13, 17}
+
+    rp.update_regionprops_via_deletions({13}, new_lab)
+    assert rp.IDs == [obj.label for obj in rp]
