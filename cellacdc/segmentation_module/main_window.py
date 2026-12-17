@@ -386,7 +386,7 @@ class segmWin(QMainWindow):
             x1 = int(df_ROI.loc[xr_slice, 'value'].iloc[0])
             y0 = int(df_ROI.loc[yt_slice, 'value'].iloc[0])
             y1 = int(df_ROI.loc[yb_slice, 'value'].iloc[0])
-            if x0 == 0 and y0 == 0 and y1==SizeY and y1 == SizeX:
+            if x0 == 0 and y0 == 0 and x1 == SizeX and y1 == SizeY:
                 # ROI is present but with same shape as image --> ignore
                 return False, False, False
             
@@ -560,7 +560,7 @@ class segmWin(QMainWindow):
         
         model_name = win.selectedModel
 
-        if model_name in ('thresholding', 'Automatic thresholding'):
+        if model_name == 'thresholding':
             win = dialogs_model_params.QDialogAutomaticThresholding(
                 parent=self, isSegm3D=self.isSegm3D
             )
@@ -569,9 +569,6 @@ class segmWin(QMainWindow):
                 self.processStopped()
                 return
             self.model_kwargs = win.segment_kwargs
-
-        if model_name == 'Automatic thresholding':
-            model_name = 'thresholding'
 
         self.log(f'Downloading {model_name} (if needed)...')
         self.downloadWin = dialogs_model_selection.downloadModel(model_name, parent=self)
@@ -682,7 +679,7 @@ class segmWin(QMainWindow):
             win = dialogs_file_selection.filenameDialog(
                 basename=f'{self.posData.basename}segm',
                 hintText='Insert a <b>filename</b> for the segmentation file:<br>',
-                existingNames=segm_files
+                existingNames=segm_files, parent=self
             )
             win.exec_()
             if win.cancel:
@@ -1438,21 +1435,34 @@ class segmWin(QMainWindow):
             return askNewName
 
     def askHowToHandle2DsegmOn3Ddata(self):
-        txt = html_utils.paragraph(
-            'How do you want to handle 3D data?'
-        )
+        # "All z-slices" works only for models that return 2D masks from a
+        # z-stack (BABY); the kernel refuses 3D masks (#1361).
+        txt = html_utils.paragraph(f"""
+            The data has <b>{self.posData.SizeZ} z-slices</b>, but you
+            selected <b>2D segmentation masks</b>.<br><br>
+            Which images should the model get?<br><br>
+            <b>One z-slice or a projection</b> (selected in the Data prep
+            module): works with every model.<br><br>
+            <b>All z-slices</b>: only for models that make 2D masks from
+            a whole z-stack, e.g., BABY. Other models return 3D masks, and
+            the run stops with an error after segmenting.<br><br>
+            To segment the whole z-stack with 3D masks, cancel and
+            activate "Work with 3D segmentation masks (z-stack)".
+        """)
         use3DButton = widgets_push_buttons.threeDPushButton(
-            'Pass all z-slices to the model'
+            'Pass all z-slices to the model (e.g., BABY)'
         )
         convertTo2DButton = widgets_push_buttons.twoDPushButton(
-            'Use or select z-slices or projection from Data prep'
+            'Use a z-slice or projection from Data prep'
         )
         buttons = (
             'Cancel', use3DButton, convertTo2DButton
         )
-        msg = widgets_message_box.myMessageBox(wrapText=False)
-        msg.question(self, 'How to handle 3D data', txt, buttonsTexts=buttons)
-        
+        msg = widgets_message_box.myMessageBox()
+        msg.question(
+            self, '2D masks of z-stack data', txt, buttonsTexts=buttons
+        )
+
         return msg.cancel, msg.clickedButton == use3DButton
     
     def selectSegmFile(self, segm_files, isOverwrite, msg, button):
@@ -1619,6 +1629,14 @@ class segmWin(QMainWindow):
         worker.loop.exit()
         # Not behind the error dialog
         self.stepsWidget.endRun(failed=True)
+        if isinstance(error, cli.MasksNot2DError):
+            # A choice of the user, not a bug: no error dialog
+            self.logger.warning(str(error))
+            msg = widgets_message_box.myMessageBox()
+            msg.warning(
+                self, 'Segmentation stopped', html_utils.paragraph(str(error))
+            )
+            return
         raise error
 
     def segmWorkerProgress(self, text):

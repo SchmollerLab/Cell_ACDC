@@ -29,13 +29,15 @@ class QDialogMetadata(QDialog):
             ask_SizeT, ask_TimeIncrement, ask_PhysicalSizes,
             parent=None, font=None, imgDataShape=None, posData=None,
             singlePos=False, askSegm3D=True, additionalValues=None,
-            forceEnableAskSegm3D=False, SizeT_metadata=None, 
-            SizeZ_metadata=None, basename=''
+            forceEnableAskSegm3D=False, SizeT_metadata=None,
+            SizeZ_metadata=None, basename='', askSegm3DIfNotClicked=False
         ):
         self.cancel = True
         self.ask_TimeIncrement = ask_TimeIncrement
         self.ask_PhysicalSizes = ask_PhysicalSizes
         self.askSegm3D = askSegm3D
+        self.askSegm3DIfNotClicked = askSegm3DIfNotClicked
+        self.isSegm3DtoggleClicked = False
         self.imgDataShape = imgDataShape
         self.posData = posData
         self._additionalValues = additionalValues
@@ -180,6 +182,8 @@ class QDialogMetadata(QDialog):
             )
             if disableToggle:
                 self.isSegm3Dtoggle.setDisabled(True)
+        # clicked is emitted only by the user, toggled also by setChecked
+        self.isSegm3Dtoggle.clicked.connect(self.isSegm3DtoggleClicked_cb)
         self.isSegm3DLabel = QLabel('Work with 3D segmentation masks (z-stack)')
         gridLayout.addWidget(
             self.isSegm3DLabel, row, 0, alignment=Qt.AlignRight
@@ -270,8 +274,10 @@ class QDialogMetadata(QDialog):
 
         okButton.clicked.connect(self.ok_cb)
         if ask_TimeIncrement or ask_PhysicalSizes:
-            okAllButton.clicked.connect(self.ok_cb)
-            selectButton.clicked.connect(self.ok_cb)
+            okAllButton.clicked.connect(partial(self.ok_cb, button=okAllButton))
+            selectButton.clicked.connect(
+                partial(self.ok_cb, button=selectButton)
+            )
         cancelButton.clicked.connect(self.cancel_cb)
 
         self.addAdditionalValues(additionalValues)
@@ -468,7 +474,63 @@ class QDialogMetadata(QDialog):
         )
         return msg.clickedButton == yesButton
 
-    def ok_cb(self, checked=False):
+    def isSegm3DtoggleClicked_cb(self, checked):
+        self.isSegm3DtoggleClicked = True
+
+    def askWorkWithSegm3D(self):
+        """Ask whether to work with 2D or 3D segmentation masks when the
+        caller requested it (new segmentation file in the GUI), the data is
+        a z-stack and the user did not click the toggle (shown and enabled).
+        Not asked when only editing the metadata ("Let me edit it"), since
+        then the loading stops.
+
+        Returns False if the user cancelled (back to the dialog).
+        """
+        ask = (
+            self.askSegm3DIfNotClicked
+            and self.SizeZ > 1
+            and not self.isSegm3Dtoggle.isHidden()
+            and self.isSegm3Dtoggle.isEnabled()
+            and not self.isSegm3DtoggleClicked
+            and not self.allowEditSizeTcheckbox.isChecked()
+        )
+        if not ask:
+            return True
+
+        txt = html_utils.paragraph(f"""
+            The image data is a <b>z-stack</b> (number of z-slices =
+            {self.SizeZ}) and you are creating a <b>new segmentation file</b>.
+            <br><br>
+            Please, choose whether you want to work with <b>2D segmentation
+            masks</b> (one 2D mask per frame, e.g., of a z-slice or a
+            projection)<br>
+            or with <b>3D segmentation masks</b> (one mask per
+            frame with the same number of z-slices as the image).<br><br>
+            <i>NOTE: the shape of the segmentation masks cannot be changed
+            once the file is created.</i><br><br>
+            Thank you for your patience!
+        """)
+        twoDButton = widgets_push_buttons.twoDPushButton('Work with 2D masks')
+        threeDButton = widgets_push_buttons.threeDPushButton(
+            'Work with 3D masks'
+        )
+        msg = widgets_message_box.myMessageBox(wrapText=False)
+        msg.question(
+            self, 'Work with 3D segmentation masks?', txt,
+            buttonsTexts=('Cancel', twoDButton, threeDButton)
+        )
+        if msg.cancel:
+            return False
+
+        self.isSegm3Dtoggle.setChecked(msg.clickedButton == threeDButton)
+        self.isSegm3DtoggleClicked = True
+        return True
+
+    def ok_cb(self, checked=False, button=None):
+        # button: okAllButton or selectButton (never self.sender(): AutoPilot
+        # calls ok_cb directly)
+        if button is None:
+            button = self.okButton
         self.cancel = False
         self.SizeT = self.SizeT_SpinBox.value()
         self.SizeZ = self.SizeZ_SpinBox.value()
@@ -502,12 +564,18 @@ class QDialogMetadata(QDialog):
         }
         proceed = self.checkShapeMismatchMetadata()
         if not proceed:
-            return 
+            return
 
-        if self.posData is not None and self.sender() != self.okButton:
+        # After the checks above, which can send the user back to edit SizeZ
+        if not self.askWorkWithSegm3D():
+            self.cancel = True
+            return
+        self.isSegm3D = self.isSegm3Dtoggle.isChecked()  # the answer
+
+        if self.posData is not None and button != self.okButton:
             exp_path = self.posData.exp_path
             pos_foldernames = filesystem.get_pos_foldernames(exp_path)
-            if self.sender() == self.selectButton:
+            if button == self.selectButton:
                 select_folder = load.select_exp_folder()
                 select_folder.pos_foldernames = pos_foldernames
                 select_folder.QtPrompt(
@@ -558,7 +626,7 @@ class QDialogMetadata(QDialog):
                         msg.critical(self, 'Permission denied', err_msg)
                         acdc_df.to_csv(acdc_df_path, index=False)
 
-        elif self.sender() == self.selectButton:
+        elif button == self.selectButton:
             pass
 
         self.close()
@@ -628,6 +696,7 @@ class QDialogMetadata(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         if block:
             self.loop = QEventLoop()

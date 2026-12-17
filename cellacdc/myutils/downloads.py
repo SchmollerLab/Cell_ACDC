@@ -16,13 +16,12 @@ import zipfile
 from cellacdc import is_linux, is_win, is_mac
 from cellacdc import cellacdc_path, acdc_ffmpeg_path
 from cellacdc import user_profile_path
-from . import filesystem
+from . import filesystem, model_modules
 
 
 def get_model_path(model_name, create_temp_dir=True):
-    if model_name == 'Automatic thresholding':
-        model_name = 'thresholding'
-        
+    model_name = model_modules.model_folder_name(model_name)
+
     model_info_path = os.path.join(cellacdc_path, 'models', model_name, 'model')
     
     if os.path.exists(model_info_path):

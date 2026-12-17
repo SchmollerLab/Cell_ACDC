@@ -220,6 +220,7 @@ class myMessageBox(_base_widgets.QBaseDialog):
         self.endOfScrollableRow = self.currentRow
         
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         # spacer
         spacer = QSpacerItem(10, 10)
         self._layout.addItem(spacer, self.currentRow, 1)

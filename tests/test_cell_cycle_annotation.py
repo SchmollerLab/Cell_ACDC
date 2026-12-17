@@ -15,7 +15,8 @@ checked here with `core.lineage.CcaIntegrityChecker`.
 
 Synthetic position, 10 frames: mother 1 with bud 2 (emerged at frame 1),
 cells 3 and 6 in G1, new cell 5 next to cell 1 from frame 6 (its next
-bud). Widgets are stubs, the bud assignment cost is the centroid distance.
+bud). Widgets are stubs, the bud assignment uses the real contour
+distances (`core_labels.object_distances`).
 """
 import logging
 from types import SimpleNamespace
@@ -282,20 +283,6 @@ class _Host:
 
     def get_2Dlab(self, lab, *args, **kwargs):
         return lab
-
-    def getObjContours(self, *args, **kwargs):
-        return np.zeros((1, 2))
-
-    def _getCcaCostMatrix(self, numCellsG1, numNewCells, IDsCellsG1, conts):
-        posData = self.posData
-        centroids = {obj.label: np.array(obj.centroid) for obj in posData.rp}
-        cost = np.zeros((numCellsG1, numNewCells))
-        for i, mothID in enumerate(IDsCellsG1):
-            for j, budID in enumerate(posData.new_IDs):
-                cost[i, j] = np.linalg.norm(
-                    centroids[mothID] - centroids[budID]
-                )
-        return cost
 
     def _noop(self, *args, **kwargs):
         pass

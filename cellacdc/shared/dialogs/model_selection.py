@@ -17,7 +17,9 @@ from qtpy.QtWidgets import (
     QLabel, QHBoxLayout, QApplication, QWidget, QVBoxLayout, QPushButton,
     QSpacerItem, QListView, QAbstractItemView, QListWidgetItem
 )
-from cellacdc.myutils import downloads, filesystem, installs, segm_models
+from cellacdc.myutils import (
+    downloads, filesystem, installs, model_modules, segm_models
+)
 from cellacdc import fonts
 from ..widgets import item_views as widgets_item_views
 from ..widgets import style as widgets_style
@@ -500,8 +502,13 @@ class ModelSelectionWidget(QWidget):
 
         self.allowMultiSelection = allowMultiSelection
 
-        models = segm_models.get_list_of_models()
+        # Items show the display names, `QDialogSelectModel` returns folder names
+        models = [
+            model_modules.model_display_name(model_name)
+            for model_name in segm_models.get_list_of_models()
+        ]
         if customFirst:
+            customFirst = model_modules.model_display_name(customFirst)
             try:
                 models.insert(0, models.pop(models.index(customFirst)))
             except ValueError:
@@ -649,13 +656,10 @@ class QDialogSelectModel(QDialog):
         self.recipe_ext = recipe_ext
 
         self.allowMultiSelection = allowMultiSelection
-        self.lastSelection = []
-        for m in (lastSelection or []):
-            if not isinstance(m, str):
-                continue
-            if m == 'thresholding':
-                m = 'Automatic thresholding'
-            self.lastSelection.append(m)
+        self.lastSelection = [
+            model_modules.model_display_name(m) for m in (lastSelection or [])
+            if isinstance(m, str)
+        ]
 
         mainLayout = QVBoxLayout()
         self.mainLayout = mainLayout
@@ -788,7 +792,7 @@ class QDialogSelectModel(QDialog):
         self.selectLastSelection()
         self.cancel = False
         self.loadLastRecipe = True
-        self.selectedModel = self.lastSelection.copy()
+        self.selectedModel = self._folderNames(self.lastSelection)
         self.close()
 
     def recipeIniFileSelected(
@@ -893,7 +897,10 @@ class QDialogSelectModel(QDialog):
             return None
 
         segm_models.store_custom_model_path(modelFilePath)
-        modelName = os.path.basename(os.path.dirname(modelFilePath))
+        # The item label: a folder named like a built-in model is the same item
+        modelName = model_modules.model_display_name(
+            os.path.basename(os.path.dirname(modelFilePath))
+        )
         self.modelSelector.registerCustomModel(modelName)
         return modelName
 
@@ -1077,7 +1084,7 @@ class QDialogSelectModel(QDialog):
                     return
                 selected_models = ordered_models
 
-            self.selectedModel = selected_models
+            self.selectedModel = self._folderNames(selected_models)
             self.cancel = False
             self.close()
             return
@@ -1091,7 +1098,7 @@ class QDialogSelectModel(QDialog):
             ordered_models = self.askSelectedModelsOrder(selected_models)
             if ordered_models is None:
                 return
-            self.selectedModel = ordered_models
+            self.selectedModel = self._folderNames(ordered_models)
             self.cancel = False
             self.close()
             return
@@ -1105,14 +1112,13 @@ class QDialogSelectModel(QDialog):
             item = QListWidgetItem(modelName)
             self.listBox.addItem(item)
             self.listBox.setCurrentItem(item)
-        elif model == 'Automatic thresholding':
-            self.selectedModel = model
-            self.cancel = False
-            self.close()
         else:
-            self.selectedModel = model
+            self.selectedModel = model_modules.model_folder_name(model)
             self.cancel = False
             self.close()
+
+    def _folderNames(self, models):
+        return [model_modules.model_folder_name(m) for m in models]
 
     def cancel_cb(self, event=None):
         self.cancel = True
@@ -1124,6 +1130,7 @@ class QDialogSelectModel(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
 
         horizontal_sb = self.listBox.horizontalScrollBar()

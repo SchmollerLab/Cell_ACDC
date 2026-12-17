@@ -7,3 +7,4 @@ List of issues:
     :maxdepth: 1
 
     opencv_dll_missing
+    glibcxx_not_found

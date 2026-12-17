@@ -363,10 +363,15 @@ class SearchIDGuiElements:
             self.restorePrevFrameIfNotProceed(proceed_cca, prev_frame_i)
             return
 
+        self.showDelROIsOfFrame()
         self.updateAllImages()
         self.updateScrollbars()
-        
+
         self.goToObjectID(searchedID)
+
+    def showDelROIsOfFrame(self):
+        """Host hook: the main GUI shows the deletion ROIs of the frame
+        found (`DeleteRoisGuiElements`); the viewer has none"""
 
     @disableWindow
     def startSearchIDworker(self, searchedID):

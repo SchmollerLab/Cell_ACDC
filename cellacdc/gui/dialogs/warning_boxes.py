@@ -307,10 +307,10 @@ def warnCannotAddRemoveBoxesProjection(qparent=None):
     from cellacdc.shared.widgets import message_box as widgets_message_box
     txt = html_utils.paragraph(f"""
         Box prompts <b>cannot be drawn in a projection</b>!<br><br>
-        Each box belongs to the z-slice where it is drawn. Please, switch to
-        "single z-slice" mode (bottom of the image on the right of the
-        z-slice scrollbar).<br><br>
-        Thank you for your patience.
+        With 3D segmentation masks, each box belongs to the z-slice where
+        it is drawn. Please, switch to "single z-slice" mode (bottom of the
+        image on the right of the z-slice scrollbar).<br><br>
+        Thank you for your patience!
     """)
     msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.warning(qparent, 'WARNING: Drawing boxes in projection', txt)
@@ -326,13 +326,26 @@ def warnNoBoxPrompts(qparent=None):
     msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.warning(qparent, 'No box prompts', txt)
 
+def warnNoMaskPrompts(qparent=None):
+    from cellacdc.shared.widgets import message_box as widgets_message_box
+    txt = html_utils.paragraph(f"""
+        There are <b>no scribble or lasso prompts</b> on the current
+        frame!<br><br>
+        Paint a scribble on an object (prompt type "Scribbles") or draw a
+        closed contour around it (prompt type "Lasso") by left-clicking and
+        dragging on the image.<br><br>
+        Thank you for your patience!
+    """)
+    msg = widgets_message_box.myMessageBox(wrapText=False)
+    msg.warning(qparent, 'No scribble or lasso prompts', txt)
+
 def warnCannotAddRemovePointsProjection(qparent=None):
     from cellacdc.shared.widgets import message_box as widgets_message_box
     txt = html_utils.paragraph(f"""
         Points <b>cannot be added or removed in a projection</b>!<br><br>
         Please, switch to "single z-slice" mode (bottom of the image on 
         the right of the z-slice scrollbar).<br><br>
-        Thank you for your patience.
+        Thank you for your patience!
     """)
     msg = widgets_message_box.myMessageBox(wrapText=False)
     msg.warning(qparent, 'WARNING: Editing points in projection', txt)
