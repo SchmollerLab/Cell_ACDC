@@ -20,7 +20,7 @@ section :ref:`contributing-guide`.
 * :ref:`Install latest version <install-latest-version>`
 * :ref:`Install from source <install-from-source-developer-version>`
 
-Preinstall segmentation models in isolated environments
+Preinstall models and trackers in isolated environments
 -------------------------------------------------------
 
 Install Cell-ACDC first, then prepare any desired models::
@@ -31,12 +31,26 @@ Install Cell-ACDC first, then prepare any desired models::
 The setup command uses the same per-model environment configuration as the
 GUI, streams installation output, and prompts for the PyTorch build when needed.
 Use ``--yes`` to accept detected defaults. Model folder names (for example,
-``cellpose_v3`` or ``StarDist``) are also accepted. From a source checkout,
+``cellpose_v3`` or ``StarDist``) are also accepted, and so are the folder
+names of promptable models (for example ``micro-sam_v2`` or ``ConvPaint``)
+and of trackers with extra dependencies (``Trackastra``, ``trackpy``,
+``BayesianTracker``, ``TAPIR``). Promptable models and trackers named like a
+segmentation model (``sam2``, ``segment_anything``, ``BABY``, ``DeepSea``,
+``delta``) share its environment. The Cell-ACDC trackers, the YeaZ tracker
+and the segmentation models Automatic thresholding (``thresholding``) and
+``skip_segmentation`` run in the Cell-ACDC environment and need no setup (they
+are not offered). From a source checkout,
 run ``python -m cellacdc.service.setup_models`` with the same arguments.
 
 You can also prepare models when starting Cell-ACDC by passing their folder
-names as flags, for example ``acdc -y --cellpose_v3 --StarDist`` (``-y``
-accepts the detected defaults; ``acdc --help`` lists the models).
+names as flags, for example ``acdc -y --cellpose_v3 --StarDist --Trackastra``
+(``-y`` accepts the detected defaults; ``acdc --help`` lists the names).
+
+Workflows run from the command line (``acdc -p <workflow file>``) use the
+isolated environments too (except for the models and trackers that run in the
+Cell-ACDC environment), also for models whose packages are installed in the
+main environment, unless you chose the main environment with **Do not ask
+again** in the GUI. A missing environment is created by the first run.
 
 Pip cannot create these environments. Alternatively, the GUI
 prepares each environment when the model is first selected. Existing

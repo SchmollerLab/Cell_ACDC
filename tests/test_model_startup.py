@@ -413,6 +413,11 @@ def test_prepared_worker_is_used_for_specs_and_inference(monkeypatch):
     monkeypatch.setattr(
         model_execution, "get_or_create_model_env", lambda name: sys.executable
     )
+    # thresholding runs in the main environment: here it stands in for a
+    # model of a worker (it needs nothing beyond Cell-ACDC)
+    monkeypatch.setattr(
+        model_execution, "model_env_name", lambda name, kind: name
+    )
     monkeypatch.setattr(
         segm_models, "getModelArgSpecFromEnv",
         Mock(side_effect=AssertionError("Must not spawn a spec interpreter")),

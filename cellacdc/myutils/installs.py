@@ -340,7 +340,7 @@ def is_server_mode():
     """True when running inside a model worker process (`service.worker`).
 
     In this mode nothing is installed and no prompt is shown: the client
-    prepares the environment (see `cellacdc/models/_env_config.py`).
+    prepares the environment (see `cellacdc/model_environments.py`).
     """
     import cellacdc
     return cellacdc.RUNNING_AS_SERVER
@@ -350,7 +350,7 @@ def _raise_server_missing(what):
         f'The model worker environment is missing or has an incompatible '
         f'version of: {what}. The worker does not install packages by '
         f'itself. Add the package to this model\'s entry in '
-        f'cellacdc/models/_env_config.py and restart, or install it in the '
+        f'cellacdc/model_environments.py and restart, or install it in the '
         f'environment: {sys.executable}'
     )
 def _install_tensorflow(max_version='', min_version='', python_exec=None):
@@ -404,7 +404,7 @@ def _install_deepsea(python_exec=None):
 _PKG_SPEC_KEYS = (
     'pkg_name', 'import_pkg_name', 'pypi_name', 'min_version', 'max_version',
     'exact_version', 'include_higher_version', 'include_lower_version',
-    # Only used to detect an installation (see models/_env_config.py);
+    # Only used to detect an installation (see model_environments.py);
     # installation uses `pkg_name`/`pypi_name`.
     'distribution_name',
 )

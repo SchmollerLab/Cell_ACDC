@@ -199,7 +199,7 @@ def check_install_baby():
         max_version='2.13'
     )
     # TF 2.12.1 and 2.13 pin typing-extensions<4.6, incompatible with
-    # pydantic/fastapi (see the BABY entry of models/_env_config.py)
+    # pydantic/fastapi (see the BABY entry of model_environments.py)
     installs.check_install_package(
         'typing-extensions', 
         import_pkg_name='typing_extensions', 
@@ -221,7 +221,7 @@ def check_install_nnInteractive():
 
 # Dependencies of the ConvPaint model (napari-convpaint without napari/Qt).
 # Keep in sync with `MODEL_ENVS['ConvPaint']['packages']` in
-# `cellacdc/models/_env_config.py`
+# `cellacdc/model_environments.py`
 _CONVPAINT_PACKAGES = [
     {'pkg_name': 'catboost', 'min_version': '1.2.8',
      'include_lower_version': True},
@@ -289,7 +289,7 @@ def check_install_convpaint():
 
 def check_install_microsam(min_version='2.0'):
     # Keep in sync with `MODEL_ENVS['micro-sam_v1']` and
-    # `MODEL_ENVS['micro-sam_v2']` in `cellacdc/models/_env_config.py` (pip
+    # `MODEL_ENVS['micro-sam_v2']` in `cellacdc/model_environments.py` (pip
     # installation as in the official micro-sam documentation). micro-sam
     # >= 2.0 has the SAM1 API in `micro_sam.v1` and the SAM2 API in
     # `micro_sam.v2`. micro-sam v2 needs >= 2.0.1, the first release that

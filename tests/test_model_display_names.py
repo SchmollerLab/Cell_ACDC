@@ -3,6 +3,7 @@ e.g. "Cellpose-SAM (v4)" for `cellpose_v4`), while the folder name stays the
 model's ID everywhere else (environments, saved parameters, workflow files):
 `get_list_of_models` returns folder names and `QDialogSelectModel` returns the
 folder names of the shown items (issue #1262)."""
+import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,7 +12,7 @@ from qtpy.QtCore import Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QPushButton
 
-from cellacdc import config
+from cellacdc import cellacdc_path
 from cellacdc.gui.main_window import segmentation as gui_segmentation
 from cellacdc.myutils import model_modules, segm_models
 from cellacdc.shared.dialogs import model_selection as dialogs_model_selection
@@ -27,7 +28,11 @@ def app():
 
 def test_display_names_belong_to_model_folders():
     for folder_name, display_name in model_modules.MODEL_DISPLAY_NAMES.items():
-        assert folder_name in config.segm_model_names
+        # Not `config.segm_model_names`: it leaves out the models of the
+        # main environment (thresholding)
+        assert os.path.isfile(os.path.join(
+            cellacdc_path, 'models', folder_name, 'acdcSegment.py'
+        ))
         assert model_modules.model_display_name(folder_name) == display_name
         assert model_modules.model_folder_name(display_name) == folder_name
     assert model_modules.model_display_name('custom') == 'custom'
