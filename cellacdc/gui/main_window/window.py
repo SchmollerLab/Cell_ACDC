@@ -161,6 +161,7 @@ from .segmentation import SegmentationGuiElements
 from .segmentation import SegForLostIDsGuiElements
 from .magic_prompts import MagicPromptsGuiElements
 from .prompt_annotations import BoxPromptsGuiElements
+from .prompt_annotations import MaskPromptsGuiElements
 from .prompt_annotations import BrushStrokesPromptsGuiElements
 from .tracking import TrackingGuiElements
 from .tracking import LostObjectsGuiElements
@@ -216,6 +217,7 @@ class guiWin(
         SegForLostIDsGuiElements,
         MagicPromptsGuiElements,
         BoxPromptsGuiElements,
+        MaskPromptsGuiElements,
         BrushStrokesPromptsGuiElements,
         TrackingGuiElements,
         LostObjectsGuiElements,
@@ -449,6 +451,10 @@ class guiWin(
                 if not button == event.button():
                     continue
                 action = self.widgetsWithShortcut[name]
+                # A toolbar action is usable where its button is
+                button = self.widgetsForActions.get(name, action)
+                if not self.isMouseBindingUsable(button):
+                    return
                 if hasattr(action, 'click'):
                     action.click()
                 elif hasattr(action, 'trigger'):
@@ -461,9 +467,6 @@ class guiWin(
             return super().eventFilter(obj, ev)
 
         evType = ev.type()
-        if evType == qutils.QEventTypeAttribute('MouseButtonRelease'):
-            self.onMouseRelease()
-
         if evType not in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
             # Installed on the app (all events, e.g., ~40 per mouse move)
             # --> return early for the events that are not handled below

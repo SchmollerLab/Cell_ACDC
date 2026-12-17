@@ -69,6 +69,8 @@ class ModesGuiElements:
             )
 
     def uncheckQButton(self, button):
+        if button.isChecked():
+            self.uncheckMagicPromptsForOtherTool(button)
         # Manual exclusive where we allow to uncheck all buttons
         for b in self.checkableQButtonsGroup.buttons():
             if b != button:
@@ -90,6 +92,9 @@ class ModesGuiElements:
         for action in self.segmActionsVideo:
             action.setEnabled(enabled)
 
+        # They segment right after adding the model
+        self.addCustomModelFrameAction.setEnabled(enabled)
+        self.addCustomModelVideoAction.setEnabled(enabled)
         self.relabelSequentialAction.setEnabled(enabled)
         self.repeatTrackingMenuAction.setEnabled(enabled)
         self.repeatTrackingVideoAction.setEnabled(enabled)
@@ -104,11 +109,25 @@ class ModesGuiElements:
             if button==self.binCellButton and not enabled and ccaON:
                 action.setVisible(True)
                 button.setEnabled(True)
+            elif action == self.manualBackgroundAction and not self.isSnapshot:
+                # Snapshots only: its mask is one per Position, not per frame
+                # (`setCheckable(False)` for time-lapses), so it was shown
+                # but could not be checked
+                action.setVisible(False)
+                button.setEnabled(False)
             else:
                 action.setVisible(enabled)
                 button.setEnabled(enabled)
         if not enabled:
             self.setUncheckedAllButtons()
+            # Not in `checkableButtons` (unchecked above): their clicks,
+            # keys and toolbars would edit the masks in the other modes
+            # (cell cycle, lineage tree)
+            self.curvToolButton.setChecked(False)
+            self.interpZButton.setChecked(False)
+            self.magicPromptsToolButton.setChecked(False)
+            # Clicks would add prompts (re-checked by Magic prompts)
+            self.deactivatePromptPointsLayerClickButtons()
 
     def setEnabledFileToolbar(self, enabled):
         for action in self.fileToolBar.actions():
@@ -199,6 +218,10 @@ class ModesGuiElements:
             # Its segmentation edits (and their annotations warning) do
             # not belong in the other modes
             self.closePostProcessSegmWin()
+        if self.manualAnnotPastButton.isChecked():
+            # Before the new mode counts the future frames visited with the
+            # tool as visited (it is unchecked later, with the edit tools)
+            self.manualAnnotPastButton.setChecked(False)
         if prevMode != 'Viewer' and not self.isCancellingModeInit:
             self.store_data(autosave=True)
             
@@ -215,6 +238,8 @@ class ModesGuiElements:
             finally:
                 self.lineage_tree = None
                 self.clearLineageTreeBackup()
+                # Segmentation edits in the other modes change the lost IDs
+                self.getDistanceListMissingIDsCachedFrame = None
             self.editLin_TreeBar.setVisible(False)
             self.uncheckAllButtonsFromButtonGroup(self.editLin_TreeGroup)
 
@@ -334,6 +359,8 @@ class ModesGuiElements:
         self.viewCcaTableAction.setDisabled(False)
         for action in self.segmActions:
             action.setDisabled(False)
+        # Disabled by the other modes (`setEnabledEditToolbarButton`)
+        self.addCustomModelFrameAction.setDisabled(False)
 
         self.segmVideoMenu.setDisabled(True)
         self.trackingMenu.setDisabled(True)
@@ -377,39 +404,36 @@ class ModesGuiElements:
                 # Not all the LeftClickButtons have toggled connected
                 pass
 
+    def uncheckMagicPromptsForOtherTool(self, sender):
+        """Activating another tool (e.g., brush, Keep IDs (`sender` None),
+        Edit ID) turns Magic prompts off. Called before the other tool
+        unchecks the buttons, so that Magic prompts records its checked
+        prompt points buttons, checked again when it is turned on."""
+        if not self.magicPromptsToolButton.isChecked():
+            return
+        if sender is self.magicPromptsToolButton:
+            return
+        if sender in self.promptPointsLayerClickButtons():
+            return
+        self.magicPromptsToolButton.setChecked(False)
+
     def uncheckLeftClickButtons(self, sender):
+        self.uncheckMagicPromptsForOtherTool(sender)
         for button in self.leftClickButtons:
             if button != sender:
                 button.setChecked(False)
 
-        isBrushStrokesOrBoxPromptON = (
-            self.magicPromptsToolButton.isChecked()
-            and self.magicPromptsToolbar.promptType() in ('brush_stroke', 'box')
-        )
-        isOtherTool = (
-            sender is not None
-            and sender is not self.magicPromptsToolButton
-            and sender not in self.promptPointsLayerClickButtons()
-        )
-        if isBrushStrokesOrBoxPromptON and isOtherTool:
-            # Activating another left-click tool (e.g., brush) deactivates
-            # painting brush strokes or drawing box prompts (W is not a
-            # left-click button)
-            self.magicPromptsToolButton.setChecked(False)
-
         if button != self.labelRoiButton:
             # self.labelRoiButton is disconnected so we manually call uncheck
             self.labelRoi_cb(False)
+        # Always shown (delete object action): the control toolbars are added
+        # next to it, else hiding the last toolbar of its row resized the
+        # image and zoomed it out (Magic prompts)
         self.secondLevelToolbar.setVisible(True)
         for toolbar in self.controlToolBars:
-            try:
-                toolbar.keepVisibleWhenActive
-                if toolbar.isVisible():
-                    self.secondLevelToolbar.setVisible(False)
-                    continue
-            except:
-                pass
-            toolbar.setVisible(False) 
+            if getattr(toolbar, 'keepVisibleWhenActive', False):
+                continue
+            toolbar.setVisible(False)
         
         self.enableSizeSpinbox(False)
         if sender is not None:

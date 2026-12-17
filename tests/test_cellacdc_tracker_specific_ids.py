@@ -152,6 +152,72 @@ def test_two_steps_specific_ids_can_match_selected_new_object_to_lost_previous_i
     assert add_info['assignments'] == {7: 5}
 
 
+@pytest.mark.parametrize('unit, relinked', [
+    ('micrometre', True), ('pixels', False)
+])
+def test_two_steps_search_range_in_micrometre_uses_the_pixel_size(
+        unit, relinked
+    ):
+    # The object moves 10 pixels (5 micrometre) without overlap, so only the
+    # second step can match it
+    prev_lab = np.zeros((2, 12), dtype=np.uint16)
+    prev_lab[:, :2] = 5
+    lab = np.zeros_like(prev_lab)
+    lab[:, 10:] = 7
+
+    tracked_lab, _ = TwoStepsTracker(
+        annotate_objects_tracked_second_step=False,
+        PhysicalSizeX=0.5,
+        PhysicalSizeY=0.5,
+    ).track_frame(
+        prev_lab,
+        lab,
+        search_range_unit=unit,
+        lost_IDs_search_range=6,
+        return_assignments=True,
+    )
+
+    assert (5 in tracked_lab[:, 10:]) == relinked
+
+
+@pytest.mark.parametrize('search_range', [0, 30])
+def test_normal_division_track_records_divisions_and_relinks_lost_cells(
+        search_range
+    ):
+    # Frame 1: cell 1 divides into 5 and 6, which get the new IDs 7 and 8.
+    # Frame 2: cell 2 jumps without overlap, so only the 2nd step re-links it
+    video = np.zeros((3, 40, 60), dtype=np.uint32)
+    video[0, :20, :20] = 1
+    video[0, 25:35, 40:55] = 2
+    video[1, :10, :20] = 5
+    video[1, 10:20, :20] = 6
+    video[1, 25:35, 40:55] = 2
+    video[2] = video[1]
+    video[2, 25:35, 40:55] = 0
+    video[2, 25:35, 20:35] = 9
+    tracker = NormalDivisionTracker()
+
+    tracked_video = tracker.track(video, lost_IDs_search_range=search_range)
+
+    parents = tracker.cca_dfs_auto[1]['parent_ID_tree'].to_dict()
+    assert parents == {2: -1, 7: 1, 8: 1}
+    assert (2 in tracked_video[2]) == bool(search_range)
+
+
+def test_normal_division_track_exports_single_daughter_divisions():
+    # With min_daughter=1, cell 1 divides into one smaller cell (raw 3)
+    video = np.zeros((2, 40, 60), dtype=np.uint32)
+    video[0, :20, :20] = 1
+    video[1, :10, :20] = 3
+    tracker = NormalDivisionTracker()
+
+    tracker.track(video, min_daughter=1, max_daughter=2)
+
+    daughter = tracker.cca_dfs_auto[1].iloc[0]
+    assert daughter['parent_ID_tree'] == 1
+    assert daughter['sister_ID_tree'] == -1
+
+
 def test_normal_division_specific_ids_preserve_division_context():
     prev_lab = np.array(
         [
@@ -374,3 +440,63 @@ def test_normal_division_first_step_does_not_merge_into_already_present_id():
 
     np.testing.assert_array_equal(tracked_lab, expected)
     assert add_info['assignments'] == {9: 6}
+
+
+def _track_second_step(tracker_name, prev_lab, lab, search_range, **sizes):
+    """Tracks `lab` with the 2-steps or the normal division tracker, the
+    search range in micrometre (normal division: always)."""
+    if tracker_name == '2steps':
+        tracked_lab, _ = TwoStepsTracker(
+            annotate_objects_tracked_second_step=False, **sizes
+        ).track_frame(
+            prev_lab, lab, search_range_unit='micrometre',
+            lost_IDs_search_range=search_range, return_assignments=True,
+        )
+    else:
+        tracked_lab, _ = NormalDivisionTracker(
+            annotate_objects_tracked_second_step=False, **sizes
+        ).track_frame(
+            prev_lab, lab, lost_IDs_search_range=search_range,
+            return_assignments=True,
+        )
+    return tracked_lab
+
+
+TRACKERS_WITH_SECOND_STEP = ['2steps', 'normal_division']
+
+
+@pytest.mark.parametrize('tracker_name', TRACKERS_WITH_SECOND_STEP)
+@pytest.mark.parametrize('search_range, relinked', [(7, True), (5, False)])
+def test_second_step_scales_3D_distances_by_the_voxel_size(
+        tracker_name, search_range, relinked
+    ):
+    # The object moves 3 z-slices (6 micrometre) without overlap
+    prev_lab = np.zeros((6, 4, 4), dtype=np.uint16)
+    prev_lab[0, :2, :2] = 5
+    lab = np.zeros_like(prev_lab)
+    lab[3, :2, :2] = 7
+
+    tracked_lab = _track_second_step(
+        tracker_name, prev_lab, lab, search_range,
+        PhysicalSizeX=0.5, PhysicalSizeY=0.5, PhysicalSizeZ=2.0,
+    )
+
+    assert (5 in tracked_lab[3]) == relinked
+
+
+@pytest.mark.parametrize('tracker_name', TRACKERS_WITH_SECOND_STEP)
+def test_second_step_drops_far_pairs_after_the_assignment(tracker_name):
+    """Current behaviour (open question of #1418): the assignment minimises
+    the total distance (A-b 10.8 + B-a 1), then drops A-b, beyond the
+    search range, instead of matching A-a (9.5) and B-b (9.4)."""
+    prev_lab = np.zeros((20, 20), dtype=np.uint16)
+    prev_lab[1, 3] = 1  # A
+    prev_lab[10, 5] = 2  # B
+    lab = np.zeros_like(prev_lab)
+    lab[10, 6] = 3  # a
+    lab[5, 13] = 4  # b
+
+    tracked_lab = _track_second_step(tracker_name, prev_lab, lab, 10)
+
+    assert tracked_lab[10, 6] == 2
+    assert tracked_lab[5, 13] not in (0, 1, 2)

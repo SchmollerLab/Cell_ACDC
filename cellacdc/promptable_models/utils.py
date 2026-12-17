@@ -2,6 +2,8 @@ from typing import List, Literal
 
 import numpy as np
 
+import scipy.ndimage
+import skimage.draw
 import skimage.measure
 import skimage.morphology
 
@@ -264,6 +266,215 @@ def paint_brush_stroke(
         xc = x0 + t*(x - x0)
         stamp_brush_disk(annot2D, yc, xc, disk_mask, value)
 
+def lasso_mask(yy, xx, shape):
+    """Boolean mask of the region enclosed by the closed freehand contour
+    (lasso) with vertices (`yy`, `xx`), including the contour itself.
+
+    Parameters
+    ----------
+    yy, xx : sequences of floats
+        Coordinates of the vertices of the contour (the contour is closed
+        from the last vertex to the first one). Vertices outside the image
+        are clipped.
+    shape : tuple of 2 ints
+        Shape (Y, X) of the image.
+
+    Returns
+    -------
+    (Y, X) np.ndarray of bool
+        Filled lasso (empty if the contour encloses less than one pixel,
+        e.g., with fewer than 3 vertices).
+    """
+    mask = np.zeros(shape, dtype=bool)
+    if len(yy) < 3 or len(xx) < 3:
+        return mask
+
+    Y, X = shape
+    # The pixel (row, col) covers [row, row+1) x [col, col+1) in the GUI
+    # coordinates (its center is at row + 0.5, col + 0.5)
+    yy = np.clip(np.asarray(yy, dtype=float), 0, Y - 1e-3)
+    xx = np.clip(np.asarray(xx, dtype=float), 0, X - 1e-3)
+    rr, cc = skimage.draw.polygon(yy - 0.5, xx - 0.5, shape=shape)
+    mask[rr, cc] = True
+    contour = skimage.draw.polygon_perimeter(
+        np.floor(yy).astype(int), np.floor(xx).astype(int), shape=shape
+    )
+    # Shoelace formula: no lasso without area (e.g., a click with jitter or
+    # a straight drag). The signed areas of the lobes of a self-intersecting
+    # contour (e.g., a figure eight) cancel out: keep it if a pixel inside is
+    # not next to the contour (which can miss pixels that the curve crosses)
+    area = 0.5*abs(np.dot(xx, np.roll(yy, 1)) - np.dot(yy, np.roll(xx, 1)))
+    if area < 1:
+        near_contour = np.zeros(shape, dtype=bool)
+        near_contour[contour] = True
+        near_contour = scipy.ndimage.binary_dilation(
+            near_contour, np.ones((3, 3))
+        )
+        if not (mask & ~near_contour).any():
+            return np.zeros(shape, dtype=bool)
+    mask[contour] = True
+    return mask
+
+def crop_mask(mask):
+    """Crop the boolean 2D `mask` to the bounding box of its True values.
+
+    Returns
+    -------
+    tuple or None
+        `(y0, x0, local_mask)` where (y0, x0) is the top-left corner of the
+        crop in `mask` and `local_mask` a copy of the crop. None if `mask`
+        is empty.
+    """
+    mask = np.asarray(mask, dtype=bool)
+    if not mask.any():
+        return None
+
+    rows = np.flatnonzero(mask.any(axis=1))
+    cols = np.flatnonzero(mask.any(axis=0))
+    y0, y1 = int(rows[0]), int(rows[-1]) + 1
+    x0, x1 = int(cols[0]), int(cols[-1]) + 1
+    return y0, x0, mask[y0:y1, x0:x1].copy()
+
+def mask_prompt_to_array(prompt, shape):
+    """Full-size mask of a scribble or lasso prompt of the GUI.
+
+    Parameters
+    ----------
+    prompt : dict
+        Scribble or lasso prompt with the keys 'z' (None for 2D data),
+        'y0', 'x0' (top-left corner of 'mask') and 'mask' (boolean 2D
+        crop).
+    shape : tuple of ints
+        Spatial shape of the image the prompt is given for: (Y, X) for 2D
+        images or (Z, Y, X) for z-stacks.
+
+    Returns
+    -------
+    np.ndarray of bool or None
+        Mask with shape `shape`, where only z-slice 'z' of z-stacks has
+        True values. The parts of the prompt outside the image are dropped.
+        None if nothing is left (or if 'z' is outside the z-stack).
+    """
+    out = np.zeros(shape, dtype=bool)
+    if len(shape) == 3:
+        z = prompt.get('z')
+        z = 0 if z is None else int(z)
+        if not 0 <= z < shape[0]:
+            return None
+        plane = out[z]
+    else:
+        plane = out
+
+    local_mask = np.asarray(prompt['mask'], dtype=bool)
+    Y, X = plane.shape
+    y0, x0 = int(prompt['y0']), int(prompt['x0'])
+    h, w = local_mask.shape
+    y0c, x0c = max(y0, 0), max(x0, 0)
+    y1c, x1c = min(y0 + h, Y), min(x0 + w, X)
+    if y0c >= y1c or x0c >= x1c:
+        return None
+
+    plane[y0c:y1c, x0c:x1c] = local_mask[y0c-y0:y1c-y0, x0c-x0:x1c-x0]
+    if not plane.any():
+        return None
+    return out
+
+def clip_mask_prompts_to_zoom(prompts, ymin, xmin, ymax, xmax):
+    """Scribble and lasso prompts of the GUI (see `mask_prompt_to_array`)
+    cropped to the zoomed area (ymin:ymax, xmin:xmax), in the coordinates
+    of the zoomed area. The prompts are not modified, the ones without
+    pixels in the zoomed area are dropped."""
+    clipped = []
+    for prompt in prompts:
+        local_mask = np.asarray(prompt['mask'], dtype=bool)
+        h, w = local_mask.shape
+        y0, x0 = int(prompt['y0']), int(prompt['x0'])
+        y0c, x0c = max(y0, ymin), max(x0, xmin)
+        y1c, x1c = min(y0 + h, ymax), min(x0 + w, xmax)
+        if y0c >= y1c or x0c >= x1c:
+            continue
+        cropped = crop_mask(local_mask[y0c-y0:y1c-y0, x0c-x0:x1c-x0])
+        if cropped is None:
+            continue
+        cy0, cx0, cropped_mask = cropped
+        clipped.append({
+            **prompt,
+            'y0': y0c - ymin + cy0, 'x0': x0c - xmin + cx0,
+            'mask': cropped_mask
+        })
+    return clipped
+
+def render_mask_prompts(
+        prompts, shape, colors, z=None, scribble_alpha=230, lasso_alpha=90
+    ):
+    """RGBA image of the scribble and lasso prompts of the GUI (see
+    `mask_prompt_to_array`) for display.
+
+    Parameters
+    ----------
+    prompts : list of dicts
+        Prompts with the keys 'type' ('scribble' or 'lasso'), 'id', 'z',
+        'y0', 'x0' and 'mask'.
+    shape : tuple of 2 ints
+        Shape (Y, X) of the displayed image.
+    colors : dict
+        RGB colour (0-255) of each prompt ID.
+    z : int, optional
+        If not None, only the prompts on z-slice `z` (or without z-slice)
+        are drawn. Default is None (all the prompts, e.g., z-projections)
+    scribble_alpha, lasso_alpha : int, optional
+        Opacity (0-255) of the scribbles and of the inside of the lassos
+        (the contour of the lassos is opaque).
+
+    Returns
+    -------
+    (Y, X, 4) np.ndarray of uint8
+        Lassos are drawn first, so that scribbles are on top of them.
+    """
+    import skimage.segmentation
+
+    rgba = np.zeros((*shape, 4), dtype=np.uint8)
+    Y, X = shape
+    ordered = sorted(prompts, key=lambda prompt: prompt['type'] != 'lasso')
+    for prompt in ordered:
+        if z is not None and prompt['z'] is not None and prompt['z'] != z:
+            continue
+        local_mask = np.asarray(prompt['mask'], dtype=bool)
+        y0, x0 = int(prompt['y0']), int(prompt['x0'])
+        h, w = local_mask.shape
+        y0c, x0c = max(y0, 0), max(x0, 0)
+        y1c, x1c = min(y0 + h, Y), min(x0 + w, X)
+        if y0c >= y1c or x0c >= x1c:
+            continue
+        local_mask = local_mask[y0c-y0:y1c-y0, x0c-x0:x1c-x0]
+        region = rgba[y0c:y1c, x0c:x1c]
+        rgb = tuple(colors[prompt['id']])[:3]
+        if prompt['type'] == 'lasso':
+            region[local_mask] = (*rgb, lasso_alpha)
+            contour = skimage.segmentation.find_boundaries(
+                np.pad(local_mask, 1), mode='inner'
+            )[1:-1, 1:-1]
+            region[contour] = (*rgb, 255)
+        else:
+            region[local_mask] = (*rgb, scribble_alpha)
+    return rgba
+
+def mask_prompt_at(prompts, y, x, z=None):
+    """The scribble or lasso prompt shown on top at pixel (`y`, `x`) by
+    `render_mask_prompts` (lassos first, each type in drawing order; the
+    inside of the lassos counts), or None. `z` as in `render_mask_prompts`.
+    """
+    ordered = sorted(prompts, key=lambda prompt: prompt['type'] != 'lasso')
+    for prompt in reversed(ordered):
+        if z is not None and prompt['z'] is not None and prompt['z'] != z:
+            continue
+        mask = np.asarray(prompt['mask'], dtype=bool)
+        row, col = int(y) - int(prompt['y0']), int(x) - int(prompt['x0'])
+        h, w = mask.shape
+        if 0 <= row < h and 0 <= col < w and mask[row, col]:
+            return prompt
+    return None
+
 def add_objects_to_brush_strokes(annot, lab, foreground_ids):
     """Add segmentation masks to the brush strokes annotation (in-place):
     the objects of `lab` with IDs in `foreground_ids` become foreground
@@ -335,6 +546,16 @@ def build_combined_mask(model_out):
     return combined
 
 
+def _in_segmented_z_slices(mask, segmented_mask):
+    """`mask` limited to the z-slices where `segmented_mask` has pixels,
+    with 3D (z-stack) masks: the promptable models segment only the
+    z-slices with prompts (or those they propagate to), so the old objects
+    stay on the other z-slices. 2D masks: `mask` (the whole image)."""
+    if mask.ndim != 3:
+        return mask
+    return mask & segmented_mask.any(axis=(1, 2))[:, None, None]
+
+
 def _apply_overlap_rule(
         lab_old,
         lab_new,
@@ -344,61 +565,75 @@ def _apply_overlap_rule(
     Apply overlap rules between old and new label masks.
 
     For each overlapping pair (old ID p, new ID q):
-    - union: p OR q region → all become p (old absorbs new)
-    - intersection: only p AND q → p; p XOR q → 0 (deleted)
+    - union: p OR q region → all become p (old absorbs new). The old
+      objects keep all their pixels: if q overlaps several old objects,
+      its pixels outside of them go to the one it overlaps most
+    - intersection: only p AND q → p; p XOR q → 0 (deleted). With 3D
+      masks, only on the z-slices where the new masks overlapping p have
+      pixels (p is kept on the other z-slices)
 
     Non-overlapping regions:
     - Old-only IDs: preserved in all modes
     - New-only IDs: added in 'union', deleted in 'intersection'
     """
-    result = np.zeros_like(lab_old)
+    result = np.array(lab_old, copy=True)
+    if mode == 'union':
+        for q in set(np.unique(lab_new)) - {0}:
+            q_mask = lab_new == q
+            overlap = lab_old[q_mask]
+            overlap = overlap[overlap > 0]
+            if not overlap.size:
+                result[q_mask] = q
+                continue
+            ids, counts = np.unique(overlap, return_counts=True)
+            result[q_mask & (lab_old == 0)] = ids[counts.argmax()]
+        return result
 
-    old_ids = set(np.unique(lab_old)) - {0}
-    new_ids = set(np.unique(lab_new)) - {0}
-
-    # Track which new IDs overlap with old
-    overlapping_new_ids = set()
-
-    # Process each old object
-    for p in old_ids:
+    # Intersection: cut each old object to its overlap with the new masks
+    # it overlaps (non-overlapping new IDs are not added)
+    for p in set(np.unique(lab_old)) - {0}:
         p_mask = lab_old == p
-
-        # Find new IDs that overlap with this old ID
-        overlapping_q_ids = set(np.unique(lab_new[p_mask])) - {0}
-        overlapping_new_ids.update(overlapping_q_ids)
-
-        if not overlapping_q_ids:
-            # No overlap - keep old object as is
-            result[p_mask] = p
-        else:
-            # Has overlap with one or more new IDs
-            for q in overlapping_q_ids:
-                q_mask = lab_new == q
-
-                p_and_q = np.logical_and(p_mask, q_mask)  # Overlap region
-                p_only = np.logical_and(p_mask, ~q_mask)  # Old only
-                q_only = np.logical_and(q_mask, ~p_mask)  # New only
-
-                if mode == 'union':
-                    # p OR q → all become p
-                    result[p_and_q] = p
-                    result[p_only] = p
-                    result[q_only] = p
-
-                elif mode == 'intersection':
-                    # Only p AND q → p; p XOR q → 0
-                    result[p_and_q] = p
-                    # p_only and q_only become 0 (already 0 in result)
-
-    # Handle new IDs that don't overlap with any old ID
-    non_overlapping_new_ids = new_ids - overlapping_new_ids
-    for q in non_overlapping_new_ids:
-        q_mask = lab_new == q
-        if mode == 'union':
-            result[q_mask] = q
-        # In 'intersection' mode, non-overlapping new IDs are not added
+        overlapping_q_ids = np.unique(lab_new[p_mask])
+        overlapping_q_ids = overlapping_q_ids[overlapping_q_ids > 0]
+        if not overlapping_q_ids.size:
+            continue
+        in_q = np.isin(lab_new, overlapping_q_ids)
+        result[_in_segmented_z_slices(p_mask & ~in_q, in_q)] = 0
 
     return result
+
+
+def _replace_objects(lab_old, lab_new):
+    """Old labels where the new masks replace the old objects with the same
+    IDs (removed entirely, also where the new masks do not reach; with 3D
+    masks only on the z-slices where the new mask of the ID has pixels)
+    and are painted on top of the other old objects."""
+    result = np.array(lab_old, copy=True)
+    new_mask = lab_new > 0
+    for q in np.unique(lab_new[new_mask]):
+        result[_in_segmented_z_slices(lab_old == q, lab_new == q)] = 0
+    result[new_mask] = lab_new[new_mask]
+    return result
+
+
+def changed_area_slice(lab, results, area_slice):
+    """(y, x) slices of the bounding box of `area_slice` (e.g., the zoom)
+    and of the pixels that any of the `results` changes in `lab` (on any
+    z-slice of 3D masks)."""
+    Y, X = lab.shape[-2:]
+    changed = np.zeros((Y, X), dtype=bool)
+    changed[area_slice] = True
+    for result in results:
+        diff = np.asarray(result) != lab
+        changed |= diff.reshape(-1, Y, X).any(axis=0)
+    rows = np.flatnonzero(changed.any(axis=1))
+    cols = np.flatnonzero(changed.any(axis=0))
+    if not rows.size:
+        return area_slice
+    return (
+        slice(int(rows[0]), int(rows[-1])+1),
+        slice(int(cols[0]), int(cols[-1])+1)
+    )
 
 
 def insert_model_output_into_labels(
@@ -408,6 +643,9 @@ def insert_model_output_into_labels(
     ):
     """
     Combine model output with existing labels using three strategies.
+
+    Every result is the complete labels to use instead of `lab` (also
+    the pixels set to 0), so the caller writes the whole array.
 
     Parameters
     ----------
@@ -421,7 +659,10 @@ def insert_model_output_into_labels(
     Returns
     -------
     lab_new, lab_union, lab_intersection : tuple of np.ndarray
-        - lab_new: just the model output (new masks only)
+        - lab_new: the new masks replace the old objects with the same IDs
+          (the old ones are removed entirely, with 3D masks on the
+          z-slices where the new masks have pixels), other old objects are
+          kept where the new masks do not cover them
         - lab_union: old absorbs new in overlap regions
         - lab_intersection: only overlap regions kept
     """
@@ -431,5 +672,6 @@ def insert_model_output_into_labels(
     # Apply overlap rules for union and intersection
     lab_union = _apply_overlap_rule(lab, lab_new, mode='union')
     lab_intersection = _apply_overlap_rule(lab, lab_new, mode='intersection')
+    lab_new = _replace_objects(lab, lab_new)
 
     return lab_new, lab_union, lab_intersection

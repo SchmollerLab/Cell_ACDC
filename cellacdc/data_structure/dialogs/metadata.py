@@ -355,6 +355,7 @@ class installJavaDialog(widgets_message_box.myMessageBox):
             )
 
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show(block=False)
         print(is_linux)
         if is_win:
@@ -392,6 +393,9 @@ class QDialogMetadataXML(QDialog):
         self.sampleImgData = sampleImgData
         self.ImageName = ImageName
         self.rawDataStruct = rawDataStruct
+        # One file per channel: SizeC is the number of channels found in
+        # the file names, the maximum the user can choose
+        self._numChannelTokens = SizeC if rawDataStruct == 2 else None
         self.readSampleImgDataAgain = False
         self.requestedReadingSampleImageDataAgain = False
         self.imageViewer = None
@@ -499,6 +503,8 @@ class QDialogMetadataXML(QDialog):
         
         row += 1
         self.timeRangeToSaveWidget = widgets_numeric_inputs.RangeSelector(integers=True)
+        # Frames 1 to SizeT (bounds updated when SizeT is edited)
+        self.timeRangeToSaveWidget.setBounds(1, SizeT)
         self.timeRangeToSaveWidget.setRange(1, SizeT)
         txt = 'Time range to save:  '
         label = QLabel(txt)
@@ -683,8 +689,11 @@ class QDialogMetadataXML(QDialog):
                 self.addImageName_QCB = addImageName_QCB
                 self.channelNameLayouts[2].addWidget(addImageName_QCB)
             else:
-                self.addImageName_QCB = QCheckBox('dummy')
-                self.addImageName_QCB.hide()
+                if c == 0:
+                    # Hidden dummy only for the first row: later rows
+                    # must not replace the checkbox of the first row
+                    self.addImageName_QCB = QCheckBox('dummy')
+                    self.addImageName_QCB.hide()
                 self.channelNameLayouts[2].addWidget(QLabel())
 
             showChannelDataButton = QPushButton()
@@ -747,7 +756,9 @@ class QDialogMetadataXML(QDialog):
                 "will be correct also for all the next positions.\n\n"
                 "Click this button to stop showing this dialog and use\n"
                 "the metadata from the reader for all the next files.\n"
-                "(except for channel names, I will use the manually entered)"
+                "(except for channel names, I will use the manually entered,\n"
+                "unless a file has another number of channels: then I will\n"
+                "use the names from the reader and save every channel)"
             )
             buttonsLayout.addWidget(trustButton, 1, 1)
             self.trustButton = trustButton
@@ -821,15 +832,8 @@ class QDialogMetadataXML(QDialog):
         )
 
     def removeInvalidCharacters(self, chName):
-        # Remove invalid charachters
-        chName = "".join(
-            c if c.isalnum() or c=='_' or c=='' else '_' for c in chName
-        )
-        trim_ = chName.endswith('_')
-        while trim_:
-            chName = chName[:-1]
-            trim_ = chName.endswith('_')
-        return chName
+        from cellacdc.acdc_datastruct import naming
+        return naming.sanitize_name(chName)
 
     def updateFileFormat(self, is_h5):
         for idx in range(len(self.chNames_QLEs)):
@@ -881,6 +885,11 @@ class QDialogMetadataXML(QDialog):
         filenameLabel.setText(filename)
 
     def checkChNames(self, text=''):
+        # Names are compared as they will be saved (invalid characters
+        # replaced) and ignoring case (files differing only by case
+        # overwrite each other on Windows and macOS)
+        from cellacdc.acdc_datastruct import naming
+
         if self.sender() in self.chNames_QLEs:
             idx = self.chNames_QLEs.index(self.sender())
             self.updateFilename(idx)
@@ -897,7 +906,7 @@ class QDialogMetadataXML(QDialog):
                 LE1.setStyleSheet('')
                 return areChNamesValid
 
-            s1 = LE1.text()
+            s1 = naming.sanitize_name(LE1.text())
             if not s1:
                 self.setInvalidChName_StyleSheet(LE1)
                 areChNamesValid = False
@@ -906,8 +915,8 @@ class QDialogMetadataXML(QDialog):
             return areChNamesValid
 
         for LE1, LE2 in combinations(self.chNames_QLEs, 2):
-            s1 = LE1.text()
-            s2 = LE2.text()
+            s1 = naming.sanitize_name(LE1.text()).casefold()
+            s2 = naming.sanitize_name(LE2.text()).casefold()
             LE1_idx = self.chNames_QLEs.index(LE1)
             LE2_idx = self.chNames_QLEs.index(LE2)
             saveCh1 = self.saveChannels_QCBs[LE1_idx].isChecked()
@@ -945,6 +954,7 @@ class QDialogMetadataXML(QDialog):
             self.TimeIncrement_Label.show()
             self.timeRangeToSaveWidget.show()
             self.timeRangeToSaveWidget.label.show()
+            self.timeRangeToSaveWidget.setBounds(1, value)
             self.timeRangeToSaveWidget.setRange(1, value)
         else:
             self.TimeIncrement_DSB.hide()
@@ -1148,6 +1158,15 @@ class QDialogMetadataXML(QDialog):
             )
             return
         
+        invalidValues = self.checkInvalidValues()
+        if invalidValues is not None:
+            title, text = invalidValues
+            msg = widgets_message_box.myMessageBox()
+            msg.critical(self, title, html_utils.paragraph(
+                f'{text}<br><br>Thank you for your patience!'
+            ))
+            return
+
         self.getValues()
         self.convertUnits()
 
@@ -1158,6 +1177,53 @@ class QDialogMetadataXML(QDialog):
 
         self.cancel = False
         self.close()
+
+    def checkInvalidValues(self):
+        """Return (title, text) of the first entry that cannot be used for
+        the conversion, or None if all entries are valid. The caller adds
+        the closing "Thank you for your patience!"."""
+        from cellacdc.acdc_datastruct import errors, metadata
+
+        saveChannels = [QCB.isChecked() for QCB in self.saveChannels_QCBs]
+        if not any(saveChannels):
+            return (
+                'No channel selected',
+                'Please, select at least one channel to save.'
+            )
+
+        SizeC = self.SizeC_SB.value()
+        if self.rawDataStruct == 2 and SizeC > self._numChannelTokens:
+            return 'Invalid number of channels', (
+                'One file per channel: SizeC cannot exceed the '
+                f'{self._numChannelTokens} channels found in the file '
+                f'names.<br><br>Please, set SizeC to '
+                f'{self._numChannelTokens} or less.'
+            )
+
+        # The time range is used only when its widget is shown (SizeT > 1)
+        if self.timeRangeToSaveWidget.isVisibleTo(self):
+            SizeT = self.SizeT_SB.value()
+            try:
+                metadata.validate_time_range(
+                    *self.timeRangeToSaveWidget.range(), SizeT
+                )
+            except errors.SettingsError as err:
+                return 'Invalid time range', (
+                    f'{err.message}<br><br>Please, select frames from 1 '
+                    f'to {SizeT}.'
+                )
+
+        if hasattr(self, 'posSelector'):
+            selectedPos = metadata.positions_from_gui_labels(
+                self.posSelector.selectedItemsText()
+            )
+            if selectedPos is not None and not selectedPos:
+                return (
+                    'No position selected',
+                    'Please, select at least one position to save.'
+                )
+
+        return None
 
     def getValues(self):
         self.LensNA = self.LensNA_DSB.value()
@@ -1182,38 +1248,29 @@ class QDialogMetadataXML(QDialog):
             self.addImageName = False
         self.saveChannels = []
         for LE, QCB in zip(self.chNames_QLEs, self.saveChannels_QCBs):
-            s = LE.text()
-            s = "".join(c if c.isalnum() or c=='_' or c=='' else '_' for c in s)
-            trim_ = s.endswith('_')
-            while trim_:
-                s = s[:-1]
-                trim_ = s.endswith('_')
+            s = self.removeInvalidCharacters(LE.text())
             self.chNames.append(s)
             self.saveChannels.append(QCB.isChecked())
         self.emWavelens = [DSB.value() for DSB in self.emWavelens_DSBs]
 
     def convertUnits(self):
+        from cellacdc.acdc_datastruct import units
+
         timeUnit = self.TimeIncrementUnit_CB.currentText()
-        if timeUnit == 'ms':
-            self.TimeIncrement /= 1000
-        elif timeUnit == 'minutes':
-            self.TimeIncrement *= 60
-        elif timeUnit == 'hours':
-            self.TimeIncrement *= 3600
+        self.TimeIncrement = units.time_increment_to_seconds(
+            self.TimeIncrement, timeUnit
+        )
 
         PhysicalSizeUnit = self.PhysicalSizeUnit_CB.currentText()
-        if timeUnit == 'nm':
-            self.PhysicalSizeX /= 1000
-            self.PhysicalSizeY /= 1000
-            self.PhysicalSizeZ /= 1000
-        elif timeUnit == 'mm':
-            self.PhysicalSizeX *= 1000
-            self.PhysicalSizeY *= 1000
-            self.PhysicalSizeZ *= 1000
-        elif timeUnit == 'cm':
-            self.PhysicalSizeX *= 1e4
-            self.PhysicalSizeY *= 1e4
-            self.PhysicalSizeZ *= 1e4
+        self.PhysicalSizeX = units.physical_size_to_um(
+            self.PhysicalSizeX, PhysicalSizeUnit
+        )
+        self.PhysicalSizeY = units.physical_size_to_um(
+            self.PhysicalSizeY, PhysicalSizeUnit
+        )
+        self.PhysicalSizeZ = units.physical_size_to_um(
+            self.PhysicalSizeZ, PhysicalSizeUnit
+        )
 
     def cancel_cb(self, event):
         self.cancel = True
@@ -1228,6 +1285,7 @@ class QDialogMetadataXML(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         self.setSize()
         if block:

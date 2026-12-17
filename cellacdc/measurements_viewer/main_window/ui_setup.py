@@ -1139,6 +1139,8 @@ class ViewerSetupGuiElements:
         panel) with a button that opens the user guide."""
         self.logger.info('Showing the measurements viewer quick start')
         msg = widgets_message_box.myMessageBox()
+        # Users try the steps while reading
+        msg.blocksParent = False
         msg.information(
             self, 'Measurements viewer: quick start',
             html_utils.paragraph(MEASUREMENTS_VIEWER_QUICK_START),

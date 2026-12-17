@@ -756,7 +756,10 @@ class trackingWorker(QObject):
         self.mainWin.setAllIDs()
         max_allIDs = max(self.posData.allIDs, default=0)
         max_tracked_video = tracked_video.max()
-        overall_max = max(max_allIDs, max_tracked_video)
+        overall_max = max(
+            max_allIDs, max_tracked_video,
+            self.mainWin.maxDelROIsHiddenID(self.posData)
+        )
         uniqueID = overall_max + 1
         
         tracked_video = transformation.retrack_based_on_untracked_first_frame(
@@ -1119,10 +1122,33 @@ class relabelSequentialWorker(QObject):
             mainWin.updateAnnotatedIDs(oldIDs, newIDs, logger=self.progress.emit)
             mainWin.store_data(mainThread=False)
 
+            mapper = dict(zip(oldIDs, newIDs))
             for frame_i, lab in enumerate(segm_data):
+                data_dict = posData.allData_li[frame_i]
                 posData.frame_i = frame_i
                 posData.lab = lab
+                # The frame's own state (as `_get_data_visited`, which creates
+                # GUI items): `update_rp` updates `posData.rp` in place, so
+                # keeping another frame's made every frame share it (#1450)
+                posData.rp = data_dict['regionprops']
+                if posData.rp is None:
+                    posData.rp = mainWin._acdcRegionProps(
+                        lab, precache_centroids=False
+                    )
+                # Old IDs: `update_cca_df_relabelling` maps them
                 mainWin.get_cca_df()
+                df = data_dict['acdc_df']
+                if df is None:
+                    posData.binnedIDs = set()
+                    posData.ripIDs = set()
+                    posData.editID_info = []
+                else:
+                    # `store_data` reindexes it with the new IDs
+                    df = df.rename(index=mapper)
+                    data_dict['acdc_df'] = df
+                    posData.binnedIDs = set(df.index[df['is_cell_excluded'] > 0])
+                    posData.ripIDs = set(df.index[df['is_cell_dead'] > 0])
+                    posData.editID_info = mainWin._get_editID_info(df)
                 if posData.cca_df is not None:
                     mainWin.update_cca_df_relabelling(
                         posData, oldIDs, newIDs
@@ -1132,11 +1158,11 @@ class relabelSequentialWorker(QObject):
                 )
                 mainWin.store_data(mainThread=False)
 
-        # Go back to current frame
+            # Go back to the position's current frame
+            posData.frame_i = current_frame_i
+            mainWin.get_data()
+
         mainWin.pos_i = current_pos_i
-        posData = self.data[mainWin.pos_i]
-        posData.frame_i = current_frame_i
-        mainWin.get_data()
 
         self.mutex.unlock()
         self.finished.emit()       
@@ -1145,7 +1171,7 @@ class MagicPromptsWorker(QObject):
     def __init__(
             self, posData, image, df_points, model, model_segment_kwargs,
             image_origin=(0, 0, 0), global_image=None, id_offset=0,
-            z_slice=None, df_boxes=None
+            z_slice=None, df_boxes=None, mask_prompts=None
         ):
         QObject.__init__(self)
 
@@ -1162,6 +1188,10 @@ class MagicPromptsWorker(QObject):
         # Box prompts (columns 'id', 'z', 'ymin', 'xmin', 'ymax', 'xmax'),
         # None if there are no boxes
         self.df_boxes = df_boxes
+        # Scribble and lasso prompts (dicts with keys 'type', 'id', 'z',
+        # 'y0', 'x0' and 'mask', see `MaskPromptsGuiElements`) in the
+        # coordinates of `image`, None if there are none
+        self.mask_prompts = mask_prompts
         self.image_origin = image_origin
         self.model = model
         self.model_segment_kwargs = model_segment_kwargs
@@ -1216,6 +1246,14 @@ class MagicPromptsWorker(QObject):
         if not os.path.isfile(module_path):
             return False
         return self._isPromptImageSegmentedImage()
+
+    def _maskPromptsShape(self):
+        """Spatial shape of the image of the prompts: (Z, Y, X) for
+        z-stacks, (Y, X) otherwise (also for RGB images)."""
+        shape = np.shape(self.image)
+        if getattr(self.posData, 'SizeZ', 1) > 1 and len(shape) >= 3:
+            return tuple(shape[:3])
+        return tuple(shape[:2])
 
     def _isPromptImageSegmentedImage(self):
         """True if the prompts refer to the image passed to `segment` (i.e.,
@@ -1276,6 +1314,33 @@ class MagicPromptsWorker(QObject):
                     prompt_type='box'
                 )
             edited_IDs.extend(self.df_boxes['id'].unique())
+
+        if self.mask_prompts:
+            # One mask with the spatial shape of the prompts image per
+            # scribble or lasso (like the brush strokes of ConvPaint)
+            shape = self._maskPromptsShape()
+            for prompt in self.mask_prompts:
+                prompt_id = int(prompt['id'])
+                prompt_type = prompt['type']
+                mask = utils.mask_prompt_to_array(prompt, shape)
+                if mask is None:
+                    print(
+                        f'[WARNING]: The {prompt_type} prompt with id = '
+                        f'{prompt_id} is outside of the image (ignored).'
+                    )
+                    continue
+                print(f'Adding {prompt_type} prompt with id = {prompt_id}...')
+                self.model.add_prompt(
+                    prompt=mask,
+                    prompt_id=prompt_id,
+                    parent_obj_id=0,
+                    image=prompt_image,
+                    image_origin=self.image_origin,
+                    prompt_type=prompt_type
+                )
+            edited_IDs.extend(
+                {int(prompt['id']) for prompt in self.mask_prompts} - {0}
+            )
 
         lab = self.posData.lab
         image = self.global_image

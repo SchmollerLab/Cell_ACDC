@@ -214,6 +214,7 @@ class FutureFramesAction_QDialog(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         for button in self.ButtonsGroup.buttons():
             button.setMinimumHeight(int(button.height()*1.2))
@@ -793,6 +794,7 @@ will be applied (see below).<br><br>
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         ncols = self.tableLayout.columnCount()
         maxLabelWidth = max([
@@ -1201,6 +1203,7 @@ class EditIDDialog(QDialog):
 
     def show(self, block=False):
         _window_stacking.set_window_flags_on_top(self, Qt.Window)
+        _window_stacking.block_parent(self, block)
         super().show()
         if block:
             self.loop = QEventLoop()
@@ -1423,6 +1426,7 @@ class manualSeparateGui(QMainWindow):
         }
     
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show()
         if not block:
             return
