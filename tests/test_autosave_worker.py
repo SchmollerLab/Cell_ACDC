@@ -3,6 +3,7 @@
 import threading
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from qtpy.QtCore import QMutex, QWaitCondition
 
@@ -37,3 +38,22 @@ def test_autosave_worker_does_not_miss_a_hand_over(hand_over):
     # autosave stopped silently (the full queue never woke it again) or
     # closing waited forever for the worker
     assert not _paused_after(hand_over)
+
+
+@pytest.mark.parametrize('case', ['unchanged', 'snapshot', 'frames added'])
+def test_autosave_saves_changed_segmentation(tmp_path, case):
+    """Frames added to the segmentation data (e.g., visited with "Lock ID
+    and annotate single object" past the segmented frames) made the
+    comparison raise, and the recovery file was skipped."""
+    saved = np.zeros((1 if case == 'snapshot' else 2, 4, 4), np.uint32)
+    data = saved.copy()
+    if case == 'snapshot':
+        data = data[0]  # squeezed by `saveData`
+    elif case == 'frames added':
+        data = np.concatenate((data, data[:1]))
+    worker = AutoSaveWorker(QMutex(), QWaitCondition(), saved)
+    recovery_path = tmp_path / 'segm.npz'
+
+    worker._saveSegm(str(recovery_path), data)
+
+    assert recovery_path.exists() is (case == 'frames added')

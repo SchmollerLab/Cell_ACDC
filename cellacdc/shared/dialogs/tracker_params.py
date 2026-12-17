@@ -107,6 +107,7 @@ class CellACDCTrackerParamsWin(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show()
         self.resize(int(self.width()*1.3), self.height())
         if block:
@@ -363,6 +364,7 @@ class BayesianTrackerParamsWin(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show()
         self.resize(int(self.width()*1.3), self.height())
         if block:
@@ -541,6 +543,7 @@ class DeltaTrackerParamsWin(QDialog):
         self.show(block=True)
 
     def show(self, block=False):
+        _window_stacking.block_parent(self, block)
         super().show()
         self.resize(int(self.width()*1.3), self.height())
         if block:

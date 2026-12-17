@@ -1,9 +1,11 @@
 """The cellpose wrappers segment a time-lapse frame by frame and report each
 frame through the signals `cli.SegmKernel` passes to `segment3DT`. In a
-model worker they also print cellpose's logs."""
+model worker they also print cellpose's logs. The Cellpose v4 wrapper refuses
+a diameter of 0 (it has no size model to estimate it)."""
 
 import importlib
 import logging
+import os
 import sys
 import types
 
@@ -28,7 +30,10 @@ def cellpose_base(monkeypatch):
         # Imported by another test with the real torch
         yield sys.modules[name]
         return
-    monkeypatch.setitem(sys.modules, 'torch', types.ModuleType('torch'))
+    torch = types.ModuleType('torch')
+    # Annotation of the v4 wrapper's `device`
+    torch.device = type('device', (), {})
+    monkeypatch.setitem(sys.modules, 'torch', torch)
     yield importlib.import_module(name)
     del sys.modules[name]
 
@@ -213,6 +218,57 @@ def test_in_process_cellpose_logs_are_not_printed(
     logging.getLogger('cellpose.core').info('>>>> using GPU (CUDA)')
 
     assert capsys.readouterr().out == ''
+
+
+@pytest.fixture
+def cellpose_v4(cellpose_base, monkeypatch):
+    """The v4 wrapper with stand-ins for cellpose (its package `__init__`
+    installs cellpose) and a `CellposeModel` recording the `eval` kwargs."""
+    package = types.ModuleType('cellacdc.models.cellpose_v4')
+    package.__path__ = [os.path.join(
+        os.path.dirname(os.path.dirname(cellpose_base.__file__)),
+        'cellpose_v4'
+    )]
+    package.AvailableModelsv4 = None
+    monkeypatch.setitem(sys.modules, package.__name__, package)
+    eval_kwargs = []
+
+    class CellposeModel:
+        def __init__(self, **kwargs):
+            pass
+
+        def eval(self, image, **kwargs):
+            eval_kwargs.append(kwargs)
+            return np.ones(image.shape, np.uint16), None, None
+
+    cellpose = types.ModuleType('cellpose')
+    cellpose.models = types.SimpleNamespace(CellposeModel=CellposeModel)
+    monkeypatch.setitem(sys.modules, 'cellpose', cellpose)
+    model_installs = cellpose_base.model_installs
+    monkeypatch.setattr(
+        model_installs, 'check_install_cellpose', lambda *args: None
+    )
+    monkeypatch.setattr(
+        model_installs, 'get_cellpose_major_version', lambda: 4
+    )
+    name = f'{package.__name__}.acdcSegment'
+    yield importlib.import_module(name).Model(), eval_kwargs
+    del sys.modules[name]
+
+
+def test_cellpose_v4_requires_a_diameter(cellpose_v4):
+    # Cellpose 4 has no size model: the diameter (0 = not set, the default)
+    # must be set, with a message that says so (#1144). None (segmentation
+    # of lost IDs without previous objects) is passed on.
+    model, eval_kwargs = cellpose_v4
+    image = np.random.default_rng(0).random((5, 5)).astype(np.float32)
+
+    with pytest.raises(TypeError, match='set diameter to the typical diameter'):
+        model.segment(image)
+    model.segment(image, diameter=17.0)
+    model.segment(image, diameter=None)
+
+    assert [kwargs['diameter'] for kwargs in eval_kwargs] == [17.0, None]
 
 
 @pytest.mark.parametrize('cp_version', [2, 3])

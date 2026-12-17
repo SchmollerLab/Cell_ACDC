@@ -16,7 +16,7 @@ import pytest
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QColor, QKeySequence
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QMainWindow, QToolButton
+from qtpy.QtWidgets import QAction, QApplication, QMainWindow, QToolButton
 
 from cellacdc.gui.main_window import window as gui_window
 from cellacdc.gui.widgets import (
@@ -70,6 +70,9 @@ class _Host(QMainWindow):
         )
         self.addToolBar(self.pointsLayersToolbar)
         self.pointsLayersToolbars = [self.pointsLayersToolbar]
+        # "Activate points layer" (`addPointsLayer` turns it on)
+        self.togglePointsLayerAction = QAction(self)
+        self.togglePointsLayerAction.setCheckable(True)
         self.ripCellButton = QToolButton(self)
         self.ripCellButton.setShortcut('D')
         self.ripCellButton.setToolTip('Name: Annotate cell as dead')

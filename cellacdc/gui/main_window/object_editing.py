@@ -712,14 +712,16 @@ class ObjectEditingGuiElements:
         # frames has an ID affected by the change
         last_tracked_i_found = False
         segmSizeT = len(posData.segm_data)
-        for i in range(posData.frame_i+1, segmSizeT):
+        for i in range(posData.frame_i+1, posData.SizeT):
             if posData.allData_li[i]['labels'] is None:
                 if not last_tracked_i_found:
                     # We set last tracked frame at -1 first None found
                     last_tracked_i = i - 1
                     last_tracked_i_found = True
-                if not includeUnvisited:
+                if not includeUnvisited or i >= segmSizeT:
                     # Stop at last visited frame since includeUnvisited = False
+                    # or the frame is after the segmentation (no masks to
+                    # edit there, visiting it stores empty masks, #1111)
                     break
                 else:
                     IDs = posData.allData_li[i]['regionprops'].IDs_set

@@ -280,6 +280,19 @@ def test_data_files_relate_to_tests_mentioning_them(repo):
     assert related(repo, 'cellacdc/docs/source/page.rst') == []
 
 
+@pytest.mark.parametrize('changed', [
+    'CLAUDE.md', 'CODEMAP.md', 'cellacdc/measurements_viewer/CLAUDE.md',
+    'tests/CLAUDE.md', '.claude/skills/acdc-review/SKILL.md',
+])
+def test_claude_notes_relate_to_the_skills_check(repo, changed):
+    # The skills cite their files and sections. Not the folder's tests:
+    # 'measurements_viewer', 'tests' would select many
+    expected = ['tests/test_claude_skills.py']
+    if changed == 'CODEMAP.md':
+        expected.append('tests/test_codemap.py')
+    assert related(repo, changed) == expected
+
+
 def test_files_outside_the_packages_relate_to_nothing(repo):
     assert related(
         repo, 'README.rst', '.github/workflows/build.yml', 'docs/index.rst',

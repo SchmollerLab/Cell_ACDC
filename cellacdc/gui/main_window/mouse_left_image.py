@@ -74,6 +74,12 @@ class LeftImageMouseGuiElements:
             self.boxPromptsDragTo(x, y)
             return
 
+        if self.isMaskPromptDragImg1:
+            # Drawing a scribble or lasso prompt, or erasing them (clipped
+            # at image borders)
+            self.maskPromptsDragTo(x, y)
+            return
+
         posData = self.data[self.pos_i]
         Y, X = self.get_2Dlab(posData.lab, force_z=False).shape
         xdata, ydata = int(x), int(y)
@@ -272,6 +278,11 @@ class LeftImageMouseGuiElements:
             self.boxPromptsEndDrag(event)
             return
 
+        if self.isMaskPromptDragImg1:
+            # End of scribble or lasso prompt drawing (or erasing)
+            self.maskPromptsEndDrag(event)
+            return
+
         posData = self.data[self.pos_i]
         mode = str(self.modeComboBox.currentText())
         if mode == 'Viewer':
@@ -286,6 +297,11 @@ class LeftImageMouseGuiElements:
         x, y = event.pos().x(), event.pos().y()
         xdata, ydata = int(x), int(y)
         if not image_utils.is_in_bounds(xdata, ydata, X, Y):
+            # The image keeps the mouse grab, so it gets the releases outside
+            # it: the drag ends and a free-hand region is dropped (#1170)
+            if self.isMouseDragImg1:
+                self.isMouseDragImg1 = False
+                self.freeRoiItem.clear()
             self.isMouseDragImg2 = False
             self.updateAllImages()
             return
@@ -391,6 +407,10 @@ class LeftImageMouseGuiElements:
 
             if self.labelRoiIsFreeHandRadioButton.isChecked():
                 self.freeRoiItem.closeCurve()
+                if not self.freeRoiItem.mask().any():
+                    # A click or a straight drag encloses no pixel (#1410)
+                    self.labelRoiCancelled()
+                    return
             
             proceed = self.labelRoiCheckStartStopFrame()
             if not proceed:
@@ -405,7 +425,16 @@ class LeftImageMouseGuiElements:
 
             if self.labelRoiModel is None:
                 cancel = self.initLabelRoiModel()
-                if cancel:
+                mode = self.modeComboBox.currentText()
+                isModeLeft = (
+                    mode != 'Segmentation and Tracking' and not self.isSnapshot
+                )
+                if isModeLeft:
+                    # Mode switched while its non-blocking dialogs were
+                    # open: the switch unchecked the tool, whose cleanup
+                    # waits for the dialog to close
+                    self.labelRoi_cb(False)
+                if cancel or isModeLeft:
                     self.labelRoiCancelled()
                     return
             
@@ -619,6 +648,13 @@ class LeftImageMouseGuiElements:
             self.boxPromptsCancelDrag()
             return
 
+        if self.isMaskPromptDragImg1:
+            # Another mouse button pressed while drawing a scribble or a
+            # lasso --> drop it (erased pixels stay erased)
+            self.maskPromptsCancelDrag()
+            self.drawMagicPromptsMaskPrompts()
+            return
+
         if getattr(self, 'magicPromptsBoxItems', None):
             if self.isMovingMagicPromptsBox():
                 # Another button pressed while a box prompt is moved or
@@ -765,14 +801,32 @@ class LeftImageMouseGuiElements:
             self.boxPromptsMousePress(event, right_click)
             return
 
+        isMaskPromptClick = (
+            (left_click or right_click or middle_click) and not alt
+            and not isSnapshotDivisionClick
+            and self.isMaskPromptActive()
+        )
+        if isMaskPromptClick:
+            # Draw scribble or lasso prompts (left = new object, right =
+            # object of the "Right-click ID", delete-object action =
+            # negative prompt, Shift = erase). Do not ignore the event so
+            # that img1 grabs the mouse (no pan nor context menu)
+            self.maskPromptsMousePress(
+                event,
+                right_click=right_click and not middle_click,
+                negative=middle_click,
+                erase=modifiers == Qt.ShiftModifier and not middle_click
+            )
+            return
+
         isBoxPromptOtherClick = (
             (middle_click or (right_click and alt))
-            and self.isBoxPromptActive()
+            and (self.isBoxPromptActive() or self.isMaskPromptActive())
         )
         if isBoxPromptOtherClick:
-            # With box prompts, points (also the negative ones) are added
-            # only with the "Points" prompt type, and middle-click does not
-            # delete objects (like with points)
+            # With box, scribble or lasso prompts, points (also the negative
+            # ones) are added only with the "Points" prompt type, and
+            # middle-click does not delete objects (like with points)
             return
 
         dragImgLeft = (
@@ -850,7 +904,10 @@ class LeftImageMouseGuiElements:
             ):            
                 self.isDoubleRightClick = True
                 self.countRightClicks = 0
-                self.editIDbutton.setChecked(True)
+                # Not in the annotation modes (e.g. lineage tree): the
+                # hidden Edit ID would act on right-clicks on the right image
+                if mode == 'Segmentation and Tracking' or self.isSnapshot:
+                    self.editIDbutton.setChecked(True)
 
         # Left click actions
         canCurv = (
@@ -1143,6 +1200,8 @@ class LeftImageMouseGuiElements:
             self.isMouseDragImg1 = True
 
         elif canAddPoint:
+            if not self.canEditPointsInCurrentView(addPointsByClickingButton):
+                return
             action = addPointsByClickingButton.action
             self.storeUndoAddPoint(action)
             x, y = event.pos().x(), event.pos().y()

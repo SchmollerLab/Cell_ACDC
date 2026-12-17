@@ -3,7 +3,7 @@ import logging
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, create_autospec
 
 import pytest
 
@@ -231,7 +231,8 @@ def test_directml_install_uses_target_python_and_version(
         [], 0, version + "\n", "",
     ))
     monkeypatch.setattr(subprocess, "run", run)
-    install = Mock(return_value=True)
+    # Checks the keywords against the real signature (`qparent=` raised)
+    install = create_autospec(installs.check_install_package, return_value=True)
     monkeypatch.setattr(installs, "check_install_package", install)
     monkeypatch.setattr(installs, "purge_module", Mock(
         side_effect=AssertionError("Do not purge main-environment torch")
@@ -239,9 +240,10 @@ def test_directml_install_uses_target_python_and_version(
     options = Mock(return_value=([("CPU", "cpu-index"), *CUDA_OPTIONS], 2))
     monkeypatch.setattr(torch_utils, "get_torch_options_safe", options)
     python = r"C:\model env\python.exe"
+    parent = object()
     assert model_installs._warn_install_gpu(
         "cellpose_v3", {"cuda", "directML"} if ask_cuda else {"directML"},
-        python_exec=python,
+        qparent=parent, python_exec=python,
     ) == ((True, True) if supported else (False, False))
     assert run.call_args.args[0][0] == python
     text = message.warning.call_args_list[0].args[2]
@@ -259,6 +261,7 @@ def test_directml_install_uses_target_python_and_version(
         options.assert_not_called()
     if supported:
         assert install.call_args.kwargs["python_exec"] == python
+        assert install.call_args.kwargs["parent"] is parent
     else:
         install.assert_not_called()
 

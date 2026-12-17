@@ -6,7 +6,15 @@
     .. tabs::
 
         .. tab:: conda
-            
+
+            .. warning::
+
+                Cell-ACDC is installed with ``pip`` in the steps above, so
+                prefer the ``pip`` tab. Installing these libraries with
+                ``conda`` into the same environment can replace packages
+                installed by ``pip`` with older versions and break the
+                environment (see :ref:`glibcxx-not-found`).
+
             .. code-block::
                 
                 conda install -c conda-forge pyqt

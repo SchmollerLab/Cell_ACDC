@@ -32,5 +32,13 @@ def test_gui_launches_with_right_click_menus(app):
             assert 'Set shortcut...' in [
                 action.text() for action in button.rightClickMenu.actions()
             ], name
+
+        # The Segment menus show display names, the callbacks find the
+        # folder name by index (`model_modules.MODEL_DISPLAY_NAMES`)
+        for actions in (win.segmActions, win.segmActionsVideo):
+            texts = [action.text() for action in actions]
+            assert 'cellpose_v4...' not in texts
+            idx = texts.index('Cellpose-SAM (v4)...')
+            assert win.modelNames[idx] == 'cellpose_v4'
     finally:
         win.close()
