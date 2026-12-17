@@ -468,8 +468,8 @@ def test_regionprops_table_keeps_props_of_flat_objects():
     assert rp_table['area'][1] == 6
     assert np.isfinite(rp_table['solidity'][1])
     assert np.isnan(rp_table['aspect_ratio'][1])
-    assert set(rp_errors) <= {'circularity', 'roundness', 'aspect_ratio'}
-    assert rp_errors['aspect_ratio']['ids'] == [2]
+    # Undefined shape ratios are NaN, not errors (`measurements._shape_ratio`)
+    assert rp_errors == {}
 
 
 def test_regionprops_table_keeps_columns_when_every_object_is_flat():
@@ -491,10 +491,10 @@ def test_regionprops_table_keeps_columns_when_every_object_is_flat():
         )
 
     assert rp_table['area'] == [6]
+    assert rp_errors == {}
+    assert np.isnan(rp_table['aspect_ratio'][0])
     for prop in ('circularity', 'roundness', 'aspect_ratio'):
-        assert np.isnan(rp_table[prop][0])
-        assert rp_errors[prop]['ids'] == [2]
-        assert np.isnan(df.at[2, prop])
+        np.testing.assert_equal(df.at[2, prop], rp_table[prop][0])
 
 
 def _reference_twoframes_velocity(prev_lab, lab, spacing=None):
