@@ -612,6 +612,7 @@ favourite_func_metrics_csv_path = os.path.join(
 )
 shortcut_filepath = os.path.join(settings_folderpath, 'shortcuts.ini')
 recentPaths_path = os.path.join(settings_folderpath, 'recentPaths.csv')
+recentWorkflowPaths_path = os.path.join(settings_folderpath, 'recentWorkflowsPaths.csv')
 export_current_view_gui_recent_paths_csv_path = os.path.join(
     settings_folderpath, 'export_current_view_gui_recent_paths.csv'
 )
@@ -630,6 +631,7 @@ moth_bud_tot_selected_columns_filepath = os.path.join(
 saved_measurements_selections_folderpath = os.path.join(
     settings_folderpath, 'saved_measurements_selections'
 )
+workflow_default_save_folderpath = os.path.join(settings_folderpath, 'acdc_workflows')
 
 # Use to get the acdc_output file name from `segm_filename` as 
 # `m = re.sub(segm_re_pattern, '_acdc_output', segm_filename)`

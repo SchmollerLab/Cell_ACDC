@@ -603,8 +603,13 @@ Remaining issues (none blocks the PR):
    `items.module_items` gives the spans), find its new home with
    `python -c "from cellacdc._compat_moves import NAME_MOVES as M;
    print(M['cellacdc.widgets']['QDialogListbox'])"` (or the name table), and
-   apply the branch's change to the item there. New items of the branch:
-   add them to the matching module (CODEMAP.md, placement rules).
+   apply the branch's change to the item there. `git merge-file -p <item in
+   its new home> <item at 4c4e498b> <item at the branch>` (each item's text
+   in a file of its own) applies most edits; its conflicts are mostly the
+   branch's lines with old references (`widgets.X`), so take the branch side
+   and qualify the names with the home module's aliases (workflow-gui:
+   1 conflict per 4 items). New items of the branch: add them to the
+   matching module (CODEMAP.md, placement rules).
 4. Rewrite the branch's references to old paths with
    `python tools/refactor/acdc_refactor/rewrite.py --table
    tools/refactor/out/name_table.json --src-root . [--notebooks]

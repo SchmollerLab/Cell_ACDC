@@ -59,6 +59,8 @@ CROSS_PART_IMPORTS = {
     ('cellacdc.launcher.main_window',
      'cellacdc.measurements_viewer.main_window.window'):
         ('lazy', 'the launcher opens the measurements viewer'),
+    ('cellacdc.launcher.main_window', 'cellacdc.workflow_gui.main_window'):
+        ('lazy', 'the launcher opens the workflow GUI'),
     ('cellacdc.data_structure.data_restruct', 'cellacdc.launcher.main_window'):
         ('module', 'run() annotates the launcher window it returns to'),
     ('cellacdc.measurements_viewer', 'cellacdc.gui.mixins'):
@@ -149,6 +151,7 @@ WINDOW_MODULES = (
     'cellacdc.data_prep.main_window',
     'cellacdc.data_structure.data_struct',
     'cellacdc.segmentation_module.main_window',
+    'cellacdc.workflow_gui.main_window',
 )
 SKIPPED_FOLDERS = ('cellacdc/_deprecated/',)
 

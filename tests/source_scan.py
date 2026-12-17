@@ -28,7 +28,7 @@ PACKAGE_DIR = REPO_ROOT / PACKAGE
 # and workers (the batch utilities count as one part)
 PART_PACKAGES = (
     'gui', 'measurements_viewer', 'launcher', 'data_prep', 'data_structure',
-    'segmentation_module', 'utils',
+    'segmentation_module', 'workflow_gui', 'utils',
 )
 # Packages created by the package layout refactor
 NEW_PACKAGES = PART_PACKAGES[:-1] + ('shared', 'myutils', 'core')

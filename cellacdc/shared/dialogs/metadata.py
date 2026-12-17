@@ -30,8 +30,11 @@ class QDialogMetadata(QDialog):
             parent=None, font=None, imgDataShape=None, posData=None,
             singlePos=False, askSegm3D=True, additionalValues=None,
             forceEnableAskSegm3D=False, SizeT_metadata=None,
-            SizeZ_metadata=None, basename='', askSegm3DIfNotClicked=False
+            SizeZ_metadata=None, basename='', askSegm3DIfNotClicked=False,
+            askAdditionalFields=True
         ):
+        # askAdditionalFields=False: no "Add custom field" (the workflow GUI
+        # only edits the sizes)
         self.cancel = True
         self.ask_TimeIncrement = ask_TimeIncrement
         self.ask_PhysicalSizes = ask_PhysicalSizes
@@ -215,6 +218,9 @@ class QDialogMetadata(QDialog):
         addFieldLayout.addWidget(addFieldButton)
         addFieldLayout.addWidget(addFieldInfoButton)
         addFieldLayout.addStretch(1)
+        if not askAdditionalFields:
+            addFieldButton.hide()
+            addFieldInfoButton.hide()
 
         if singlePos:
             okTxt = 'Apply only to this Position'
@@ -531,7 +537,6 @@ class QDialogMetadata(QDialog):
         # calls ok_cb directly)
         if button is None:
             button = self.okButton
-        self.cancel = False
         self.SizeT = self.SizeT_SpinBox.value()
         self.SizeZ = self.SizeZ_SpinBox.value()
 
@@ -629,6 +634,9 @@ class QDialogMetadata(QDialog):
         elif button == self.selectButton:
             pass
 
+        # Only here: a refused OK leaves the dialog open, and closing it
+        # then (X) is a cancel
+        self.cancel = False
         self.close()
 
     def checkShapeMismatchMetadata(self):

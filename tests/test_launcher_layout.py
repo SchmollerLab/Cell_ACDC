@@ -120,9 +120,10 @@ def test_module_buttons_are_grouped_in_stacked_group_boxes(buildLauncher):
     ]
 
     texts, buttons = _buttonTexts(win.segmTrackingGroupBox)
-    assert buttons == [win.segmButton, win.guiButton]
+    assert buttons == [win.segmButton, win.workflowButton, win.guiButton]
     assert texts == [
         'Automatic: launch segmentation and tracking module...',
+        'Automatic workflow: launch workflow module...',
         'Correct segmentation/tracking and annotate: launch GUI...',
     ]
 
@@ -133,7 +134,7 @@ def test_module_buttons_are_grouped_in_stacked_group_boxes(buildLauncher):
 
     assert win.moduleButtons == [
         win.dataStructButton, win.dataPrepButton, win.segmButton,
-        win.guiButton, win.measurementsViewerButton
+        win.workflowButton, win.guiButton, win.measurementsViewerButton
     ]
     for button in win.moduleButtons:
         assert not button.icon().isNull()

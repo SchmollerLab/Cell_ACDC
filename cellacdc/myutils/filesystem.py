@@ -411,29 +411,37 @@ def separate_fluo_segment_channels(channels):
     return segms_to_load, channels_to_load, current_segm
 
 
-def get_recent_paths(*args, only_existing=True):
-    """Return existing unique paths and their aligned most recent dates."""
-    if os.path.exists(recentPaths_path):
-        df = pd.read_csv(recentPaths_path, index_col='index')
-        if only_existing:
-            df = df[df['path'].apply(os.path.exists)]
-        if 'opened_last_on' in df.columns:
-            df = df.sort_values('opened_last_on', ascending=False)
-        df['path'] = df['path'].map(str)
-        df = df.loc[df['path'].map(os.path.isdir).astype(bool)].copy()
-        df['path'] = df['path'].str.replace('\\', '/')
-        df = df.drop_duplicates(subset='path', keep='first')
-        recent_paths = df['path'].to_list()
-        
-        dates = (
-            df['opened_last_on'].to_list()
-            if 'opened_last_on' in df.columns else None
-        )
-        
-    else:
-        recent_paths = []
-        dates = None
+def get_recent_paths(*args, only_existing=True, csv_path=None):
+    """Return existing unique paths and their aligned most recent dates,
+    read from `csv_path` (default: `recentPaths_path`). A missing or
+    malformed file (e.g. without the 'path' column) gives ([], None)."""
+    # Resolved here: a default argument would escape the tests' redirection
+    csv_path = csv_path or recentPaths_path
+    if not os.path.exists(csv_path):
+        return [], None
 
+    try:
+        df = pd.read_csv(csv_path, index_col='index')
+    except ValueError:
+        # Also pandas' ParserError and EmptyDataError
+        return [], None
+    if 'path' not in df.columns:
+        return [], None
+
+    if only_existing:
+        df = df[df['path'].apply(os.path.exists)]
+    if 'opened_last_on' in df.columns:
+        df = df.sort_values('opened_last_on', ascending=False)
+    df['path'] = df['path'].map(str)
+    df = df.loc[df['path'].map(os.path.isdir).astype(bool)].copy()
+    df['path'] = df['path'].str.replace('\\', '/')
+    df = df.drop_duplicates(subset='path', keep='first')
+    recent_paths = df['path'].to_list()
+
+    dates = (
+        df['opened_last_on'].to_list()
+        if 'opened_last_on' in df.columns else None
+    )
     return recent_paths, dates
 
 def getMostRecentPath():
@@ -450,13 +458,18 @@ def getMostRecentPath():
         MostRecentPath = ''
     return MostRecentPath
 
-def addToRecentPaths(exp_path, logger=None):
+def addToRecentPaths(exp_path, logger=None, csv_path=None):
+    """Put the existing `exp_path` first in the recent paths file
+    `csv_path` (default: `recentPaths_path`); a malformed file is
+    replaced."""
+    # Resolved here: a default argument would escape the tests' redirection
+    csv_path = csv_path or recentPaths_path
     if not os.path.exists(exp_path):
         return
     exp_path = exp_path.replace('\\', '/')
-    if os.path.exists(recentPaths_path):
+    if os.path.exists(csv_path):
         try:
-            df = pd.read_csv(recentPaths_path, index_col='index')
+            df = pd.read_csv(csv_path, index_col='index')
             recentPaths = df['path'].to_list()
             if 'opened_last_on' in df.columns:
                 openedOn = df['opened_last_on'].to_list()
@@ -479,42 +492,12 @@ def addToRecentPaths(exp_path, logger=None):
         'opened_last_on': pd.Series(openedOn, dtype='datetime64[ns]')}
     )
     df.index.name = 'index'
-    df.to_csv(recentPaths_path)
+    df.to_csv(csv_path)
 
 def add_to_export_current_view_gui_recent_paths(folderpath):
-    if not os.path.exists(folderpath):
-        return
-
-    folderpath = folderpath.replace('\\', '/')
-    if os.path.exists(export_current_view_gui_recent_paths_csv_path):
-        try:
-            df = pd.read_csv(
-                export_current_view_gui_recent_paths_csv_path, 
-                index_col='index'
-            )
-            recent_paths = df['path'].to_list()
-            if 'opened_last_on' in df.columns:
-                openedOn = df['opened_last_on'].to_list()
-            else:
-                openedOn = [np.nan]*len(recent_paths)
-            if folderpath in recent_paths:
-                pop_idx = recent_paths.index(folderpath)
-                recent_paths.pop(pop_idx)
-                openedOn.pop(pop_idx)
-            recent_paths.insert(0, folderpath)
-            openedOn.insert(0, datetime.datetime.now())
-        except Exception as e:
-            recent_paths = [folderpath]
-            openedOn = [datetime.datetime.now()]
-    else:
-        recent_paths = [folderpath]
-        openedOn = [datetime.datetime.now()]
-    df = pd.DataFrame({
-        'path': recent_paths,
-        'opened_last_on': pd.Series(openedOn, dtype='datetime64[ns]')}
+    addToRecentPaths(
+        folderpath, csv_path=export_current_view_gui_recent_paths_csv_path
     )
-    df.index.name = 'index'
-    df.to_csv(export_current_view_gui_recent_paths_csv_path)
 
 def get_export_current_view_gui_most_recent_path():
     if os.path.exists(export_current_view_gui_recent_paths_csv_path):

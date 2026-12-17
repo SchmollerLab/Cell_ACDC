@@ -206,6 +206,12 @@ class mainWin(QMainWindow):
             ),
             self.launchSegm, font, iconSize, icon=QIcon(':segment.svg')
         )
+        self.workflowButton = self.addModuleButton(
+            layout,
+            QPushButton('Automatic workflow: launch workflow module...'),
+            self.launchWorkflowGui, font, iconSize,
+            icon=QIcon(':workflow.svg')
+        )
         self.guiButton = self.addModuleButton(
             layout,
             QPushButton(
@@ -279,6 +285,7 @@ class mainWin(QMainWindow):
         self.guiWins = []
         self.spotmaxWins = []
         self.dataPrepWins = []
+        self.workflowWins = []
         self.measurementsViewerWins = []
         self._version = None
         self.progressWin = None
@@ -2164,6 +2171,15 @@ class mainWin(QMainWindow):
         self.guiWins.append(guiWin)
         guiWin.sigClosed.connect(self.guiClosed)
         guiWin.run()
+        
+    def launchWorkflowGui(self, checked=False):
+        self.logger.info('Opening workflow GUI...')
+        # Imported lazily: the workflow GUI is large and only needed here
+        from cellacdc.workflow_gui import main_window as workflow_window
+        workflowWin = workflow_window.WorkflowGui(version=self._version)
+        self.workflowWins.append(workflowWin)
+        workflowWin.sigClosed.connect(self.workflowGuiClosed)
+        workflowWin.run()
     
     def launchSpotmaxGui(self, checked=False):
         from spotmax import icon_path, logo_path
@@ -2211,6 +2227,14 @@ class mainWin(QMainWindow):
         except ValueError:
             pass
         self._gc_collect()
+        
+    def workflowGuiClosed(self, workflowWin):
+        try:
+            self.workflowWins.remove(workflowWin)
+        except ValueError:
+            pass
+        self._gc_collect()
+        
         
     def _gc_collect(self):
         QTimer.singleShot(100, gc.collect)
@@ -2379,6 +2403,8 @@ class mainWin(QMainWindow):
             openModules.extend(self.guiWins)
         if self.spotmaxWins:
             openModules.extend(self.spotmaxWins)
+        if self.workflowWins:
+            openModules.extend(self.workflowWins)
         if self.measurementsViewerWins:
             openModules.extend(self.measurementsViewerWins)
         return openModules
