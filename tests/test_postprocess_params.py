@@ -194,7 +194,10 @@ def test_automatic_thresholding_opens_with_3D_masks_after_a_2D_run(app):
     assert win.segment3Dcheckbox.isChecked()
 
 
-def test_automatic_thresholding_restores_slice_by_slice(app):
+def test_automatic_thresholding_ignores_the_saved_3D_choice(app):
+    # For thresholding, QDialogModelParams saves the model's default (False),
+    # never the choice of this dialog: restoring it preselected
+    # "slice-by-slice" after every run
     init_params, segment_params = segm_models.getModelArgSpec(
         thresholding_segment
     )
@@ -203,9 +206,9 @@ def test_automatic_thresholding_restores_slice_by_slice(app):
         init_params, segment_params, 'thresholding', posData=posData,
         addPreProcessParams=False, addPostProcessParams=False,
     )
-    _segment_3D_volume_widget(win).setChecked(False)
     win.ok_cb(False)
+    assert _saved_segment_params('thresholding')['segment_3D_volume'] == 'False'
 
     win = dialogs_model_params.QDialogAutomaticThresholding(isSegm3D=True)
     win.ok_cb()
-    assert win.segment_kwargs['segment_3D_volume'] is False
+    assert win.segment_kwargs['segment_3D_volume'] is True
