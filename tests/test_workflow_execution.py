@@ -120,7 +120,7 @@ class _CaptureRunner(execution_engine.CardRunner):
     def __init__(self):
         self.captured = []
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=None):
         self.captured.append(inputs[0])
         return {}
 
@@ -272,7 +272,7 @@ def test_measurements_of_another_segmentation_are_refused_before_running(
     ):
     """Save segmentation (and Post-process) with measurements computed on
     another segmentation than their input 1 are refused when the workflow
-    is read (its runner refused them after every card upstream ran)."""
+    is read (the runners trust it)."""
     exp_path = str(tmp_path / 'exp')
     write_position(exp_path)
     segm = {'selected_value': 'segm', 'metadata_state': {}}
@@ -389,6 +389,26 @@ def test_input_segmentation_keeps_its_table(tmp_path):
     assert table['my_annot'].tolist() == [1, 0, 0, 1]
 
 
+def test_position_reads_only_the_header_with_metadata(tmp_path, monkeypatch):
+    """The preview loads its Position at every workflow change: with
+    metadata.csv the first channel file (here the aligned .npz of the data
+    prep, which every module reads instead of the .tif) is read only for
+    its header."""
+    images_path = write_position(str(tmp_path / 'exp'), SizeT=3)
+    np.savez_compressed(
+        os.path.join(images_path, f'{BASENAME}phase_aligned.npz'),
+        np.zeros((3, 12, 14), np.uint16)
+    )
+
+    def loadImgData(self, *args, **kwargs):
+        raise AssertionError('The pixels were read')
+
+    monkeypatch.setattr(load.loadData, 'loadImgData', loadImgData)
+    position = execution_data.Position(images_path)
+    assert position.posData.ext == '.npz'
+    assert tuple(position.posData.img_data_shape) == (12, 14)
+
+
 def test_positions_load_in_a_worker_thread_without_prompts(tmp_path, monkeypatch):
     """Runs load their Positions in a worker thread (GUI) or without Qt
     (`acdc -p`): a file not sharing the basename (no channel names in
@@ -501,7 +521,7 @@ class _StepRunner(execution_engine.CardRunner):
         self.refs = []
         self.alive = []
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=None):
         self.refs.append(weakref.ref(inputs[0]))
         self.alive.append([ref() is not None for ref in self.refs])
         return {0: dataclasses.replace(inputs[0], data=inputs[0].data.copy())}
@@ -901,7 +921,6 @@ def test_postprocess_filters_without_and_with_measurements():
                 [(0, 1), (0, 2), (1, 2)], names=['frame_i', 'Cell_ID']
             ),
         ),
-        measured=segm,
     )
     no_filters = dict.fromkeys(kwargs)
     card = _postprocess_card({
@@ -912,9 +931,6 @@ def test_postprocess_filters_without_and_with_measurements():
     out = runner.run(card, {0: segm, 1: metrics}, None, context)[0].data
     assert set(np.unique(out[0])) == {0, 1} and not out[1].any()
 
-    other = execution_data.WorkflowData('segm', original.copy())
-    with pytest.raises(execution_data.WorkflowError, match='another segmentation'):
-        runner.run(card, {0: other, 1: metrics}, None, context)
     card.content['selected_features_range'] = {'Size/cell_vol_fl': [1, None]}
     with pytest.raises(execution_data.WorkflowError, match='"Size/cell_vol_fl"'):
         runner.run(card, {0: segm, 1: metrics}, None, context)
@@ -1064,14 +1080,10 @@ def test_normal_division_tracker_passes_its_lost_centroids_and_the_crop():
     runner.release(card, context)
 
 
-def test_track_errors_and_single_frames(tmp_path):
-    """delta cannot run in workflows; a single frame passes through."""
+def test_track_passes_a_single_frame_through():
+    """A single frame has nothing to track: it passes through."""
     context = execution_engine.RunContext()
     runner = segmentation_runners.TrackRunner()
-    card = execution_engine.CardSpec('1', 'track', 'Track', {}, 'delta', {0: ('0', 0)})
-    with pytest.raises(execution_data.WorkflowError, match='delta'):
-        runner.prepare(card, context)
-
     segm = execution_data.WorkflowData('segm', np.ones((1, 1, 4, 4), np.uint32))
     card = execution_engine.CardSpec('2', 'track', 'Track', {}, 'CellACDC', {0: ('0', 0)})
     assert runner.run(card, {0: segm}, None, context)[0] is segm
@@ -1209,7 +1221,7 @@ def test_set_measurements_keeps_the_tracker_table(tmp_path):
     context = execution_engine.RunContext(logger_func=lambda text: None)
     outputs = runner.run(card, {0: segm_data, 1: image}, position, context)
     metrics = outputs[0]
-    assert metrics.kind == 'metrics' and metrics.measured is segm_data
+    assert metrics.kind == 'metrics' and metrics.SizeT == 2
     assert metrics.crop == CROP
     assert metrics.data.index.names == ['frame_i', 'Cell_ID']
     assert metrics.data['generation_num_tree'].tolist() == [1, 2, 1, 2]
@@ -1343,7 +1355,6 @@ def test_set_measurements_of_a_segmentation_without_objects(tmp_path, crop):
         segm = execution_data.WorkflowData(
             'segm', np.zeros((2, 1, 12, 14), np.uint32)
         )
-        metrics = dataclasses.replace(metrics, measured=segm)
     card = execution_engine.CardSpec(
         '3', 'save_segmentation', 'Save segmentation', {'end_name': 'empty'},
         None, {}
@@ -2114,6 +2125,66 @@ def test_acdc_p_runs_a_saved_workflow(tmp_path, cliRecords):
     assert overwrite_message in cliRecords.messages
     assert cliRecords.messages[-1].startswith('The workflow run failed: ')
     assert '"phase"' in cliRecords.messages[-1]
+
+
+def test_runs_skip_the_preview_cards(tmp_path, cliRecords):
+    """Run workflow and `acdc -p` skip the Preview cards and the cards that
+    only they read (here a missing segmentation: computed, it would stop
+    the run); the progress counts the other cards."""
+    exp_path = str(tmp_path / 'exp')
+    images_path = write_position(exp_path)
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('save_image', {'end_name': 'copy'}),
+            2: ('preview', {}),
+            3: ('input_segmentation', {
+                'selected_value': 'segm_missing', 'metadata_state': {}
+            }),
+            4: ('preview', {}),
+        },
+        [((0, 0), (1, 0)), ((0, 0), (2, 0)), ((3, 0), (4, 0))],
+        {exp_path: ['Position_1']},
+    )
+    lines, progress = [], []
+    execution = execution_engine.WorkflowExecution(
+        execution_engine.Workflow(save_dir),
+        context=execution_engine.RunContext(logger_func=lines.append),
+        progress_func=lambda done, total: progress.append((done, total)),
+    )
+    assert execution.prepare()
+    execution.run()
+    execution.release()
+    assert progress == [(1, 2), (2, 2)]
+    assert not any('Preview' in line or 'card 3' in line for line in lines)
+    copy_path = os.path.join(images_path, f'{BASENAME}copy.tif')
+    os.remove(copy_path)
+
+    _run.run_cli(execution_engine.write_ini(save_dir))
+    assert os.path.isfile(copy_path)
+    assert 'Workflow run completed.' in cliRecords.messages
+
+
+def test_a_workflow_with_nothing_to_run_is_refused(tmp_path):
+    """Input image -> Preview: runs skip both cards, so the run is refused
+    instead of reporting a completed run."""
+    exp_path = str(tmp_path / 'exp')
+    write_position(exp_path)
+    save_dir = write_workflow(
+        str(tmp_path / 'workflow'),
+        {
+            0: ('input_image', {'selected_value': 'phase', 'metadata_state': {}}),
+            1: ('preview', {}),
+        },
+        [((0, 0), (1, 0))],
+        {exp_path: ['Position_1']},
+    )
+    execution = execution_engine.WorkflowExecution(
+        execution_engine.Workflow(save_dir)
+    )
+    with pytest.raises(execution_engine.WorkflowError, match='nothing to run'):
+        execution.run()
 
 
 def test_workflow_ini_is_told_from_the_other_modules_files(tmp_path):

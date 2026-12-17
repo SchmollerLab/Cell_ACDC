@@ -2035,12 +2035,18 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             save_metrics=True,
             do_init_metrics=True,
             last_cca_frame_i=None,
-            return_table=False
+            return_table=False,
+            frames=None
         ):
         # `return_table`: return the acdc_output table instead of saving it
         # and raise the errors of the frames and of the combined
         # measurements instead of logging them (workflow GUI: the Save
         # segmentation card saves it)
+        # `frames`: the frames to measure (default: `range(stop_frame_n)`),
+        # e.g. the frames a workflow preview shows. `posData.segm_data` and
+        # the images are indexed by frame and must hold these frames, the
+        # previous one of each for the velocity and the next one for
+        # `disappears_before_end`.
         if posData is None:
             posData = self._load_posData(img_path, end_filename_segm)
         
@@ -2117,7 +2123,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         # Columns present before computing: helper columns computed only
         # as inputs of the selected measurements are kept if present
         existing_cols = set()
-        for frame_i in range(stop_frame_n):
+        for frame_i in range(stop_frame_n) if frames is None else frames:
             if saveDataWorker is not None:
                 stop = saveDataWorker.checkAbort()
                 if stop:
@@ -2253,14 +2259,15 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             last_cca_frame_i=last_cca_frame_i,
             stop_frame_n=stop_frame_n,
             existing_cols=existing_cols,
-            return_table=return_table
+            return_table=return_table,
+            frames=frames
         )
     
     def _concat_and_save_acdc_df(
             self, acdc_df_li, keys, posData, save_metrics,
             computeMetricsWorker=None, saveDataWorker=None,
             last_cca_frame_i=None, stop_frame_n=None, existing_cols=None,
-            return_table=False
+            return_table=False, frames=None
         ):
         
         all_frames_acdc_df = pd.concat(
@@ -2286,7 +2293,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             )
         
         all_frames_acdc_df = self._add_additional_metadata(
-            posData, all_frames_acdc_df, posData.segm_data
+            posData, all_frames_acdc_df, posData.segm_data, frames=frames
         )
         all_frames_acdc_df = self._remove_deprecated_rows(
             all_frames_acdc_df
@@ -3083,8 +3090,7 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         # Yes/no columns as bool, as in the dialog's test (`~` = logical not)
         evalDf = load.bool_cols_as_plain_bool(df)
         try:
-            _equations.check_equation(expr)
-            df[newColName] = evalDf.eval(expr)
+            df[newColName] = _equations.eval_equation(evalDf, expr)
             return
         except Exception as error:
             if raise_errors:
@@ -3119,7 +3125,8 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             df[newColName] = np.nan
     
     def _add_additional_metadata(
-            self, posData: load.loadData, df: pd.DataFrame, saved_segm_data
+            self, posData: load.loadData, df: pd.DataFrame, saved_segm_data,
+            frames=None
         ):
         for col, val in posData.additionalMetadataValues().items():
             if col in df.columns:
@@ -3141,12 +3148,24 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
         except Exception as e:
             pass
         
-        df = self._add_disappears_before_end(df, saved_segm_data)
+        df = self._add_disappears_before_end(
+            df, saved_segm_data, frames=frames,
+            loaded_acdc_df=None if frames is None else posData.acdc_df
+        )
         return df
     
     def _add_disappears_before_end(
-            self, acdc_df: pd.DataFrame, saved_segm_data
+            self, acdc_df: pd.DataFrame, saved_segm_data, frames=None,
+            loaded_acdc_df=None
         ):
+        """`disappears_before_end` = 1 on the rows of the IDs missing in
+        the next frame of `saved_segm_data`, except the parents in its
+        `parent_ID_tree`.
+
+        `frames` (`run(frames=)`): each frame with rows is compared with the
+        next one, whose parents are read from its rows or, if it has none,
+        from `loaded_acdc_df`. None: the frames up to the first frame
+        without rows (the end of the frames computed)."""
         acdc_df = acdc_df.drop('time_seconds', axis=1, errors='ignore')
         acdc_df = (
             acdc_df.reset_index()
@@ -3154,41 +3173,45 @@ class ComputeMeasurementsKernel(_WorkflowKernel):
             .sort_index()
         )
         acdc_df['disappears_before_end'] = 0
-        # IDs of the previous frame are re-used from the previous iteration
-        # instead of computing regionprops twice for each frame
-        prev_IDs = None
-        for frame_i, lab in enumerate(saved_segm_data):
-            if frame_i == 0:
+        table_frames = set(acdc_df.index.get_level_values('frame_i'))
+        if frames is None:
+            frames = []
+            for frame_i in range(1, len(saved_segm_data)):
+                if frame_i not in table_frames:
+                    break
+                frames.append(frame_i - 1)
+        # IDs of each frame computed once (also the next frame's)
+        frames_IDs = {}
+
+        def frameIDs(frame_i):
+            if frame_i not in frames_IDs:
+                rp = skimage.measure.regionprops(saved_segm_data[frame_i])
+                frames_IDs[frame_i] = [obj.label for obj in rp]
+            return frames_IDs[frame_i]
+
+        for frame_i in frames:
+            next_i = frame_i + 1
+            if next_i >= len(saved_segm_data):
                 continue
-
-            try:
-                df_frame = acdc_df.loc[frame_i]
-            except KeyError:
-                break
-
-            if prev_IDs is None:
-                prev_lab = saved_segm_data[frame_i-1]
-                prev_rp = skimage.measure.regionprops(prev_lab)
-                prev_IDs = [obj.label for obj in prev_rp]
-
-            curr_rp = skimage.measure.regionprops(lab)
-            curr_IDs = [obj.label for obj in curr_rp]
-            curr_IDs_set = set(curr_IDs)
-            lost_IDs = [ID for ID in prev_IDs if ID not in curr_IDs_set]
-            prev_IDs = curr_IDs
+            next_IDs = set(frameIDs(next_i))
+            lost_IDs = [ID for ID in frameIDs(frame_i) if ID not in next_IDs]
             
-            if 'parent_ID_tree' in df_frame.columns:
-                parent_IDs = set(df_frame['parent_ID_tree'].values)
+            next_table = acdc_df if next_i in table_frames else loaded_acdc_df
+            if next_table is not None and 'parent_ID_tree' in next_table.columns:
+                next_frame_i = next_table.index.get_level_values('frame_i')
+                parent_IDs = set(
+                    next_table.loc[next_frame_i == next_i, 'parent_ID_tree']
+                )
                 lost_IDs = [ID for ID in lost_IDs if ID not in parent_IDs]
             
             if not lost_IDs:
                 continue
             
-            idx = pd.IndexSlice[frame_i-1, lost_IDs]
+            idx = pd.IndexSlice[frame_i, lost_IDs]
             try:
                 acdc_df.loc[idx, 'disappears_before_end'] = 1
             except Exception as err:
-                printl(frame_i, lost_IDs)
+                printl(next_i, lost_IDs)
                 
         return acdc_df
     

@@ -86,7 +86,7 @@ class tracker:
             tracked_IDs = tracked_IDs_tracks[frame_i]
             old_IDs = old_IDs_tracks[frame_i]
             
-            lab = self.segm_video[frame_i]
+            lab = segm_data[frame_i]
             rp = skimage.measure.regionprops(lab)
             IDs_curr_untracked = [obj.label for obj in rp]
             

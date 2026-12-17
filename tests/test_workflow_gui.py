@@ -74,6 +74,17 @@ def noAutoAnsweredDialogs(_auto_answer_blocking_dialogs):
     assert _auto_answer_blocking_dialogs.answered == []
 
 
+@pytest.fixture(autouse=True)
+def noMetadataPrompt(monkeypatch):
+    """No prompt about the metadata of the Positions after loading (the
+    test data has minimal metadata.csv files): tested in
+    test_workflow_metadata_gui.py."""
+    monkeypatch.setattr(
+        workflow_main_window.WorkflowGui, '_warnPositionsMetadata',
+        lambda self: None
+    )
+
+
 class _Records(logging.Handler):
     def __init__(self):
         super().__init__(logging.DEBUG)
@@ -3126,7 +3137,8 @@ def _waitForRun(win, timeout_s=30):
 def test_run_workflow_saves_the_image(loadedWin, expPath, tmp_path, monkeypatch):
     """Run workflow saves the workflow first (it runs the saved folder,
     as `acdc -p`), runs it in a worker thread with the window disabled and
-    reports the end; a problem of the data is reported with the card."""
+    reports the end; a channel missing in a Position is refused before
+    running, a problem only the run finds is reported."""
     win = loadedWin
     imgCard = _addCard(win, 'input_image')
     saveCard = _addCard(win, 'save_image', x=250)
@@ -3179,8 +3191,25 @@ def test_run_workflow_saves_the_image(loadedWin, expPath, tmp_path, monkeypatch)
         win._onRunWorkflowTriggered()
     assert closed == [False] and not win.closeGUI
 
-    os.remove(os.path.join(images_path, f'{BASENAME}phase.tif'))
+    # A missing channel is found before running (Run reads the files of
+    # the Positions again)
+    phase_path = os.path.join(images_path, f'{BASENAME}phase.tif')
+    os.remove(phase_path)
     shown = _record(monkeypatch, answers=('Overwrite',))
+    win._onRunWorkflowTriggered()
+    assert shown == [] and win._runExecution is None
+    box = win._validationErrorsMsgBox
+    text = ' '.join(label.text() for label in box.labels)
+    assert (
+        f'The channel &quot;phase&quot; of card {imgCard.card_id}' in text
+    )
+    box.close()
+
+    # More frames than in metadata.csv: only a warning of the data, the run
+    # stops when it loads the Position
+    skimage.io.imsave(
+        phase_path, np.zeros((3, 10, 10), np.uint16), check_contrast=False
+    )
     win._onRunWorkflowTriggered()
     _waitForRun(win)
     assert win.isEnabled()
@@ -3188,7 +3217,7 @@ def test_run_workflow_saves_the_image(loadedWin, expPath, tmp_path, monkeypatch)
         'Overwrite existing files?', 'Workflow run failed'
     ]
     text = shown[-1][1]
-    assert '"phase"' in text and f'card {imgCard.card_id}' in text
+    assert f'"{BASENAME}phase.tif" has shape (3, 10, 10)' in text
 
 
 # --- segmentation card dialogs ---

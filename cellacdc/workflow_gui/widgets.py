@@ -9,7 +9,7 @@ from qtpy.QtWidgets import (
     QSizePolicy, QGraphicsView, QGraphicsScene, QGraphicsLineItem, QPushButton,
     QMenu,
 )
-from qtpy.QtCore import Signal, Qt, QMimeData, QPointF, QTimer, QObject
+from qtpy.QtCore import Signal, Qt, QMimeData, QPointF, QTimer, QObject, QEvent
 
 import copy
 import dataclasses
@@ -27,6 +27,15 @@ from . import data_types as workflow_data_types
 _logger = logging.getLogger(__name__)
 
 _SIZE_DIMS = 'ZTYX'
+# Cache marks of the cards (`setNodeInfo`, `preview.WorkflowPreview`):
+# {mark: (legend text, fill color; None: a ring of NODE_MARK_RING_COLOR)}
+NODE_MARKS = {
+    'none': ('not computed', None),
+    'cached': ('cached', '#2e7d32'),
+    'stale': ('outdated', '#9e9e9e'),
+    'error': ('error', '#c62828'),
+}
+NODE_MARK_RING_COLOR = '#9e9e9e'
 _SIZED_TYPES = (workflow_data_types.WfImageDC, workflow_data_types.WfSegmDC)
 
 
@@ -464,6 +473,12 @@ class WorkflowCardZoneWidget(QWidget):
     button opens its dialog, right-click shows its menu, middle-click
     deletes it.
 
+    The mark in the top-left corner and the tool tip show the card's cache
+    state on the preview Position (`setNodeInfo`, set by
+    `preview.WorkflowPreview`); the eye button and the menu open the
+    preview of its output (Preview card: of the output connected to its
+    input, whose image the preview window also shows as its thumbnail).
+
     The card type (`functions`) gets the card's callbacks (`setAcceptedInputs`,
     `setOutputs`, `updatePreview`, ...) as attributes.
 
@@ -518,6 +533,12 @@ class WorkflowCardZoneWidget(QWidget):
         self._has_invalid_selection = False
         self._invalid_selection_value = None
         self._creation_aborted = False
+        # Cache mark (a key of NODE_MARKS, None: none)
+        self._node_mark = None
+        # Preview card: (card ID (str), signature) of the output whose image
+        # the thumbnail shows (`preview.WorkflowPreviewWindow`), None: the
+        # dialog
+        self.thumbnailSource = None
         # When restoring state the card is already configured — no initial dialog.
         self._is_first_dialog_interaction_pending = show_initial_dialog
         # (workflow state, undo steps registered) when the dialog opened,
@@ -591,6 +612,14 @@ class WorkflowCardZoneWidget(QWidget):
         self.settingsButton.clicked.connect(self._openDialog)
         title_layout.addWidget(self.settingsButton)
 
+        self.previewButton = QPushButton(parent=self)
+        self.previewButton.setIcon(QIcon(':eye.svg'))
+        self.previewButton.setStyleSheet(_btn_style)
+        self.previewButton.clicked.connect(self._previewOutput)
+        title_layout.addWidget(self.previewButton)
+        # Shown once the card has outputs (`setOutputs`)
+        self.previewButton.hide()
+
         self.deleteButton = QPushButton(parent=self)
         self.deleteButton.setIcon(QIcon(':file-exit.svg'))
         self.deleteButton.setToolTip('Delete card')
@@ -619,6 +648,8 @@ class WorkflowCardZoneWidget(QWidget):
 
         self.dialog.sigCancelClicked.connect(self._onDialogCancelled)
         self.dialog.sigOkClicked.connect(self._onDialogAccepted)
+        # The dialogs hide after OK and Cancel (`eventFilter`)
+        self.dialog.installEventFilter(self)
         # open the dialog immediately for user-driven card creation, but not when restoring
         if show_initial_dialog:
             self._openDialog()
@@ -634,10 +665,18 @@ class WorkflowCardZoneWidget(QWidget):
         the workflow stays saved if nothing else changed)."""
         if self._is_first_dialog_interaction_pending:
             self.workflowZone.removeCard(self)
+            # Its Hide event comes after the removal (`eventFilter`): the
+            # snapshot may have waited for this dialog
+            self.workflowGui.preview.dialogHidden()
             return
 
         self.dialog.setContent(copy.deepcopy(self._confirmed_content))
-        self.updatePreview()
+        # The label may count issues of the discarded content (refreshed
+        # meanwhile by changes elsewhere)
+        self.workflowGui._refreshWorkflowValidationLabel()
+        # The Preview card keeps the image it shows (content: {})
+        if not self.functions.previews_input:
+            self.updatePreview()
 
     def _onDialogAccepted(self):
         """Confirm the dialog content. The undo step reverts the workflow
@@ -651,9 +690,34 @@ class WorkflowCardZoneWidget(QWidget):
             state_at_open, steps_at_open = self._workflow_at_open
             if steps_at_open == self.workflowGui._undo_steps_registered:
                 previous_state = state_at_open
+        # Only the first OK: the Preview card keeps the image it shows
+        # (`PreviewFunctions.initializeDialog_cb`)
+        if (
+                self.functions.previews_input
+                and self._is_first_dialog_interaction_pending
+            ):
+            self.updatePreview()
         self._is_first_dialog_interaction_pending = False
         self._confirmContent()
         self.workflowGui._registerWorkflowChange(previous_state)
+
+    def eventFilter(self, obj, event):
+        """A closed dialog confirmed or restored its content: the preview
+        can take a new snapshot of the workflow."""
+        if (
+                obj is self.dialog and event.type() == QEvent.Hide
+                and self.card_id in self.workflowZone.cards
+            ):
+            self.workflowGui.preview.dialogHidden()
+        return super().eventFilter(obj, event)
+
+    def setNodeInfo(self, mark, tooltip):
+        """Show the cache state on the preview Position: `mark` (a key of
+        `NODE_MARKS`, None for none) as a dot in the top-left corner and
+        `tooltip` as the card's tool tip."""
+        self._node_mark = mark
+        self.setToolTip(tooltip)
+        self.update()
 
     def _getDialogInputTypesAccepted(self):
         """Return dialog accepted input types."""
@@ -710,6 +774,17 @@ class WorkflowCardZoneWidget(QWidget):
         pen.setWidth(2)
         painter.setPen(pen)
         painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 8, 8)
+        if self._node_mark is not None:
+            color = NODE_MARKS[self._node_mark][1]
+            if color is None:
+                ring = QPen(QColor(NODE_MARK_RING_COLOR))
+                ring.setWidth(2)
+                painter.setPen(ring)
+                painter.setBrush(Qt.NoBrush)
+            else:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(color))
+            painter.drawEllipse(5, 5, 8, 8)
         painter.end()
         super().paintEvent(event)
 
@@ -790,6 +865,7 @@ class WorkflowCardZoneWidget(QWidget):
         }
         outputs_changed = output_types != self.output_types
         self.output_types = output_types
+        self.updatePreviewButton()
         self._rebuildCircles(
             self.outputs_layout, self.output_circles, output_types,
             is_output=True
@@ -856,6 +932,10 @@ class WorkflowCardZoneWidget(QWidget):
             menu.addAction('Open dialog'): self._openDialog,
             menu.addAction('Delete card'): self._deleteCard,
         }
+        if self.output_types or self.functions.previews_input:
+            previewAction = menu.addAction('Preview output...')
+            previewAction.setEnabled(bool(self.workflowGui.data))
+            actions[previewAction] = self._previewOutput
         menu.addSeparator()
         removeConnections = partial(
             self.workflowZone.removeCardConnections, self.card_id
@@ -886,7 +966,10 @@ class WorkflowCardZoneWidget(QWidget):
                 self._drag_start_pos is not None
                 and self.graphics_proxy.pos() != self._proxy_pos_before_drag
             ):
-                self.workflowGui._registerWorkflowChange(self._state_before_drag)
+                # Positions change no signature: no new preview snapshot
+                self.workflowGui._registerWorkflowChange(
+                    self._state_before_drag, previewChanged=False
+                )
             self._drag_start_pos = None
             self.workflowZone.updateConnectionLines()
         super().mouseReleaseEvent(event)
@@ -901,6 +984,24 @@ class WorkflowCardZoneWidget(QWidget):
             )
         self.functions.runDialog_cb(self.dialog)
 
+    def updatePreviewButton(self):
+        """Show the preview button on cards with outputs and on the Preview
+        card, enabled while the window has data (`WorkflowGui.data`)."""
+        self.previewButton.setVisible(
+            bool(self.output_types) or self.functions.previews_input
+        )
+        hasData = bool(self.workflowGui.data)
+        self.previewButton.setEnabled(hasData)
+        self.previewButton.setToolTip(
+            'Preview output' if hasData
+            else 'Preview output (load images first)'
+        )
+
+    def _previewOutput(self):
+        """Open the preview of this card's output (`WorkflowPreview`; of a
+        Preview card, the output connected to its input)."""
+        self.workflowGui.preview.showCard(self.card_id)
+
     def _deleteCard(self):
         """Delete this card and its dialog from the workflow zone."""
         self.workflowZone.removeCard(self)
@@ -908,6 +1009,7 @@ class WorkflowCardZoneWidget(QWidget):
     def updatePreview(self):
         """Update the preview image by capturing the current dialog state."""
         self.thumbnail.setPixmap(self.functions.getDialogPreview(self.dialog))
+        self.thumbnailSource = None
 
 
 class WorkflowSidebar(QListWidget):
@@ -1082,13 +1184,15 @@ class WorkflowZone(QGraphicsView):
         self.workflowGui._refreshWorkflowValidationLabel()
         self.workflowGui._registerWorkflowChange(previous_state)
 
-    def addCard(self, card_widget, x, y):
-        """Add a card to the canvas at the scene position (x, y)."""
+    def addCard(self, card_widget, x, y, card_id=None):
+        """Add a card to the canvas at the scene position (x, y), with the
+        ID `card_id` (int, not on the canvas; default: a new one)."""
         proxy = self.scene.addWidget(card_widget)
         proxy.setPos(QPointF(x, y))
         proxy.setCacheMode(proxy.CacheMode.DeviceCoordinateCache)
-        card_id = self.unique_card_id
-        self.unique_card_id += 1
+        if card_id is None:
+            card_id = self.unique_card_id
+        self.unique_card_id = max(self.unique_card_id, card_id + 1)
         card_widget.graphics_proxy = proxy
         card_widget.card_id = card_id
         card_widget.idLabel.setText(f"ID: {card_id}")

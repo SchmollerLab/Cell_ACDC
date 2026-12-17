@@ -1,11 +1,13 @@
-"""Shared input-token detection and safety check for pandas measurement
-equations."""
+"""Shared input-token detection, safety check and evaluation
+(`eval_equation`) of pandas measurement equations."""
 
 import ast
 import functools
 import keyword
 import tokenize
 from io import StringIO
+
+import pandas as pd
 
 # Functions that equations may call: the per-cell functions of
 # `timepoint_predictors.CELL_FUNCTIONS` (checked by
@@ -164,3 +166,30 @@ def check_equation(equation: str) -> None:
         raise UnsafeEquationError(
             f'The equation "{equation}" is not allowed: {reason}.'
         )
+
+
+def eval_equation(df, equation: str):
+    """``df.eval(equation)`` after check_equation(), also with
+    backtick-quoted names that pandas cannot parse (Python >= 3.12: a
+    number followed by a letter or ``_`` right after a space or
+    punctuation, e.g. ```Input 1_mean``` of the workflow GUI's channels):
+    quoted names are evaluated as plain aliases of their columns.
+
+    Raises:
+        UnsafeEquationError: See check_equation().
+        pandas.errors.UndefinedVariableError: A name is not a column of
+            ``df`` (also a quoted one, as pandas reports it).
+    """
+    check_equation(equation)
+    aliases = {}
+    for name, start, end in reversed(equation_variable_spans(equation)):
+        if equation[start] != '`':
+            continue
+        if name not in df.columns:
+            raise pd.errors.UndefinedVariableError(name)
+        alias = aliases.setdefault(name, f'_quoted_name_{len(aliases)}')
+        equation = equation[:start] + alias + equation[end:]
+    # Resolvers, not `assign`: it would copy the whole table
+    return df.eval(equation, resolvers=(
+        {alias: df[name] for name, alias in aliases.items()},
+    ))

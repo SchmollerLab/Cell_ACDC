@@ -148,7 +148,9 @@ class tracker:
         params : dict
             Dictionary of parameters:
             'model_type' (2D or mothermachine),
-            'original_images_path' (path to original images .tif),
+            'original_images_path' (path to original images .tif; None
+            when `track` gets them as `original_video`: the legacy, pickle
+            and movie files are saved next to this path, so they need one),
             'single mothermachine chamber' (Bool),
             'verbose' (Bool),
             'legacy' (Bool),
@@ -233,7 +235,8 @@ class tracker:
     def track(self,
               segm_video,
               signals=None,
-              export_to: os.PathLike=None):
+              export_to: os.PathLike=None,
+              original_video=None):
         """
         Tracks Cells
 
@@ -241,6 +244,10 @@ class tracker:
         ----------
         segm_video : np.array
             3D numpy array of segmentation mask.
+        original_video : np.array, optional
+            3D numpy array (T, Y, X) of the original images (the workflow
+            GUI's Track card). If None, they are read from
+            params['original_images_path'].
 
         Returns
         -------
@@ -255,7 +262,8 @@ class tracker:
         original_shape = segm_video[0].shape
 
         # Get original video and original image size
-        original_video = self.__read_tiff(self.params['original_images_path'])
+        if original_video is None:
+            original_video = self.__read_tiff(self.params['original_images_path'])
         reference = utils.rangescale(original_video[0], (0, 1))
 
         # Preprocess Segmentation Video
@@ -289,7 +297,8 @@ class tracker:
 
         # Get Save Path (File Name is same as Original Images + .format)
         savepath = self.params['original_images_path']
-        filename = savepath.replace('.tif', '')
+        # None for images given in memory (workflows save no files here)
+        filename = None if savepath is None else savepath.replace('.tif', '')
 
         # Init reader
         xpreader = FakeReader(x=original_shape[1],

@@ -679,8 +679,10 @@ class ComputeMetricsMultiChannelWorker(utils_base.BaseWorkerUtil):
 
             newAcdcDf = pd.DataFrame(index=combined_df.index)
             for newColname, equation in self.equations.items():
-                _equations.check_equation(equation)
-                newAcdcDf[newColname] = combined_df.eval(equation)
+                # As the dialog tests it (also names pandas cannot parse)
+                newAcdcDf[newColname] = _equations.eval_equation(
+                    combined_df, equation
+                )
             
             newAcdcDfPath = os.path.join(
                 imagesPath, f'{basename}acdc_output_{appendedName}.csv'

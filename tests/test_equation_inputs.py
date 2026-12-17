@@ -1,5 +1,6 @@
 import ast
 import threading
+import tracemalloc
 import warnings
 from unittest.mock import Mock
 
@@ -398,6 +399,45 @@ def test_shared_tokens_keep_names_after_digit_quoted_names(equation, expected):
     assert [name for name, _, _ in spans] == expected
     for name, start, end in spans:
         assert equation[start:end] in (name, f'`{name}`')
+
+
+def test_eval_equation_reads_quoted_names_pandas_cannot_parse():
+    """Quoted names with a number after a space or punctuation (the
+    "Input n" channels of the workflow GUI) evaluate on every Python
+    version (3.12+ cannot tokenize them); missing quoted names are
+    reported as pandas reports missing names, unsafe equations refused."""
+    df = pd.DataFrame({
+        'Input 1_mean': [2.0, 4.0], '561_mean': [1.0, 2.0],
+        'cell_area_pxl': [10, 20],
+    })
+    result = _equations.eval_equation(
+        df, '`Input 1_mean` * `561_mean` + cell_area_pxl / `Input 1_mean`'
+    )
+    assert result.tolist() == [7.0, 13.0]
+    with pytest.raises(
+            pd.errors.UndefinedVariableError,
+            match="name 'Input 2_mean' is not defined"
+        ):
+        _equations.eval_equation(df, '`Input 2_mean` + 1')
+    with pytest.raises(_equations.UnsafeEquationError):
+        _equations.eval_equation(df, 'cell_area_pxl.sum()')
+
+
+def test_eval_equation_does_not_copy_the_table():
+    """Saves evaluate the table of all frames once per combined measurement
+    (`cli._df_eval_equation`): no copy of it (`DataFrame.assign` copied the
+    whole table, also without quoted names)."""
+    df = pd.DataFrame(np.ones((20_000, 50))).add_prefix('c')
+    df = df.rename(columns={'c0': 'Input 1_mean'})
+    tracemalloc.start()
+    try:
+        for equation in ('`Input 1_mean` + c1', 'c1 + c2'):
+            result = _equations.eval_equation(df, equation)
+            assert result.iloc[0] == 2.0
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < df.memory_usage().sum() / 4
 
 
 def test_safe_functions_include_the_cell_functions():

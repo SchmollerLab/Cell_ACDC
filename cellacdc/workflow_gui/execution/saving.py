@@ -72,12 +72,17 @@ def _checkSizes(card, position, arr, z_sizes):
         )
 
 
-class SaveImageRunner(engine.CardRunner):
+class _SaveRunner(engine.CardRunner):
+    def output_meta(self, card, input_metas, position):
+        return {}
+
+
+class SaveImageRunner(_SaveRunner):
     """Save input 0 (image) as `<basename><end_name>.tif`, a new channel of
     the Position (ImageJ metadata from the Position's metadata)."""
     card_key = 'save_image'
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         image = self.input(card, inputs, 0, 'img')
         posData = position.posData
         filepath = os.path.join(
@@ -97,7 +102,7 @@ class SaveImageRunner(engine.CardRunner):
         return {}
 
 
-class SaveSegmentationRunner(engine.CardRunner):
+class SaveSegmentationRunner(_SaveRunner):
     """Save input 0 (segmentation) as `<basename>segm_<end_name>.npz`, as
     the segmentation module does (`loadData.setFilePaths`, `<end
     name>_isSegm3D` in the metadata), with what the data has of:
@@ -113,19 +118,12 @@ class SaveSegmentationRunner(engine.CardRunner):
     guessed sizes."""
     card_key = 'save_segmentation'
 
-    def run(self, card, inputs, position, context):
+    def run(self, card, inputs, position, context, region=engine.Region.ALL):
         segm = self.input(card, inputs, 0, 'segm')
         table = segm.table
         if 1 in inputs:
-            metrics = self.input(card, inputs, 1, 'metrics')
-            if metrics.measured is not segm:
-                raise WorkflowError(
-                    f'The measurements connected to input 2 of {card.label} '
-                    'were computed on another segmentation than the one '
-                    'connected to input 1: connect the segmentation that '
-                    'was measured.'
-                )
-            table = metrics.data
+            # Of the segmentation of input 0: `engine.measuredOtherSegm`
+            table = self.input(card, inputs, 1, 'metrics').data
 
         end_name = _endName(card)
         if 'segm' in end_name:
