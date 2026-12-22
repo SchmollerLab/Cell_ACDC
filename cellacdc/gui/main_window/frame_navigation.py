@@ -548,7 +548,7 @@ class MainNavigationGuiElements:
             qutils.tryDisconnectSignal(
                 self.switchPlaneCombobox, 'sigPlaneChanged'
             )
-            qutils.tryDisconnectSignal(self.launch3dViewerButton, 'toggled')
+            qutils.tryDisconnectSignal(self.launch3dViewerButton, 'clicked')
             qutils.tryDisconnectSignal(self.zProjLockViewButton, 'toggled')
             self.zSliceScrollBar.actionTriggered.connect(
                 self.zSliceScrollBarActionTriggered
@@ -562,8 +562,8 @@ class MainNavigationGuiElements:
                 self.switchViewedPlane
             )
             self.zProjLockViewButton.toggled.connect(self.zProjLockViewToggled)
-            self.launch3dViewerButton.toggled.connect(
-                self.launch3dViewerToggled
+            self.launch3dViewerButton.clicked.connect(
+                self.launch3dViewerClicked
             )
 
         posData = self.data[self.pos_i]

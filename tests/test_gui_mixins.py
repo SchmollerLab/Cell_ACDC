@@ -253,11 +253,10 @@ class _PersistentShortcutsHost(gui_window.guiWin):
 def test_gui_persistent_shortcuts_only_for_own_windows(app):
     # The main GUI's filter is installed on the app: Left/Right step its
     # frames only for key presses of its own windows (not, e.g., of the
-    # measurements viewer), including its 3D viewer, a child of the launcher
+    # measurements viewer), including its 3D viewer, a window without parent
     host = _PersistentShortcutsHost()
     ownButton = QPushButton('own', host)
-    launcher = QMainWindow()
-    renderer = QMainWindow(launcher)
+    renderer = QMainWindow()
     rendererButton = QPushButton('3D', renderer)
     renderer.setCentralWidget(rendererButton)
     other = QWidget()
@@ -328,7 +327,7 @@ def test_gui_persistent_shortcuts_only_for_own_windows(app):
         app.processEvents()
         assert press(renderer.windowHandle()) == (True, ['Next'])
     finally:
-        for widget in (host, launcher, other):
+        for widget in (host, renderer, other):
             widget.hide()
             widget.deleteLater()
         app.processEvents()
