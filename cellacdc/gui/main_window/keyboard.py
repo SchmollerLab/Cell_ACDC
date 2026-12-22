@@ -146,9 +146,9 @@ class KeyboardGuiElements:
     def ownedWindowsOutsideParentChain(self):
         """Windows of this GUI whose parent chain does not reach it, so that
         `eventFilter` still treats their key presses as the GUI's own (e.g.,
-        Left/Right stepping the frames). The 3D viewer is a child of the
-        launcher (`mainWin`, for its lifetime), but its frames follow the
-        GUI ("Sync frames with parent GUI"). None items are ignored. Not
+        Left/Right stepping the frames). The 3D viewer has no parent (a
+        window of its own in the taskbar), but its frames follow the GUI
+        ("Sync frames with parent GUI"). None items are ignored. Not
         while a prompt blocks the GUI (`qutils.has_open_modal_window`): Qt
         does not block these windows.
 

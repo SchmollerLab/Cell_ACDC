@@ -2402,7 +2402,10 @@ class VolumeRendererWindow(QMainWindow):
     
     def show(self, block=False):
         self.resize(960, 720)
-        widgets_window_stacking.set_window_flags_on_top(self, Qt.Window)
+        if self.parentWidget() is not None:
+            widgets_window_stacking.set_window_flags_on_top(self, Qt.Window)
+        # Without a parent it is a regular window (e.g., opened by the GUI),
+        # which other windows can cover (not kept on top of them)
         super().show()
 
         self.set_camera_view()

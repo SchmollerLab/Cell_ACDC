@@ -684,13 +684,7 @@ class Volume3DViewerGuiElements:
         self.launch3dViewerAction.blockSignals(False)
         
         if not checked:
-            volume_renderer = getattr(self, '_volume_renderer', None)
-            self._volume_renderer = None
-            if volume_renderer is not None:
-                volume_renderer.force_close()
-                # Free the window and the data it references (e.g., the
-                # images, not copied), otherwise kept as child of mainWin
-                volume_renderer.deleteLater()
+            self.close3dViewer()
             return
         
         posData = self.data[self.pos_i]
@@ -726,7 +720,10 @@ class Volume3DViewerGuiElements:
         
         self._volume_renderer = VolumeRendererWindow(
             app=self.app, 
-            parent=self.mainWin,
+            # No parent: a window of its own in the taskbar, as the GUI (on
+            # Windows a window with a parent has no taskbar button and stays
+            # above its parent only, so the GUI could hide it)
+            parent=None,
             parent_gui=self,
             version=self._version,
             hide_on_close=False,
@@ -825,7 +822,25 @@ class Volume3DViewerGuiElements:
         volume_renderer.raise_()
         volume_renderer.activateWindow()
 
+    def close3dViewer(self):
+        """Close the 3D viewer (if open) and free it, e.g., when its host
+        window closes (the 3D viewer has no parent)."""
+        volume_renderer = getattr(self, '_volume_renderer', None)
+        # Before closing it: `onClose3dViewer` ignores closes by code
+        self._volume_renderer = None
+        if volume_renderer is None:
+            return
+
+        volume_renderer.force_close()
+        # Free the window and the data it references (e.g., the images,
+        # not copied)
+        volume_renderer.deleteLater()
+
     def onClose3dViewer(self, *args, **kwargs):
+        if getattr(self, '_volume_renderer', None) is None:
+            # Closed by `close3dViewer`
+            return
+
         self.launch3dViewerAction.setChecked(False)
 
     def onUpdate3dViewer(self):
