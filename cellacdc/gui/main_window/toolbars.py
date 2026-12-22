@@ -96,6 +96,8 @@ class ToolbarsGuiElements:
             'Launch 3D viewer for the currently visualised volume', self
         )
         self.launch3dViewerAction.setIcon(QIcon(":3d.svg"))
+        # Enabled for z-stack data (`enableZstackWidgets`)
+        self.launch3dViewerAction.setDisabled(True)
         navigateToolBar.addAction(self.launch3dViewerAction)
         
         self.ImageMenu.addAction(self.launch3dViewerAction)

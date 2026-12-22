@@ -679,11 +679,6 @@ class Volume3DViewerGuiElements:
         QTimer.singleShot(300, self._launch3dViewer)
 
     def _launch3dViewer(self):
-        if getattr(self, '_volume_renderer', None) is not None:
-            # Clicked twice before it opened
-            self.show3dViewer()
-            return
-
         installs.check_install_package(
             'PyOpenGL',
             import_pkg_name='OpenGL',
@@ -697,7 +692,22 @@ class Volume3DViewerGuiElements:
             pypi_name='vispy',
             parent=self,
         )
-        
+
+        if getattr(self, '_volume_renderer', None) is not None:
+            # Clicked again before it opened (also while an install prompt
+            # above waited)
+            self.show3dViewer()
+            return
+
+        try:
+            self._build3dViewer()
+        except BaseException:
+            # Else the hidden, half-built window would count as open and the
+            # launch buttons would only "show" it
+            self.close3dViewer()
+            raise
+
+    def _build3dViewer(self):
         posData = self.data[self.pos_i]
         
         volumes = {
@@ -846,6 +856,10 @@ class Volume3DViewerGuiElements:
             if button is not None:
                 buttons.append(button)
         for button in buttons:
+            blink = qutils.QControlBlink._active.get(button)
+            if blink is not None:
+                # It would restore its saved (old) style when it ends
+                blink.stop()
             button.setStyleSheet(style)
 
         for widget in (self.launch3dViewerButton, self.launch3dViewerAction):
@@ -871,6 +885,11 @@ class Volume3DViewerGuiElements:
         # not copied)
         volume_renderer.deleteLater()
         self.update3dViewerButtons()
+
+        titleLabel = getattr(self, 'titleLabel', None)
+        if titleLabel is not None and self.show3dViewerLink in titleLabel.text:
+            # Its link would show nothing
+            titleLabel.setText('3D viewer closed.')
 
     def onClose3dViewer(self, *args, **kwargs):
         if getattr(self, '_volume_renderer', None) is None:

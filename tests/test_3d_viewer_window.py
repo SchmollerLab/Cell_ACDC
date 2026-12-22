@@ -12,6 +12,7 @@ from qtpy.QtWidgets import (
     QAction, QApplication, QMainWindow, QPushButton, QToolBar
 )
 
+from cellacdc import qutils
 from cellacdc.gui.main_window import image_display as gui_image_display
 from cellacdc.gui.mixins import viewer_tools
 
@@ -74,8 +75,9 @@ def launch(app, monkeypatch):
         viewer_tools.Volume3DViewerGuiElements.show3dViewerLink
     )
     for name in (
-            '_launch3dViewer', 'show3dViewer', 'close3dViewer',
-            'onClose3dViewer', 'update3dViewerButtons', 'launch3dViewerClicked'
+            '_launch3dViewer', '_build3dViewer', 'show3dViewer',
+            'close3dViewer', 'onClose3dViewer', 'update3dViewerButtons',
+            'launch3dViewerClicked'
         ):
         method = getattr(viewer_tools.Volume3DViewerGuiElements, name)
         setattr(host, name, MethodType(method, host))
@@ -84,6 +86,7 @@ def launch(app, monkeypatch):
         host._launch3dViewer()
         return host
 
+    _launch.host = host
     return _launch
 
 
@@ -147,6 +150,11 @@ def test_launch_buttons_show_the_open_3d_viewer(launch):
 
     assert isGreen(button) and isGreen(toolButton)
     assert button.toolTip() == action.toolTip() == openToolTip
+    # A search blink (2 s) would restore the style it saved at its start
+    qutils.QControlBlink(toolButton).start()
+    host.update3dViewerButtons()
+    assert toolButton not in qutils.QControlBlink._active
+    assert isGreen(toolButton)
 
     # A click shows it (here minimized), it does not close or launch it
     renderer = host._volume_renderer = Renderer()
@@ -160,8 +168,11 @@ def test_launch_buttons_show_the_open_3d_viewer(launch):
         assert host._volume_renderer is renderer
         host.launch3dViewer.assert_not_called()
 
-        # Closed by the user (`sigClose`): buttons back to their default
+        # Closed by the user (`sigClose`): buttons back to their default,
+        # the title link (it would show nothing) replaced
+        host.titleLabel.text = host.titleLabel.setText.call_args.args[0]
         host.onClose3dViewer()
+        host.titleLabel.setText.assert_called_with('3D viewer closed.')
         assert host._volume_renderer is None and not renderer.isVisible()
         assert not isGreen(button) and not isGreen(toolButton)
         assert button.toolTip() == 'Launch 3D viewer'
@@ -199,3 +210,48 @@ def test_3d_viewer_without_parent_is_not_kept_on_top(app):
     finally:
         window.force_close()
         window.deleteLater()
+
+
+def test_failed_launch_can_be_tried_again(launch, monkeypatch):
+    class FailingRenderer(FakeRenderer):
+        def set_volumes(self, *args, **kwargs):
+            raise MemoryError
+
+    monkeypatch.setitem(
+        sys.modules, 'cellacdc.volume_renderer.canvas',
+        SimpleNamespace(VolumeRendererWindow=FailingRenderer)
+    )
+    with pytest.raises(MemoryError):
+        launch()
+
+    # Not a hidden window that the launch buttons would only "show"
+    host = launch.host
+    assert host._volume_renderer is None
+    assert host.launch3dViewerButton.styleSheet() == ''
+
+    monkeypatch.setitem(
+        sys.modules, 'cellacdc.volume_renderer.canvas',
+        SimpleNamespace(VolumeRendererWindow=FakeRenderer)
+    )
+    launch()
+    assert isinstance(host._volume_renderer, FakeRenderer)
+
+
+def test_launch_during_an_install_prompt_opens_one_3d_viewer(
+        launch, monkeypatch
+    ):
+    # A second click's launch ran in the event loop of the install prompt
+    # of the first one and opened the 3D viewer meanwhile
+    host = launch()
+    opened = host._volume_renderer
+    host._volume_renderer = None
+
+    def installPrompt(*args, **kwargs):
+        host._volume_renderer = opened
+
+    monkeypatch.setattr(
+        viewer_tools.installs, 'check_install_package', installPrompt
+    )
+    host._launch3dViewer()
+
+    assert host._volume_renderer is opened
