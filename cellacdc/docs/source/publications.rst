@@ -24,6 +24,8 @@ In the following publications, authors used Cell-ACDC to analyse microscopy data
 .. raw:: html
 
     <ol>
+      <li>Güleycan, L., et al. <i>Mitochondrial protein synthesis aberrations drive metabolic rewiring and stress signalling in ageing and disease</i>. <b>Nature Communications</b> (2026) DOI: <a href="https://doi.org/10.1038/s41467-026-81304-y">10.1038/s41467-026-81304-y</a>.</li><br>
+      
       <li>Lee, C.S.K., et al. <i>Humanized yeast ORC drives R-loop dependent transcription-replication conflicts and global gene dysregulation</i>. <b>Nature Communications</b> (2026) DOI: <a href="https://doi.org/10.1038/s41467-026-79167-4">10.1038/s41467-026-79167-4</a>.</li><br>
 
       <li>Vandal, E.S., et al. <i>The role of cell growth rate on accumulation of the mitotic cyclin Cdc13 in fission yeast</i>. <b>Journal of Cell Biology</b> (2026) DOI: <a href="https://doi.org/10.1083/jcb.202605069">10.1083/jcb.202605069</a>.</li><br>
