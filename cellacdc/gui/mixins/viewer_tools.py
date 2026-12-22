@@ -10,7 +10,6 @@ import os
 import re
 import math
 import logging
-from functools import partial
 from typing import Tuple
 
 import numpy as np
@@ -20,7 +19,7 @@ from qtpy.QtCore import (
     Qt, QRect, QRectF, QEventLoop, QObject, QThread, QTimer, PYQT6
 )
 from qtpy.QtGui import QKeySequence, QGuiApplication
-from qtpy.QtWidgets import QDockWidget, QVBoxLayout
+from qtpy.QtWidgets import QDockWidget, QToolBar, QVBoxLayout
 
 import pyqtgraph as pg
 
@@ -654,7 +653,22 @@ class SlideshowGuiElements:
         self.slideshowWin.update_img()
 
 class Volume3DViewerGuiElements:
-    def launch3dViewerToggled(self, checked):
+    """The 3D viewer (`volume_renderer`), a window of its own. Its launch
+    button (`launch3dViewerButton`) and action (`launch3dViewerAction`)
+    launch it, or show it while it is open (they are green then, see
+    `update3dViewerButtons`). It closes with its window or the host window
+    (`close3dViewer`).
+    """
+    launch3dViewerOpenToolTip = '3D viewer is open, click to show'
+
+    def launch3dViewerClicked(self, *args):
+        if getattr(self, '_volume_renderer', None) is not None:
+            self.show3dViewer()
+            return
+
+        self.launch3dViewer()
+
+    def launch3dViewer(self):
         msg = 'Launching 3D volume viewer...'
         self.logger.info(msg)
         # The measurements viewer has no title label
@@ -662,9 +676,14 @@ class Volume3DViewerGuiElements:
         if titleLabel is not None:
             titleLabel.setText(msg)
 
-        QTimer.singleShot(300, partial(self._launch3dViewer, checked))
+        QTimer.singleShot(300, self._launch3dViewer)
 
-    def _launch3dViewer(self, checked):
+    def _launch3dViewer(self):
+        if getattr(self, '_volume_renderer', None) is not None:
+            # Clicked twice before it opened
+            self.show3dViewer()
+            return
+
         installs.check_install_package(
             'PyOpenGL',
             import_pkg_name='OpenGL',
@@ -678,14 +697,6 @@ class Volume3DViewerGuiElements:
             pypi_name='vispy',
             parent=self,
         )
-        
-        self.launch3dViewerAction.blockSignals(True)
-        self.launch3dViewerAction.setChecked(checked)
-        self.launch3dViewerAction.blockSignals(False)
-        
-        if not checked:
-            self.close3dViewer()
-            return
         
         posData = self.data[self.pos_i]
         
@@ -798,6 +809,7 @@ class Volume3DViewerGuiElements:
         self._volume_renderer.sigUpdate.connect(self.onUpdate3dViewer)
         self._volume_renderer.run(block=False)
         self.show3dViewer()
+        self.update3dViewerButtons()
 
         titleLabel = getattr(self, 'titleLabel', None)
         if titleLabel is not None:
@@ -822,6 +834,29 @@ class Volume3DViewerGuiElements:
         volume_renderer.raise_()
         volume_renderer.activateWindow()
 
+    def update3dViewerButtons(self):
+        """Launch button and action green, with the tool tip
+        `launch3dViewerOpenToolTip`, while the 3D viewer is open, back to
+        their default otherwise."""
+        isOpen = getattr(self, '_volume_renderer', None) is not None
+        style = f'background-color: {_palettes.green()}' if isOpen else ''
+        buttons = [self.launch3dViewerButton]
+        for toolbar in self.findChildren(QToolBar):
+            button = toolbar.widgetForAction(self.launch3dViewerAction)
+            if button is not None:
+                buttons.append(button)
+        for button in buttons:
+            button.setStyleSheet(style)
+
+        for widget in (self.launch3dViewerButton, self.launch3dViewerAction):
+            # Saved when it opens (the action's comes from the docs)
+            defaultToolTip = widget.property('defaultToolTip')
+            if defaultToolTip is None:
+                defaultToolTip = widget.toolTip()
+                widget.setProperty('defaultToolTip', defaultToolTip)
+            toolTip = self.launch3dViewerOpenToolTip if isOpen else defaultToolTip
+            widget.setToolTip(toolTip)
+
     def close3dViewer(self):
         """Close the 3D viewer (if open) and free it, e.g., when its host
         window closes (the 3D viewer has no parent)."""
@@ -835,17 +870,20 @@ class Volume3DViewerGuiElements:
         # Free the window and the data it references (e.g., the images,
         # not copied)
         volume_renderer.deleteLater()
+        self.update3dViewerButtons()
 
     def onClose3dViewer(self, *args, **kwargs):
         if getattr(self, '_volume_renderer', None) is None:
             # Closed by `close3dViewer`
             return
 
-        self.launch3dViewerAction.setChecked(False)
+        # Closed by the user
+        self.close3dViewer()
 
     def onUpdate3dViewer(self):
-        self.launch3dViewerAction.setChecked(False)
-        self.launch3dViewerAction.setChecked(True)
+        # "Update" of the 3D viewer: open it again with the current data
+        self.close3dViewer()
+        self.launch3dViewer()
 
     def update3DViewer(self):
         volume_renderer = getattr(self, '_volume_renderer', None)

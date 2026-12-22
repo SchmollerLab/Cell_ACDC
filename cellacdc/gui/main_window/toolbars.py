@@ -96,7 +96,6 @@ class ToolbarsGuiElements:
             'Launch 3D viewer for the currently visualised volume', self
         )
         self.launch3dViewerAction.setIcon(QIcon(":3d.svg"))
-        self.launch3dViewerAction.setCheckable(True)
         navigateToolBar.addAction(self.launch3dViewerAction)
         
         self.ImageMenu.addAction(self.launch3dViewerAction)

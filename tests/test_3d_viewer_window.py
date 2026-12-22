@@ -8,7 +8,9 @@ from unittest.mock import MagicMock, Mock
 import numpy as np
 import pytest
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication, QMainWindow
+from qtpy.QtWidgets import (
+    QAction, QApplication, QMainWindow, QPushButton, QToolBar
+)
 
 from cellacdc.gui.main_window import image_display as gui_image_display
 from cellacdc.gui.mixins import viewer_tools
@@ -32,10 +34,16 @@ class FakeRenderer:
         return MagicMock()
 
 
+class Renderer(QMainWindow):
+    """Real window standing in for `VolumeRendererWindow`."""
+    def force_close(self):
+        self.close()
+
+
 @pytest.fixture
-def launch(monkeypatch):
-    """Run the real `_launch3dViewer` on a stub host with a fake renderer,
-    return the host."""
+def launch(app, monkeypatch):
+    """Run the real `_launch3dViewer` on a stub host with a fake renderer
+    and real launch button and action, return the host."""
     monkeypatch.setitem(
         sys.modules, 'cellacdc.volume_renderer.canvas',
         SimpleNamespace(VolumeRendererWindow=FakeRenderer)
@@ -49,20 +57,31 @@ def launch(monkeypatch):
         segm_data=lab[np.newaxis], allData_li=[{'labels': None}],
         frame_i=0, lab=lab,
     )
-    host = MagicMock(data=[posData], pos_i=0, titleColor='white')
+    host = MagicMock(
+        data=[posData], pos_i=0, titleColor='white', _volume_renderer=None
+    )
     host.extendLabelsLUT.return_value = np.zeros((2, 4), dtype=np.uint8)
+    host.launch3dViewerButton = QPushButton()
+    host.launch3dViewerButton.setToolTip('Launch 3D viewer')
+    toolbar = QToolBar()
+    host.launch3dViewerAction = QAction('Launch 3D viewer', toolbar)
+    toolbar.addAction(host.launch3dViewerAction)
+    host.findChildren = lambda cls: [toolbar] if cls is QToolBar else []
+    host.launch3dViewerOpenToolTip = (
+        viewer_tools.Volume3DViewerGuiElements.launch3dViewerOpenToolTip
+    )
     host.show3dViewerLink = (
         viewer_tools.Volume3DViewerGuiElements.show3dViewerLink
     )
     for name in (
             '_launch3dViewer', 'show3dViewer', 'close3dViewer',
-            'onClose3dViewer'
+            'onClose3dViewer', 'update3dViewerButtons', 'launch3dViewerClicked'
         ):
         method = getattr(viewer_tools.Volume3DViewerGuiElements, name)
         setattr(host, name, MethodType(method, host))
 
     def _launch():
-        host._launch3dViewer(True)
+        host._launch3dViewer()
         return host
 
     return _launch
@@ -105,9 +124,8 @@ def test_3d_viewer_is_a_window_of_its_own(launch):
 
 def test_3d_viewer_closes_with_its_window(launch):
     host = launch()
-    host.launch3dViewerAction.reset_mock()
     renderer = host._volume_renderer = Mock()
-    # Closing emits `sigClose`
+    # Closing emits `sigClose` (-> `onClose3dViewer`): closed only once
     renderer.force_close.side_effect = lambda: host.onClose3dViewer()
 
     host.close3dViewer()
@@ -115,13 +133,44 @@ def test_3d_viewer_closes_with_its_window(launch):
     renderer.force_close.assert_called_once()
     renderer.deleteLater.assert_called_once()
     assert host._volume_renderer is None
-    # Not relaunched to close it again (the GUI may be gone by then)
-    host.launch3dViewerAction.setChecked.assert_not_called()
 
-    # Closed by the user: the launch button is reset (and frees it)
-    host._volume_renderer = Mock()
-    host.onClose3dViewer()
-    host.launch3dViewerAction.setChecked.assert_called_once_with(False)
+
+def test_launch_buttons_show_the_open_3d_viewer(launch):
+    host = launch()
+    button = host.launch3dViewerButton
+    action = host.launch3dViewerAction
+    toolButton = host.findChildren(QToolBar)[0].widgetForAction(action)
+    openToolTip = '3D viewer is open, click to show'
+
+    def isGreen(widget):
+        return 'background-color' in widget.styleSheet()
+
+    assert isGreen(button) and isGreen(toolButton)
+    assert button.toolTip() == action.toolTip() == openToolTip
+
+    # A click shows it (here minimized), it does not close or launch it
+    renderer = host._volume_renderer = Renderer()
+    host.launch3dViewer = Mock()
+    try:
+        renderer.show()
+        renderer.showMinimized()
+        host.launch3dViewerClicked()
+
+        assert not renderer.isMinimized() and renderer.isVisible()
+        assert host._volume_renderer is renderer
+        host.launch3dViewer.assert_not_called()
+
+        # Closed by the user (`sigClose`): buttons back to their default
+        host.onClose3dViewer()
+        assert host._volume_renderer is None and not renderer.isVisible()
+        assert not isGreen(button) and not isGreen(toolButton)
+        assert button.toolTip() == 'Launch 3D viewer'
+        assert action.toolTip() == 'Launch 3D viewer'
+
+        host.launch3dViewerClicked()
+        host.launch3dViewer.assert_called_once()
+    finally:
+        renderer.close()
 
 
 def test_gui_and_measurements_viewer_close_their_3d_viewer():

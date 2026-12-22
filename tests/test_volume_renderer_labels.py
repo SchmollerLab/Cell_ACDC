@@ -98,9 +98,9 @@ def test_gui_sends_the_labels_of_the_frames_visited_after_the_segm_file(
         ],
         frame_i=3, lab=frame(4),
     )
-    host = MagicMock(data=[posData], pos_i=0)
+    host = MagicMock(data=[posData], pos_i=0, _volume_renderer=None)
     host.extendLabelsLUT.return_value = np.zeros((10, 4), dtype=np.uint8)
-    viewer_tools.Volume3DViewerGuiElements._launch3dViewer(host, True)
+    viewer_tools.Volume3DViewerGuiElements._launch3dViewer(host)
 
     assert [int(lab.max()) for lab in sent['lab']] == [1, 2, 3, 4]
 
