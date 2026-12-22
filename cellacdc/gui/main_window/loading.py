@@ -941,6 +941,8 @@ class LoadDataGuiElements:
         self.reinitPointsLayers()
         self.gui_createPlotItems()
         self.setUncheckedAllButtons()
+        # It shows the old data (as the measurements viewer's setData)
+        self.close3dViewer()
         self.setUncheckedPointsLayers()
         self.restoreDefaultColors()
         self.reinitStoredSegmModels()
