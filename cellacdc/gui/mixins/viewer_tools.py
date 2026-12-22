@@ -740,12 +740,19 @@ class Volume3DViewerGuiElements:
             # no need to copy them (large timelapses take several GB)
             copy=False,
         )
+        # Frames visited after the last segmented frame have their labels
+        # only in memory (`get_labels_array`). Frames after them have no
+        # labels: the viewer hides the labels there (no zeros added)
+        num_frames = len(posData.segm_data)
+        while num_frames < len(posData.allData_li) and (
+                num_frames == posData.frame_i
+                or posData.allData_li[num_frames]['labels'] is not None
+            ):
+            num_frames += 1
         # Labels frames beyond the frames of the displayed volumes (e.g.,
         # segmentation file with more frames than the channel) would
         # be cropped away by the viewer --> do not collect them
-        num_frames = min(
-            len(posData.segm_data), self._volume_renderer.num_frames
-        )
+        num_frames = min(num_frames, self._volume_renderer.num_frames)
         labels = []
         for frame_i in range(num_frames):
             if frame_i == posData.frame_i:
