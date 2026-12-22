@@ -800,12 +800,30 @@ class Volume3DViewerGuiElements:
         self._volume_renderer.sigClose.connect(self.onClose3dViewer)
         self._volume_renderer.sigUpdate.connect(self.onUpdate3dViewer)
         self._volume_renderer.run(block=False)
-        self._volume_renderer.raise_()
-        self._volume_renderer.activateWindow()
+        self.show3dViewer()
 
         titleLabel = getattr(self, 'titleLabel', None)
         if titleLabel is not None:
-            titleLabel.setText('3D viewer up and running!')
+            # Clicking "3D viewer" shows it (`titleLabelIDLinkActivated`)
+            titleLabel.setText(
+                f'<a href="{self.show3dViewerLink}" '
+                f'style="color: {self.titleColor};">3D viewer</a> '
+                'up and running!'
+            )
+
+    show3dViewerLink = 'cellacdc-show-3d-viewer'
+
+    def show3dViewer(self):
+        """Show the 3D viewer (if open) on top of the other windows."""
+        volume_renderer = getattr(self, '_volume_renderer', None)
+        if volume_renderer is None:
+            return
+
+        volume_renderer.setWindowState(
+            volume_renderer.windowState() & ~Qt.WindowMinimized
+        )
+        volume_renderer.raise_()
+        volume_renderer.activateWindow()
 
     def onClose3dViewer(self, *args, **kwargs):
         self.launch3dViewerAction.setChecked(False)
