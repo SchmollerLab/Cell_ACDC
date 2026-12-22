@@ -583,7 +583,6 @@ class ViewerSetupGuiElements:
             'Launch 3D viewer for the currently visualised volume', self
         )
         self.launch3dViewerAction.setIcon(QIcon(":3d.svg"))
-        self.launch3dViewerAction.setCheckable(True)
         self.launch3dViewerAction.setDisabled(True)
         
         self.searchAction = QAction(self)
@@ -928,8 +927,8 @@ class ViewerSetupGuiElements:
         )
         self.zoomToObjsAction.triggered.connect(self.zoomToObjsActionCallback)
         self.zoomOutAction.triggered.connect(self.zoomOut)
-        self.launch3dViewerAction.toggled.connect(
-            self.launch3dViewerActionToggled
+        self.launch3dViewerAction.triggered.connect(
+            self.launch3dViewerClicked
         )
         self.searchAction.triggered.connect(
             partial(self.focusOnSearch, blinking=True)
@@ -1916,7 +1915,7 @@ class ViewerSetupGuiElements:
         self.statusbar.addPermanentWidget(self.wcLabel)
 
     def gui_connectViewerToolsSignals(self):
-        self.launch3dViewerButton.toggled.connect(self.launch3dViewerToggled)
+        self.launch3dViewerButton.clicked.connect(self.launch3dViewerClicked)
         
         self.guiTabControl.propsQGBox.idSB.valueChanged.connect(
             self.propsWidgetIDvalueChanged

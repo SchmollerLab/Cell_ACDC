@@ -854,8 +854,8 @@ class MenusActionsGuiElements:
         self.autoPilotButton.toggled.connect(self.autoPilotToggled)
         self.skipToNewIdAction.triggered.connect(self.skipForwardToNewID)        
         self.slideshowButton.toggled.connect(self.launchSlideshow)
-        self.launch3dViewerAction.toggled.connect(
-            self.launch3dViewerButton.setChecked
+        self.launch3dViewerAction.triggered.connect(
+            self.launch3dViewerClicked
         )
 
         
