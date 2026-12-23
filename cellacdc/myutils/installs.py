@@ -140,7 +140,11 @@ def purge_module(module_name):
         del sys.modules[mod]
         
     importlib.invalidate_caches()
-    importlib.import_module(module_name)
+    try:
+        importlib.import_module(module_name)
+    except RuntimeError:
+        # torch can raise it when re-imported in the same process
+        pass
     if module_name in sys.modules:
         importlib.reload(sys.modules[module_name])
     else:

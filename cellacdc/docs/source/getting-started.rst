@@ -37,6 +37,11 @@ the order of a typical analysis:
 
 * Automatic: launch segmentation and tracking module...
     Using this module, you can perform **segmentation** and **tracking** tasks using common methods.
+* Automatic workflow: launch workflow module...
+    With this module you **build an analysis workflow** by dragging its
+    steps (input data, pre-processing, segmentation, tracking,
+    measurements) as cards onto a canvas and connecting them. Workflows
+    can be saved and loaded again.
 * Correct segmentation/tracking and annotate: launch GUI...
     Using the GUI the resulting data can be **inspected** and **corrected** for mistakes. Also, **cell cycle annotation** can be carried out.
 

@@ -106,6 +106,7 @@ class _metricsQGBox(QGroupBox):
         self.favourite_funcs = favourite_funcs
 
         self.doNotWarn = False
+        self._infoButtons = {}
 
         layout = QVBoxLayout()
         inner_layout = QVBoxLayout()
@@ -144,6 +145,7 @@ class _metricsQGBox(QGroupBox):
             infoButton.info = metric_desc
             infoButton.colname = metric_colname
             infoButton.clicked.connect(self.showInfo)
+            self._infoButtons[metric_colname] = infoButton
 
             rowLayout.addWidget(infoButton)
             rowLayout.addWidget(checkBox)   
@@ -230,7 +232,36 @@ class _metricsQGBox(QGroupBox):
             return False
         
         return self.calcForEachZsliceToggle.isChecked()
-    
+
+    def updateMetricDescriptions(self, desc_dict):
+        for metric_colname, infoButton in self._infoButtons.items():
+            if metric_colname in desc_dict:
+                infoButton.info = desc_dict[metric_colname]
+
+    def renameMetrics(self, oldPrefix, newPrefix):
+        """Replace `oldPrefix` of the measurement names with `newPrefix`
+        (workflow GUI: an input renamed after an earlier one was removed).
+
+        shortcut: the descriptions keep the old name until `updateZmode`
+        sets them again (on each opening of a connected input), recompute
+        them here if an unconnected input's description must be right.
+        """
+        def renamed(name):
+            if not name.startswith(oldPrefix):
+                return name
+            return f'{newPrefix}{name[len(oldPrefix):]}'
+
+        for checkBox in self.checkBoxes:
+            checkBox.setText(renamed(checkBox.text()))
+        self.metricDescriptions = {
+            renamed(name): desc for name, desc in self.metricDescriptions.items()
+        }
+        self._infoButtons = {
+            renamed(name): button for name, button in self._infoButtons.items()
+        }
+        for name, infoButton in self._infoButtons.items():
+            infoButton.colname = name
+
     def highlightCheckboxesFromSearchText(self, text):
         for checkbox in self.checkBoxes:
             highlighted = widgets_search_widgets._matchesSearchText(text, checkbox.text())
@@ -374,10 +405,13 @@ class channelMetricsQGBox(QGroupBox):
 
     def __init__(
             self, isZstack, chName, isSegm3D, is_concat=False,
-            posData=None, favourite_funcs=None
+            posData=None, favourite_funcs=None,
+            add_custom_metrics=False
         ):
         QGroupBox.__init__(self)
-
+        self.chName = chName
+        self.posData = posData
+        self.customMetricsQGBox = None
         self.doNotWarn = False
         self.is_concat = is_concat
         isManualBackgrPresent = False
@@ -446,7 +480,7 @@ class channelMetricsQGBox(QGroupBox):
             self.customMetricsQGBox = customMetricsQGBox
 
         self.calcForEachZsliceToggle = None
-        if isZstack:
+        if isZstack or add_custom_metrics:
             buttonsLayout = QHBoxLayout()
             self.calcForEachZsliceToggle = widgets_push_buttons.Toggle()
             tooltip = (
@@ -475,7 +509,37 @@ class channelMetricsQGBox(QGroupBox):
         self.setTitle(f'{chName} metrics')
         self.setCheckable(True)
         self.setLayout(layout)
-    
+        
+    def updateZmode(self, isZstack, isSegm3D):
+        """Set the input's z-stack and segmentation dimensions (workflow GUI:
+        known only once an input is connected)."""
+        self.calcForEachZsliceToggle.setEnabled(isZstack)
+        self.calcForEachZsliceToggle.setChecked(False)
+
+        isManualBackgrPresent = (
+            self.posData is not None
+            and self.posData.manualBackgroundLab is not None
+        )
+        metrics_desc, bkgr_val_desc = measurements.standard_metrics_desc(
+            isZstack, self.chName, isSegm3D=isSegm3D,
+            isManualBackgrPresent=isManualBackgrPresent
+        )
+        self.metricsQGBox.updateMetricDescriptions(metrics_desc)
+        self.bkgrValsQGBox.updateMetricDescriptions(bkgr_val_desc)
+
+        if self.customMetricsQGBox is not None:
+            custom_metrics_desc = measurements.custom_metrics_desc(
+                isZstack, self.chName, posData=self.posData, isSegm3D=isSegm3D
+            )
+            self.customMetricsQGBox.updateMetricDescriptions(custom_metrics_desc)
+
+    def renameChannel(self, chName):
+        """Rename the channel and its measurements '<channel>_...' (workflow
+        GUI: inputs are renamed when an earlier input is removed)."""
+        for groupbox in self.subGroupboxes():
+            groupbox.renameMetrics(f'{self.chName}_', f'{chName}_')
+        self.chName = chName
+
     def toggleCalcForEachZslice(self, label, toggle=None):
         if toggle is None:
             toggle = self.calcForEachZsliceToggle
@@ -898,21 +962,33 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
     sigClosed = Signal()
     sigCancel = Signal()
     sigRestart = Signal()
+    sigNumberChannelsRequested = Signal(int)
+    sigSelectedMetricsChanged = Signal()
 
     def __init__(
-            self, loadedChNames, notLoadedChNames, isZstack, isSegm3D,
+            self, loadedChNames, notLoadedChNames, 
+            isZstack=None, isSegm3D=None,
             favourite_funcs=None, parent=None, allPos_acdc_df_cols=None,
             acdc_df_path=None, posData=None, addCombineMetricCallback=None,
             allPosData=None, is_concat=False, isSingleSelection=False,
             state=None, addDoNotAskAgainCheckbox=False,
-            allPos_acdc_df_cols_per_pos=None
+            allPos_acdc_df_cols_per_pos=None,
+            addCustomChannels=False
         ):
         """`allPos_acdc_df_cols` are the columns of the existing tables: on
         OK the dialog asks whether to delete the ones that are measurements
         and are not selected. `allPos_acdc_df_cols_per_pos` (optional) are
         the columns of each table, in the order of `allPosData`: each table
-        is then checked with the combined measurements of its Position."""
+        is then checked with the combined measurements of its Position.
+        `addCustomChannels` (workflow GUI): "Add input" adds channel groups
+        named 'Input 1', 'Input 2', ... (`isZstack` and `isSegm3D` may be
+        None)."""
         super().__init__(parent=parent)
+        
+        if (isZstack is None or isSegm3D is None) and not addCustomChannels:
+            raise ValueError(
+                'isZstack and isSegm3D are required without addCustomChannels'
+            )
         
         self.checkBoxedGroup = QButtonGroup()
         self.checkBoxedGroup.setExclusive(isSingleSelection)
@@ -938,6 +1014,10 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         self._isSegm3D = isSegm3D
         self.doNotWarn = False
         self.doNotAskAgain = False
+        self.addCustomChannels = addCustomChannels
+        # For the inputs added with "Add input"
+        self.isZstack = isZstack
+        self.favourite_funcs = favourite_funcs
 
         self.setWindowTitle('Set measurements')
         # self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
@@ -983,9 +1063,11 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
 
         col = 0
         for col, chName in enumerate(loadedChNames):
+            if chName is None:
+                continue
             channelGBox = channelMetricsQGBox(
                 isZstack, chName, isSegm3D, favourite_funcs=favourite_funcs,
-                posData=posData, is_concat=is_concat
+                posData=posData, is_concat=is_concat, add_custom_metrics=addCustomChannels
             )
             channelGBox.chName = chName
             groupsLayout.addWidget(channelGBox, 0, col, 3, 1)
@@ -998,9 +1080,11 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
 
         current_col = col+1
         for col, chName in enumerate(notLoadedChNames):
+            if chName is None:
+                continue
             channelGBox = channelMetricsQGBox(
                 isZstack, chName, isSegm3D, favourite_funcs=favourite_funcs,
-                posData=posData, is_concat=is_concat,
+                posData=posData, is_concat=is_concat, add_custom_metrics=addCustomChannels
             )
             channelGBox.setChecked(False)
             channelGBox.chName = chName
@@ -1115,8 +1199,18 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         self.last_row = row
         self.last_col = current_col
 
+        if addCustomChannels:
+            self.addCustomChannelsButton = widgets_push_buttons.addPushButton(
+                'Add input'
+            )
+            self.addCustomChannelsButton.clicked.connect(
+                self._addCustomChannelWidget
+            )
+            self._reflowCustomChannels()
+
         okButton = widgets_push_buttons.okPushButton('   Ok   ')
         cancelButton = widgets_push_buttons.cancelPushButton('Cancel')
+        self.cancelButton = cancelButton
         if addCombineMetricCallback is not None:
             addCombineMetricButton = widgets_push_buttons.addPushButton(
                 'Add combined measurement...'
@@ -1125,6 +1219,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         self.okButton = okButton
 
         loadLastSelButton = widgets_push_buttons.reloadPushButton('Load last selection...')
+        self.loadLastSelButton = loadLastSelButton
         self.selectAllButton = widgets_push_buttons.selectAllPushButton()
 
         buttonsLayout.addStretch(1)
@@ -1148,6 +1243,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         saveCurrentSelectionButton = widgets_push_buttons.savePushButton(
             'Save current selection...'
         )
+        self.saveCurrentSelectionButton = saveCurrentSelectionButton
         saveCurrentSelectionButton.clicked.connect(
             self.saveCurrentSelectionClicked
         )
@@ -1157,6 +1253,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         loadSavedSelectionButton = widgets_push_buttons.OpenFilePushButton(
             'Load saved selection...'
         )
+        self.loadSavedSelectionButton = loadSavedSelectionButton
         loadSavedSelectionButton.clicked.connect(self.loadSavedSelectionClicked)
         buttonsLayout.addWidget(loadSavedSelectionButton)
         
@@ -1223,6 +1320,98 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
             all_metrics['mixed_channels'].append(checkBox.text())
         
         return all_metrics
+    
+    def _customChannelGroupboxes(self):
+        # Only the inputs added with "Add input" have the attribute
+        return [
+            gbox for gbox in self.chNameGroupboxes
+            if getattr(gbox, 'isCustomChannel', False)
+        ]
+    
+    def _addCustomChannelWidget(self, custom_channel_name=None):
+        """Add an input ("Add input" button, which passes False, or a section
+        of a loaded selection)."""
+        numCustom = len(self._customChannelGroupboxes())
+        ch_name = custom_channel_name or f'Input {numCustom + 1}'
+        channelGBox = channelMetricsQGBox(
+            self.isZstack, ch_name, self._isSegm3D,
+            favourite_funcs=self.favourite_funcs,
+            posData=self._posData, is_concat=self.is_concat,
+            add_custom_metrics=True
+        )
+        channelGBox.isCustomChannel = True
+        self.chNameGroupboxes.append(channelGBox)
+        for checkBox in channelGBox.checkBoxes:
+            self.checkBoxedGroup.addButton(checkBox)
+            checkBox.toggled.connect(self.sigSelectedMetricsChanged)
+        
+        channelGBox.sigDelClicked.connect(self.delMixedChannelCombineMetric)
+        channelGBox.sigCheckboxToggled.connect(self.channelCheckboxToggled)
+        channelGBox.toggled.connect(self.channelGroupboxToggled)
+        
+        self.all_metrics.extend([c.text() for c in channelGBox.checkBoxes])
+        channelGBox._removeButton = widgets_push_buttons.cancelPushButton()
+        channelGBox._removeButton.clicked.connect(
+            partial(self._removeCustomChannelWidget, channelGBox)
+        )
+        self._reflowCustomChannels()
+        self._emitCustomChannelsChangedSignals()
+            
+    def _removeCustomChannelWidget(self, gbox):
+        gbox_metrics = {c.text() for c in gbox.checkBoxes}
+        self.all_metrics = [m for m in self.all_metrics if m not in gbox_metrics]
+        self.chNameGroupboxes.remove(gbox)
+        for widget in (gbox, gbox._removeButton):
+            self.groupsLayout.removeWidget(widget)
+            widget.hide()
+            widget.deleteLater()
+
+        self._reflowCustomChannels()
+        self._emitCustomChannelsChangedSignals()
+
+    def _emitCustomChannelsChangedSignals(self):
+        # After `_reflowCustomChannels`: the results show the input names
+        self.updateMeasurementSearchRecords()
+        if not self.searchWidget.search_input.hasFocus():
+            # Shown again by the records' update, it hides only on focus out
+            self.searchWidget.popup.hide()
+        self.sigNumberChannelsRequested.emit(len(self.chNameGroupboxes))
+        self.sigSelectedMetricsChanged.emit()
+
+    def _reflowCustomChannels(self):
+        """Name the added inputs 'Input 1', 'Input 2', ... in their order
+        and place them, followed by the "Add input" button, right of the
+        last column built in `__init__`."""
+        layout = self.groupsLayout
+        customGroupboxes = self._customChannelGroupboxes()
+        for i, gbox in enumerate(customGroupboxes):
+            name = f'Input {i + 1}'
+            if gbox.chName != name:
+                # The selection is saved by measurement name
+                oldNames = [c.text() for c in gbox.checkBoxes]
+                gbox.renameChannel(name)
+                newNames = dict(zip(oldNames, (c.text() for c in gbox.checkBoxes)))
+                self.all_metrics = [newNames.get(m, m) for m in self.all_metrics]
+            gbox.setTitle(name)
+            gbox._removeButton.setText(f'Remove {name}')
+            col = self.last_col + 1 + i
+            # Removed first: a widget added again before the first layout
+            # pass would be in the layout twice
+            layout.removeWidget(gbox)
+            layout.addWidget(gbox, 0, col, 3, 1)
+            layout.removeWidget(gbox._removeButton)
+            layout.addWidget(gbox._removeButton, 3, col, alignment=Qt.AlignTop)
+            layout.setColumnStretch(col, 5)
+
+        button_col = self.last_col + 1 + len(customGroupboxes)
+        layout.removeWidget(self.addCustomChannelsButton)
+        layout.addWidget(
+            self.addCustomChannelsButton, 1, button_col, alignment=Qt.AlignTop
+        )
+        layout.setColumnStretch(button_col, 1)
+        if button_col + 1 < layout.columnCount():
+            # Column freed by a removed input
+            layout.setColumnStretch(button_col + 1, 0)
     
     def measurementSearchGroups(
         self,
@@ -1339,17 +1528,21 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         for chNameGroupbox in self.chNameGroupboxes:
             for checkBox in chNameGroupbox.checkBoxes:
                 self.checkBoxedGroup.addButton(checkBox)
+                checkBox.toggled.connect(self.sigSelectedMetricsChanged)
         
         for checkBox in self.regionPropsQGBox.checkBoxes:
             self.checkBoxedGroup.addButton(checkBox)
+            checkBox.toggled.connect(self.sigSelectedMetricsChanged)
         
         for checkBox in self.sizeMetricsQGBox.checkBoxes:
             self.checkBoxedGroup.addButton(checkBox)
+            checkBox.toggled.connect(self.sigSelectedMetricsChanged)
         
         if self.chIndipendCustomeMetricsQGBox is not None:
             checkBoxes = self.chIndipendCustomeMetricsQGBox.checkBoxes
             for checkBox in checkBoxes:
                 self.checkBoxedGroup.addButton(checkBox)
+                checkBox.toggled.connect(self.sigSelectedMetricsChanged)
         
         if self.mixedChannelsCombineMetricsQGBox is None:
             return
@@ -1357,6 +1550,7 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         checkBoxes = self.mixedChannelsCombineMetricsQGBox.checkBoxes
         for checkBox in checkBoxes:
             self.checkBoxedGroup.addButton(checkBox)
+            checkBox.toggled.connect(self.sigSelectedMetricsChanged)
             
     def channelCheckboxToggled(self, checkbox):
         # Make sure to automatically check the requested cell_vol metric for
@@ -1642,6 +1836,10 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
     
     def currentSelectionMapper(self):
         current_selected_meas = defaultdict(dict)
+        # Every input added with "Add input", in order, also without selected
+        # measurements: `setCurrentSelectionFromMapper` removes missing ones
+        for gbox in self._customChannelGroupboxes():
+            current_selected_meas[gbox.chName] = {}
         for groupbox, _, key in self._stateGroupboxes():
             for colname in self._groupSelectedMetrics(groupbox):
                 current_selected_meas[key][colname] = 'Yes'
@@ -1713,6 +1911,22 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
     def setCurrentSelectionFromMapper(self, selection_mapper):
         """Set the selection saved by `currentSelectionMapper` (groups 
         missing from the mapper are unchecked)."""
+        if self.addCustomChannels:
+            # An input for each channel section, as many as the selection has
+            otherSections = {
+                'DEFAULT', *(gb.title() for gb in self._metricsGroupboxes())
+            }
+            chNames = {gbox.chName for gbox in self.chNameGroupboxes}
+            for section in selection_mapper:
+                if section not in otherSections and section not in chNames:
+                    self._addCustomChannelWidget(custom_channel_name=section)
+            # Names read before removing (each removal renames the inputs)
+            missingGroupboxes = [
+                gbox for gbox in self._customChannelGroupboxes()
+                if gbox.chName not in selection_mapper
+            ]
+            for gbox in missingGroupboxes:
+                self._removeCustomChannelWidget(gbox)
         groups = [
             (groupbox, mapper_key, state_key) 
             for groupbox, state_key, mapper_key in self._stateGroupboxes()
@@ -2016,7 +2230,13 @@ class SetMeasurementsDialog(dialogs_base.QBaseDialog):
         screenTop = self.screen().geometry().y()
         h = screenHeight-200
         minColWith = screenWidth/5
-        w = minColWith*(self.last_col+1)
+        # Inputs added with "Add input" add columns
+        max_col = self.last_col
+        for i in range(self.groupsLayout.count()):
+            _, col, _, col_span = self.groupsLayout.getItemPosition(i)
+            max_col = max(max_col, col + col_span - 1)
+
+        w = minColWith*(max_col+1)
         xLeft = int((screenWidth-w)/2)
         if w > screenWidth:
             self.move(screenLeft+10, screenTop+50)

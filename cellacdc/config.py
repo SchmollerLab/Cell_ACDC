@@ -1,4 +1,5 @@
 import argparse
+import ast
 import configparser
 import pprint
 import os
@@ -279,6 +280,51 @@ def preprocess_recipe_to_ini_items(preproc_recipe):
             ini_items[section][option] = str(value)
     return ini_items
 
+def cast_recipe_value(param, value):
+    """Value of the parameter `param` (an `ArgSpec` of
+    `segm_models.get_function_argspec`) of a pre-processing or measurement
+    processing step, cast from the text of an INI recipe (written with
+    `str(value)`). Values that are not text are returned as they are.
+
+    Raises ValueError for text that the parameter's type cannot read.
+    """
+    from cellacdc import _types
+    if not isinstance(value, str):
+        return value
+    if param.type is bool:
+        # bool('False') is True
+        try:
+            return ConfigParser.BOOLEAN_STATES[value.strip().lower()]
+        except KeyError:
+            raise ValueError(
+                f'Invalid boolean value {value!r} for "{param.name}".'
+            ) from None
+    if param.type in (int, float):
+        return param.type(value)
+    if param.type is _types.Vector:
+        # A number or a tuple (`Vector.cast_dtype('2.0')` would be (2.0,))
+        return ast.literal_eval(value)
+    # Text, paths and choices (e.g. 'True' of BaSiCpy `timelapse`)
+    return value
+
+def cast_preprocess_kwargs(method, kwargs):
+    """Parameters `kwargs` of the pre-processing step `method` read from an
+    INI recipe, cast to the types of the step's function
+    (`cast_recipe_value`; parameters that it does not have are kept)."""
+    from cellacdc.myutils import segm_models
+    function = PREPROCESS_MAPPER[method]['function']
+    params = {
+        param.name: param
+        for param in segm_models.get_function_argspec(function)
+    }
+    return {
+        name: (
+            cast_recipe_value(params[name], value) if name in params
+            else value
+        )
+        for name, value in kwargs.items()
+    }
+
 def preprocess_ini_items_to_recipe(ini_items):
     recipe = {}
     
@@ -287,24 +333,12 @@ def preprocess_ini_items_to_recipe(ini_items):
             continue
         
         step_n = int(re.findall(r'step(\d+)', section)[0])
-        recipe[step_n] = {'method': section_items['method']}
-        kwargs = {}
-        for option, value_str in section_items.items():
-            if option == 'method':
-                continue
-            
-            value = value_str
-            if isinstance(value_str, str):
-                for _type in (int, float, str):
-                    try:
-                        value = _type(value_str)
-                        break
-                    except Exception as e:
-                        continue
-            
-            kwargs[option] = value
-            
-        recipe[step_n]['kwargs'] = kwargs
+        kwargs = dict(section_items)
+        method = kwargs.pop('method')
+        recipe[step_n] = {
+            'method': method,
+            'kwargs': cast_preprocess_kwargs(method, kwargs),
+        }
     
     recipe = [value for key, value in sorted(recipe.items())]
     

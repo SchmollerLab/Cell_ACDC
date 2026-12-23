@@ -395,3 +395,180 @@ def test_postprocess_settings_accept_missing_legacy_option(option, value, expect
     )
     dialogs_model_params.QDialogModelParams.loadLastSelectionPostProcess(window)
     group.setChecked.assert_called_once_with(expected)
+
+
+def test_segmentation_parameters_have_pre_and_post_processing(
+        monkeypatch, tmp_path
+    ):
+    """The parameters dialog of the main GUI and the segmentation module
+    (`init_segm_model_params`) has the pre- and post-processing sections,
+    and "Restore default" shows the custom feature button's prompt again."""
+    from qtpy.QtWidgets import QApplication
+    from cellacdc.myutils import segm_models
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+
+    QApplication.instance() or QApplication([])
+    thresholding = segm_models.import_segment_module('thresholding')
+    init_params, segment_params = segm_models.getModelArgSpec(thresholding)
+    position = SimpleNamespace(
+        sam_embeddings_path=str(tmp_path / 'embeddings.pt'),
+        images_path=str(tmp_path), basename='image_', chNames=['phase'],
+        metadata_df=None, SizeZ=1, isSegm3D=False, user_ch_name='phase',
+    )
+    monkeypatch.setattr(
+        dialogs_model_params.QDialogModelParams, 'exec_', lambda self: None
+    )
+    win = dialogs_model_params.init_segm_model_params(
+        position, 'thresholding', init_params, segment_params
+    )['win']
+    try:
+        assert win.preProcessParamsWidget is not None
+        assert win.postProcessGroupbox is not None
+        selector, = win.postProcessGroupbox.selectedFeaturesDialog.groupbox.selectors
+        prompt = selector.selectButton.text()
+        assert prompt == 'Click to select feature...'
+        selector.setText('cell_area_pxl')
+        win.restoreDefaultPostprocess()
+        assert selector.selectButton.text() == prompt
+    finally:
+        win.close()
+
+
+def test_entire_recipe_restores_disabled_filters_features_and_options(
+        tmp_path
+    ):
+    """A recipe (`entireRecipeConfigPars`, "Save all parameters to recipe
+    file...") loads back a disabled post-processing filter (it came back
+    enabled with the default value), the custom features with their
+    limits and "Reduce memory usage" (not restored)."""
+    from qtpy.QtWidgets import QApplication
+    from cellacdc import measurements
+    from cellacdc.myutils import segm_models
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+
+    QApplication.instance() or QApplication([])
+    thresholding = segm_models.import_segment_module('thresholding')
+    init_params, segment_params = segm_models.getModelArgSpec(thresholding)
+    position = SimpleNamespace(SizeZ=1, isSegm3D=False, user_ch_name='phase')
+
+    def window():
+        return dialogs_model_params.QDialogModelParams(
+            init_params, segment_params, 'thresholding', posData=position,
+            initLastParams=False, add_additional_segm_params=True,
+        )
+
+    saved, loaded = window(), window()
+    try:
+        saved.postProcessGroupbox.minSize_SB.checkbox.setChecked(True)
+        selector, = (
+            saved.postProcessGroupbox.selectedFeaturesDialog.groupbox.selectors
+        )
+        selector.setText('cell_area_pxl')
+        selector.lowRangeWidgets.checkbox.setChecked(True)
+        selector.lowRangeWidgets.spinbox.setValue(10)
+        saved.reduceMemUsageToggle.setChecked(True)
+
+        loaded.loadRecipeFromConfigPars(saved.entireRecipeConfigPars())
+        groupbox = loaded.postProcessGroupbox
+        assert groupbox.kwargs() == saved.postProcessGroupbox.kwargs()
+        assert groupbox.kwargs()['min_area'] is None
+        assert groupbox.selectedFeaturesRange() == {'cell_area_pxl': (10, None)}
+        assert groupbox.selectedFeaturesDialog.groupbox.selectedFeaturesGroup() == {
+            'cell_area_pxl': measurements.get_metric_group_name('cell_area_pxl')
+        }
+        assert loaded.reduceMemUsageToggle.isChecked()
+    finally:
+        saved.close()
+        loaded.close()
+
+
+def test_automatic_thresholding_keeps_3d_preselected():
+    """The automatic thresholding window of the main GUI and the
+    segmentation module restores the last sigma and method, but not
+    'segment_3D_volume': the model parameters window saves the model's
+    default (False) there, which preselected "No, segment slice-by-slice"
+    after every run. Content of the window itself (workflow card) restores
+    it."""
+    import os
+    from qtpy.QtWidgets import QApplication
+    from cellacdc import config
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+
+    QApplication.instance() or QApplication([])
+    settings = config.ConfigParser()
+    content = {
+        'gauss_sigma': '2.0', 'threshold_method': 'threshold_li',
+        'segment_3D_volume': 'False',
+    }
+    settings['thresholding.segment'] = content
+    ini_path = os.path.join(
+        dialogs_model_params.settings_folderpath, 'last_params_segm_models.ini'
+    )
+    with open(ini_path, 'w') as file:
+        settings.write(file)
+
+    win = dialogs_model_params.QDialogAutomaticThresholding()
+    try:
+        assert win.getContent() == {
+            'gauss_sigma': 2.0, 'threshold_method': 'threshold_li',
+            'segment_3D_volume': True,
+        }
+        win.setContent(content)
+        assert win.segmentSliceBySliceCheckbox.isChecked()
+    finally:
+        win.close()
+
+
+def test_2d_runs_leave_the_zslices_filter_of_3d_runs_on():
+    """A 2D window has no z-slices filter: its parameters leave it out (they
+    saved 'None', which a 3D window restored as a disabled filter). The
+    last selection restores the 'None' of older files as on; a recipe
+    restores a filter disabled in 3D."""
+    import os
+    from qtpy.QtWidgets import QApplication
+    from cellacdc import config
+    from cellacdc.myutils import segm_models
+    from cellacdc.shared.dialogs import model_params as dialogs_model_params
+
+    QApplication.instance() or QApplication([])
+    thresholding = segm_models.import_segment_module('thresholding')
+    init_params, segment_params = segm_models.getModelArgSpec(thresholding)
+
+    def window(isSegm3D, initLastParams=False):
+        position = SimpleNamespace(
+            SizeZ=5 if isSegm3D else 1, isSegm3D=isSegm3D,
+            user_ch_name='phase',
+        )
+        return dialogs_model_params.QDialogModelParams(
+            init_params, segment_params, 'thresholding', posData=position,
+            initLastParams=initLastParams,
+        )
+
+    win2D = window(isSegm3D=False)
+    try:
+        saved = win2D.getConfigPars(create_new=True)
+        assert 'min_obj_no_zslices' not in saved['thresholding.postprocess']
+    finally:
+        win2D.close()
+
+    # Last selection written by a 2D run before the fix
+    saved['thresholding.postprocess']['min_obj_no_zslices'] = 'None'
+    saved['thresholding.postprocess']['applyPostProcessing'] = 'True'
+    ini_path = os.path.join(
+        dialogs_model_params.settings_folderpath, 'last_params_segm_models.ini'
+    )
+    with open(ini_path, 'w') as file:
+        saved.write(file)
+    win3D, recipeWin = window(isSegm3D=True, initLastParams=True), window(True)
+    try:
+        assert win3D.postProcessGroupbox.kwargs()['min_obj_no_zslices'] == 3
+
+        win3D.postProcessGroupbox.minObjSizeZ_SB.checkbox.setChecked(True)
+        recipe = config.ConfigParser()
+        recipe.read_dict(win3D.entireRecipeConfigPars())
+        recipeWin.loadRecipeFromConfigPars(recipe)
+        kwargs = recipeWin.postProcessGroupbox.kwargs()
+        assert kwargs['min_obj_no_zslices'] is None
+    finally:
+        win3D.close()
+        recipeWin.close()

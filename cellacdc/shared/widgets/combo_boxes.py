@@ -11,7 +11,7 @@ from qtpy.QtCore import Signal, Qt
 from qtpy.QtGui import QIntValidator
 from qtpy.QtWidgets import QApplication, QComboBox, QWidgetAction, QMenu
 import qtpy.compat
-from cellacdc import html_utils
+from cellacdc import config, html_utils
 from cellacdc.myutils import filesystem, segm_models
 from ..dialogs import (
     generic as dialogs_generic,
@@ -200,12 +200,8 @@ class PreProcessingSelector(QComboBox):
                 if param_argspec.name != kwarg:
                     continue
                 
-                if hasattr(param_argspec.type, 'cast_dtype'):
-                    cls = param_argspec.type
-                    value = cls.cast_dtype(value)
-                else:
-                    value = param_argspec.type(value)
-                
+                # Loaded recipes store the INI text
+                value = config.cast_recipe_value(param_argspec, value)
                 if value == param_argspec.default:
                     continue
                 param_argspec = param_argspec._replace(default=value)
