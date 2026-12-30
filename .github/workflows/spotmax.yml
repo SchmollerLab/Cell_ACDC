@@ -1,0 +1,61 @@
+# spotMAX (https://github.com/ElpadoCan/SpotMAX) is built on Cell-ACDC and
+# breaks when Cell-ACDC changes or removes what it uses. Runs
+# tests/test_spotmax_compat.py (skipped in the other workflows, which do not
+# install spotMAX) and spotMAX's own tests with this Cell-ACDC and
+# - release: the latest release of spotMAX, which users have;
+# - main: spotMAX's next release.
+
+name: spotMAX compatibility
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main, 'collection/**' ]
+
+concurrency:
+  # A new push to a pull request cancels the run of the previous one
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  spotmax:
+    name: spotMAX (${{ matrix.spotmax }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        spotmax: [ release, main ]
+
+    steps:
+    - uses: actions/checkout@v6
+    - uses: ./.github/actions/setup-cellacdc
+      with:
+        python-version: "3.12"
+        qt: pyqt5
+    - name: Install spotMAX
+      shell: bash
+      run: |
+        git clone --quiet https://github.com/ElpadoCan/SpotMAX.git "$RUNNER_TEMP/SpotMAX"
+        cd "$RUNNER_TEMP/SpotMAX"
+        if [ "${{ matrix.spotmax }}" = release ]; then
+          git checkout --quiet "$(git describe --tags --abbrev=0)"
+        fi
+        git describe --tags
+        python -m pip install -e .
+        # The compatibility tests are skipped without spotMAX
+        QT_QPA_PLATFORM=offscreen python -c "import spotmax"
+    - name: Compatibility tests
+      shell: bash
+      run: python -m pytest tests/test_spotmax_compat.py --durations=10
+    - name: spotMAX's own tests
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        QT_QPA_PLATFORM: offscreen
+      run: |
+        cd "$RUNNER_TEMP/SpotMAX"
+        python -m pytest -c pyproject.toml tests
