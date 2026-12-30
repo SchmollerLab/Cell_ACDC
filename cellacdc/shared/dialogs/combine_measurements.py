@@ -901,6 +901,7 @@ class CombineFeaturesCalculator(dialogs_base.QBaseDialog):
 
         self.setStyleSheet(widgets_style.TREEWIDGET_STYLESHEET)
     
+    # Used by spotMAX
     def setExpandedAll(self, expanded):
         if expanded:
             self.expandAll()

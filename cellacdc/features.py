@@ -9,6 +9,7 @@ from cellacdc import measure
 from . import measurements
 from . import printl
 
+# Used by spotMAX
 def add_rotational_volume_regionprops(
         rp, PhysicalSizeY=1, PhysicalSizeX=1, logger_func=None
     ):

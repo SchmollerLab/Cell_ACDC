@@ -74,12 +74,15 @@ class ScatterPlotItem(pg.ScatterPlotItem):
         super().setData(*args, **kwargs)
         self.updateBrushAndPen(**kwargs)        
     
+    # Used by spotMAX
     def itemBrush(self):
         return self._itemBrush
     
+    # Used by spotMAX
     def itemPen(self):
         return self._itemPen
     
+    # Used by spotMAX
     def removePoint(self, index):
         newData = np.delete(self.data, index)
         # Update the index of current points

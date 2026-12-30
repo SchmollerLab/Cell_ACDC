@@ -9,6 +9,7 @@ from . import config
 from cellacdc.myutils import installs, segm_progress, terminal_line
 from cellacdc.models import STARDIST_MODELS
 
+# Used by spotMAX
 def _install_tables(parent_software='Cell-ACDC'):
     from . import try_input_install_package, is_conda_env
     try:

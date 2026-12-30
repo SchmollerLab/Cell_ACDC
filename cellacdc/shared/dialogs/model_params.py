@@ -1618,6 +1618,7 @@ class QDialogModelParams(QDialog):
         configPars.read(self.ini_path)
         return configPars
 
+    # Used by spotMAX
     def setValuesFromParams(self, init_params, segment_params, extra_params=None):
         sections = {
             f'{self.model_name}.init': (init_params, self.init_argsWidgets),

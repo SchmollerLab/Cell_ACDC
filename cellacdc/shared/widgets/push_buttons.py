@@ -241,6 +241,7 @@ class savePushButton(PushButton):
         super().__init__(*args, **kwargs)
         self.setIcon(QIcon(':file-save.svg'))
 
+# Used by spotMAX
 class autoPushButton(PushButton):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -416,6 +417,7 @@ class copyPushButton(PushButton):
         self.clicked.connect(self.onClicked)
         self._text_to_copy = None
     
+    # Used by spotMAX
     def setTextToCopy(self, text):
         self._text_to_copy = text
     
@@ -587,6 +589,7 @@ class setPushButton(PushButton):
         super().__init__(*args, **kwargs)
         self.setIcon(QIcon(':cog.svg'))
 
+# Used by spotMAX
 class TrainPushButton(PushButton):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -607,11 +610,13 @@ class delPushButton(PushButton):
         super().__init__(*args, **kwargs)
         self.setIcon(QIcon(':bin.svg'))
 
+# Used by spotMAX
 class eraserPushButton(PushButton):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.setIcon(QIcon(':eraser.svg'))
 
+# Used by spotMAX
 class CrossCursorPointButton(PushButton):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
