@@ -1192,6 +1192,7 @@ def get_exp_path(path):
 #         elif m is not None:
 #             return endname
 
+# Used by spotMAX
 def get_endname_from_filepath(filepath, allow_empty=False):
     parent_folderpath = os.path.dirname(filepath)
     if not parent_folderpath.endswith('Images'):
@@ -2506,6 +2507,7 @@ class loadData:
 
         return segm_data
     
+    # Used by spotMAX
     def getSpotmaxSingleSpotsfiles(self):
         from spotmax import DFs_FILENAMES
         spotmax_files = filesystem.listdir(self.spotmax_out_path)
@@ -2639,6 +2641,7 @@ class loadData:
         elif cca_dfs_auto_attr:
             acdc_df.to_csv(self.acdc_output_auto_csv_path)
 
+    # Used by spotMAX
     def getAcdcDfEndname(self):
         if not hasattr(self, 'acdc_output_csv_path'):
             return
@@ -4553,6 +4556,7 @@ def load_df_points_layer(filepath):
             pass
     return df.reset_index()
 
+# Used by spotMAX
 def get_unique_exp_paths(paths: List):
     unique_exp_paths = set()
     for path in paths:
@@ -4587,6 +4591,7 @@ def get_channel_names(images_path):
     _, chNames = filesystem.getBasenameAndChNames(images_path)
     return chNames
 
+# Used by spotMAX
 def search_filepath_from_endname(exp_path, endname, include_spotmax_out=False):
     pos_foldernames = filesystem.get_pos_foldernames(exp_path)
     for pos in pos_foldernames:
@@ -4596,6 +4601,7 @@ def search_filepath_from_endname(exp_path, endname, include_spotmax_out=False):
         )
         return filepath
 
+# Used by spotMAX
 def askOpenCsvFile(
         title='Open CSV file', 
         start_dir=None, 

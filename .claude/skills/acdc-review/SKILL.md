@@ -100,6 +100,8 @@ Not checked by any test, so read for them:
   open windows in `channel_display_settings.json`.
 - Unused code moves to `_deprecated/` or is commented out under the
   `# Unused (#1350 item N)` marker.
+  Names used by spotMAX are not unused: check its source first (CLAUDE.md
+  "Architecture", entry "Layout").
 - A non-obvious lesson of the change gets an entry in the CLAUDE.md of the
   folder it is about (CLAUDE.md "Maintaining this file").
 

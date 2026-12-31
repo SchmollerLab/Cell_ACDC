@@ -695,6 +695,7 @@ class channelMetricsQGBox(QGroupBox):
         self.doNotWarn = False
 
 
+# Used by spotMAX
 class SetMeasurementsGroupBox(QGroupBox):
     def __init__(
             self, title, itemsText, checkable=True, itemsInfo=None, 
@@ -805,6 +806,7 @@ class SetMeasurementsGroupBox(QGroupBox):
         largerWidth = max(width, buttonsWidth)
         return largerWidth
     
+    # Used by spotMAX
     def resizeWidthNoScrollBarNeeded(self):
         width = self.getWidthNoScrollBarNeeded()
         self.setMinimumWidth(width)

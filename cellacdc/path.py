@@ -17,6 +17,7 @@ def listdir(path):
         and not f == 'recovery'
     ])
 
+# Used by spotMAX
 def newfilepath(file_path, appended_text: str=None):
     if appended_text is None:
         appended_text=''
