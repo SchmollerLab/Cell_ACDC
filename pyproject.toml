@@ -60,6 +60,10 @@ dependencies = [
     # calls get_logger positionally, which opentelemetry-api 1.46 refuses
     # (HTTP 500 on every request); drop with Python 3.10 support
     "opentelemetry-api<1.46",
+    # shortcut: not used by Cell-ACDC itself. xsdata 27.1 removed a name that
+    # ome-types 0.7.0 imports, so bioio (installed on demand) cannot read
+    # metadata; drop when ome-types supports xsdata 27
+    "xsdata<27",
     "uvicorn",
     "python-multipart",
     "pydantic",
