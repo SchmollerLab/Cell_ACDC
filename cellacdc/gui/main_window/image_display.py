@@ -979,6 +979,9 @@ class TitleStatusGuiElements:
         if link == 'cellacdc-fireworks':
             self.fireworksOverlay.start()
             return
+        if link == self.show3dViewerLink:
+            self.show3dViewer()
+            return
         if link.startswith('cellacdc-category:'):
             self._showTitleIDsPopup(link)
             return

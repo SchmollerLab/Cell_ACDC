@@ -642,13 +642,7 @@ class MeasurementsViewerWin(
             self.ccaTableWin.close()
         if self.countObjsWindow is not None:
             self.countObjsWindow.close()
-        volume_renderer = getattr(self, '_volume_renderer', None)
-        if volume_renderer is not None:
-            self._volume_renderer = None
-            volume_renderer.force_close()
-            # Free the window and the data it references (e.g., the
-            # images, not copied), as `_launch3dViewer` does on closing
-            volume_renderer.deleteLater()
+        self.close3dViewer()
         self.saveWindowGeometry(setting_suffix='_measurements_viewer')
         self.logger.info('Measurements viewer closed')
         super().closeEvent(event)

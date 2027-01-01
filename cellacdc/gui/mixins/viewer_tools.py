@@ -10,7 +10,6 @@ import os
 import re
 import math
 import logging
-from functools import partial
 from typing import Tuple
 
 import numpy as np
@@ -20,7 +19,7 @@ from qtpy.QtCore import (
     Qt, QRect, QRectF, QEventLoop, QObject, QThread, QTimer, PYQT6
 )
 from qtpy.QtGui import QKeySequence, QGuiApplication
-from qtpy.QtWidgets import QDockWidget, QVBoxLayout
+from qtpy.QtWidgets import QDockWidget, QToolBar, QVBoxLayout
 
 import pyqtgraph as pg
 
@@ -654,7 +653,22 @@ class SlideshowGuiElements:
         self.slideshowWin.update_img()
 
 class Volume3DViewerGuiElements:
-    def launch3dViewerToggled(self, checked):
+    """The 3D viewer (`volume_renderer`), a window of its own. Its launch
+    button (`launch3dViewerButton`) and action (`launch3dViewerAction`)
+    launch it, or show it while it is open (they are green then, see
+    `update3dViewerButtons`). It closes with its window or the host window
+    (`close3dViewer`).
+    """
+    launch3dViewerOpenToolTip = '3D viewer is open, click to show'
+
+    def launch3dViewerClicked(self, *args):
+        if getattr(self, '_volume_renderer', None) is not None:
+            self.show3dViewer()
+            return
+
+        self.launch3dViewer()
+
+    def launch3dViewer(self):
         msg = 'Launching 3D volume viewer...'
         self.logger.info(msg)
         # The measurements viewer has no title label
@@ -662,9 +676,9 @@ class Volume3DViewerGuiElements:
         if titleLabel is not None:
             titleLabel.setText(msg)
 
-        QTimer.singleShot(300, partial(self._launch3dViewer, checked))
+        QTimer.singleShot(300, self._launch3dViewer)
 
-    def _launch3dViewer(self, checked):
+    def _launch3dViewer(self):
         installs.check_install_package(
             'PyOpenGL',
             import_pkg_name='OpenGL',
@@ -678,21 +692,22 @@ class Volume3DViewerGuiElements:
             pypi_name='vispy',
             parent=self,
         )
-        
-        self.launch3dViewerAction.blockSignals(True)
-        self.launch3dViewerAction.setChecked(checked)
-        self.launch3dViewerAction.blockSignals(False)
-        
-        if not checked:
-            volume_renderer = getattr(self, '_volume_renderer', None)
-            self._volume_renderer = None
-            if volume_renderer is not None:
-                volume_renderer.force_close()
-                # Free the window and the data it references (e.g., the
-                # images, not copied), otherwise kept as child of mainWin
-                volume_renderer.deleteLater()
+
+        if getattr(self, '_volume_renderer', None) is not None:
+            # Clicked again before it opened (also while an install prompt
+            # above waited)
+            self.show3dViewer()
             return
-        
+
+        try:
+            self._build3dViewer()
+        except BaseException:
+            # Else the hidden, half-built window would count as open and the
+            # launch buttons would only "show" it
+            self.close3dViewer()
+            raise
+
+    def _build3dViewer(self):
         posData = self.data[self.pos_i]
         
         volumes = {
@@ -726,7 +741,10 @@ class Volume3DViewerGuiElements:
         
         self._volume_renderer = VolumeRendererWindow(
             app=self.app, 
-            parent=self.mainWin,
+            # No parent: a window of its own in the taskbar, as the GUI (on
+            # Windows a window with a parent has no taskbar button and stays
+            # above its parent only, so the GUI could hide it)
+            parent=None,
             parent_gui=self,
             version=self._version,
             hide_on_close=False,
@@ -740,12 +758,19 @@ class Volume3DViewerGuiElements:
             # no need to copy them (large timelapses take several GB)
             copy=False,
         )
+        # Frames visited after the last segmented frame have their labels
+        # only in memory (`get_labels_array`). Frames after them have no
+        # labels: the viewer hides the labels there (no zeros added)
+        num_frames = len(posData.segm_data)
+        while num_frames < len(posData.allData_li) and (
+                num_frames == posData.frame_i
+                or posData.allData_li[num_frames]['labels'] is not None
+            ):
+            num_frames += 1
         # Labels frames beyond the frames of the displayed volumes (e.g.,
         # segmentation file with more frames than the channel) would
         # be cropped away by the viewer --> do not collect them
-        num_frames = min(
-            len(posData.segm_data), self._volume_renderer.num_frames
-        )
+        num_frames = min(num_frames, self._volume_renderer.num_frames)
         labels = []
         for frame_i in range(num_frames):
             if frame_i == posData.frame_i:
@@ -793,19 +818,91 @@ class Volume3DViewerGuiElements:
         self._volume_renderer.sigClose.connect(self.onClose3dViewer)
         self._volume_renderer.sigUpdate.connect(self.onUpdate3dViewer)
         self._volume_renderer.run(block=False)
-        self._volume_renderer.raise_()
-        self._volume_renderer.activateWindow()
+        self.show3dViewer()
+        self.update3dViewerButtons()
 
         titleLabel = getattr(self, 'titleLabel', None)
         if titleLabel is not None:
-            titleLabel.setText('3D viewer up and running!')
+            # Clicking "3D viewer" shows it (`titleLabelIDLinkActivated`)
+            titleLabel.setText(
+                f'<a href="{self.show3dViewerLink}" '
+                f'style="color: {self.titleColor};">3D viewer</a> '
+                'up and running!'
+            )
+
+    show3dViewerLink = 'cellacdc-show-3d-viewer'
+
+    def show3dViewer(self):
+        """Show the 3D viewer (if open) on top of the other windows."""
+        volume_renderer = getattr(self, '_volume_renderer', None)
+        if volume_renderer is None:
+            return
+
+        volume_renderer.setWindowState(
+            volume_renderer.windowState() & ~Qt.WindowMinimized
+        )
+        volume_renderer.raise_()
+        volume_renderer.activateWindow()
+
+    def update3dViewerButtons(self):
+        """Launch button and action green, with the tool tip
+        `launch3dViewerOpenToolTip`, while the 3D viewer is open, back to
+        their default otherwise."""
+        isOpen = getattr(self, '_volume_renderer', None) is not None
+        style = f'background-color: {_palettes.green()}' if isOpen else ''
+        buttons = [self.launch3dViewerButton]
+        for toolbar in self.findChildren(QToolBar):
+            button = toolbar.widgetForAction(self.launch3dViewerAction)
+            if button is not None:
+                buttons.append(button)
+        for button in buttons:
+            blink = qutils.QControlBlink._active.get(button)
+            if blink is not None:
+                # It would restore its saved (old) style when it ends
+                blink.stop()
+            button.setStyleSheet(style)
+
+        for widget in (self.launch3dViewerButton, self.launch3dViewerAction):
+            # Saved when it opens (the action's comes from the docs)
+            defaultToolTip = widget.property('defaultToolTip')
+            if defaultToolTip is None:
+                defaultToolTip = widget.toolTip()
+                widget.setProperty('defaultToolTip', defaultToolTip)
+            toolTip = self.launch3dViewerOpenToolTip if isOpen else defaultToolTip
+            widget.setToolTip(toolTip)
+
+    def close3dViewer(self):
+        """Close the 3D viewer (if open) and free it, e.g., when its host
+        window closes (the 3D viewer has no parent)."""
+        volume_renderer = getattr(self, '_volume_renderer', None)
+        # Before closing it: `onClose3dViewer` ignores closes by code
+        self._volume_renderer = None
+        if volume_renderer is None:
+            return
+
+        volume_renderer.force_close()
+        # Free the window and the data it references (e.g., the images,
+        # not copied)
+        volume_renderer.deleteLater()
+        self.update3dViewerButtons()
+
+        titleLabel = getattr(self, 'titleLabel', None)
+        if titleLabel is not None and self.show3dViewerLink in titleLabel.text:
+            # Its link would show nothing
+            titleLabel.setText('3D viewer closed.')
 
     def onClose3dViewer(self, *args, **kwargs):
-        self.launch3dViewerAction.setChecked(False)
+        if getattr(self, '_volume_renderer', None) is None:
+            # Closed by `close3dViewer`
+            return
+
+        # Closed by the user
+        self.close3dViewer()
 
     def onUpdate3dViewer(self):
-        self.launch3dViewerAction.setChecked(False)
-        self.launch3dViewerAction.setChecked(True)
+        # "Update" of the 3D viewer: open it again with the current data
+        self.close3dViewer()
+        self.launch3dViewer()
 
     def update3DViewer(self):
         volume_renderer = getattr(self, '_volume_renderer', None)

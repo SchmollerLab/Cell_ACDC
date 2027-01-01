@@ -33,9 +33,6 @@ class ViewerImagePanelGuiElements:
         # Same as `guiWin.setDoNotAnnotate` but only for the left image
         self.annotDoNotAnntoateCheckbox(0).setChecked(checked)
 
-    def launch3dViewerActionToggled(self, checked):
-        self.launch3dViewerButton.setChecked(checked)
-
     def normaliseIntensitiesActionTriggered(self, action):
         how = action.text()
         self.df_settings.at['how_normIntensities', 'value'] = how
@@ -50,10 +47,8 @@ class ViewerImagePanelGuiElements:
         their teardown). Called by `setData` while the previous data is
         still loaded. As the main GUI's `reInitGui`, this also removes the
         scale bar and the timestamp: they keep the pixel size and time
-        increment of the data they were added to. The 3D viewer closes
-        about 300 ms later (`launch3dViewerToggled` defers
-        `_launch3dViewer`), which is harmless: closing it does not read
-        `posData`."""
+        increment of the data they were added to. The 3D viewer is closed
+        (`close3dViewer`)."""
         # Their properties dialogs are not modal: close one still open (an
         # `addScaleBar(True)` / `addTimestamp(True)` waiting in it then
         # returns, as the item was removed meanwhile)
@@ -68,8 +63,7 @@ class ViewerImagePanelGuiElements:
             ):
             if button.isChecked():
                 button.setChecked(False)
-        if self.launch3dViewerAction.isChecked():
-            self.launch3dViewerAction.setChecked(False)
+        self.close3dViewer()
 
     def resetViewerToolsWidgets(self):
         """Uncheck the tools and remove the overlay items of previously

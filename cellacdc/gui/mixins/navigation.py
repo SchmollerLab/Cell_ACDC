@@ -276,7 +276,6 @@ class ZsliceNavigationGuiElements:
         self.launch3dViewerButton.setToolTip(
             'Launch 3D viewer for the currently visualised volume'
         )
-        self.launch3dViewerButton.setCheckable(True)
         
         self.zSliceCheckbox = QCheckBox('z-slice')
         self.zSliceCheckbox.setToolTip(

@@ -942,7 +942,7 @@ NAME_MOVES = {
         'myutils': ('cellacdc.myutils', None),
         'np': ('cellacdc.gui.mixins.viewer_tools', 'np'),
         'os': ('cellacdc.gui.mixins.viewer_tools', 'os'),
-        'partial': ('cellacdc.gui.mixins.viewer_tools', 'partial'),
+        'partial': ('functools', 'partial'),
         'pg': ('cellacdc.gui.mixins.viewer_tools', 'pg'),
         'qutils': ('cellacdc.gui.mixins.viewer_tools', 'qutils'),
         're': ('cellacdc.gui.mixins.viewer_tools', 're'),

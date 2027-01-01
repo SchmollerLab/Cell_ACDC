@@ -924,6 +924,9 @@ class guiWin(
             event.ignore()
             return
 
+        # A window of its own (no parent): it would stay open
+        self.close3dViewer()
+
         self.autoSaveClose()
         
         if self.autoSaveActiveWorkers:

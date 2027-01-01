@@ -415,7 +415,7 @@ View options
 * **Search (** |searchAction| **"Ctrl+F"):** Find and highlight ID by typing its ID. As long as only numbers are in the search field, the first option is searching for an ID. Press enter to confirm the search. Press "Esc" to clear highlighted object. You can also **search for a functionality** in Cell-ACDC by typing its name.
 * **Zoom to rectangle (** |zoomRectButton| **"Shift+Z"):** Draw a rectangular area with left-click in order to zoom to that area. Right-click to cycle back to previously zoomed areas.
 * **Open Slideshow (** |slideshowButton| **"Ctrl+W"):** Opens slideshow.
-* **Launch 3D Viewer (** |launch3dViewerAction| **):** Launch 3D viewer for the currently visualised volume.
+* **Launch 3D Viewer (** |launch3dViewerAction| **):** Launch 3D viewer for the currently visualised volume. While the 3D viewer is open the button is green: click it to show the 3D viewer.
 * **Auto-pilot (** |autoPilotButton| **"Ctrl+Shift+A"):** Press arrow up/down or Page Up/Page Down to navigate and view segmented objects one by one.
 * **Skip forward to new object (** |skipToNewIdAction| **"Page up"):** Skip forward to the frame where a new object appears.
 * **Pre-processes image (** |preprocessImageAction| **"Alt+Shift+P"):** Apply a custom pre-processing recipe to the image data. Shortcut: "Alt+Shift+P".

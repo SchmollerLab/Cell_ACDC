@@ -446,16 +446,20 @@ class _LazyFramesRegionprops(_LazyFrames):
     """`skimage.measure.regionprops` of each frame of a (T, Z, Y, X) labels
     array, computed on demand and cached.
 
-    The labels array must not be modified in place.
+    The labels array must not be modified in place. It may have fewer
+    frames than `num_frames` (frames not segmented): those frames have no
+    objects.
     """
-    def __init__(self, lab: np.ndarray):
+    def __init__(self, lab: np.ndarray, num_frames: int):
         self._lab = lab
         # Cache budget estimated as one int64 label image per frame
         super().__init__(
-            len(lab), lab.shape[1:], np.int64, self._compute_regionprops
+            num_frames, lab.shape[1:], np.int64, self._compute_regionprops
         )
 
     def _compute_regionprops(self, frame_i: int) -> list:
+        if frame_i >= len(self._lab):
+            return []
         return skimage.measure.regionprops(self._lab[frame_i])
 
 def _compute_off_focus_volume(raw_volume: np.ndarray) -> np.ndarray:
@@ -652,7 +656,7 @@ class VolumeRendererWindow(QMainWindow):
             font_size=None,
             text_color='white'
         ):
-        self._init_frames_scrollbar(len(lab_volume))
+        self._init_frames_scrollbar(self._data_shape[0])
 
         from vispy.scene import visuals
         from .gl_blend import volume_gl_state
@@ -932,6 +936,13 @@ class VolumeRendererWindow(QMainWindow):
     
     def _update_lab_node(self, update=True):
         frame_i = self._frames_scrollbar.value() - 1
+        # Frames not segmented (labels shorter than the volumes) show no labels
+        self._lab_node.visible = frame_i < len(self._lab)
+        if not self._lab_node.visible:
+            if update:
+                self._canvas.update()
+            return
+
         for checkbox in self._object_labels_list_buttongroup.buttons(): 
             obj = checkbox.obj
             checked = checkbox.isChecked()
@@ -1069,6 +1080,10 @@ class VolumeRendererWindow(QMainWindow):
         from vispy.color import Colormap as VisPyColormap
 
         frame_i = self._frames_scrollbar.value() - 1
+        if frame_i >= len(self._lab):
+            # Frame not segmented: no labels to color
+            return
+
         lut = self._lab_gradient_item.colorMap().getLookupTable(
             0.0, 1.0, self._lab_ncolors
         )
@@ -1470,7 +1485,9 @@ class VolumeRendererWindow(QMainWindow):
 
         if self._orig_lab is not None:
             self._lab = _LabelsFrames(self._orig_lab, strides)
-            self._rp = _LazyFramesRegionprops(self._lab.source)
+            self._rp = _LazyFramesRegionprops(
+                self._lab.source, self._data_shape[0]
+            )
 
         # Scale the nodes so that the scene coordinates do not change
         self._set_voxel_size_strides_transform(self._voxel_size)
@@ -1897,7 +1914,9 @@ class VolumeRendererWindow(QMainWindow):
         If the labels have more timepoints than the volumes already
         displayed (e.g., the segmentation file has more frames than the
         loaded channel), the extra timepoints at the end are cropped away.
-        The z-slices (and y, x) must still match.
+        If they have fewer timepoints (e.g., not all frames segmented), the
+        labels are hidden on the frames without labels (no zeros are
+        added). The z-slices (and y, x) must still match.
         """
         input_lab = lab
         if self._is_labels_set:
@@ -1944,13 +1963,14 @@ class VolumeRendererWindow(QMainWindow):
 
         lab = self._crop_lab_extra_frames(lab)
 
-        if lab.shape != self._data_shape:
+        if lab.shape[1:] != self._data_shape[1:] or len(lab) == 0:
             raise ValueError(
                 f'Labels array shape {lab.shape} does not match the current '
                 f'viewer shape {self._data_shape}. '
-                'All displayed volumes must have the same shape.'
+                'All displayed volumes must have the same shape '
+                '(labels may have fewer frames).'
             )
-        
+
         if lab.dtype == bool:
             lab = lab.astype(np.uint8)
         
@@ -1973,7 +1993,9 @@ class VolumeRendererWindow(QMainWindow):
         # frame. They are computed from a (strided) view of the original
         # labels because the frames of `self._lab` are modified in place
         # (e.g., hidden objects are set to 0)
-        self._rp = _LazyFramesRegionprops(self._lab.source)
+        self._rp = _LazyFramesRegionprops(
+            self._lab.source, self._data_shape[0]
+        )
 
         self._init_lab_ui_items(
             self._lab, 
@@ -2380,7 +2402,10 @@ class VolumeRendererWindow(QMainWindow):
     
     def show(self, block=False):
         self.resize(960, 720)
-        widgets_window_stacking.set_window_flags_on_top(self, Qt.Window)
+        if self.parentWidget() is not None:
+            widgets_window_stacking.set_window_flags_on_top(self, Qt.Window)
+        # Without a parent it is a regular window (e.g., opened by the GUI),
+        # which other windows can cover (not kept on top of them)
         super().show()
 
         self.set_camera_view()
