@@ -98,9 +98,8 @@ Not checked by any test, so read for them:
 - Settings: display toggles via `_get_setting_value` / `_set_setting_value`,
   analysis options in the viewer configuration, display settings shared by
   open windows in `channel_display_settings.json`.
-- Unused code moves to `_deprecated/` or is commented out under the
-  `# Unused (#1350 item N)` marker.
-  Names used by spotMAX are not unused: check its source first (CLAUDE.md
+- No function, class or method is removed or commented out because it has no
+  caller: scripts and spotMAX use Cell-ACDC as a package (CLAUDE.md
   "Architecture", entry "Layout").
 - A non-obvious lesson of the change gets an entry in the CLAUDE.md of the
   folder it is about (CLAUDE.md "Maintaining this file").

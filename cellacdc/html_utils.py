@@ -2,6 +2,7 @@ import html
 import re
 import sys
 import textwrap
+from functools import wraps
 
 from . import GUI_INSTALLED
 
@@ -46,16 +47,15 @@ HTML_TAGS = (
     'code', 'i', 'b', 'br'
 )
 
-# Unused (#1350 item 25): commented out, delete later
-# def _tag(tag_info='p style="font-size:10px"'):
-#     def wrapper(func):
-#         @wraps(func)
-#         def inner(text):
-#             tag = tag_info.split(' ')[0]
-#             text = f'<{tag_info}>{text}</{tag}>'
-#             return text
-#         return inner
-#     return wrapper
+def _tag(tag_info='p style="font-size:10px"'):
+    def wrapper(func):
+        @wraps(func)
+        def inner(text):
+            tag = tag_info.split(' ')[0]
+            text = f'<{tag_info}>{text}</{tag}>'
+            return text
+        return inner
+    return wrapper
 
 def tag(text, tag_info='p style="font-size:10pt"'):
     tag = tag_info.split(' ')[0]
@@ -106,32 +106,30 @@ def span(text, color='r', font_size=None, bold=False):
         span_text = span_text.replace('">', f'; font-weight:bold;">')
     return span_text
 
-# Unused (#1350 item 25): commented out, delete later
-# def css_head(txt):
-#     # if is_mac:
-#     #     txt = txt.replace(',', ',&nbsp;')
-#     s = (f"""
-#     <!DOCTYPE html>
-#     <html>
-#     <head>
-#     <style type="text/css">
-#             {txt}
-#     </style>
-#     </head>
-#     """)
-#     return s
+def css_head(txt):
+    # if is_mac:
+    #     txt = txt.replace(',', ',&nbsp;')
+    s = (f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <style type="text/css">
+            {txt}
+    </style>
+    </head>
+    """)
+    return s
 
-# Unused (#1350 item 25): commented out, delete later
-# def html_body(txt):
-#     if is_mac:
-#         txt = txt.replace(',', ',&nbsp;')
-#     s = (f"""
-#     <body>
-#         {txt}
-#     </body>
-#     </html>
-#     """)
-#     return s
+def html_body(txt):
+    if is_mac:
+        txt = txt.replace(',', ',&nbsp;')
+    s = (f"""
+    <body>
+        {txt}
+    </body>
+    </html>
+    """)
+    return s
 
 def paragraph(txt, font_size='13px', font_color=None, wrap=True, center=False):
     # if is_mac:

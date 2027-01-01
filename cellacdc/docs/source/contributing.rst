@@ -194,6 +194,13 @@ Continuous integration (GitHub Actions) runs the tests in tiers, with Python
   ``build-*.yml``, a few minutes), plus, on Ubuntu only, the slow and flaky
   tests of the test files related to the changed files
   (``tests/related_tests.py``).
+* **spotMAX**: `spotMAX <https://github.com/ElpadoCan/SpotMAX>`_ is built on
+  Cell-ACDC. The workflow ``spotmax.yml`` runs ``tests/test_spotmax_compat.py``
+  and spotMAX's own tests with its latest release and its ``main`` branch. If
+  it fails, your change probably removed or changed something that spotMAX
+  uses, unless it fails on ``main`` too (then spotMAX itself changed). If only
+  ``test_no_old_cellacdc_paths_in_source`` fails, you moved something: the old
+  import path still works and spotMAX has to switch to the new one.
 * **Before merging**: the full suite (workflow ``full-tests.yml``). A maintainer
   adds the ``full tests`` label to the pull request (the workflow looks for
   exactly this label name): the suite runs now and again on every push while
