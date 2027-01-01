@@ -406,8 +406,9 @@ import pytest
 
 import tests.conftest
 
-# Keep the parametrized case short
-tests.conftest.SLOW_PARAMETRIZED_SECONDS = 0.9
+# Keep the parametrized cases short: each one stays far below
+# SLOW_TEST_SECONDS also on a loaded CI runner
+tests.conftest.SLOW_PARAMETRIZED_SECONDS = 0.25
 
 
 @pytest.fixture
@@ -434,7 +435,7 @@ def test_marked_slow():
 
 @pytest.mark.parametrize('case', range(3))
 def test_cases_slow_together(case):
-    time.sleep(0.35)
+    time.sleep(0.1)
 '''
 
 
