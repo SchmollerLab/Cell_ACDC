@@ -417,10 +417,9 @@ def get_user_combine_mixed_channels_equations(isSegm3D=False):
     _, equations = _combine_mixed_channels_desc(isSegm3D=isSegm3D)
     return equations
 
-# Unused (#1350 item 25): commented out, delete later
-# def get_combine_mixed_channels_desc(isSegm3D=False):
-#     desc, _ = _combine_mixed_channels_desc(isSegm3D=isSegm3D)
-#     return desc
+def get_combine_mixed_channels_desc(isSegm3D=False):
+    desc, _ = _combine_mixed_channels_desc(isSegm3D=isSegm3D)
+    return desc
 
 def _combine_mixed_channels_desc(isSegm3D=False, configPars=None):
     if configPars is None:
@@ -766,15 +765,14 @@ def standard_metrics_desc(
 
     return metrics_desc, bkgr_val_desc
 
-# Unused (#1350 item 25): commented out, delete later
-# def get_conc_keys(amount_colname):
-#     conc_key_vox = re.sub(
-#         r'amount_([A-Za-z]+)',
-#         r'concentration_\1_from_vol_vox',
-#         amount_colname
-#     )
-#     conc_key_fl = conc_key_vox.replace('from_vol_vox', 'from_vol_fl')
-#     return conc_key_vox, conc_key_fl
+def get_conc_keys(amount_colname):
+    conc_key_vox = re.sub(
+        r'amount_([A-Za-z]+)',
+        r'concentration_\1_from_vol_vox',
+        amount_colname
+    )
+    conc_key_fl = conc_key_vox.replace('from_vol_vox', 'from_vol_fl')
+    return conc_key_vox, conc_key_fl
 
 def classify_acdc_df_colnames(acdc_df, channels):
     standard_funcs = _get_metrics_names()
@@ -977,12 +975,11 @@ def get_props_info_txt_mapper(isSegm3D=False):
     
     return mapper
 
-# Unused (#1350 item 25): commented out, delete later
-# def _is_numeric_dtype(dtype):
-#     is_numeric = (
-#         dtype is float or dtype is int
-#     )
-#     return is_numeric
+def _is_numeric_dtype(dtype):
+    is_numeric = (
+        dtype is float or dtype is int
+    )
+    return is_numeric
 
 def get_bkgrROI_mask(posData, isSegm3D):
     if posData.bkgrROIs:

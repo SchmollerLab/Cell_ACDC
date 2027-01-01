@@ -112,10 +112,10 @@ cellacdc/                                    the package root; library modules (
   _entry_points.py                      68   entry points with their own command line parser (acdc-data, acdc-setup-models): config.py skips the acdc argv parse for them
   _equations.py                        170   input-token detection of pandas measurement equations (backtick names)
   _model_startup.py                     29   debug-mode timings of model environment preparation and worker startup
-  _palettes.py                         270   light/dark color palettes and text/highlight colors of the Qt app
+  _palettes.py                         260   light/dark color palettes and text/highlight colors of the Qt app
   _run.py                              840   app setup (_setup_app, GUI libraries, qrc resources, model params) and the CLI workflows (run_cli)
   _types.py                            110   typed parameter markers of model/function signatures (Vector, FolderPath, NotGUIParam, ...)
-  acdc_regex.py                         96   regexes for floats, function names and alphanumeric names
+  acdc_regex.py                         95   regexes for floats, function names and alphanumeric names
   background_values.py                 410   SPEC (docstring): background intensity of channels and normalization constants
   cca_functions.py                    1.0k   cell cycle analysis of acdc_output tables (downstream data, relatives, per-phase)
   cli.py                              3.0k   headless kernels: SegmKernel, ComputeMeasurementsKernel (Set measurements -> saved columns)
@@ -191,7 +191,7 @@ cellacdc/                                    the package root; library modules (
     workers.py                         270   data prep workers: align, save background data, crop
   data_structure/                            PART data structure module: raw files or loose TIFFs -> Position folders
     _process.py                         42   script: runs comma-separated commands in a separate process (data_struct.py)
-    data_restruct.py                    85   re-structuring loose TIFF files into Positions: run and the worker of the dialog (core: acdc_datastruct/restructure.py)
+    data_restruct.py                    84   re-structuring loose TIFF files into Positions: run and the worker of the dialog (core: acdc_datastruct/restructure.py)
     data_struct.py                    2.8k   createDataStructWin: raw microscopy files -> Positions, front end of acdc_datastruct (run now or save a workflow file)
     helpers.py                         450   Java/Bio-Formats/javabridge install and checks, git check
     workers.py                          68   data structure workers (symlinked Positions)
@@ -329,7 +329,7 @@ cellacdc/                                    the package root; library modules (
   precompiled/                               prebuilt Cython extensions (precompiled_functions)
   promptable_models/                         promptable model plugins, one folder per model (<name>/acdcPromptSegment.py)
     micro_sam_base.py                  430   prompt handling shared by micro-sam_v1, micro-sam_v2 and nnInteractive
-    saved_models.py                    420   registry of trained promptable models saved from the GUI
+    saved_models.py                    410   registry of trained promptable models saved from the GUI
     utils.py                           630   brush strokes, scribble/lasso masks, mask building and insertion of model outputs
   resources/                                 icons (<name>.svg + <name>_dark.svg), logos, fonts
   scripts/                                   standalone user scripts, not imported by the package

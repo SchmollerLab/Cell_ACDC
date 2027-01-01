@@ -285,11 +285,10 @@ def replace_certain_vals(getVal, replace_val, by_val):
         return value
     return wrapper
 
-# Unused (#1350 item 25): commented out, delete later
-# def set_value_no_signals(widget, value):
-#     was_blocked = widget.blockSignals(True)
-#     widget.setValue(value)
-#     widget.blockSignals(was_blocked)
+def set_value_no_signals(widget, value):
+    was_blocked = widget.blockSignals(True)
+    widget.setValue(value)
+    widget.blockSignals(was_blocked)
 
 def set_exclusive_valueSetter(widget, valueSetter, value):
     was_blocked = widget.blockSignals(True)
@@ -315,18 +314,17 @@ def hardDelete(item, setPosData=True):
         pass
     item = None
     
-# Unused (#1350 item 25): commented out, delete later
-# def insert_row(layout, insert_at, new_widget, col=0, dont_shift_other_cols=False):
-# # Shift all widgets down by one row from insert_at onwards
-#     for row in range(layout.rowCount() - 1, insert_at - 1, -1):
-#         for loc_col in range(layout.columnCount()):
-#             if loc_col != col and dont_shift_other_cols:
-#                 continue
-#             item = layout.itemAtPosition(row, loc_col)
-#             if item is not None:
-#                 layout.removeItem(item)
-#                 layout.addItem(item, row + 1, loc_col)
-#     layout.addWidget(new_widget, insert_at, col)
+def insert_row(layout, insert_at, new_widget, col=0, dont_shift_other_cols=False):
+# Shift all widgets down by one row from insert_at onwards
+    for row in range(layout.rowCount() - 1, insert_at - 1, -1):
+        for loc_col in range(layout.columnCount()):
+            if loc_col != col and dont_shift_other_cols:
+                continue
+            item = layout.itemAtPosition(row, loc_col)
+            if item is not None:
+                layout.removeItem(item)
+                layout.addItem(item, row + 1, loc_col)
+    layout.addWidget(new_widget, insert_at, col)
 
 def tryDisconnectSignal(
         widget, 
